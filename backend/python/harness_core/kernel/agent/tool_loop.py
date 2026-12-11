@@ -258,29 +258,32 @@ def initial_visible_tools(spec: "AgentSpec", runtime: "AgentRuntime") -> set[str
     return essentials
 
 
-def tool_schemas_for_turn(agent, spec: "AgentSpec", runtime: "AgentRuntime") -> list["ToolSchema"]:
+def tool_schemas_for_turn(
+    agent, spec: "AgentSpec", runtime: "AgentRuntime", *, limit: int = MAX_TOOLS_PER_REQUEST
+) -> list["ToolSchema"]:
     """Which tool schemas the model sees this turn — all of them, unless
     the registry opts into lazy toolsets, in which case it's essentials
     plus what the run's start hooks put in `agent.visible_tools` (preloading).
     fetch_tools and search_tools answer schemas and never grow it; a tool they
     answer is called through call_tool, and the durable kernel fixes the list
     for the chat session at its first request (R4).
-    Never more than `MAX_TOOLS_PER_REQUEST`: past it the provider refuses
-    the whole request."""
+    Never more than `limit` (`MAX_TOOLS_PER_REQUEST` unless the caller keeps
+    room for tools it adds beside them): past it the provider refuses the
+    whole request."""
     registry = runtime.tool_registry
     if registry is None:
         return []
     schemas = _schemas_for_turn(agent, spec, runtime)
-    if len(schemas) <= MAX_TOOLS_PER_REQUEST:
+    if len(schemas) <= limit:
         return schemas
     # Preloading keeps within the limit; this catches the rest (an eager grant that large, tools seeded from
     # history). Essentials stay.
     essentials = initial_visible_tools(spec, runtime)
     ordered = [s for s in schemas if s.name in essentials] + [s for s in schemas if s.name not in essentials]
-    kept = {s.name for s in ordered[:MAX_TOOLS_PER_REQUEST]}
+    kept = {s.name for s in ordered[:max(limit, 0)]}
     logger.warning(
         "tool_schemas_for_turn: %d tools is over the %d one request can carry; sending %d",
-        len(schemas), MAX_TOOLS_PER_REQUEST, len(kept),
+        len(schemas), limit, len(kept),
     )
     return [s for s in schemas if s.name in kept]
 
@@ -325,9 +328,10 @@ def _schemas_for_turn(agent, spec: "AgentSpec", runtime: "AgentRuntime") -> list
 
 def _failure_payload(call: ToolCall, tr: ToolResult, runtime: "AgentRuntime") -> dict[str, Any]:
     """A failed call as the stream shows it: its code, never its detail (ERR-UX); the model's tool message keeps
-    the detail. A write's definite failure sent nothing, as the durable projection says from the call's intent."""
+    the detail. Only words the tool wrote for the caller (``public_reason``) are shown. A write's definite failure
+    sent nothing, as the durable projection says from the call's intent."""
     payload: dict[str, Any] = {
-        "tool": tr.name, "is_error": True, "content": "", "tool_call_id": call.id,
+        "tool": tr.name, "is_error": True, "content": _result_preview(tr.public_reason or ""), "tool_call_id": call.id,
         "error_code": tr.error_code or "failed", "status": ToolCallStatus.ERROR,
     }
     registry = runtime.tool_registry

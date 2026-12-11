@@ -8,8 +8,7 @@ import type { AskUserQuestionPayload } from '../../../types';
 
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 
-import { AskUserQuestionCard } from '../ask-user-question-card';
-import { activeCardStyle } from '../approval-card';
+import { AskUserQuestionCard, questionCardStyle } from '../ask-user-question-card';
 
 const project = {
   uuid: 'q-project',
@@ -251,17 +250,18 @@ describe('AskUserQuestionCard', () => {
     expect(Array.from(actions.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Skip all', 'Skip', 'Next']);
   });
 
-  it('is framed as the approval cards are: one outline, and the amber ring only while it is active', () => {
+  it('has one neutral outline, drawn inside its box: no amber ring, active or not', () => {
     const { rerender } = renderInTheme(<AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" active />);
     const card = screen.getByTestId('question-card');
-    const active = activeCardStyle(true);
-    expect(card.style.boxShadow).toBe(active.boxShadow);
-    expect(card.style.backgroundColor).toBe(active.backgroundColor);
+    // A ring is drawn outside the box, where the timeline's column clipped its right edge; the card is not amber.
+    expect(card.style.boxShadow).toBe('');
+    expect(card.getAttribute('style') ?? '').not.toMatch(/amber/);
+    expect(card.style.backgroundColor).toBe(questionCardStyle(true).backgroundColor);
     expect(card.style.borderStyle).toBe('');
     expect(card.style.borderRadius).toBe('');
 
     rerender(<Theme><AskUserQuestionCard payload={payload()} initialAnswers={{}} status="pending" /></Theme>);
     expect(card.style.boxShadow).toBe('');
-    expect(card.style.backgroundColor).toBe(activeCardStyle(false).backgroundColor);
+    expect(card.style.backgroundColor).toBe(questionCardStyle(false).backgroundColor);
   });
 });

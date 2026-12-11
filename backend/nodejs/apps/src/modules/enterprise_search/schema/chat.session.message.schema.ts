@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model } from 'mongoose';
+import { appliedFiltersSchema } from './applied-filters.schema';
 import { CUT_SHORT_REASONS } from '../../agent-harness/contracts/generated/core/enums';
 import { BUDGET_SCOPE_PATTERN } from '../../agent-harness/domain/cost-ledger';
 import {
@@ -280,68 +281,7 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       reasoningEffort: { type: String, enum: REASONING_EFFORT_VALUES },
       modelNote: { type: String },
     },
-    appliedFilters: {
-      apps: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      kb: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      recordGroups: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      records: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      recordsExact: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-    },
+    appliedFilters: { type: appliedFiltersSchema, default: undefined },
     attachments: [attachmentRefSchema],
     // The /command a user_query was expanded from (SLASH1); `content` holds the expanded text, or only what was typed for `/review` (LC2FIX `storedQuestion`).
     command: {
@@ -422,6 +362,11 @@ chatSessionMessageSchema.index({ sessionId: 1, seq: 1 }, { unique: true });
 chatSessionMessageSchema.index(
   { orgId: 1, 'attachments.recordId': 1 },
   { partialFilterExpression: { 'attachments.recordId': { $exists: true } } },
+);
+// A deleted record's text leaves the answers that read it (`redactRecordText`); only messages that say what they read are indexed.
+chatSessionMessageSchema.index(
+  { orgId: 1, 'sourcesRead.recordIds': 1 },
+  { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
 );
 // A citation goes once no message of the org names it (`citationIdsInUse`); only messages with citations are indexed.
 chatSessionMessageSchema.index(

@@ -549,6 +549,14 @@
     "source": "來源",
     "connector": "連接器",
     "connectors": "連接器",
+    "author": "作者",
+    "authors": "作者",
+    "authorYou": "{{name}}（你）",
+    "authorUnlisted": "不在此清單中的人員",
+    "authorsMinChars": "至少輸入 2 個字元來尋找人員。",
+    "authorsNone": "沒有符合的作者。請輸入更多姓名。",
+    "authorsError": "無法載入人員。請再試一次。",
+    "authorsLimit": "最多可依 {{max}} 位作者篩選，僅使用前 {{max}} 位。",
     "createdAt": "建立時間",
     "folder": "資料夾",
     "file": "檔案",
@@ -637,7 +645,9 @@
     "size": "大小",
     "created": "建立時間",
     "updated": "更新時間",
+    "lastModifiedBy": "最後修改者：{{name}}",
     "source": "來源",
+    "author": "作者",
     "actions": "動作",
     "noData": "沒有可用的資料",
     "loading": "正在載入資料…",
@@ -732,7 +742,9 @@
     "docs": "說明文件",
     "enterprise": {
       "label": "企業版提供",
+      "labelBusiness": "Business 與企業版提供",
       "tooltip": "PipesHub 企業版包含此功能",
+      "tooltipBusiness": "Business 方案與 PipesHub 企業版包含此功能",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1010,8 +1022,6 @@
       "open": "開啟 {{source}}",
       "openIn": "在 {{source}} 中開啟",
       "openInCollections": "在集合中開啟",
-      "syncedJustNow": "剛剛同步",
-      "syncedAgo": "{{age}}前已同步",
       "relevance": "相關度：{{percent}}%"
     },
     "results": "結果",
@@ -2222,6 +2232,7 @@
       "sources_one": "已讀取 {{count}} 個來源。",
       "sources_other": "已讀取 {{count}} 個來源。",
       "nothingGathered": "它在收集到任何內容之前就停止了。",
+      "answeredAbove": "答案在上方；檔案未寫好。如需該檔案，請再次提出要求。",
       "kept": "收集到的內容已儲存在此對話的檔案中。",
       "lost": "收集到的內容無法儲存，因此重試會從頭開始。",
       "writtenByEngine": "{{name}} 包含任務停止時已寫的內容；最後一部分可能缺失。",
@@ -2261,6 +2272,32 @@
       "startedBy": "由以下排程啟動",
       "startedByUnnamed": "由一個排程啟動",
       "manage": "管理排程"
+    },
+    "composerFilters": {
+      "button": "篩選",
+      "buttonWithCount_other": "篩選，已設定 {{count}} 項",
+      "tooltip": "篩選：僅根據你選擇的作者回答",
+      "title": "僅根據以下內容回答",
+      "helper": "套用於你的下一個問題，在你移除前持續有效。",
+      "author": "作者",
+      "authors": "作者",
+      "lastModifiedBy": "最後修改者",
+      "noAuthorNote": "設定作者後，未記錄作者的來源將被排除。",
+      "you": "{{name}}（你）",
+      "people_other": "{{count}} 人",
+      "setCount_other": "已設定 {{count}} 項",
+      "peopleMinChars": "至少輸入 2 個字元來尋找人員。",
+      "peopleNone": "沒有符合的作者",
+      "peopleError": "無法載入人員。請再試一次。",
+      "unnamedPerson": "未命名人員",
+      "otherPeople": "人員",
+      "peopleLimit_other": "最多可以選擇 {{count}} 位作者。",
+      "searchPeople": "搜尋人員",
+      "groupPeople": "人員",
+      "cleared": "篩選已清除",
+      "clearedDescription": "您的下一個問題不再受作者限制。",
+      "removeChip": "移除 {{name}}",
+      "selectedCount_other": "已選取 {{count}} 項"
     },
     "quickFilters": {
       "tab": "快速篩選",
@@ -2676,12 +2713,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要授權金鑰後，僅限各連接器的建立者使用",
+            "permissionSync": "需要授權金鑰後，經過 21 天寬限期，僅限各連接器的建立者使用",
             "samlSso": "密碼、電子郵件一次性驗證碼、Google 和 Microsoft",
             "scim": "手動管理使用者",
             "collaborativeChat": "共用聊天供閱讀",
             "groups": "團隊",
-            "oidc": "Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft",
+            "personalConnectors": "需要授權金鑰後，經過 21 天寬限期，每個應用程式最多 5 人"
           }
         },
         "faq": {
@@ -2692,7 +2730,7 @@
           },
           "proVsEnterprise": {
             "question": "Business 和企業版有什麼不同？",
-            "answer": "Business 是您為此安裝線上購買的授權金鑰，用來開啟權限同步和 SAML 登入。企業版是由我們的團隊與您一起部署的獨立版本：包含 Business 的全部功能，以及本頁其餘的功能。"
+            "answer": "Business 是您為此安裝線上購買的授權金鑰，用來開啟權限同步和 SAML 登入，並取消個人連接器的數量限制。企業版是由我們的團隊與您一起部署的獨立版本：包含 Business 的全部功能，以及本頁其餘的功能。"
           },
           "getPro": {
             "question": "如何取得 Business？",
@@ -2769,6 +2807,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) 登入",
             "description": "透過任何 OpenID Connect 提供者登入。"
+          },
+          "personalConnectors": {
+            "name": "人人可用的個人連接器",
+            "description": "每個人都可以連接自己的應用程式帳戶，即使該連接器會帶入他人與其共用的內容，例如信箱或雲端硬碟。"
+          },
+          "quickFilters": {
+            "name": "快速篩選",
+            "description": "將一組來源、動作和 MCP 工具以名稱儲存，在任何聊天中使用，並與人員和團隊共用。"
+          },
+          "serviceAccountScopes": {
+            "name": "服務帳戶的精細權限",
+            "description": "將使用 client credentials 的應用程式限制在您選擇的來源、空間、資料夾和檔案內。"
+          },
+          "semanticCache": {
+            "name": "語意快取",
+            "description": "重複使用先前類似搜尋的結果，讓回答更一致、重複搜尋更快。每次重複使用都會依此人可查看的內容進行檢查。"
           }
         }
       },
@@ -4159,10 +4213,10 @@
         "dismiss": "略過",
         "failed": "無法儲存您的選擇。請再試一次。",
         "changes": {
-          "asks": "在將公司內容傳送到組織外部（Slack 貼文、電子郵件、新議題）之前，代理會先徵求使用者同意。",
+          "asks": "代理在聊天中讀取貴組織的資料後，任何內容離開貴組織之前（例如 Slack 貼文、電子郵件或新議題），都會先請使用者核准。",
           "steering": "代理工作期間傳送的訊息會加入正在執行的任務，「停止」會保留已寫出的回答。",
           "screens": "新的設定頁面：核准、記憶，以及管理員專用的「未知結果」。",
-          "legacy": "「計畫並執行」、通用代理模式和專案聊天照舊執行；在這些模式中，代理讀取公司內容後不會將其傳送到外部，並會說明這一點。"
+          "legacy": "「計畫並執行」、通用代理模式和專案聊天仍使用經典聊天。這些聊天無法請求核准，因此代理在其中讀取貴組織的資料後，不會向組織外傳送任何內容，並會向使用者說明原因。"
         }
       },
       "conflict": {
@@ -4239,9 +4293,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 單一登入與 OpenID Connect",
-        "description": "讓成員透過 Okta、OneLogin 或其他 SAML 2.0 或 OpenID Connect 身分提供者登入。"
+      "lockedSaml": {
+        "title": "SAML 單一登入",
+        "description": "讓成員透過 Okta、OneLogin 或其他 SAML 2.0 身分提供者登入。"
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 登入",
+        "description": "讓成員透過任何 OpenID Connect 身分提供者登入。"
       }
     },
     "connectors": {
@@ -6546,6 +6604,7 @@
         "revokeSuccessTitle": "Token 已撤銷",
         "revokeErrorTitle": "無法撤銷 Token",
         "mintErrorTitle": "無法建立 Token",
+        "closeWhileMinting": "正在建立 Token，顯示後即可關閉。",
         "loadErrorTitle": "無法載入 Token",
         "copyNowTitle": "請立即複製此 Token",
         "copyNowBody": "這是唯一一次顯示。系統只儲存其雜湊值，因此無法再次取得。",
@@ -6795,7 +6854,7 @@
       },
       "on": "開啟",
       "off": "關閉",
-      "notEnforced": "此版本暫不要求授權金鑰，因此所有功能維持開啟。",
+      "notEnforced": "此版本暫不要求授權金鑰，因此權限同步維持開啟。SAML 登入需要包含此功能的金鑰。",
       "installTitle": "安裝授權金鑰",
       "installDescription": "貼上授權金鑰檔案的內容，或上傳該檔案。目前使用的金鑰顯示在本頁的狀態中。",
       "keyLabel": "授權金鑰",
@@ -6834,6 +6893,11 @@
         "buyDescription": "Business 會開啟權限同步和 SAML 登入。透過 Stripe 以信用卡按月或按年付費。我們會先寄送驗證碼到您的電子郵件以確認地址。付款返回後，金鑰會安裝到這裡，並在訂閱期間自動續期。",
         "buy": "購買",
         "seatsLabel": "使用者人數",
+        "totalYearly": "每位使用者每年 {{price}} × {{users}} = 每年 {{total}}",
+        "totalMonthly": "每位使用者每月 {{price}} × {{users}} = 每月 {{total}}",
+        "launchOffer": "首發優惠：{{date}} 前首次購買，前 12 個月享 {{percent}}% 折扣。",
+        "launchOfferYearly": "第一年：{{total}}。",
+        "launchOfferMonthly": "前 12 個月每月：{{total}}。",
         "billingEmailLabel": "接收收據和金鑰的電子郵件",
         "continueToPayment": "繼續付款",
         "claiming": "正在安裝您購買的金鑰…",
@@ -6844,9 +6908,8 @@
         "planLabel": "計費週期",
         "planAnnual": "按年",
         "planMonthly": "按月",
-        "continue": "繼續",
         "devTitle": "免費 Business 開發金鑰",
-        "devDescription": "用於開發和測試：最多 10 位使用者，效期一年，不可用於正式環境。我們會寄送驗證碼到您的電子郵件以確認地址。用同一地址再次取得即可續期一年。",
+        "devDescription": "用於開發和測試：最多 10 位使用者，效期六個月，不可用於正式環境。我們會寄送驗證碼到您的電子郵件以確認地址。此金鑰僅發放一次，不可續期：到期後如需繼續使用 Business，請購買授權。",
         "getDevKey": "取得免費開發金鑰",
         "devInstalled": "開發金鑰已安裝",
         "processing": "您的銀行付款正在處理中。入帳後我們會以電子郵件寄送金鑰；屆時請選擇「再次檢查」。",
@@ -6858,7 +6921,7 @@
         "renewsOn": "將於 {{date}} 續訂",
         "cancelledEndsOn": "已取消，將於 {{date}} 結束",
         "pastDue": "上次付款失敗。請在「管理訂閱」中更新信用卡以保留授權。",
-        "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後還有 14 天寬限期。",
+        "revoked": "此訂閱已被撤銷。這裡的金鑰在到期前仍可使用，之後在其寬限期內仍可使用。",
         "changeSeats": "變更席位",
         "seatsChanged": "席位已變更。新金鑰已安裝。",
         "manageSubscription": "管理訂閱",
@@ -6877,7 +6940,8 @@
           "code_expired": "此驗證碼已過期。請重新寄送。",
           "not_found": "找不到該驗證碼請求。請重新寄送驗證碼。",
           "already_licensed": "此安裝或此電子郵件已有付費授權。",
-          "development_used": "此電子郵件已在另一個安裝上擁有開發金鑰，或此安裝已有其他電子郵件的開發金鑰。",
+          "development_used": "此電子郵件或此安裝已取得過開發金鑰。開發金鑰僅發放一次，不可續期。",
+          "paid_install": "此安裝曾有付費訂閱，因此被視為正式環境安裝，無法取得開發金鑰。如需繼續使用，請購買 Business，或在另一個測試安裝上取得開發金鑰。",
           "email_not_verified": "請重新驗證電子郵件。驗證有效期為一小時。",
           "seats_in_use": "已占用席位的人數超過該數量。請選擇更大的數字，或先移除部分人員。",
           "payment_failed": "信用卡遭拒，因此沒有任何變更。請在「管理訂閱」中更新信用卡。",
@@ -7869,7 +7933,7 @@
       "titleTo": "{{action}}到 {{destination}}？",
       "titleIn": "在 {{app}} 中{{action}}？",
       "titleAction": "{{action}}？",
-      "whyPrivate": "在此對話中，代理先前讀取了私人內容，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
+      "whyPrivate": "在此對話中，代理先前讀取了貴組織的資料，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
       "whyUnknown": "在此對話中，代理先前使用了來自已連結應用程式或工具、無法核實來源的內容，而此操作會將內容傳送到您的組織之外。在您決定之前不會傳送任何內容。",
       "willSend": "將傳送的內容",
       "nothingToSend": "沒有內容，只有操作本身。",
@@ -8063,7 +8127,14 @@
       "thisApp": "此應用程式",
       "help": "連接此應用程式的使用者只能搜尋和閱讀您在此選擇的內容，且絕不會超出他們自己可見的範圍。",
       "everything": "每位使用者可見的全部內容",
-      "everythingHint": "包括之後新增的來源。"
+      "everythingHint": "包括之後新增的來源。",
+      "clientCredentials": {
+        "title": "服務帳號的細粒度權限",
+        "description": "將使用 client_credentials 的應用程式限制為你選擇的來源、空間、資料夾和檔案。",
+        "kept_other": "此應用程式有先前設定的限制：可以檢視 {{count}} 個已選項目。在你移除該限制之前，它無法取得 client_credentials 權杖。",
+        "remove": "移除限制",
+        "removeToSave": "若要使用 client_credentials，請在「細粒度權限」分頁中移除知識限制。"
+      }
     },
     "appLimited_other": "{{appName}} 只能查看其建立者選擇的 {{count}} 個項目，且僅限您可見的部分。"
   },
@@ -10049,8 +10120,8 @@
     "why": {
       "flowReadUnknown_one": "這會把文字發送到 {{destination}}。之前的步驟帶入了無法核實的內容，因此在任何內容離開您的組織之前先詢問您。",
       "flowReadUnknown_other": "這些會把文字發送到 {{destination}}。之前的步驟帶入了無法核實的內容，因此在任何內容離開您的組織之前先詢問您。",
-      "flowReadPrivate_one": "這會把文字發送到 {{destination}}。此對話中代理之前讀取了私密內容，因此在任何內容離開您的組織之前先詢問您。",
-      "flowReadPrivate_other": "這些會把文字發送到 {{destination}}。此對話中代理之前讀取了私密內容，因此在任何內容離開您的組織之前先詢問您。",
+      "flowReadPrivate_one": "這會把文字發送到 {{destination}}。此對話中代理之前讀取了貴組織的資料，因此在任何內容離開您的組織之前先詢問您。",
+      "flowReadPrivate_other": "這些會把文字發送到 {{destination}}。此對話中代理之前讀取了貴組織的資料，因此在任何內容離開您的組織之前先詢問您。",
       "siteUpload": "此對話讀取過私人資料，因此傳往 {{destination}} 的請求需等待您的核准：連結或上傳可能帶走它讀到的內容。在此期間，套件安裝照常進行。"
     },
     "paused": "已暫停，等待您決定",
@@ -11191,6 +11262,54 @@
     "deniedTitle": "未連結任何內容",
     "deniedLine": "連結已取消。你可以關閉此頁面。",
     "otherOrg": "此連結屬於另一個組織。請登入傳送此連結的 Slack 機器人所屬組織的 PipesHub 帳戶。"
+  },
+  "search": {
+    "provenance": {
+      "author": "作者",
+      "created": "建立於 {{date}}",
+      "modified": "最後修改於 {{date}}",
+      "by": "修改者",
+      "lastModifiedBy": "最後修改者",
+      "filterByAuthor": "只顯示 {{name}} 的項目",
+      "filterByModifier": "只顯示 {{name}} 最後修改的項目",
+      "modifiedTip": "{{date}} 在 {{source}} 中修改。{{age}}同步至 PipesHub。",
+      "modifiedTipNoSync": "{{date}} 在 {{source}} 中修改。",
+      "syncedTip": "{{age}}同步至 PipesHub。"
+    },
+    "filters": {
+      "rowLabel": "縮小這些結果",
+      "author": "作者",
+      "lastModifiedBy": "最後修改者",
+      "you": "{{name}}（你）",
+      "authorsPlural_other": "作者",
+      "peoplePlural_other": "人員",
+      "sourcesPlural_other": "來源",
+      "noAuthors": "這些結果沒有記錄作者",
+      "noModifiers": "這些結果沒有記錄修改者",
+      "clearAll": "全部清除",
+      "showing_other": "顯示 {{count}} 個結果中的 {{shown}} 個",
+      "hiddenNoAuthor_other": "{{count}} 個結果沒有記錄作者，因此已隱藏",
+      "hiddenNoModifier_other": "{{count}} 個結果沒有記錄最後修改者，因此已隱藏",
+      "hiddenNoPerson_other": "{{count}} 個結果沒有記錄作者或最後修改者，因此已隱藏",
+      "hiddenTip": "未記錄此資訊的來源：{{sources}}",
+      "noneTitle": "沒有結果符合這些篩選條件",
+      "noneBody": "移除一個篩選條件，或使用這些篩選條件搜尋全部內容。",
+      "noneBodySearchedEverything": "搜尋全部內容也沒有找到結果。移除一個篩選條件以查看更多結果。",
+      "narrowNote": "篩選條件只會縮小上方的結果，不會重新搜尋。",
+      "searchEverything": "使用這些篩選條件搜尋全部內容",
+      "searchedEverything_other": "使用這些篩選條件搜尋全部內容得到 {{count}} 個結果",
+      "searchFailed": "無法使用這些篩選條件搜尋。請再試一次。",
+      "showMore": "顯示更多",
+      "peopleLimit_other": "最多可選擇 {{count}} 人。"
+    },
+    "sources": {
+      "showing_other": "顯示 {{count}} 個來源中的 {{shown}} 個。",
+      "answerUnchanged": "篩選此清單不會改變回答。若只想根據這些來源重新回答，請在下一個問題中加入這些篩選條件。",
+      "noneTitle": "沒有來源符合這些篩選條件",
+      "hiddenNoAuthor_other": "{{count}} 個來源沒有記錄作者，因此已隱藏",
+      "hiddenNoModifier_other": "{{count}} 個來源沒有記錄最後修改者，因此已隱藏",
+      "hiddenNoPerson_other": "{{count}} 個來源沒有記錄作者或最後修改者，因此已隱藏"
+    }
   },
   "licenseNotices": {
     "dismiss": "關閉",

@@ -45,6 +45,10 @@ from app.connectors.services.paid_results_cleanup import (
     purge_paid_results,
     purge_paid_results_of_gone,
 )
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+    settle_after_delete,
+)
 from app.connectors.services.vector_cleanup_events import (
     STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
     build_connector_cleanup_events,
@@ -1427,9 +1431,18 @@ class KnowledgeBaseService:
                 if restore_status is not _KEEP_STATUS:
                     await self._restore_status(kb_id, restore_status)
                 return refused
-            paid_result_record_ids = await connector_record_ids(
-                self.graph_provider, self.config_service, self.logger, org_id, kb_id,
-            )
+            try:
+                paid_result_record_ids = await connector_record_ids(
+                    self.graph_provider, self.config_service, self.logger, org_id, kb_id, raise_on_error=True,
+                )
+                # Before the graph rows go: nothing can list the records after.
+                redaction_keys = await record_redaction_intent(
+                    self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                )
+            except Exception:
+                if restore_status is not _KEEP_STATUS:
+                    await self._restore_status(kb_id, restore_status)
+                raise
 
             # From here the cascade may have removed part of the KB, so the status stays DELETING.
             try:
@@ -1441,6 +1454,8 @@ class KnowledgeBaseService:
                 # epoch moves too, so no reader check stored before it is used after it.
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
+            # Whatever the outcome: only the records the graph no longer holds are redacted.
+            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped

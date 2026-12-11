@@ -612,7 +612,7 @@ function TeamConnectorsPageContent() {
         isLoading={isLoading}
         footer={
           isLoading ? null : (
-            <EnterpriseFeatureNotice
+            <EnterpriseFeatureNotice availableIn="enterprise"
               title={t('workspace.connectors.enterprise.userOAuthAppsTitle')}
               description={t('workspace.connectors.enterprise.userOAuthAppsDescription')}
             />

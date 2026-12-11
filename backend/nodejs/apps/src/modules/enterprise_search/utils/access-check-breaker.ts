@@ -78,6 +78,11 @@ export class CircuitBreaker {
     return { probe: true, generation: this.generation };
   }
 
+  /** Whether checks go out as usual: neither open nor probing. A display-only read asks only then, and records nothing. */
+  isClosed(): boolean {
+    return this.openUntil === undefined;
+  }
+
   /** The outcome of a check `allow` let through. Returns whether this opened or closed the breaker. */
   record(
     ticket: CheckTicket,

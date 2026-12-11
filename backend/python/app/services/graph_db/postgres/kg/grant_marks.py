@@ -208,17 +208,16 @@ WALK, DENY, KIND1, OPAQUE, CLASS = "walk", "deny", "kind1", "opaque", "class"
 class RootFacts:
     """A connector's root-browse facts at one kg epoch (``kg.read.ROOT_FACTS_KEPT``): every input of the root's chain-top judging that is a function of kg.records, kg.links and
     kg.node_keys only. ``chains``: a grant's node sk -> (its judges, its id) as :data:`ROOT_CHAIN` gives them, or None when it is no chain-top a browse lists; ``judges``: a
-    judge's sk -> its :class:`Fact`, or None when kg holds no key of it; ``hidden``: the rows the App's hiding groups hide; ``classes``: the index of the judges' classes
+    judge's sk -> its :class:`Fact`, or None when kg holds no key of it; ``classes``: the index of the judges' classes
     (``kg.read.index_classes``: each clause filed under one of its literals, against the literals' answers at the epoch), None for none. Nothing of a viewer, a grant, a
     membership or a connector's state: those are read per request."""
     chains: dict[int, tuple[tuple[int, ...], str] | None]
     judges: dict[int, Fact | None]
-    hidden: frozenset[int]
     classes: ClassIndex | None = None
 
     @property
     def size(self) -> int:
-        return len(self.chains) + len(self.judges) + len(self.hidden) + (self.classes.clauses if self.classes is not None else 0)
+        return len(self.chains) + len(self.judges) + (self.classes.clauses if self.classes is not None else 0)
 
 
 @dataclass
@@ -237,11 +236,6 @@ async def chains(tx: Tx, org: str, app_sk: int, sks: list[int]) -> dict[int, tup
                 judges = tuple(r["judges"])
                 out.update({sk: (judges, i) for sk, i in zip(r["sks"], r["ids"], strict=True)})
     return out
-
-
-async def hidden(tx: Tx, org: str, app_sk: int) -> frozenset[int]:
-    from app.services.graph_db.postgres.kg import listing as kgl
-    return frozenset(await tx.fetchval(kgl.HIDDEN, org, app_sk)) if await tx.fetchval(kgl.HAS_HIDER, org, app_sk) else frozenset()
 
 
 async def judge_facts(tx: Tx, org: str, sks: list[int]) -> dict[int, Fact | None]:
@@ -360,17 +354,16 @@ async def root_facts(tx: Tx, org: str, app_sk: int, epoch: int, slow: list[int],
     again = kg_read.ROOT_SEEN.get(org) == epoch
     if kg_read.ROOT_SEEN.get(org, -1) < epoch:
         kg_read.ROOT_SEEN[org] = epoch
-    old = kept or RootFacts({}, {}, frozenset())
+    old = kept or RootFacts({}, {})
     got_chains = await chains(tx, org, app_sk, [sk for sk in slow if sk not in old.chains])
     every_chain = {**old.chains, **got_chains} if got_chains else old.chains
     refs = {s for sk in slow if (c := every_chain[sk]) is not None for s in c[0]} | fast_refs
-    hid = old.hidden if kept else await hidden(tx, org, app_sk)
     await tx.fetchval(kg_read.PROFILE)      # as kg.read's own reads: a slow or blocked read fails the caller's savepoint, and the root is the check's
     got_judges = await judge_facts(tx, org, sorted(s for s in refs if s not in old.judges))
     every_judge = {**old.judges, **got_judges} if got_judges else old.judges
     got_classes = await _classes(tx, org, epoch, {f.class_id for s in refs if (f := every_judge[s]) is not None and f.verdict == CLASS and f.class_id is not None} - (old.classes.ids if old.classes else set()))
     every_class = old.classes if got_classes is None else got_classes if old.classes is None else kg_read.merge_index(old.classes, got_classes)
-    facts = RootFacts(every_chain, every_judge, hid, every_class)
+    facts = RootFacts(every_chain, every_judge, every_class)
     grew = bool(got_chains or got_judges or got_classes)
     kg_read.ROOT_FACTS.inc("miss" if kept is None else "partial" if grew else "hit")
     if kept is not None and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
@@ -396,13 +389,11 @@ async def _classes(tx: Tx, org: str, epoch: int, ids: set[int]) -> ClassIndex | 
 
 
 async def _validate(tx: Tx, org: str, app_sk: int, kept: RootFacts, slow: list[int], refs: list[int]) -> int:
-    """Read again what ``kept`` answered for the slow grants ``slow``, the judges ``refs`` and the hidden rows, in the same snapshot, and count every entry that differs."""
+    """Read again what ``kept`` answered for the slow grants ``slow``, the judges ``refs``, in the same snapshot, and count every entry that differs."""
     from app.services.graph_db.postgres.kg import read as kg_read
     fresh_chains = await chains(tx, org, app_sk, slow)
     fresh_judges = await judge_facts(tx, org, refs) if refs else {}
-    fresh_hidden = await hidden(tx, org, app_sk)
-    n = (sum(kept.chains[sk] != v for sk, v in fresh_chains.items()) + sum(kept.judges[sk] != v for sk, v in fresh_judges.items())
-         + len(kept.hidden ^ fresh_hidden))
+    n = (sum(kept.chains[sk] != v for sk, v in fresh_chains.items()) + sum(kept.judges[sk] != v for sk, v in fresh_judges.items()))
     if n:
         kg_read.ROOT_FACTS.inc("differ", value=n)
         logger.warning("kg.root_facts.differ", extra={"app_sk": app_sk, "differences": n})

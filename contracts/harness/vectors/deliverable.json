@@ -91,6 +91,72 @@
    "deliverable": {
     "kind": "answer"
    }
+  },
+  {
+   "id": "pasted-issue-names-a-template",
+   "request": "<issue>\nThe template default.html is deprecated; make my_model_formset.html render it.\n</issue>\n\nResolve the issue above.",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "pasted-fence",
+   "request": "Why does this fail?\n```python\nwith open('data.json') as f: save(f, 'report.md')\n```",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "pasted-quote",
+   "request": "> Please write notes.md by Friday\nWhat did they mean by that?",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "pasted-traceback",
+   "request": "Traceback (most recent call last):\n  File \"run.py\", line 3, in <module>\n    write(\"summary.txt\")\nOSError: denied\n\nWhy does it fail?",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "module-path-is-not-a-file",
+   "request": "Make django.utils.html escape quotes, then explain what changed",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "mention-is-not-an-ask",
+   "request": "The template default.html renders twice. Why?",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "citation-is-not-a-file",
+   "request": "Fix the bug. Always give a citation to the code you retrieved (the file path and the lines).",
+   "deliverable": {
+    "kind": "answer"
+   }
+  },
+  {
+   "id": "asked-after-a-paste",
+   "request": "<issue>\nSee default.html\n</issue>\nSave your findings as findings.md",
+   "deliverable": {
+    "kind": "file",
+    "name": "findings.md"
+   },
+   "partialName": "findings.md"
+  },
+  {
+   "id": "into-a-file",
+   "request": "Put the list into a file",
+   "deliverable": {
+    "kind": "file"
+   },
+   "partialName": "partial-result.md"
   }
  ]
 }

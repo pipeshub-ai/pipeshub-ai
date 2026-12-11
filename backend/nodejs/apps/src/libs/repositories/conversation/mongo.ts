@@ -36,6 +36,14 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as lists from './list/mongo';
 import { unusedCitationIds } from './citations';
+import {
+  REDACT_PAGE,
+  namesGraphRecord,
+  readRecordIds,
+  partsWithoutToolResults,
+  redactableRecordIds,
+  redactedCitationMetadata,
+} from './record-redaction';
 import type {
   AgentArchiveGroup,
   AnswerClosureDoc,
@@ -74,6 +82,7 @@ import type {
   HarnessLedgerDto,
   ErasureRequestDto,
   SessionDeletionDto,
+  RecordRedactionDto,
   UserSessionDto,
   ShareMarkRow,
   DeletedSessionCursor,
@@ -97,6 +106,40 @@ import {
 } from './types';
 
 const DUPLICATE_KEY = 11000;
+
+/** Attempts at a row whose parts another write changed between the read and the write. */
+const REDACT_ROW_ATTEMPTS = 3;
+
+/**
+ * Writes a row's parts without their tool results, only over the parts it read: a regenerate that replaced them
+ * meanwhile is read again, never overwritten with the old answer's. Whether it changed the row.
+ */
+export async function withoutToolResultsOf(
+  id: mongoose.Types.ObjectId,
+  org: mongoose.Types.ObjectId,
+  read: unknown,
+): Promise<boolean> {
+  let seen = read;
+  for (let attempt = 0; attempt < REDACT_ROW_ATTEMPTS; attempt++) {
+    const parts = partsWithoutToolResults(seen);
+    if (parts === null) return false;
+    // row-writer-exempt: a deleted record's tool results are emptied on other chats' rows, unstamped: their readers see it at their next full read
+    const written = await ChatSessionMessage.collection.updateOne(
+      { _id: id, orgId: org, parts: seen },
+      { $set: { parts, updatedAt: new Date() } },
+    );
+    if (written.modifiedCount === 1) return true;
+    const now = await ChatSessionMessage.findOne(
+      { _id: id, orgId: org },
+      { parts: 1 },
+    ).lean();
+    if (now === null) return false;
+    seen = now.parts;
+  }
+  throw new ConflictError(
+    'A conversation changed while a deleted record was being removed from it. Try again.',
+  );
+}
 
 const logger = new Logger({ service: 'conversation-repository' });
 
@@ -2886,6 +2929,229 @@ export class MongoConversationRepository implements ConversationRepository {
       },
     );
     return marked.modifiedCount;
+  }
+
+  async redactRecordText(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<RecordRedactionDto> {
+    const ids = redactableRecordIds(recordIds);
+    const done: RecordRedactionDto = { citations: 0, messages: 0 };
+    if (!validIds(orgId) || ids.length === 0) return done;
+    const org = oid(orgId);
+    // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
+    const cited = (
+      await Citation.find(
+        { 'metadata.orgId': orgId, 'metadata.recordId': { $in: ids } },
+        { _id: 1 },
+      ).lean()
+    ).map((c) => c._id);
+    const rowIds = new Set<string>();
+    const sessions = new Set<string>();
+    for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+      const rows = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          'citations.citationId': { $in: cited.slice(i, i + REDACT_PAGE) },
+        },
+        { _id: 1, sessionId: 1 },
+      ).lean();
+      for (const r of rows) {
+        rowIds.add(String(r._id));
+        sessions.add(String(r.sessionId));
+      }
+    }
+    const readers = await ChatSessionMessage.find(
+      { orgId: org, 'sourcesRead.recordIds': { $in: ids } },
+      { _id: 1 },
+    ).lean();
+    for (const r of readers) rowIds.add(String(r._id));
+    const sessionIds = [...sessions];
+    for (let i = 0; i < sessionIds.length; i += REDACT_PAGE) {
+      // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+      const unknown = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: { $in: oids(sessionIds.slice(i, i + REDACT_PAGE)) },
+          sourcesRead: { $exists: false },
+          'parts.0': { $exists: true },
+        },
+        { _id: 1 },
+      ).lean();
+      for (const r of unknown) rowIds.add(String(r._id));
+    }
+    const rowList = [...rowIds];
+    for (let i = 0; i < rowList.length; i += REDACT_PAGE) {
+      const rows = await ChatSessionMessage.find(
+        { _id: { $in: oids(rowList.slice(i, i + REDACT_PAGE)) }, orgId: org },
+        { _id: 1, parts: 1 },
+      ).lean();
+      for (const row of rows) {
+        if (await withoutToolResultsOf(row._id, org, row.parts))
+          done.messages += 1;
+      }
+    }
+    // Chats from before the message rows were split out, kept until the legacy drop: their rows carry no `sourcesRead`,
+    // so a chat that cites the record loses every tool result it holds.
+    const legacyIds: mongoose.Types.ObjectId[] = [];
+    for (const legacy of [Conversation, AgentConversation] as const) {
+      for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+        const docs = await (legacy as typeof Conversation).collection
+          .find(
+            {
+              orgId: org,
+              'messages.citations.citationId': {
+                $in: cited.slice(i, i + REDACT_PAGE),
+              },
+            },
+            { projection: { _id: 1, 'messages.parts': 1 } },
+          )
+          .toArray();
+        for (const doc of docs) {
+          legacyIds.push(doc._id);
+          const messages = (doc.messages ?? []) as Array<{ parts?: unknown }>;
+          const set: Record<string, unknown> = {};
+          messages.forEach((m, at) => {
+            const parts = partsWithoutToolResults(m.parts);
+            if (parts !== null) set[`messages.${String(at)}.parts`] = parts;
+          });
+          if (Object.keys(set).length === 0) continue;
+          // The driver's write: these documents are frozen, and no row writer stamps them.
+          await (legacy as typeof Conversation).collection.updateOne(
+            { _id: doc._id },
+            { $set: set },
+          );
+          done.messages += Object.keys(set).length;
+        }
+      }
+    }
+    // A legacy chat copied into rows while this ran may have been written after the row pass above, from what the copy
+    // read before the legacy pass: its rows name the chat's id as their session and carry no `sourcesRead`, and go
+    // through the row pass again. The copy re-reads the chat after it writes (`chat_sessions.migration.ts`), so a copy
+    // written after this pass sees the legacy pass's work and clears itself.
+    for (let i = 0; i < legacyIds.length; i += REDACT_PAGE) {
+      const copied = await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: { $in: legacyIds.slice(i, i + REDACT_PAGE) },
+          sourcesRead: { $exists: false },
+          'parts.0': { $exists: true },
+        },
+        { _id: 1, parts: 1 },
+      ).lean();
+      for (const row of copied) {
+        if (await withoutToolResultsOf(row._id, org, row.parts))
+          done.messages += 1;
+      }
+    }
+    // The citations last: an unredacted one is how a later pass finds what a stopped call left.
+    for (let i = 0; i < cited.length; i += REDACT_PAGE) {
+      const docs = await Citation.find(
+        {
+          _id: { $in: cited.slice(i, i + REDACT_PAGE) },
+          'metadata.orgId': orgId,
+          'metadata.recordDeleted': { $ne: true },
+        },
+        { _id: 1, metadata: 1 },
+      ).lean();
+      if (docs.length === 0) continue;
+      const now = new Date();
+      // The driver's write: a cast through the schema would put its defaults back into the kept metadata.
+      const written = await Citation.collection.bulkWrite(
+        docs.map((d) => ({
+          updateOne: {
+            filter: { _id: d._id, 'metadata.orgId': orgId },
+            update: {
+              $set: {
+                content: '',
+                metadata: redactedCitationMetadata(d.metadata),
+                updatedAt: now,
+              },
+            },
+          },
+        })),
+        { ordered: false },
+      );
+      done.citations += written.modifiedCount;
+    }
+    return done;
+  }
+
+  async listCitedRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
+    const docs = await Citation.find(
+      {
+        'metadata.orgId': orgId,
+        'metadata.recordId':
+          after === null ? { $exists: true } : { $gt: after },
+        'metadata.recordDeleted': { $ne: true },
+      },
+      {
+        _id: 0,
+        citationType: 1,
+        'metadata.recordId': 1,
+        'metadata.origin': 1,
+        'metadata.sourceKind': 1,
+      },
+    )
+      .sort({ 'metadata.recordId': 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          citationType?: string;
+          metadata: { recordId: string; origin?: string; sourceKind?: string };
+        }>
+      >();
+    const recordIds = [
+      ...new Set(
+        docs.flatMap((d) =>
+          namesGraphRecord(d.citationType, d.metadata)
+            ? [d.metadata.recordId]
+            : [],
+        ),
+      ),
+    ];
+    const last = docs[docs.length - 1]?.metadata.recordId;
+    return {
+      recordIds,
+      next: docs.length === limit && last !== undefined ? last : null,
+    };
+  }
+
+  async listReadRecordIds(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!validIds(orgId) || limit <= 0) return { recordIds: [], next: null };
+    if (after !== null && !mongoose.Types.ObjectId.isValid(after))
+      return { recordIds: [], next: null };
+    const rows = await ChatSessionMessage.find(
+      {
+        orgId: oid(orgId),
+        'sourcesRead.recordIds.0': { $exists: true },
+        ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+      },
+      { _id: 1, 'sourcesRead.recordIds': 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean<
+        Array<{
+          _id: mongoose.Types.ObjectId;
+          sourcesRead?: { recordIds?: unknown };
+        }>
+      >();
+    const last = rows[rows.length - 1];
+    return {
+      recordIds: readRecordIds(rows.map((r) => r.sourcesRead?.recordIds)),
+      next:
+        rows.length === limit && last !== undefined ? String(last._id) : null,
+    };
   }
 
   async findAttachmentCarriers(

@@ -174,6 +174,7 @@ def test_the_prefetch_covers_the_fallback(fallback, stored, monkeypatch) -> None
         return stored
 
     monkeypatch.setattr(prefetch, "_saved_settings", read)
+    monkeypatch.setattr(prefetch, "ocr_gaps", list)  # the OCR models are the prefetch tests' (tests/unit/ai_mode)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     assert prefetch.embedder() == fallback

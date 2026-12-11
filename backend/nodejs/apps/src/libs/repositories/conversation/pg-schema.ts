@@ -28,13 +28,29 @@ const FILTER_KEYS = [
   'recordsExact',
 ] as const;
 
-export const shapeAppliedFilters = (v: unknown): Obj =>
-  Object.fromEntries(
-    FILTER_KEYS.map((k) => [
+const strings = (v: unknown): string[] =>
+  list(v).filter((x): x is string => typeof x === 'string');
+
+// A list the message did not carry stays absent, as in the document schema: an absent list is "not
+// narrowed" (in an agent chat, the agent's own sources of that kind), an empty one is "none of that kind".
+export const shapeAppliedFilters = (v: unknown): Obj => ({
+  ...Object.fromEntries(
+    FILTER_KEYS.filter((k) => isObj(v) && Array.isArray(v[k])).map((k) => [
       k,
-      list(isObj(v) ? v[k] : undefined).map((i) => pick(i, FILTER_ITEM)),
+      list((v as Obj)[k]).map((i) => pick(i, FILTER_ITEM)),
     ]),
-  );
+  ),
+  // Kept only when the turn sent them, as the document schemas do (no default).
+  ...(isObj(v) && Array.isArray(v.people)
+    ? {
+        people: v.people.map((c) => ({
+          roles: strings(isObj(c) ? c.roles : undefined),
+          ids: strings(isObj(c) ? c.ids : undefined),
+          labels: strings(isObj(c) ? c.labels : undefined),
+        })),
+      }
+    : {}),
+});
 
 export const shapeCitationRef = (c: unknown): Obj =>
   pick(c, ['citationId', 'relevanceScore', 'excerpt', 'context']);

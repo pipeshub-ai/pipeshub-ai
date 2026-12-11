@@ -25,6 +25,7 @@ from app.utils.not_indexed import not_indexed_note
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from app.harness.knowledge.read_gate import PublicationReads, RecordReadGate
     from app.modules.transformers.entity_vectorstore import EntityVectorStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -138,6 +139,71 @@ async def find_unindexed_matches(
         m for m, cosine in zip(candidates, cosines)
         if cosine >= MIN_TITLE_COSINE
     ][:limit]
+
+
+@dataclass(frozen=True)
+class TitleScope:
+    """Whom a title lookup answers: ``reader_user_id`` is the token user id the search reads as, ``caller_user_id``
+    whom it answers when that is not the reader (a service-account agent)."""
+
+    reader_user_id: str
+    caller_user_id: str | None = None
+
+    @property
+    def delegated_caller(self) -> str | None:
+        return self.caller_user_id if self.caller_user_id and self.caller_user_id != self.reader_user_id else None
+
+
+def _gate(
+    graph_provider: IGraphDBProvider, org_id: str, scope: TitleScope, publications: PublicationReads | None,
+) -> RecordReadGate:
+    from app.harness.knowledge.read_gate import RecordReadGate
+
+    return RecordReadGate(
+        graph_provider, org_id, scope.reader_user_id, caller_user_id=scope.delegated_caller, publications=publications,
+    )
+
+
+async def _admitted(
+    graph_provider: IGraphDBProvider,
+    org_id: str,
+    scope: TitleScope,
+    record_ids: list[str],
+    *,
+    publications: PublicationReads | None,
+) -> set[str]:
+    """The ids the read gate lets this search show: what may serve an answer, for the reader and, when delegated,
+    its caller."""
+    from harness_core.knowledge.publications import permits
+
+    if not record_ids:
+        return set()
+    decisions = await _gate(graph_provider, org_id, scope, publications).decide_many(record_ids)
+    return {rid for rid, decision in decisions.items() if permits(decision, "answer")}
+
+
+async def find_title_matches(
+    store: EntityVectorStore | None,
+    graph_provider: IGraphDBProvider,
+    context: EntityAccessContext,
+    query: str,
+    scope: TitleScope,
+    *,
+    limit: int = MAX_UNINDEXED_MATCHES,
+    publications: PublicationReads | None = None,
+) -> list[UnindexedMatch]:
+    """Records the search may show whose name matches ``query`` and whose content is not indexed yet. A delegated
+    caller's access is checked too, before the limit, so a record the caller cannot read never takes a place. Raises
+    on any failed read or check: a caller drops the titles, never lists them unchecked."""
+    if store is None:
+        return []
+    matches = await find_unindexed_matches(store, graph_provider, context, query, limit=TITLE_SEARCH_TOP_K)
+    if scope.delegated_caller and matches:
+        admitted = await _admitted(
+            graph_provider, context.org_id, scope, [m.record_id for m in matches], publications=publications,
+        )
+        matches = [m for m in matches if m.record_id in admitted]
+    return matches[:limit]
 
 
 def _line(match: UnindexedMatch, shortener: _Shortener | None) -> str:

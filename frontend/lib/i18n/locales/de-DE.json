@@ -533,6 +533,14 @@
     "source": "Quelle",
     "connector": "Konnektor",
     "connectors": "Konnektoren",
+    "author": "Autor",
+    "authors": "Autoren",
+    "authorYou": "{{name}} (Sie)",
+    "authorUnlisted": "Person nicht in dieser Liste",
+    "authorsMinChars": "Gib mindestens 2 Buchstaben ein, um Personen zu finden.",
+    "authorsNone": "Keine passenden Autoren. Gib mehr vom Namen ein.",
+    "authorsError": "Personen konnten nicht geladen werden. Versuch es noch einmal.",
+    "authorsLimit": "Sie können nach bis zu {{max}} Autoren filtern. Nur die ersten {{max}} werden verwendet.",
     "createdAt": "Erstellt am",
     "folder": "Ordner",
     "file": "Datei",
@@ -623,7 +631,9 @@
     "size": "Größe",
     "created": "Erstellt",
     "updated": "Aktualisiert",
+    "lastModifiedBy": "Zuletzt geändert von {{name}}",
     "source": "Quelle",
+    "author": "Autor",
     "actions": "Aktionen",
     "noData": "Keine Daten verfügbar",
     "loading": "Daten werden geladen...",
@@ -718,7 +728,9 @@
     "docs": "Dokumentation",
     "enterprise": {
       "label": "In Enterprise verfügbar",
+      "labelBusiness": "In Business und Enterprise verfügbar",
       "tooltip": "In der PipesHub Enterprise Edition enthalten",
+      "tooltipBusiness": "Im Business-Plan und in der PipesHub Enterprise Edition enthalten",
       "short": "EE"
     },
     "errorBoundary": {
@@ -992,8 +1004,6 @@
       "open": "{{source}} öffnen",
       "openIn": "In {{source}} öffnen",
       "openInCollections": "In Sammlungen öffnen",
-      "syncedJustNow": "Gerade synchronisiert",
-      "syncedAgo": "Vor {{age}} synchronisiert",
       "relevance": "Relevanz: {{percent}} %"
     },
     "results": "Ergebnisse",
@@ -2212,6 +2222,7 @@
       "sources_one": "Es wurde {{count}} Quelle gelesen.",
       "sources_other": "Es wurden {{count}} Quellen gelesen.",
       "nothingGathered": "Sie wurde beendet, bevor etwas gesammelt war.",
+      "answeredAbove": "Die Antwort steht oben; die Datei wurde nicht geschrieben. Fordere die Datei erneut an, um sie zu erhalten.",
       "kept": "Was gesammelt wurde, ist in den Dateien dieser Unterhaltung gespeichert.",
       "lost": "Was gesammelt wurde, konnte nicht gespeichert werden; ein neuer Versuch beginnt von vorn.",
       "writtenByEngine": "{{name}} enthält, was die Aufgabe bis zum Abbruch geschrieben hatte; der letzte Teil kann fehlen.",
@@ -2255,6 +2266,37 @@
       "startedBy": "Gestartet vom Zeitplan",
       "startedByUnnamed": "Von einem Zeitplan gestartet",
       "manage": "Zeitpläne verwalten"
+    },
+    "composerFilters": {
+      "button": "Filter",
+      "buttonWithCount_one": "Filter, {{count}} gesetzt",
+      "buttonWithCount_other": "Filter, {{count}} gesetzt",
+      "tooltip": "Filter: nur aus den Autoren antworten, die du wählst",
+      "title": "Nur antworten aus",
+      "helper": "Gilt für deine nächste Frage und bleibt, bis du ihn entfernst.",
+      "author": "Autor",
+      "authors": "Autoren",
+      "lastModifiedBy": "Zuletzt geändert von",
+      "noAuthorNote": "Quellen ohne erfassten Autor werden ausgelassen, solange Autor gesetzt ist.",
+      "you": "{{name}} (du)",
+      "people_one": "{{count}} Person",
+      "people_other": "{{count}} Personen",
+      "setCount_one": "{{count}} gesetzt",
+      "setCount_other": "{{count}} gesetzt",
+      "peopleMinChars": "Gib mindestens 2 Buchstaben ein, um Personen zu finden.",
+      "peopleNone": "Keine passenden Autoren",
+      "peopleError": "Personen konnten nicht geladen werden. Versuch es noch einmal.",
+      "unnamedPerson": "Person ohne Namen",
+      "otherPeople": "Personen",
+      "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
+      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
+      "searchPeople": "Personen suchen",
+      "groupPeople": "Personen",
+      "cleared": "Filter gelöscht",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "removeChip": "{{name}} entfernen",
+      "selectedCount_one": "{{count}} ausgewählt",
+      "selectedCount_other": "{{count}} ausgewählt"
     },
     "quickFilters": {
       "tab": "Schnellfilter",
@@ -2683,12 +2725,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Auf den Ersteller des Connectors beschränkt, sobald Lizenzschlüssel erforderlich sind",
+            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
-            "oidc": "Google und Microsoft"
+            "oidc": "Google und Microsoft",
+            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -2699,7 +2742,7 @@
           },
           "proVsEnterprise": {
             "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
-            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung und hebt die Begrenzung persönlicher Connectors auf. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
             "question": "Wie erhalte ich Business?",
@@ -2776,6 +2819,22 @@
           "oidc": {
             "name": "Anmeldung mit OpenID Connect (OIDC)",
             "description": "Anmeldung über einen beliebigen OpenID-Connect-Anbieter."
+          },
+          "personalConnectors": {
+            "name": "Persönliche Connectors für alle",
+            "description": "Alle können ihr eigenes Konto einer App verbinden, deren Connector auch das einbezieht, was andere mit ihnen geteilt haben, etwa ein Postfach oder ein Laufwerk."
+          },
+          "quickFilters": {
+            "name": "Schnellfilter",
+            "description": "Speichern Sie eine Auswahl an Quellen, Aktionen und MCP-Tools unter einem Namen, nutzen Sie sie in jedem Chat und teilen Sie sie mit Personen und Teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Detaillierte Berechtigungen für Dienstkonten",
+            "description": "Beschränken Sie eine Anwendung, die Client Credentials nutzt, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen."
+          },
+          "semanticCache": {
+            "name": "Semantisches Caching",
+            "description": "Ergebnisse einer früheren, ähnlichen Suche wiederverwenden, für einheitliche Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen das geprüft, was die Person sehen darf."
           }
         }
       },
@@ -4077,10 +4136,10 @@
         "dismiss": "Schließen",
         "failed": "Ihre Auswahl konnte nicht gespeichert werden. Versuchen Sie es erneut.",
         "changes": {
-          "asks": "Bevor der Agent Unternehmensinhalte nach außen sendet (einen Slack-Beitrag, eine E-Mail, ein neues Ticket), fragt er zuerst die Person.",
+          "asks": "Sobald der Agent in einem Chat Daten Ihrer Organisation gelesen hat, bittet er die Person um Genehmigung, bevor etwas Ihre Organisation verlässt, zum Beispiel ein Slack-Beitrag, eine E-Mail oder ein neues Ticket.",
           "steering": "Eine Nachricht, die während der Arbeit des Agenten gesendet wird, geht in die laufende Aufgabe ein, und „Stopp“ behält die bisher geschriebene Antwort.",
           "screens": "Neue Einstellungsseiten: Genehmigungen und Erinnerungen sowie für Administratoren Unbekannte Auswirkungen.",
-          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats laufen wie bisher; dort sendet der Agent Unternehmensinhalte nach dem Lesen nicht nach außen und sagt das auch."
+          "legacy": "Planen-und-Ausführen, Universal Agent Mode und Projekt-Chats bleiben beim klassischen Chat. Dort kann der Agent nicht um Genehmigung bitten. Sobald er dort Daten Ihrer Organisation gelesen hat, sendet er daher nichts nach außerhalb Ihrer Organisation und erklärt der Person, warum."
         }
       },
       "conflict": {
@@ -4158,9 +4217,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML-Single-Sign-on und OpenID Connect",
-        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0- oder OpenID-Connect-Identitätsanbieter an."
+      "lockedSaml": {
+        "title": "SAML-Single-Sign-on",
+        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0-Identitätsanbieter an."
+      },
+      "lockedOidc": {
+        "title": "Anmeldung mit OpenID Connect",
+        "description": "Melden Sie Personen über einen beliebigen OpenID-Connect-Identitätsanbieter an."
       }
     },
     "connectors": {
@@ -6564,6 +6627,7 @@
         "revokeSuccessTitle": "Token widerrufen",
         "revokeErrorTitle": "Token konnte nicht widerrufen werden",
         "mintErrorTitle": "Token konnte nicht erstellt werden",
+        "closeWhileMinting": "Das Token wird erstellt. Sie können dies schließen, sobald es angezeigt wird.",
         "loadErrorTitle": "Tokens konnten nicht geladen werden",
         "copyNowTitle": "Kopieren Sie dieses Token jetzt",
         "copyNowBody": "Es wird nur dieses eine Mal angezeigt. Gespeichert wird ausschließlich sein Hash, daher kann es später nicht erneut abgerufen werden.",
@@ -6820,7 +6884,7 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
+      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -6859,6 +6923,11 @@
         "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
+        "totalYearly": "{{price}} pro Benutzer und Jahr × {{users}} = {{total}} pro Jahr",
+        "totalMonthly": "{{price}} pro Benutzer und Monat × {{users}} = {{total}} pro Monat",
+        "launchOffer": "Einführungsangebot: {{percent}} % Rabatt auf die ersten 12 Monate eines Erstkaufs, bis {{date}}.",
+        "launchOfferYearly": "Ihr erstes Jahr: {{total}}.",
+        "launchOfferMonthly": "Jeder Ihrer ersten 12 Monate: {{total}}.",
         "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
         "continueToPayment": "Weiter zur Zahlung",
         "claiming": "Der gekaufte Schlüssel wird installiert…",
@@ -6869,9 +6938,8 @@
         "planLabel": "Abrechnung",
         "planAnnual": "Jährlich",
         "planMonthly": "Monatlich",
-        "continue": "Weiter",
         "devTitle": "Kostenloser Business-Entwicklungsschlüssel",
-        "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für ein Jahr, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Holen Sie ihn mit derselben Adresse erneut, um ihn um ein weiteres Jahr zu verlängern.",
+        "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für sechs Monate, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel gilt einmalig und wird nicht verlängert: Um Business danach weiter zu nutzen, kaufen Sie eine Lizenz.",
         "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
         "devInstalled": "Entwicklungsschlüssel installiert",
         "processing": "Ihre Bankzahlung wird bearbeitet. Wir senden Ihnen den Schlüssel per E-Mail, sobald sie eingegangen ist; wählen Sie dann Erneut prüfen.",
@@ -6883,7 +6951,7 @@
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
-        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch 14 Tage Kulanzzeit.",
+        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
         "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
         "manageSubscription": "Abonnement verwalten",
@@ -6902,7 +6970,8 @@
           "code_expired": "Dieser Code ist abgelaufen. Fordern Sie einen neuen an.",
           "not_found": "Diese Code-Anfrage wurde nicht gefunden. Fordern Sie einen neuen Code an.",
           "already_licensed": "Diese Installation oder E-Mail-Adresse hat bereits eine bezahlte Lizenz.",
-          "development_used": "Ein Entwicklungsschlüssel gehört bereits zu dieser E-Mail-Adresse auf einer anderen Installation oder zu einer anderen Adresse auf dieser.",
+          "development_used": "Diese E-Mail-Adresse oder diese Installation hatte bereits einen Entwicklungsschlüssel. Entwicklungsschlüssel gelten einmalig und werden nicht verlängert.",
+          "paid_install": "Diese Installation hatte ein bezahltes Abonnement und gilt daher als Produktivinstallation; sie erhält keinen Entwicklungsschlüssel. Kaufen Sie Business, um es weiter zu nutzen, oder holen Sie einen Entwicklungsschlüssel auf einer separaten Testinstallation.",
           "email_not_verified": "Bestätigen Sie Ihre E-Mail-Adresse erneut. Die Bestätigung gilt eine Stunde.",
           "seats_in_use": "Mehr Personen haben bereits einen Platz. Wählen Sie eine größere Zahl oder entfernen Sie zuerst Personen.",
           "payment_failed": "Die Karte wurde abgelehnt, daher hat sich nichts geändert. Aktualisieren Sie sie unter Abonnement verwalten.",
@@ -7896,7 +7965,7 @@
       "titleTo": "{{action}} an {{destination}}?",
       "titleIn": "{{action}} in {{app}}?",
       "titleAction": "{{action}}?",
-      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor private Inhalte gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
+      "whyPrivate": "Der Agent hat in dieser Unterhaltung zuvor Daten Ihrer Organisation gelesen, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "whyUnknown": "Der Agent hat in dieser Unterhaltung zuvor Inhalte aus einer verbundenen App oder einem Tool verwendet, deren Herkunft nicht geprüft werden kann, und dies würde etwas außerhalb Ihrer Organisation senden. Es wird nichts gesendet, bis Sie entscheiden.",
       "willSend": "Was gesendet wird",
       "nothingToSend": "Kein Inhalt, nur die Aktion selbst.",
@@ -8092,7 +8161,15 @@
       "thisApp": "diese App",
       "help": "Nutzer, die diese App verbinden, können nur durchsuchen und lesen, was Sie hier auswählen, und nie mehr, als sie selbst sehen können.",
       "everything": "Alles, was jeder Nutzer sehen kann",
-      "everythingHint": "Gilt auch für später hinzugefügte Quellen."
+      "everythingHint": "Gilt auch für später hinzugefügte Quellen.",
+      "clientCredentials": {
+        "title": "Granulare Berechtigungen für Dienstkonten",
+        "description": "Beschränken Sie eine Anwendung, die client_credentials verwendet, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen.",
+        "kept_one": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewähltes Element sehen. Sie erhält keine client_credentials-Tokens, bis Sie die Beschränkung entfernen.",
+        "kept_other": "Diese Anwendung hat eine frühere Beschränkung: Sie kann {{count}} ausgewählte Elemente sehen. Sie erhält keine client_credentials-Tokens, bis Sie die Beschränkung entfernen.",
+        "remove": "Beschränkung entfernen",
+        "removeToSave": "Entfernen Sie die Wissensbeschränkung auf dem Tab „Granulare Berechtigungen“, um client_credentials zu verwenden."
+      }
     },
     "appLimited_one": "{{appName}} kann nur {{count}} vom Ersteller ausgewähltes Element sehen, und nur, wenn Sie es sehen können.",
     "appLimited_other": "{{appName}} kann nur {{count}} vom Ersteller ausgewählte Elemente sehen, und nur die, die Sie sehen können."
@@ -10108,8 +10185,8 @@
     "why": {
       "flowReadUnknown_one": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "flowReadUnknown_other": "Dabei werden Wörter an {{destination}} gesendet. Ein früherer Schritt hat Inhalte geholt, die wir nicht prüfen konnten, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
-      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung private Inhalte gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_one": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
+      "flowReadPrivate_other": "Dabei werden Wörter an {{destination}} gesendet. Der Agent hat in dieser Unterhaltung Daten Ihrer Organisation gelesen, daher fragen wir, bevor etwas Ihre Organisation verlässt.",
       "siteUpload": "Diese Unterhaltung hat private Daten gelesen, daher warten Anfragen an {{destination}} auf Sie: Ein Link oder ein Upload kann mitnehmen, was gelesen wurde. Paketinstallationen funktionieren weiterhin."
     },
     "paused": "Pausiert, wartet auf Sie",
@@ -11284,6 +11361,67 @@
     "deniedTitle": "Nichts wurde verknüpft",
     "deniedLine": "Der Link ist storniert. Du kannst diese Seite schließen.",
     "otherOrg": "Dieser Link gehört zu einer anderen Organisation. Melden Sie sich mit dem PipesHub-Konto der Organisation an, deren Slack-Bot ihn gesendet hat."
+  },
+  "search": {
+    "provenance": {
+      "author": "Autor",
+      "created": "Erstellt {{date}}",
+      "modified": "Zuletzt geändert {{date}}",
+      "by": "von",
+      "lastModifiedBy": "Zuletzt geändert von",
+      "filterByAuthor": "Nur Elemente von {{name}} anzeigen",
+      "filterByModifier": "Nur Elemente anzeigen, die {{name}} zuletzt geändert hat",
+      "modifiedTip": "In {{source}} am {{date}} geändert. Mit PipesHub synchronisiert {{age}}.",
+      "modifiedTipNoSync": "In {{source}} am {{date}} geändert.",
+      "syncedTip": "Mit PipesHub synchronisiert {{age}}."
+    },
+    "filters": {
+      "rowLabel": "Diese Ergebnisse eingrenzen",
+      "author": "Autor",
+      "lastModifiedBy": "Zuletzt geändert von",
+      "you": "{{name}} (Sie)",
+      "authorsPlural_one": "Autor",
+      "authorsPlural_other": "Autoren",
+      "peoplePlural_one": "Person",
+      "peoplePlural_other": "Personen",
+      "sourcesPlural_one": "Quelle",
+      "sourcesPlural_other": "Quellen",
+      "noAuthors": "Für diese Ergebnisse ist kein Autor erfasst",
+      "noModifiers": "Für diese Ergebnisse ist niemand als Bearbeiter erfasst",
+      "clearAll": "Alle löschen",
+      "showing_one": "{{shown}} von {{count}} Ergebnis",
+      "showing_other": "{{shown}} von {{count}} Ergebnissen",
+      "hiddenNoAuthor_one": "{{count}} Ergebnis hat keinen Autor und ist daher ausgeblendet",
+      "hiddenNoAuthor_other": "{{count}} Ergebnisse haben keinen Autor und sind daher ausgeblendet",
+      "hiddenNoModifier_one": "Bei {{count}} Ergebnis ist nicht erfasst, wer es zuletzt geändert hat, daher ist es ausgeblendet",
+      "hiddenNoModifier_other": "Bei {{count}} Ergebnissen ist nicht erfasst, wer sie zuletzt geändert hat, daher sind sie ausgeblendet",
+      "hiddenNoPerson_one": "Bei {{count}} Ergebnis sind weder Autor noch letzter Bearbeiter erfasst, daher ist es ausgeblendet",
+      "hiddenNoPerson_other": "Bei {{count}} Ergebnissen sind weder Autor noch letzter Bearbeiter erfasst, daher sind sie ausgeblendet",
+      "hiddenTip": "Quellen ohne diese Angabe: {{sources}}",
+      "noneTitle": "Keine Ergebnisse passen zu diesen Filtern",
+      "noneBody": "Entfernen Sie einen Filter oder durchsuchen Sie alles mit diesen Filtern.",
+      "noneBodySearchedEverything": "Auch die Suche überall hat nichts gefunden. Entfernen Sie einen Filter, um mehr Ergebnisse zu sehen.",
+      "narrowNote": "Filter grenzen die Ergebnisse oben ein. Sie suchen nicht erneut.",
+      "searchEverything": "Alles mit diesen Filtern durchsuchen",
+      "searchedEverything_one": "{{count}} Ergebnis aus der Suche in allem mit diesen Filtern",
+      "searchedEverything_other": "{{count}} Ergebnisse aus der Suche in allem mit diesen Filtern",
+      "searchFailed": "Die Suche mit diesen Filtern ist fehlgeschlagen. Versuchen Sie es erneut.",
+      "showMore": "Mehr anzeigen",
+      "peopleLimit_one": "Sie können bis zu {{count}} Person auswählen.",
+      "peopleLimit_other": "Sie können bis zu {{count}} Personen auswählen."
+    },
+    "sources": {
+      "showing_one": "{{shown}} von {{count}} Quelle.",
+      "showing_other": "{{shown}} von {{count}} Quellen.",
+      "answerUnchanged": "Das Filtern dieser Liste ändert die Antwort nicht. Um nur aus diesen Quellen erneut zu antworten, fügen Sie die Filter Ihrer nächsten Frage hinzu.",
+      "noneTitle": "Keine Quellen passen zu diesen Filtern",
+      "hiddenNoAuthor_one": "{{count}} Quelle hat keinen Autor und ist daher ausgeblendet",
+      "hiddenNoAuthor_other": "{{count}} Quellen haben keinen Autor und sind daher ausgeblendet",
+      "hiddenNoModifier_one": "Bei {{count}} Quelle ist nicht erfasst, wer sie zuletzt geändert hat, daher ist sie ausgeblendet",
+      "hiddenNoModifier_other": "Bei {{count}} Quellen ist nicht erfasst, wer sie zuletzt geändert hat, daher sind sie ausgeblendet",
+      "hiddenNoPerson_one": "Bei {{count}} Quelle sind weder Autor noch letzter Bearbeiter erfasst, daher ist sie ausgeblendet",
+      "hiddenNoPerson_other": "Bei {{count}} Quellen sind weder Autor noch letzter Bearbeiter erfasst, daher sind sie ausgeblendet"
+    }
   },
   "licenseNotices": {
     "dismiss": "Schließen",

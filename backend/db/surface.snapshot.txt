@@ -459,6 +459,13 @@ column harness.journal_payloads.owner_session_id type=text notnull=false identit
 column harness.journal_payloads.referenced type=boolean notnull=false identity= generated= default=-
 column harness.journal_payloads.region type=text notnull=true identity= generated= default=-
 column harness.journal_payloads.size type=bigint notnull=true identity= generated= default=-
+column harness.journal_record_refs.last_seq type=bigint notnull=true identity= generated= default=-
+column harness.journal_record_refs.org_id type=text notnull=true identity= generated= default=-
+column harness.journal_record_refs.record_id type=text notnull=true identity= generated= default=-
+column harness.journal_record_refs.region type=text notnull=true identity= generated= default=-
+column harness.journal_record_refs.run_id type=text notnull=true identity= generated= default=-
+column harness.journal_record_refs.session_id type=text notnull=true identity= generated= default=-
+column harness.journal_record_refs.stream_id type=text notnull=true identity= generated= default=-
 column harness.leases.expires_at_ms type=bigint notnull=true identity= generated= default=-
 column harness.leases.holder type=text notnull=true identity= generated= default=-
 column harness.leases.name type=text notnull=true identity= generated= default=-
@@ -621,7 +628,9 @@ column harness.session_forks.result type=jsonb notnull=false identity= generated
 column harness.session_forks.source_session_id type=text notnull=true identity= generated= default=-
 column harness.stream_counters.last_seq type=bigint notnull=true identity= generated= default=-
 column harness.stream_counters.org_id type=text notnull=true identity= generated= default=-
+column harness.stream_counters.refs_indexed type=boolean notnull=false identity= generated= default=-
 column harness.stream_counters.region type=text notnull=true identity= generated= default=-
+column harness.stream_counters.rev type=bigint notnull=false identity= generated= default=-
 column harness.stream_counters.stream_id type=text notnull=true identity= generated= default=-
 column harness.stream_counters.ts type=timestamp with time zone notnull=true identity= generated= default=-
 column harness.workspace_heads.doc type=jsonb notnull=true identity= generated= default=-
@@ -1627,6 +1636,10 @@ constraint harness.journal_payloads journal_payloads_pkey p def=655795516b9ce4f8
 constraint harness.journal_payloads journal_payloads_size_check c def=55d7e100b441ae4bdf3433e14cc825c1
 constraint harness.journal_payloads org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint harness.journal_payloads org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint harness.journal_record_refs journal_record_refs_last_seq_check c def=2d62bd4763c3a27dd9908ebae299be11
+constraint harness.journal_record_refs journal_record_refs_pkey p def=b8333d779cd87fb38028444650e47d32
+constraint harness.journal_record_refs org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint harness.journal_record_refs org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint harness.leases leases_pkey p def=c302dc585e3d60f2f29aa138474141ea
 constraint harness.liveness liveness_pkey p def=4c6419b3704337bbfe50f018842a9ad3
 constraint harness.memories memories_pkey p def=a7f5f4fe2c3a090847f5b9b4780b965e
@@ -2473,6 +2486,7 @@ index conversation.chat_messages_content_trgm on conversation.chat_messages uniq
 index conversation.chat_messages_org_id_id_key on conversation.chat_messages unique=true exclusion=false valid=true def=1e0c4e2d5fb905bc1c3794c5da91eca0
 index conversation.chat_messages_pkey on conversation.chat_messages unique=true exclusion=false valid=true def=dcf3429f060ea4628716ac468a4a0892
 index conversation.chat_messages_share_marks on conversation.chat_messages unique=false exclusion=false valid=true def=dd8c35e797302b0937baad77af2ff58d
+index conversation.chat_messages_sources_read on conversation.chat_messages unique=false exclusion=false valid=true def=e70ddfbfad46463b01167ade9b0cb013
 index conversation.chat_session_members_by_user on conversation.chat_session_members unique=false exclusion=false valid=true def=2dd10822abf05244c456f4626881c201
 index conversation.chat_session_members_pkey on conversation.chat_session_members unique=true exclusion=false valid=true def=88abc22eb02684fd771d6b2fd618fbe2
 index conversation.chat_sessions_agent on conversation.chat_sessions unique=false exclusion=false valid=true def=d7b4f3cf3cb745ab920f2fb7128a803e
@@ -2493,10 +2507,13 @@ index conversation.semantic_search_members_by_user on conversation.semantic_sear
 index conversation.semantic_search_members_pkey on conversation.semantic_search_members unique=true exclusion=false valid=true def=47fc089f0ad23e20b90919c90e7671f4
 index conversation.semantic_searches_by_user on conversation.semantic_searches unique=false exclusion=false valid=true def=9a480d28e67f5fb38dde0e7f96244463
 index conversation.semantic_searches_pkey on conversation.semantic_searches unique=true exclusion=false valid=true def=5afcff0ea8f2d669186c57738eb82fd3
+index conversation.semantic_searches_record_keys on conversation.semantic_searches unique=false exclusion=false valid=true def=efc881031bff208c36ff0ba5bde93c41
 index graph.edges_app_by_grantee on graph.edges unique=false exclusion=false valid=true def=306a9d11fd913275baf326b80dbd1c04
 index graph.edges_by_neighbour_in on graph.edges unique=false exclusion=false valid=true def=45e665142a6e336eb541b79f46f98cae
 index graph.edges_by_neighbour_out on graph.edges unique=false exclusion=false valid=true def=442cf41b6fe034fa520658aeee43de80
 index graph.edges_by_target on graph.edges unique=false exclusion=false valid=true def=f87b2d07ea6c1bb8dcebe54000a174c1
+index graph.edges_er_by_person_in on graph.edges unique=false exclusion=false valid=true def=bd3c990de8ea5d6c04cf03a540aae70e
+index graph.edges_er_by_person_out on graph.edges unique=false exclusion=false valid=true def=cf11d0310056a231898408115c4449f1
 index graph.edges_external_by_app on graph.edges unique=false exclusion=false valid=true def=ed1d4438b02855e755e3dbee88c49050
 index graph.edges_external_by_holder on graph.edges unique=false exclusion=false valid=true def=793e6407deff782124890e80ac8380c9
 index graph.edges_pkey on graph.edges unique=true exclusion=false valid=true def=cb40875fb7aeea0903e6713524de17e3
@@ -2624,6 +2641,8 @@ index harness.inbox_preferences_pkey on harness.inbox_preferences unique=true ex
 index harness.journal_payloads_by_owner on harness.journal_payloads unique=false exclusion=false valid=true def=2929ee01e4e91a4eb5d0df90e6a06b58
 index harness.journal_payloads_pkey on harness.journal_payloads unique=true exclusion=false valid=true def=23b7b2d184e44a497248118695bc0149
 index harness.journal_payloads_unreferenced on harness.journal_payloads unique=false exclusion=false valid=true def=83dd91696a3351c4b286825162a78083
+index harness.journal_record_refs_by_session on harness.journal_record_refs unique=false exclusion=false valid=true def=26b52bd6f29deea437a3ad5fceff6e0a
+index harness.journal_record_refs_pkey on harness.journal_record_refs unique=true exclusion=false valid=true def=cd39f8599dcc5a4721dfceb697101119
 index harness.leases_pkey on harness.leases unique=true exclusion=false valid=true def=354cd0c6a30368397a0cfb99e36a777e
 index harness.liveness_pkey on harness.liveness unique=true exclusion=false valid=true def=e0a1aef89a648d72bdce7d848732f29b
 index harness.memories_by_agent on harness.memories unique=false exclusion=false valid=true def=4e2fd928801623d78dabb2f4e20eef6b
@@ -2695,6 +2714,7 @@ index harness.session_forks_by_source on harness.session_forks unique=false excl
 index harness.session_forks_pkey on harness.session_forks unique=true exclusion=false valid=true def=e6dc1e51a2227ec23d91f7a7739b32cd
 index harness.session_forks_uncommitted on harness.session_forks unique=false exclusion=false valid=true def=b04e74116fc6da78d2834ba3e700fbf7
 index harness.stream_counters_pkey on harness.stream_counters unique=true exclusion=false valid=true def=404f90419abb1a391889380745b1afe7
+index harness.stream_counters_unindexed on harness.stream_counters unique=false exclusion=false valid=true def=e07e8af3a3e84dc09549f0531edfa7b6
 index harness.workspace_heads_pkey on harness.workspace_heads unique=true exclusion=false valid=true def=8386b968381848167e5ca85fc71ddebf
 index harness.workspace_keys_pkey on harness.workspace_keys unique=true exclusion=false valid=true def=e6c669fbaa8abd92982fe54c2a5c70a1
 index harness.workspace_manifests_pkey on harness.workspace_manifests unique=true exclusion=false valid=true def=d555c777a1fb1da1a8b37868568a3133
@@ -3288,6 +3308,11 @@ policy harness.journal_payloads jobs_all cmd=* permissive=true roles=pipeshub_jo
 policy harness.journal_payloads org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy harness.journal_payloads org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy harness.journal_payloads restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy harness.journal_record_refs backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy harness.journal_record_refs jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
+policy harness.journal_record_refs org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy harness.journal_record_refs org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy harness.journal_record_refs restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy harness.memories backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy harness.memories import_all cmd=* permissive=true roles=pipeshub_import using=true check=true
 policy harness.memories jobs_all cmd=* permissive=true roles=pipeshub_jobs using=true check=true
@@ -3796,6 +3821,7 @@ rel harness.erasure_backfill_markers kind=r owner=pipeshub_owner rls=true force=
 rel harness.erasure_backfill_plans kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.inbox_preferences kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.journal_payloads kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
+rel harness.journal_record_refs kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
 rel harness.leases kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.liveness kind=r owner=pipeshub_owner rls=false force=false options=- ext=-
 rel harness.memories kind=r owner=pipeshub_owner rls=true force=true options=- ext=-
@@ -4501,6 +4527,16 @@ relacl harness.journal_payloads pipeshub_node INSERT grantable=false
 relacl harness.journal_payloads pipeshub_node SELECT grantable=false
 relacl harness.journal_payloads pipeshub_node UPDATE grantable=false
 relacl harness.journal_payloads pipeshub_restore INSERT grantable=false
+relacl harness.journal_record_refs pipeshub_backup SELECT grantable=false
+relacl harness.journal_record_refs pipeshub_jobs DELETE grantable=false
+relacl harness.journal_record_refs pipeshub_jobs INSERT grantable=false
+relacl harness.journal_record_refs pipeshub_jobs SELECT grantable=false
+relacl harness.journal_record_refs pipeshub_jobs UPDATE grantable=false
+relacl harness.journal_record_refs pipeshub_node DELETE grantable=false
+relacl harness.journal_record_refs pipeshub_node INSERT grantable=false
+relacl harness.journal_record_refs pipeshub_node SELECT grantable=false
+relacl harness.journal_record_refs pipeshub_node UPDATE grantable=false
+relacl harness.journal_record_refs pipeshub_restore INSERT grantable=false
 relacl harness.leases pipeshub_node DELETE grantable=false
 relacl harness.leases pipeshub_node INSERT grantable=false
 relacl harness.leases pipeshub_node SELECT grantable=false

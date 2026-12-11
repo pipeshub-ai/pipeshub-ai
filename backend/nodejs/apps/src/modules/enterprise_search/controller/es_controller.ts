@@ -1,5 +1,9 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { withServedAssistantMode } from '../validators/es_validators';
+import {
+  CITED_RECORDS_MAX,
+  READ_RECORD_ROWS_MAX,
+  withServedAssistantMode,
+} from '../validators/es_validators';
 import {
   asTurnSession,
   buildMessageSortOptions,
@@ -125,9 +129,12 @@ import {
   newReadable,
   messageActor,
   redactMessagesFor,
+  withoutProvenance,
+  connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
   viewerOf,
+  withShownProvenance,
   startsTurn,
   type Readable,
   type ViewerMessage,
@@ -189,6 +196,10 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
+import {
+  INDEX_STREAMS_MAX,
+  type JournalRecordRedaction,
+} from '../../agent-harness/application/journal-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -866,7 +877,11 @@ const redactForViewer = async <M extends object>(
         perRecordView: async <R extends object>(list: R[], settled: Readable) =>
           redactWithTurns(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             list,
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -945,6 +960,8 @@ const redactPageForViewer = async <M extends object>(
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
   const page = new Set<object>(messages);
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -952,6 +969,7 @@ const redactPageForViewer = async <M extends object>(
     {
       member: true,
       appConfig,
+      known: settled,
       ...(conversation.initiator !== undefined && {
         ownerId: conversation.initiator,
       }),
@@ -964,7 +982,11 @@ const redactPageForViewer = async <M extends object>(
           all,
           await redactMessagesFor(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             all as unknown as ViewerMessage[],
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -974,6 +996,7 @@ const redactPageForViewer = async <M extends object>(
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
+              provenance: true,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -983,9 +1006,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
-  return withAuthorsOf(
-    messages,
-    rows.slice(lead.length, lead.length + messages.length),
+  // Provenance on what the page shows, an answer its label decided included.
+  return withShownProvenance(
+    appConfig,
+    viewerOf(req.user?.userId, req.user?.orgId, connectionLimitOf(req.user)),
+    withAuthorsOf(
+      messages,
+      rows.slice(lead.length, lead.length + messages.length),
+    ),
+    settled,
   );
 };
 
@@ -2911,7 +2940,7 @@ async function regenerateAnswersInternal(
         if (plainConversation) {
           plainConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
               ...(messageId !== undefined && { freshIds: [messageId] }),
@@ -3498,7 +3527,7 @@ async function regenerateAnswersInternal(
           );
           const shownConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             responseConversation as { messages?: unknown },
             {
               known: accessMemo,
@@ -5090,7 +5119,10 @@ export const search =
             content: result.content,
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
-            metadata: result.metadata as unknown as Record<string, unknown>,
+            // Provenance is worked out per viewer when read; a saved search never stores it.
+            metadata: withoutProvenance(
+              result.metadata as unknown as Record<string, unknown>,
+            ),
           }))
         : undefined;
 
@@ -5309,7 +5341,7 @@ export const searchHistory =
       const response = {
         searchHistory: await redactSearchesFor(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(userId, orgId, connectionLimitOf(req.user)),
           plain,
         ),
         pagination: buildPaginationMetadata(totalCount, page, limit),
@@ -5379,7 +5411,11 @@ export const getSearchById =
       res
         .status(HTTP_STATUS.OK)
         .json(
-          await redactSearchesFor(appConfig, viewerOf(userId, orgId), search),
+          await redactSearchesFor(
+            appConfig,
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
+            search,
+          ),
         );
     } catch (error: any) {
       logger.error('Error getting search by ID', {
@@ -6523,6 +6559,124 @@ export const conversationsExistInternal = async (
     next(error);
   }
 };
+
+/** The journal side of a record delete (`JournalRecordRedaction`); absent where no harness is composed. */
+export type JournalRecords = Pick<
+  JournalRecordRedaction<unknown>,
+  'redact' | 'recordIds' | 'indexOlderStreams'
+>;
+
+/**
+ * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
+ */
+export const redactRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { recordIds } = req.body as { recordIds: string[] };
+      // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+      // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
+      // searches again after: a search saved while this ran may have its hits among the citations just marked, which
+      // the sweep no longer lists.
+      const journalChanged = journal
+        ? await journal.redact(orgId, recordIds)
+        : { events: 0 };
+      const before = await searches().dropRecords(orgId, recordIds);
+      const changed = await convRepo().redactRecordText(orgId, recordIds);
+      const searchesChanged =
+        before + (await searches().dropRecords(orgId, recordIds));
+      res.status(HTTP_STATUS.OK).json({
+        ...changed,
+        searches: searchesChanged,
+        journalEvents: journalChanged.events,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** The deleted-record sweep: a page of the records the token's org's answers say their tools read. */
+export const readRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listReadRecordIds(
+          orgId,
+          after ?? null,
+          limit ?? READ_RECORD_ROWS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records the token's org still holds text of. `citations` (the default):
+ * those its unredacted citations name. `journal`: those its journal's record index names. `journalIndex`: indexes
+ * the org's journal streams begun before the index and answers the records they name; `next` is non-null while such
+ * streams remain (`after` is not read).
+ */
+export const citedRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { after, limit, source } = req.body as {
+        after?: string | null;
+        limit?: number;
+        source?: 'citations' | 'journal' | 'journalIndex';
+      };
+      const max = limit ?? CITED_RECORDS_MAX;
+      let page: { recordIds: string[]; next: string | null };
+      if (source === 'journal') {
+        page = journal
+          ? await journal.recordIds(orgId, after ?? null, max)
+          : { recordIds: [], next: null };
+      } else if (source === 'journalIndex') {
+        const indexed = journal
+          ? await journal.indexOlderStreams(
+              orgId,
+              Math.min(max, INDEX_STREAMS_MAX),
+            )
+          : { recordIds: [], more: false };
+        page = {
+          recordIds: indexed.recordIds,
+          next: indexed.more ? JOURNAL_INDEX_MORE : null,
+        };
+      } else {
+        page = await convRepo().listCitedRecordIds(orgId, after ?? null, max);
+      }
+      res.status(HTTP_STATUS.OK).json(page);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** `next` of a `journalIndex` page while older journal streams remain: any non-null value asks again. */
+export const JOURNAL_INDEX_MORE = 'more';
 
 export const streamAgentConversation = (
   appConfig: AppConfig,

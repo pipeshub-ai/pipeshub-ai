@@ -101,7 +101,7 @@ describe('ENTERPRISE_OVERVIEW_GROUPS', () => {
   });
 
   it('gives Pro permission sync and SAML sign-in, each also something Community covers in part', () => {
-    expect(PRO_PLAN_ITEMS.map((item) => item.key)).toEqual(['permissionSync', 'samlSso']);
+    expect(PRO_PLAN_ITEMS.map((item) => item.key)).toEqual(['permissionSync', 'personalConnectors', 'samlSso']);
     expect(PRO_PLAN_ITEMS.every((item) => item.inCommunity && !item.highlight && !item.feature)).toBe(true);
   });
 
