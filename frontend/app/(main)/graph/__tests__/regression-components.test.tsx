@@ -83,6 +83,7 @@ import { SearchBox } from '../components/search-box';
 import { emptyModel, mergeExpand as mergeGroup, type GroupSpec } from '../model/graph-model';
 import { noticesFor } from '../status';
 import { useGraphStore } from '../store';
+import GraphPage from '../page';
 
 // The answers below list what an anchor calls: they are its outgoing calls group.
 const OUT_CALLS: GroupSpec = { side: 'out', family: 'calls' };
@@ -452,6 +453,15 @@ describe('the knowledge tab while Labs has it off', () => {
     expect(screen.queryByText('graph.knowledge.tab')).toBeNull();
     expect(useGraphStore.getState().graphSource).toBe('code');
     expect(replaceSpy).toHaveBeenCalledWith('/graph', { scroll: false });
+  });
+});
+
+describe('the graph page while Labs has it off', () => {
+  it('shows no explorer', () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    ui(<GraphPage />);
+    expect(screen.getByText(en.graph.ui.disabled)).toBeTruthy();
+    expect(mountedInto).toBeNull();
   });
 });
 

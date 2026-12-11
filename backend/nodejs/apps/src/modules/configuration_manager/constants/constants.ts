@@ -319,7 +319,7 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     key: 'ENABLE_KNOWLEDGE_GRAPH_VIEW',
     label: 'Knowledge Graph',
     description:
-      'Add a knowledge graph to the Code graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes. Each person sees only what they already have permission to open, admins included. While off, the page shows the code graph only.',
+      'Show the Knowledge graph page: explore apps, records, topics, categories, departments, named entities and people as connected nodes, next to the code graph. Each person sees only what they already have permission to open, admins included. While off, neither graph is shown.',
     defaultEnabled: false,
     beta: true,
   },
