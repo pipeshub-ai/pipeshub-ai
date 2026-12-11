@@ -642,6 +642,10 @@ def _refuse_unreachable_addresses(request: Request, toolset_type: str, auth_type
                 else "must be a public address (PIPESHUB_BLOCK_PRIVATE_ADDRESSES is on)"
             )
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=f"{name} {rule}.") from e
+        except ValueError as e:  # urlparse refuses a malformed address, such as an unclosed [IPv6 bracket
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value, detail=f"{name} is not a valid address.",
+            ) from e
 
 
 def _refuse_undeclared_auth_fields(request: Request, instance: dict[str, Any], auth: object) -> None:

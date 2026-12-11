@@ -78,6 +78,10 @@ async def _create(toolsets: ModuleType, base_url: str, config_service: InMemoryC
         return await toolsets.create_toolset_instance(_request(body), config_service=config_service)
 
 
+async def _save_without_compare(_org_id: str, _loaded: list, instances: list, config_service: InMemoryConfigService) -> None:
+    await config_service.set_config("i", instances)
+
+
 async def _update(toolsets: ModuleType, base_url: str, config_service: InMemoryConfigService) -> dict:
     with (
         patch.object(toolsets, "_get_user_context", return_value={"user_id": "u1", "org_id": "o1"}),
@@ -85,7 +89,7 @@ async def _update(toolsets: ModuleType, base_url: str, config_service: InMemoryC
         patch.object(toolsets, "_check_user_is_admin", AsyncMock(return_value=True)),
         patch.object(toolsets, "_load_instances_for_mutation", AsyncMock(return_value=[dict(INSTANCE)])),
         # The store's compare-and-set is not under test: the save goes straight to set_config.
-        patch.object(toolsets, "_save_org_instances", AsyncMock(side_effect=lambda _o, _l, new, cs: cs.set_config("i", new))),
+        patch.object(toolsets, "_save_org_instances", AsyncMock(side_effect=_save_without_compare)),
         patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
         patch.object(toolsets, "_secret_auth_fields", return_value=set()),
     ):
@@ -114,6 +118,14 @@ class TestOrgInstanceAddress:
         assert (exc.value.status_code, exc.value.detail) == (400, "baseUrl must be an http or https address.")
         config_service.set_config.assert_not_awaited()
 
+    async def test_a_malformed_address_is_refused(self, toolsets: ModuleType, save) -> None:
+        config_service = _config_service()
+        with pytest.raises(HTTPException) as exc:
+            await save(toolsets, "https://[::1", config_service)
+
+        assert (exc.value.status_code, exc.value.detail) == (400, "baseUrl is not a valid address.")
+        config_service.set_config.assert_not_awaited()
+
     @pytest.mark.parametrize("base_url", ["http://10.0.0.5:8080", "https://jira.corp.internal", "jira.example.com"])
     async def test_a_private_or_public_server_is_saved(self, toolsets: ModuleType, save, base_url: str) -> None:
         config_service = _config_service()
@@ -121,6 +133,8 @@ class TestOrgInstanceAddress:
 
         assert result["status"] == "success"
         assert result["instance"]["auth"]["baseUrl"] == base_url
+        saved = json.dumps([c.args for c in config_service.set_config.await_args_list], default=str)
+        assert json.dumps(base_url) in saved
 
     async def test_a_private_server_is_refused_while_the_deployment_blocks_them(
         self, toolsets: ModuleType, save, monkeypatch: pytest.MonkeyPatch,
