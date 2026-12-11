@@ -99,6 +99,7 @@ import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendl
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { noContentAccess, testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 
 /** A query stub that `await` resolves to `doc`, for `ChatSession.findOne` in the error-message tests. */
 const resolvingTo = (doc: unknown) =>
@@ -3893,7 +3894,7 @@ describe('Enterprise Search Controller', () => {
         sharedWith: [{ userId: new mongoose.Types.ObjectId(VALID_OID3), accessLevel: 'read' }],
       } as any)
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      const update = sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({
+      const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({
         _id: VALID_OID,
         isShared: false,
         sharedWith: [],
@@ -3905,9 +3906,10 @@ describe('Enterprise Search Controller', () => {
       })
       const res = createMockResponse()
 
-      await handler(req, res, createMockNext())
+      await inRequestOrg(handler)(req, res, createMockNext())
 
-      const [, changes, options] = update.firstCall.args as any[]
+      const [filter, changes, options] = update.firstCall.args as any[]
+      expect(filter).to.deep.equal({ _id: VALID_OID, orgId: VALID_OID2 })
       expect(changes).to.deep.equal({ sharedWith: [], isShared: false, $unset: { shareLink: 1 } })
       expect(options).to.deep.include({ returnDocument: 'after' })
       expect(res.status.calledWith(200)).to.be.true
@@ -3924,14 +3926,14 @@ describe('Enterprise Search Controller', () => {
         ],
       } as any)
       sinon.stub(IAMServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} })
-      const update = sinon.stub(EnterpriseSemanticSearch, 'findByIdAndUpdate').resolves({ _id: VALID_OID, sharedWith: [] } as any)
+      const update = sinon.stub(EnterpriseSemanticSearch, 'findOneAndUpdate').resolves({ _id: VALID_OID, sharedWith: [] } as any)
       const req = createMockRequest({
         params: { searchId: VALID_OID },
         body: { userIds: [VALID_OID3] },
         user: { userId: VALID_OID, orgId: VALID_OID2 },
       })
 
-      await handler(req, createMockResponse(), createMockNext())
+      await inRequestOrg(handler)(req, createMockResponse(), createMockNext())
 
       const [, changes] = update.firstCall.args as any[]
       expect(changes.sharedWith.map((m: any) => [String(m.userId), m.accessLevel])).to.deep.equal([[String(other), 'read']])

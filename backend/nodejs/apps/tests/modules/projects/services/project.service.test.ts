@@ -17,6 +17,7 @@ import {
   ForbiddenError,
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors';
+import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
  * (optionally matching `messagePattern`), and fails the test otherwise. */
@@ -37,6 +38,8 @@ async function expectRejection(
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
+// The services act for the org the request runs as.
+const it = itAsOrg(ORG_ID);
 const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const MEMBER_ID = new mongoose.Types.ObjectId().toString();
