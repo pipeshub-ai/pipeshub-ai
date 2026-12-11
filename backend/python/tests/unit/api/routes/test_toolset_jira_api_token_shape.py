@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -108,38 +108,46 @@ def _assert_refused(exc: pytest.ExceptionInfo[HTTPException], config_service: In
     config_service.set_config.assert_not_awaited()
 
 
+def _user_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(toolsets, "_find_instance", AsyncMock(return_value=dict(INSTANCE)))
+    monkeypatch.setattr(toolsets, "_declared_schema_fields", MagicMock(return_value=FIELDS))
+
+
+def _user_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(toolsets, "_get_user_context", MagicMock(return_value=USER))
+    monkeypatch.setattr(toolsets, "_instance_for_credential_update", AsyncMock(return_value=dict(INSTANCE)))
+    monkeypatch.setattr(toolsets, "_declared_schema_fields", MagicMock(return_value=FIELDS))
+
+
+def _agent_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(toolsets, "_require_agent_edit_access", AsyncMock())
+    monkeypatch.setattr(toolsets, "_load_toolset_instances", AsyncMock(return_value=[dict(INSTANCE)]))
+    monkeypatch.setattr(toolsets, "_declared_schema_fields", MagicMock(return_value=FIELDS))
+
+
 class TestSaves:
-    async def test_user_authenticate_refuses_pasted_prose(self) -> None:
+    async def test_user_authenticate_refuses_pasted_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
-        with (
-            patch.object(toolsets, "_find_instance", AsyncMock(return_value=dict(INSTANCE))),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-            pytest.raises(HTTPException) as exc,
-        ):
+        _user_save(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
             await toolsets.authenticate_toolset_instance(
                 "i1", _request({"auth": {"email": "me@acme.com", "apiToken": PROSE}}), config_service=config_service,
             )
         _assert_refused(exc, config_service)
 
-    async def test_user_authenticate_saves_a_real_shaped_token(self) -> None:
+    async def test_user_authenticate_saves_a_real_shaped_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
-        with (
-            patch.object(toolsets, "_find_instance", AsyncMock(return_value=dict(INSTANCE))),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-        ):
-            result = await toolsets.authenticate_toolset_instance(
-                "i1", _request({"auth": {"email": "me@acme.com", "apiToken": GOOD_TOKEN}}), config_service=config_service,
-            )
+        _user_save(monkeypatch)
+        result = await toolsets.authenticate_toolset_instance(
+            "i1", _request({"auth": {"email": "me@acme.com", "apiToken": GOOD_TOKEN}}), config_service=config_service,
+        )
         assert result["isAuthenticated"] is True
         config_service.set_config.assert_awaited()
 
-    async def test_user_authenticate_still_refuses_the_masked_form_with_its_own_message(self) -> None:
+    async def test_user_authenticate_still_refuses_the_masked_form_with_its_own_message(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
-        with (
-            patch.object(toolsets, "_find_instance", AsyncMock(return_value=dict(INSTANCE))),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-            pytest.raises(HTTPException) as exc,
-        ):
+        _user_save(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
             await toolsets.authenticate_toolset_instance(
                 "i1", _request({"auth": {"email": "me@acme.com", "apiToken": REDACTED_PLACEHOLDER}}),
                 config_service=config_service,
@@ -147,43 +155,31 @@ class TestSaves:
         assert (exc.value.status_code, exc.value.detail) == (400, "A masked value cannot be saved. Enter the value again.")
         config_service.set_config.assert_not_awaited()
 
-    async def test_user_credentials_update_refuses_pasted_prose(self) -> None:
+    async def test_user_credentials_update_refuses_pasted_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
-        with (
-            patch.object(toolsets, "_get_user_context", return_value=USER),
-            patch.object(toolsets, "_instance_for_credential_update", AsyncMock(return_value=dict(INSTANCE))),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-            pytest.raises(HTTPException) as exc,
-        ):
+        _user_update(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
             await toolsets.update_toolset_credentials(
                 "i1", _request({"auth": {"email": "me@acme.com", "apiToken": PROSE}}), config_service=config_service,
             )
         _assert_refused(exc, config_service)
 
-    async def test_user_credentials_update_keeps_the_stored_token_behind_the_mask(self) -> None:
+    async def test_user_credentials_update_keeps_the_stored_token_behind_the_mask(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
         path = toolsets._get_user_auth_path("i1", "u1")
         stored = {"email": "me@acme.com", "apiToken": GOOD_TOKEN, "baseUrl": SITE}
         config_service.values[path] = {"isAuthenticated": True, "authType": "API_TOKEN", "auth": dict(stored)}
-        with (
-            patch.object(toolsets, "_get_user_context", return_value=USER),
-            patch.object(toolsets, "_instance_for_credential_update", AsyncMock(return_value=dict(INSTANCE))),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-        ):
-            await toolsets.update_toolset_credentials(
-                "i1", _request({"auth": {**stored, "apiToken": REDACTED_PLACEHOLDER, "email": "you@acme.com"}}),
-                config_service=config_service,
-            )
+        _user_update(monkeypatch)
+        await toolsets.update_toolset_credentials(
+            "i1", _request({"auth": {**stored, "apiToken": REDACTED_PLACEHOLDER, "email": "you@acme.com"}}),
+            config_service=config_service,
+        )
         assert config_service.values[path]["auth"] == {**stored, "email": "you@acme.com"}
 
-    async def test_agent_authenticate_refuses_pasted_prose(self) -> None:
+    async def test_agent_authenticate_refuses_pasted_prose(self, monkeypatch: pytest.MonkeyPatch) -> None:
         config_service = _config_service()
-        with (
-            patch.object(toolsets, "_require_agent_edit_access", AsyncMock()),
-            patch.object(toolsets, "_load_toolset_instances", AsyncMock(return_value=[dict(INSTANCE)])),
-            patch.object(toolsets, "_declared_schema_fields", return_value=FIELDS),
-            pytest.raises(HTTPException) as exc,
-        ):
+        _agent_save(monkeypatch)
+        with pytest.raises(HTTPException) as exc:
             await toolsets.authenticate_agent_toolset(
                 "a1", "i1", _request({"auth": {"email": "me@acme.com", "apiToken": PROSE}}),
                 config_service=config_service,
