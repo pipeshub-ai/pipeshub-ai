@@ -15,12 +15,20 @@ entry points and never asks for confidential-issue grants, so it reads none of i
 
 from __future__ import annotations
 
+import logging
+import math
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import Connectors
+from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
 from app.connectors.sources.gitlab.constants import PSEUDO_USER_GROUP_PREFIX
+from app.connectors.sources.gitlab.listing import WholePages
 from app.models.entities import AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.notification.types import NotificationSeverity, NotificationType
+from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_event
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -42,6 +50,98 @@ def project_reader_ids(members: Iterable[GroupMember]) -> set[int]:
         int(m.id) for m in members
         if member_has_access(m) and (getattr(m, "access_level", 0) or 0) >= 10
     }
+
+
+def exception_holder_ids(members: Iterable[GroupMember]) -> tuple[set[str], set[str]]:
+    """GitLab ids of the members at Guest or above who may keep a confidential issue they wrote or were assigned:
+    those who can read the project, and those whose account cannot sign in now (blocked, deactivated, ...) but whose
+    membership stands. GitLab reactivates a dormant account at sign-in, and its issues are readable again."""
+    active: set[str] = set()
+    inactive: set[str] = set()
+    for m in members:
+        if (getattr(m, "access_level", 0) or 0) < 10 or getattr(m, "membership_state", None) == "awaiting":
+            continue
+        (active if member_has_access(m) else inactive).add(str(m.id))
+    return active, inactive
+
+
+class _NotTheirs:
+    """A GitLab id answered a user under an address GitLab never showed for that account."""
+
+    def __repr__(self) -> str:
+        return "NOT_THEIRS"
+
+
+NOT_THEIRS = _NotTheirs()
+
+# A project's confidential-issue grants removed in one run, at most: this share of the stored ones, or the floor.
+REMOVAL_SHARE = 0.1
+REMOVAL_FLOOR = 10
+REMOVALS_LIMITED_KEY = "gitlab-confidential-removals-limited:{project_id}"
+_REMOVALS_NOTICE_INTERVAL_MS = 24 * 60 * 60 * 1000
+_READ_CHUNK = 1000
+_PRINCIPAL_COLLECTIONS = frozenset({
+    CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value,
+})
+
+
+@dataclass
+class _Ticket:
+    key: str
+    ids: set[str]
+    stored: set[tuple[str, str]]
+    unmappable: bool
+    wanted: list[Permission] = field(default_factory=list)
+    wanted_edges: set[tuple[str, str]] = field(default_factory=set)
+    # The wanted grant behind each wanted edge, for a ticket whose stored grants may only be added to.
+    wanted_by_edge: dict[tuple[str, str], Permission] = field(default_factory=dict)
+    lookup_failed: bool = False
+    add_only: bool = False
+    # On a ticket that may only gain grants: the grants of ids it names who no longer read the project.
+    left: list[Permission] = field(default_factory=list)
+    left_principals: set[str] = field(default_factory=set)
+
+    @property
+    def removals(self) -> set[tuple[str, str]]:
+        return set() if self.add_only or self.lookup_failed else self.stored - self.wanted_edges
+
+    @property
+    def adds(self) -> set[tuple[str, str]]:
+        return set() if self.lookup_failed else self.wanted_edges - self.stored
+
+    @property
+    def new_principal_adds(self) -> set[tuple[str, str]]:
+        """Wanted edges from principals with no stored edge: every store writes one edge per principal and record, so
+        adding one for a principal that has an edge would rewrite that edge's role."""
+        held = {principal for principal, _ in self.stored}
+        return {edge for edge in self.adds if edge[0] not in held}
+
+    @property
+    def left_removals(self) -> set[tuple[str, str]]:
+        """On a ticket that may only gain grants, the stored edges of the ids it names who left: only the protected
+        ids' grants must stay, so these go one by one."""
+        if self.lookup_failed or self.writable_as_wanted:
+            return set()
+        wanted = {principal for principal, _ in self.wanted_edges}
+        return {edge for edge in self.stored if edge[0] in self.left_principals - wanted}
+
+    @property
+    def writable_as_wanted(self) -> bool:
+        """Whether writing the wanted grants, which replaces the stored ones, removes nothing it may not. A grant on a
+        principal this cannot name would go with the rewrite, and one this run must keep can only be kept by adding."""
+        return not self.lookup_failed and not self.unmappable and (not self.add_only or self.stored <= self.wanted_edges)
+
+
+def _edge_principal(edge: dict) -> str | None:
+    """``<collection>/<key>`` of a permission edge's principal; None when it is not one a grant here can name. Neo4j
+    names the ends only as ``from_collection``/``from_id``, ArangoDB only as ``_from``; PostgreSQL gives both."""
+    collection, key = edge.get("from_collection"), edge.get("from_id")
+    if not (isinstance(collection, str) and isinstance(key, str)):
+        source = edge.get("_from")
+        if not isinstance(source, str) or source.count("/") != 1:
+            return None
+        collection, key = source.split("/")
+    return f"{collection}/{key}" if collection in _PRINCIPAL_COLLECTIONS and key and "/" not in key else None
 
 
 class GitLabProjectsPermissionsMixin:
@@ -122,14 +222,19 @@ class GitLabProjectsPermissionsMixin:
         dict_member: dict[int, GroupMember] = {}
         self.logger.info("Syncing users for project %s", project_name)
         c._project_reader_ids.pop(int(project_id), None)
-        members_res = await c.runtime.ds_call(
-            c.data_source.list_project_members_all, project_id=project_id, get_all=True,
-        )
+        members_res = await c.runtime.ds_call(WholePages(c.data_source.list_project_members_all), project_id=project_id)
         listing_failed = not members_res.success
         listing_empty = members_res.success and not (members_res.data or [])
+        if listing_failed or listing_empty:
+            # Read once per run. Who may read the project is unknown, so no confidential issue of it keeps an author
+            # or assignee grant this run: the next run with its members gives them back.
+            c._project_readers_unknown.add(int(project_id))
+            await self._rejudge_confidential_exceptions(project, None)
 
         if listing_failed:
-            c.note_failed_read(f"members of project {project.path_with_namespace}", members_res)
+            # The project itself was listed this run, so a refused member list is not a project gone: a token may
+            # read a project but not its members.
+            c.note_sync_problem(f"members of project {project.path_with_namespace}: {members_res.error}")
         if (listing_failed or listing_empty) and await c.data_entities_processor.has_stored_permissions(
             "record_group", c.connector_id, str(project_id), keep=True,
         ):
@@ -139,6 +244,13 @@ class GitLabProjectsPermissionsMixin:
                 "Members of project %s (%s) unreadable or empty; keeping its stored access.",
                 project_id, project_name,
             )
+            if listing_empty:
+                # GitLab answers [] to a token below the role that lists members. The stored access, and the author
+                # and assignee access of its confidential issues, stay unchecked: the run must say so.
+                c.note_sync_problem(
+                    f"members of project {project.path_with_namespace}: GitLab listed none, so the access stored for "
+                    "it was not checked and its confidential issues' author and assignee access was withheld"
+                )
             kept = self._build_project_record_groups(project)
             await c.data_entities_processor.on_new_record_groups([(group, None) for group in kept])
             return
@@ -195,6 +307,7 @@ class GitLabProjectsPermissionsMixin:
         if c._creator_token_view:
             c.users._inject_creator_member_into(dict_member)
         c._project_reader_ids[int(project_id)] = project_reader_ids(dict_member.values())
+        c._project_readers_unknown.discard(int(project_id))
 
         permission_project_level: list[Permission] = []
         permission_work_items_level: list[Permission] = []
@@ -256,6 +369,350 @@ class GitLabProjectsPermissionsMixin:
                 (merge_requests_record_group, permission_merge_requests_level),
             ]
         )
+        await self._rejudge_confidential_exceptions(project, list(dict_member.values()))
+
+    async def _exception_holder_permission(self, user_id: str) -> Permission | None:
+        """The grant a confidential issue's author or assignee gets; None for none."""
+        found = await self._exception_holder(user_id)
+        return found if isinstance(found, Permission) else None
+
+    async def _exception_holder(self, user_id: str) -> Permission | _NotTheirs | None:
+        """The grant a confidential issue's author or assignee gets. The token's own accounts are never looked up: an
+        account the creator was once linked under can answer a previous authenticator. A GitLab id the token signed in
+        as before is looked up, but its user counts only when their address is one GitLab showed for that account: on
+        this run's row, or from GET /user while the token signed in as it. ``NOT_THEIRS`` when the id answers a user
+        under another address: the account's own user may still hold a grant, which is then not removed."""
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
+        c = self.c
+        if user_id in c.current_token_ids():
+            return None
+        if user_id in (c.retired_token_ids() or set()):
+            shown = c.retired_token_addresses(user_id)
+            if not shown:
+                return None
+            try:
+                user = await c.data_entities_processor.get_user_by_source_id(
+                    source_user_id=user_id, connector_id=c.connector_id, raise_on_error=True,
+                )
+            except Exception as e:
+                raise PrincipalLookupError(f"user {user_id}: {e}") from e
+            email = (getattr(user, "email", None) or "").strip()
+            if not email:
+                return None
+            if email.lower() not in shown:
+                return NOT_THEIRS
+            # An address only her member row showed is kept, so that it is still named once she has left.
+            if not await c.remember_row_address(user_id, email):
+                raise PrincipalLookupError(f"user {user_id}: its address could not be remembered")
+            return Permission(email=email, type=PermissionType.OWNER, entity_type=EntityType.USER)
+        return await self._create_permission_from_principal(
+            EntityType.USER.value, user_id, PermissionType.OWNER.value, create_pseudo_group_if_missing=True,
+        )
+
+    async def _leaver_principals(self, user_id: str) -> list[Permission]:
+        """Whom a GitLab id that no longer reads the project holds grants as: its linked user, or its pseudo-group. A
+        retired token id holds them as every address GitLab showed for it, and is not looked up: its link may answer
+        another user (the creator), whose grant is not hers. Nothing is created; a failed read raises."""
+        c = self.c
+        if user_id in (c.retired_token_ids() or set()):
+            # Not an address a current token id shows now: the grant on it is that account's own.
+            taken = c._gitlab_user_addresses | c._token_account_addresses
+            return [Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
+                    for address in sorted(c.retired_token_addresses(user_id) - taken)]
+        processor = c.data_entities_processor
+        user = await processor.get_user_by_source_id(
+            source_user_id=user_id, connector_id=c.connector_id, raise_on_error=True,
+        )
+        if user and getattr(user, "email", None):
+            return [Permission(email=user.email, type=PermissionType.OWNER, entity_type=EntityType.USER)]
+        group = await processor.get_user_group_by_external_id(
+            connector_id=c.connector_id, external_id=user_id, raise_on_error=True,
+        )
+        if group:
+            return [Permission(external_id=group.source_user_group_id, type=PermissionType.OWNER, entity_type=EntityType.GROUP)]
+        return []
+
+    async def _rejudge_confidential_exceptions(self, project: Project, members: list[GroupMember] | None) -> None:
+        """Give each stored confidential issue of the project the author and assignee grants this run's members
+        allow, from the ids stored on it: an issue that is not edited is not listed again, so this is the only place a
+        member who left loses it, and where one who was missed once gets it back. ``None`` members (unknown) withhold
+        them all. A read that fails changes nothing."""
+        c = self.c
+        try:
+            await self._rejudge_project(project, members)
+        except Exception as e:
+            log_failure(
+                self.logger, "gitlab.confidential.rejudge_failed", e, include_error_text=False,
+                project_id=int(project.id),
+            )
+            c.note_sync_problem(
+                f"confidential issues of project {project.path_with_namespace}: their author and assignee access "
+                "could not be checked"
+            )
+
+    async def _rejudge_project(self, project: Project, members: list[GroupMember] | None) -> None:
+        c = self.c
+        withhold = members is None
+        if not c.token_ids_known():
+            # Any member may be an account the token signs in as, which is never resolved: nothing is granted. Nor is
+            # anything withheld: a ticket naming one of them could not be given it back.
+            c.note_sync_problem(
+                f"confidential issues of project {project.path_with_namespace}: not checked, the accounts the "
+                "connector signs in as could not be read"
+            )
+            return
+        active, inactive = exception_holder_ids(members or [])
+        # A run with readers only adds to a ticket naming an id the token signs or signed in as, so it could not give
+        # back what withholding took: such tickets are left as they are.
+        tokens = c.current_token_ids() | (c._remembered_token_ids or set()) if withhold else c.current_token_ids()
+        # Ids that neither read the project nor are kept: their grants go also from a ticket that may only gain some.
+        gone = (lambda ids: ids - active - inactive - tokens) if not withhold else (lambda ids: set())
+        tickets, legacy = await self._stored_confidential_tickets(int(project.id))
+        if legacy:
+            log_event(self.logger, "gitlab.confidential.legacy_tickets", project_id=int(project.id), tickets=legacy)
+        if not tickets:
+            return
+
+        resolved: dict[str, Permission | _NotTheirs | list[Permission] | None | Exception] = {}
+        for ticket in tickets:
+            ticket.add_only = ticket.unmappable or bool(ticket.ids & (inactive | tokens))
+            for user_id in sorted(ticket.ids & active - tokens):
+                if user_id not in resolved:
+                    try:
+                        resolved[user_id] = await self._exception_holder(user_id)
+                    except Exception as e:
+                        resolved[user_id] = e
+                found = resolved[user_id]
+                if isinstance(found, Exception):
+                    ticket.lookup_failed = True
+                elif found is NOT_THEIRS:
+                    ticket.add_only = True
+                elif found is not None:
+                    ticket.wanted.append(found)
+            if ticket.add_only and not ticket.lookup_failed:
+                for user_id in sorted(gone(ticket.ids)):
+                    key = f"left:{user_id}"
+                    if key not in resolved:
+                        try:
+                            resolved[key] = await self._leaver_principals(user_id)
+                        except Exception as e:
+                            resolved[key] = e
+                    found = resolved[key]
+                    if isinstance(found, Exception):
+                        ticket.lookup_failed = True
+                    elif isinstance(found, list):
+                        ticket.left.extend(found)
+        await self._resolve_wanted_edges(tickets)
+
+        kept = [t for t in tickets if t.lookup_failed or t.unmappable]
+        if kept:
+            log_event(
+                self.logger, "gitlab.confidential.rejudge_kept", level=logging.WARNING,
+                project_id=int(project.id), tickets=len(kept),
+            )
+            c.note_sync_problem(
+                f"confidential issues of project {project.path_with_namespace}: {len(kept)} kept their access, as "
+                "who may read them could not be worked out"
+            )
+        stored_edges = sum(len(t.stored) for t in tickets)
+        # Withholding is not capped: the cap guards against members read wrong, and here none were read.
+        ceiling = stored_edges if withhold else max(REMOVAL_FLOOR, int(stored_edges * REMOVAL_SHARE))
+        pending_removals = sum(len(t.removals if t.writable_as_wanted else t.left_removals) for t in tickets)
+        removed = 0
+        to_write: list[_Ticket] = []
+        to_add: list[_Ticket] = []
+        to_trim: list[_Ticket] = []
+        for ticket in tickets:
+            if not ticket.writable_as_wanted:
+                # Its stored grants include one this run may not remove: the missing ones are only added, and the
+                # grants of the ids that left are removed one by one.
+                if ticket.new_principal_adds:
+                    to_add.append(ticket)
+                trim = ticket.left_removals
+                if trim and not (removed and removed + len(trim) > ceiling):
+                    removed += len(trim)
+                    to_trim.append(ticket)
+                continue
+            if not (ticket.adds or ticket.removals):
+                continue
+            if ticket.removals:
+                # A run never applies more removals than the ceiling: a mapping defect would compute them every run.
+                if removed and removed + len(ticket.removals) > ceiling:
+                    # Its removals wait for a later run; the grants it lacks do not.
+                    if ticket.new_principal_adds:
+                        to_add.append(ticket)
+                    continue
+                removed += len(ticket.removals)
+            to_write.append(ticket)
+        if not withhold:
+            await self._tell_removals_limited(project, pending_removals, ceiling)
+        written = await self._write_rejudged(to_write, to_add, to_trim)
+        log_event(
+            self.logger, "gitlab.confidential.rejudged", project_id=int(project.id), tickets=len(tickets),
+            written=written, removed=removed, pending_removals=pending_removals - removed, withheld=withhold,
+        )
+
+    async def _stored_confidential_tickets(self, project_id: int) -> tuple[list[_Ticket], int]:
+        """The project's live confidential tickets that carry their author's id, with their direct grants, by key; and
+        how many carry none (written before the ids were kept)."""
+        c = self.c
+        records, tickets_col = CollectionNames.RECORDS.value, CollectionNames.TICKETS.value
+        async with c.data_store_provider.transaction() as tx:
+            nodes = await tx.get_nodes_by_filters(
+                collection=records,
+                filters={
+                    "connectorId": c.connector_id,
+                    "externalGroupId": f"{project_id}-confidential-work-items",
+                    "recordType": RecordTypes.TICKET.value,
+                },
+                return_fields=["_key", "isDeleted"],
+                raise_on_error=True,
+            )
+            keys = sorted({str(n.get("_key") or n.get("id")) for n in nodes if not n.get("isDeleted")} - {"None"})
+            docs: dict[str, dict] = {}
+            for i in range(0, len(keys), _READ_CHUNK):
+                for doc in await tx.get_nodes_by_field_in(
+                    tickets_col, "_key", keys[i:i + _READ_CHUNK],
+                    ["_key", "reporter_source_id", "assignee_source_id"], raise_on_error=True,
+                ):
+                    docs[str(doc.get("_key") or doc.get("id"))] = doc
+            out: list[_Ticket] = []
+            legacy = 0
+            for key in keys:
+                doc = docs.get(key) or {}
+                reporter = doc.get("reporter_source_id")
+                if not reporter:
+                    legacy += 1
+                    continue
+                ids = {str(reporter), *(str(a) for a in (doc.get("assignee_source_id") or []) if a is not None)}
+                stored: set[tuple[str, str]] = set()
+                unmappable = False
+                for edge in await tx.get_edges_to_node(
+                    f"{records}/{key}", CollectionNames.PERMISSION.value, raise_on_error=True,
+                ):
+                    principal = _edge_principal(edge)
+                    if principal is None:
+                        unmappable = True
+                    else:
+                        stored.add((principal, str(edge.get("role"))))
+                out.append(_Ticket(key=key, ids=ids, stored=stored, unmappable=unmappable))
+        return out, legacy
+
+    async def _resolve_wanted_edges(self, tickets: list[_Ticket]) -> None:
+        """The edges the processor would write for each ticket's wanted grants, read without creating anything and
+        with the same address check as the write, so a ticket is rewritten only where the write would differ. A wanted
+        address with no principal yet makes its ticket add-only."""
+        c = self.c
+        found: dict[tuple[str, str], str | None] = {}
+        async with c.data_store_provider.transaction() as tx:
+            for ticket in tickets:
+                for permission in ticket.wanted:
+                    principal = await self._stored_principal(permission, tx, found)
+                    if principal:
+                        edge = (principal, permission.type.value)
+                        ticket.wanted_edges.add(edge)
+                        ticket.wanted_by_edge.setdefault(edge, permission)
+                    elif permission.entity_type == EntityType.USER:
+                        # The write would give this address a new person, so the user's stored grant may be theirs
+                        # under a node this lookup cannot reach (one with no org named): only add.
+                        ticket.add_only = True
+                for permission in ticket.left:
+                    principal = await self._stored_principal(permission, tx, found)
+                    if principal:
+                        ticket.left_principals.add(principal)
+
+    async def _stored_principal(
+        self, permission: Permission, tx: object, found: dict[tuple[str, str], str | None],
+    ) -> str | None:
+        """``<collection>/<key>`` of the node a grant write would give ``permission`` to, without creating one."""
+        c = self.c
+        if permission.entity_type == EntityType.USER:
+            principal = ("email", str(permission.email))
+        else:
+            principal = ("group", str(permission.external_id))
+        if principal not in found:
+            if principal[0] == "email":
+                hit = await c.data_entities_processor._resolve_principal(
+                    principal[1], tx, create_if_missing=False, account=(c.connector_id, None),
+                )
+                found[principal] = f"{hit[1]}/{hit[0]}" if hit else None
+            else:
+                group = await tx.get_user_group_by_external_id(
+                    connector_id=c.connector_id, external_id=principal[1], raise_on_error=True,
+                )
+                found[principal] = f"{CollectionNames.GROUPS.value}/{group.id}" if group else None
+        return found[principal]
+
+    async def _write_rejudged(self, tickets: list[_Ticket], add_to: list[_Ticket], trim: list[_Ticket] = ()) -> int:
+        """Write the wanted grants of each of ``tickets`` in place of its stored ones, add the missing ones to each of
+        ``add_to``, and remove those of the ids that left from each of ``trim``; the first failure stops the rest until
+        the next run."""
+        c = self.c
+        if not tickets and not add_to and not trim:
+            return 0
+        processor = c.data_entities_processor
+        stored = await processor.get_typed_records_by_ids(
+            sorted({t.key for t in (*tickets, *add_to, *trim)}), raise_on_error=True,
+        )
+        written = 0
+        writes = [*((t, "replace") for t in tickets), *((t, "add") for t in add_to), *((t, "trim") for t in trim)]
+        for ticket, how in writes:
+            record = stored.get(ticket.key)
+            if record is None:
+                continue
+            try:
+                if how == "replace":
+                    await processor.on_updated_record_permissions(record, ticket.wanted)
+                elif how == "trim":
+                    await processor.remove_record_permissions(
+                        record, sorted({principal for principal, _ in ticket.left_removals}),
+                    )
+                else:
+                    await processor.add_record_permissions(
+                        record, [ticket.wanted_by_edge[edge] for edge in sorted(ticket.new_principal_adds)],
+                    )
+            except Exception as e:
+                log_failure(self.logger, "gitlab.confidential.rejudge_write_failed", e, include_error_text=False)
+                c.note_sync_problem("confidential issues: an author or assignee access change could not be saved")
+                break
+            written += 1
+        return written
+
+    async def _tell_removals_limited(self, project: Project, pending: int, ceiling: int) -> None:
+        """Tell the owner when removals wait for later runs, again when the number of runs they need changes, at most
+        daily. Never raises."""
+        c = self.c
+        key = REMOVALS_LIMITED_KEY.format(project_id=int(project.id))
+        runs = math.ceil(pending / ceiling) if pending > ceiling else 0
+        try:
+            told = await c.record_sync_point.read_sync_point(key) or {}
+            told_runs = int(told.get("runs") or 0)
+            now = get_epoch_timestamp_in_ms()
+            if runs == 0:
+                if told_runs:
+                    await c.record_sync_point.update_sync_point(key, {"runs": 0, "toldAt": 0})
+                return
+            if runs == told_runs or now - int(told.get("toldAt") or 0) < _REMOVALS_NOTICE_INTERVAL_MS:
+                return
+            await c.record_sync_point.update_sync_point(key, {"runs": runs, "toldAt": now})
+            log_event(
+                self.logger, "gitlab.confidential.removals_limited", level=logging.WARNING,
+                project_id=int(project.id), pending=pending, ceiling=ceiling,
+            )
+            await c.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=c._notification_title("removing confidential issue access slowly"),
+                message=(
+                    f"Confidential issue access in project {project.path_with_namespace}: {pending} removals are being "
+                    f"applied at most {ceiling} per sync. If members were not removed in GitLab, check the "
+                    "connector's account."
+                ),
+            )
+        except Exception as e:
+            log_failure(self.logger, "gitlab.confidential.removals_notice_failed", e, include_error_text=False)
 
     async def _transform_restrictions_to_permissions(
         self, member: GroupMember
@@ -361,9 +818,10 @@ class GitLabIssuesPermissionsMixin:
     async def _confidential_exception_permissions(self, issue: ProjectIssue) -> list[Permission]:
         """Principals who see a confidential issue regardless of their project role.
 
-        Resolved through the same path as member permissions, so an author without a
-        resolvable identity is parked on a pseudo-group rather than dropped. A lookup that
-        fails raises, so the issue is retried instead of rewritten without that grant.
+        Resolved through the same path as member permissions, so an author without a resolvable identity is parked on
+        a pseudo-group rather than dropped. A lookup that fails raises, so the issue is retried instead of rewritten
+        without that grant. None when the project's readers, or the accounts the token signs in as, are unknown: the
+        run that reads them gives the grants back.
         """
         if await self.c.data_entities_processor.skips_permission_writes(self.c.connector_id):
             return []
@@ -380,6 +838,13 @@ class GitLabIssuesPermissionsMixin:
         # The exception sits on top of reading the project: an author removed from it, or one
         # who filed it while the project was public, reads nothing there on GitLab. The grant
         # is direct, so it would outlive the project membership it depends on.
+        if not c.token_ids_known():
+            # Any author may be an account the token signs in as, which is never resolved.
+            self.logger.warning(
+                "Accounts the token signs in as unknown; confidential issue %s of project %s gets no author or "
+                "assignee grant", getattr(issue, "iid", issue.id), issue.project_id,
+            )
+            return []
         readers = await self._project_readers(issue.project_id)
         if readers is None:
             self.logger.warning(
@@ -395,23 +860,24 @@ class GitLabIssuesPermissionsMixin:
             if user_id in seen:
                 continue
             seen.add(user_id)
-            permission = await c.projects._create_permission_from_principal(
-                EntityType.USER.value,
-                str(user_id),
-                PermissionType.OWNER.value,
-                create_pseudo_group_if_missing=True,
-            )
+            permission = await c.projects._exception_holder_permission(str(user_id))
             if permission:
                 permissions.append(permission)
         return permissions
 
     async def _project_readers(self, project_id: int | str) -> set[int] | None:
-        """This run's reader ids of the project; read now when a reindex comes outside a sync. None if unknown."""
+        """This run's reader ids of the project; read now when a reindex comes outside a sync. None if unknown. Read
+        at most once per run: a project whose members could not be read stays unknown until the next run."""
         c = self.c
-        readers = c._project_reader_ids.get(int(project_id))
+        pid = int(project_id)
+        readers = c._project_reader_ids.get(pid)
         if readers is not None:
             return readers
-        res = await c.runtime.ds_call(c.data_source.list_project_members_all, project_id=int(project_id), get_all=True)
-        if not res.success or not res.data:
+        if pid in c._project_readers_unknown:
             return None
-        return project_reader_ids(res.data)
+        res = await c.runtime.ds_call(WholePages(c.data_source.list_project_members_all), project_id=pid)
+        if not res.success or not res.data:
+            c._project_readers_unknown.add(pid)
+            return None
+        c._project_reader_ids[pid] = readers = project_reader_ids(res.data)
+        return readers

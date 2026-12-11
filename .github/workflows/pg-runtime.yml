@@ -199,6 +199,11 @@ on:
       - 'backend/python/app/connectors/sources/atlassian/jira_cloud/connector.py'
       - 'backend/python/app/connectors/core/base/data_processor/data_source_entities_processor.py'
       - 'backend/python/app/connectors/core/base/connector/listed_authenticators.py'
+      # tests/integration/graph_db/postgres/test_gitlab_confidential_rejudge.py runs the GitLab check of stored
+      # confidential issues through the processor
+      - 'backend/python/tests/integration/graph_db/gitlab_rejudge_support.py'
+      - 'backend/python/app/ee/permission_sync/gitlab.py'
+      - 'backend/python/app/connectors/sources/gitlab/**'
       # the stored row the git source's listing reads (tests/integration/graph_db/postgres/test_stored_row_equality_pg.py)
       - 'backend/python/app/connectors/core/base/content_cache/types.py'
       - 'backend/python/app/connectors/sources/github_teams/models.py'

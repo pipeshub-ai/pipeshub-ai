@@ -212,6 +212,7 @@ class FakeGitLab:
         self.uploads: dict[str, bytes] = {}
         self.valid_tokens: set[str] = {"token-1"}
         self.current_user_by_token: dict[str, int] = {}
+        self.awaiting: set[int] = set()  # members whose membership waits for a seat (no access until approved)
         self.max_per_page = 100
         self.graphql_page_size = 100
         self.requests: list[SeenRequest] = []
@@ -461,7 +462,7 @@ class FakeGitLab:
         rows = []
         for uid, level in sorted(levels.items()):
             row = {k: v for k, v in self.users[uid].to_json().items() if k != "public_email"}
-            rows.append({**row, "access_level": level})
+            rows.append({**row, "access_level": level, **({"membership_state": "awaiting"} if uid in self.awaiting else {})})
         return rows
 
     def _level_for(self, user: GLUser | None, project: GLProject) -> int:

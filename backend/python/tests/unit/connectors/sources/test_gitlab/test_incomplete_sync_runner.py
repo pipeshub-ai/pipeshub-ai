@@ -62,6 +62,7 @@ def _connector(cls, problems: list[str], *, rate_limited: bool = False):  # noqa
     c.drop_authenticator_link_if_listed = AsyncMock()
     c.authenticator_email = AsyncMock(return_value="a@b.c")
     c._read_token_account = AsyncMock()
+    c._remember_token_ids = AsyncMock()
     c.removing_listed_authenticator_link_on_failure = lambda: contextlib.nullcontext()
     c._register_authenticated_identity = AsyncMock()
     c.creator_email = "a@b.c"

@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-from app.connectors.sources.gitlab.listing import UpdateOrderedListing
+from app.connectors.sources.gitlab.listing import UpdateOrderedListing, WholePages
 from app.sources.client.gitlab.gitlab import GitLabResponse
 
 
@@ -113,3 +113,76 @@ async def test_a_failed_page_says_so_and_keeps_what_was_read() -> None:
     assert res.success is False
     assert res.status_code == 502
     assert [i.id for i in res.data] == [1, 2, 3]
+
+
+class _Pages:
+    """What python-gitlab hands back for ``iterator=True``: rows fetched a page at a time, numbered as GitLab's
+    ``X-Page`` numbers them (None: no such header). An exception in place of a page is the failed request for it."""
+
+    def __init__(self, pages: list[list | Exception], numbers: list[int | None] | None = None) -> None:
+        self.pages = pages
+        self.numbers = numbers or list(range(1, len(pages) + 1))
+        self.at = 0
+
+    @property
+    def current_page(self) -> int:
+        number = self.numbers[self.at]
+        assert number is not None
+        return number
+
+    def __iter__(self):  # noqa: ANN204
+        for i, page in enumerate(self.pages):
+            self.at = i
+            if isinstance(page, Exception):
+                raise page
+            yield from page
+
+
+class _Refused(Exception):
+    response_code = 403
+
+
+def _whole(pages: object) -> GitLabResponse:
+    def list_project_members_all(**kwargs: object) -> GitLabResponse:
+        assert kwargs == {"project_id": 11, "iterator": True}
+        return GitLabResponse(success=True, data=pages)
+
+    return WholePages(list_project_members_all)(project_id=11)
+
+
+class TestWholePages:
+    def test_every_page_with_rows_is_a_whole_read(self) -> None:
+        res = _whole(_Pages([[1, 2], [3]]))
+        assert (res.success, res.data) == (True, [1, 2, 3])
+
+    def test_a_page_after_the_first_that_comes_back_empty_is_a_cut(self) -> None:
+        # GitLab gives such a page no next link: without this the walk would end there and look whole.
+        res = _whole(_Pages([[1, 2], []]))
+        assert (res.success, res.data) == (False, [1, 2])
+        assert res.error == "page 2 came back empty"
+
+    def test_pages_gitlab_did_not_number_are_a_cut(self) -> None:
+        res = _whole(_Pages([[1, 2], [3]], numbers=[1, None]))
+        assert not res.success
+
+    def test_no_rows_at_all_is_an_empty_read(self) -> None:
+        # Callers take an empty member list as unknown, not as nobody.
+        res = _whole(_Pages([[]], numbers=[None]))
+        assert (res.success, res.data) == (True, [])
+
+    def test_a_page_that_fails_is_a_failed_read_with_its_status(self) -> None:
+        res = _whole(_Pages([[1, 2], _Refused("403 Forbidden")]))
+        assert (res.success, res.data, res.status_code) == (False, [1, 2], 403)
+
+    def test_a_failed_first_read_and_a_whole_list_pass_through(self) -> None:
+        failed = GitLabResponse(success=False, error="boom", status_code=503)
+        assert WholePages(lambda **_: failed)() is failed
+        whole = GitLabResponse(success=True, data=[1])
+        assert WholePages(lambda **_: whole)() is whole
+
+    def test_it_is_named_as_the_listing_it_reads(self) -> None:
+        def list_group_members_all() -> None: ...
+
+        wrapped = WholePages(list_group_members_all)
+        assert wrapped.__name__ == "list_group_members_all"
+        assert "list_group_members_all" in repr(wrapped)

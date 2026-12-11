@@ -101,7 +101,9 @@ async def test_member_listing_answering_empty_keeps_stored_access(world, org) ->
     gl.add_issue(p, "Issue", author=org["dev"])
     await world.sync()
     fail(world, ends(f"{pid(p)}/members/all"), status="empty", times=100)
-    await world.sync()
+    # Who may read the project is unknown: its stored access is kept unchecked, and the run says so.
+    err = await world.sync(expect_error=True)
+    assert "GitLab listed none" in str(err)
     gl.faults.clear()
     diff = await world.diff()
     assert diff.clean(), diff
