@@ -271,7 +271,7 @@ async def test_a_sync_running_on_the_repository_keeps_its_run(rig: SyncRig) -> N
         record = blobs_of(rig.proc, 1)["src/a.c"]
         assert await git.fetch_blobs(rig.source.repo(), {record.file_hash: [record.file_path]}) is True
         assert git._runs.get(key) is run, "a read's fetch must not take over or end the sync's run"
-        assert not run.owners, "the read's git group is its own (the run can end before the read's fetch does)"
+        assert not run.owners.files, "the read's git group is its own (the run can end before the read's fetch does)"
     finally:
         git._finish(run)
 
@@ -364,8 +364,8 @@ async def test_a_read_fetch_stops_beating_a_folder_before_it_is_removed(rig: Syn
     staging = layout.staging_dir(git.cache_root, git.key_of(1), "b" * 32)
     staging.mkdir(parents=True)
     owner = layout.owner_file(staging)
-    reading = git_sync._ReadOwners()
-    reading.owners[owner] = git_sync.lifecycle.record_group(staging, os.getpid(), tick_s=0.01)
+    reading = git_sync._OwnerFiles()
+    reading.files[owner] = git_sync.lifecycle.record_group(staging, os.getpid(), tick_s=0.01)
     real_beat = owner_mod.beat
     in_beat, finish = threading.Event(), threading.Event()
     calls: list[Path] = []
@@ -382,10 +382,10 @@ async def test_a_read_fetch_stops_beating_a_folder_before_it_is_removed(rig: Syn
     try:
         assert await until(in_beat.is_set)
         with pytest.raises(AssertionError, match="it waited"):
-            done_without_waiting(reading.release(staging))  # a beat is in flight: the release waits for it
+            done_without_waiting(reading.release(owner))  # a beat is in flight: the release waits for it
         finish.set()
-        await reading.release(staging)
-        assert not reading.owners, "a released folder is never beaten again"
+        await reading.release(owner)
+        assert not reading.files, "a released folder is never beaten again"
         shutil.rmtree(staging)  # what ``_fetch_once`` does once the release returns
         assert not staging.exists(), "no owner.json was written back into it"
         assert calls == [owner]
@@ -393,6 +393,119 @@ async def test_a_read_fetch_stops_beating_a_folder_before_it_is_removed(rig: Syn
         finish.set()
         beating.cancel()
         await asyncio.gather(beating, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cancelled", [False, True], ids=["ends", "cancelled"])
+@pytest.mark.parametrize("holder", ["sync_run", "read"])
+async def test_a_beat_in_flight_never_keeps_a_removed_staging_folder(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch, holder: str, cancelled: bool,
+) -> None:
+    """``_fetch_once`` calls ``on_end``, then removes its staging folder. A beat of the folder's owner file still in flight then
+    (in a worker thread) writes owner.json after the removal has listed the folder: the last rmdir fails, the folder stays
+    naming this live process, and ``judge_dir`` calls it live on this host until a restart, which holds back the connector's
+    removal and the repository's idle removal. Whoever beats the file (the sync run, or a read's own fetch) must let that beat
+    finish before the removal starts, also when the fetch is cancelled while it waits (``close``)."""
+    import threading
+
+    from app.connectors.core.base.content_cache import layout
+    from app.connectors.core.base.content_cache import owner as owner_mod
+
+    monkeypatch.setattr(git_sync, "WATCH_TICK_S", 0.01)
+    git = rig.repos()[0].git
+    key = git.key_of(1)
+    staging = layout.staging_dir(git.cache_root, key, "c" * 32)
+    staging.mkdir(parents=True)
+    real_beat = owner_mod.beat
+    in_beat, may_write, wrote, removed = (threading.Event() for _ in range(4))
+    removing = asyncio.Event()
+    beats: list[Path] = []
+
+    def held_beat(path: Path, held: owner_mod.OwnerFile) -> owner_mod.OwnerFile:
+        beats.append(path)
+        if len(beats) > 1:
+            return real_beat(path, held)
+        in_beat.set()
+        may_write.wait(10)
+        try:
+            return real_beat(path, held)
+        finally:
+            wrote.set()
+
+    def remove() -> None:
+        """``shutil.rmtree(staging, True)`` in its own order: list and unlink the entries, then rmdir (ENOTEMPTY ignored)."""
+        for name in os.listdir(staging):
+            os.unlink(staging / name)
+        may_write.set()  # a beat still in flight lands here, after the listing
+        wrote.wait(10)
+        with contextlib.suppress(OSError):
+            staging.rmdir()
+        removed.set()
+
+    async def fetch_ends() -> None:
+        """What ``_fetch_once``'s ``finally`` does."""
+        try:
+            await git._end_hook(staging)
+        finally:
+            removing.set()
+            await asyncio.to_thread(remove)
+
+    monkeypatch.setattr(owner_mod, "beat", held_beat)
+    run = beating = token = None
+    if holder == "sync_run":
+        run, _watchdog = git._start(key)
+    else:
+        reading = git_sync._OwnerFiles()
+        token = git_sync._READ_OWNERS.set(reading)
+        beating = asyncio.ensure_future(reading.beat_forever())
+    try:
+        git._spawn_hook(staging, os.getpid())  # the fetch's git group, recorded in the folder's owner file
+        assert await until(in_beat.is_set), "precondition: a beat of the folder is in flight"
+        ending = asyncio.ensure_future(fetch_ends())
+        for _ in range(5):
+            await asyncio.sleep(0)  # the end hook runs as far as it can
+        if cancelled:
+            ending.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
+        if not removing.is_set():
+            may_write.set()  # the removal waits for the beat in flight: let it finish
+        assert await until(removed.is_set)
+        await asyncio.gather(ending, return_exceptions=True)
+        left = sorted(os.listdir(staging)) if staging.exists() else []
+        assert not staging.exists(), (
+            f"a beat landed during the removal: the folder stayed with {left}, "
+            f"live on this host: {owner_mod.judge_dir(staging, owner_mod.HeartbeatWatcher()).live}"
+        )
+    finally:
+        may_write.set()
+        if run is not None:
+            git._finish(run)
+        if beating is not None:
+            beating.cancel()
+            await asyncio.gather(beating, return_exceptions=True)
+        if token is not None:
+            git_sync._READ_OWNERS.reset(token)
+
+
+async def test_a_listing_stage_is_released_by_the_run_before_it_is_removed(rig: SyncRig) -> None:
+    """A listing fetch runs in ``<stage>/repo`` and the run holds the stage's owner file; the listing's ``on_end`` (the sync's
+    end hook) makes the run let go of it before the stage is removed."""
+    from app.connectors.core.base.content_cache import layout
+
+    git = rig.repos()[0].git
+    key = git.key_of(1)
+    stage = layout.staging_dir(git.cache_root, key, "e" * 32)
+    (stage / "repo").mkdir(parents=True)
+    run, _watchdog = git._start(key)
+    try:
+        git._spawn_hook(stage / "repo", os.getpid())
+        assert layout.owner_file(stage) in run.owners.files, "precondition: the run beats the stage's owner file"
+        listing = git._listing(rig.source.repo())
+        assert listing.on_end is not None
+        await listing.on_end(stage)
+        assert layout.owner_file(stage) not in run.owners.files
+    finally:
+        git._finish(run)
 
 
 async def test_a_read_is_served_from_git_while_a_full_sync_runs(rig: SyncRig) -> None:
@@ -528,14 +641,14 @@ async def test_a_staging_dir_removed_by_its_fetch_is_not_made_again_by_the_heart
         staging.mkdir(parents=True)
         run.on_spawn(staging, os.getpid())
         owner = layout.owner_file(staging)
-        assert owner in run.owners
-        held = run.owners[owner]
+        assert owner in run.owners.files
+        held = run.owners.files[owner]
         owner.unlink()
         staging.rmdir()  # what ``_fetch_once`` does when its fetch ends
         with pytest.raises(FileNotFoundError):
             owner_mod.beat(owner, held)  # a heartbeat never makes the directory again
         assert not staging.exists()
-        assert await until(lambda: owner not in run.owners)
+        assert await until(lambda: owner not in run.owners.files)
         assert not staging.exists()
     finally:
         git._finish(run)

@@ -4,8 +4,10 @@ through the loopback smart-HTTP host of ``tests/support/git_sync_rig``."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import os
+import shutil
 import signal
 import threading
 from typing import TYPE_CHECKING
@@ -214,6 +216,170 @@ async def test_a_fetch_and_walk_leave_nothing_in_staging(rig: SyncRig, monkeypat
 
     assert await repos.git.history.commit_dates(_repo(rig), rig.source.head(), ["src/f0.py"]) is not None
     assert list((layout.repo_dir(repos.git.cache_root, key) / "staging").iterdir()) == []
+
+
+def _released(git: git_sync_mod.GitSync, path: Path) -> bool:
+    """The run no longer holds ``path`` (or has ended): the fetch or walk that recorded it has ended."""
+    run = git._runs.get(git.key_of(1))
+    return run is None or path not in run.owners.files
+
+
+@needs_setpriv
+async def test_a_beat_in_flight_when_the_walk_ends_leaves_no_owner_file_on_the_history(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk records its git group from the worker thread that streams ``git log``, and the run beats
+    ``history.git/owner.json`` until the walk ends. A beat still writing when the walk took the file away put it back, naming
+    this live process: every sweep on this host then kept the history until a restart. The walk's end waits for that beat."""
+    repos, _c = rig.repos()
+    owner = layout.owner_file(layout.history_dir(repos.git.cache_root, repos.git.key_of(1)))
+    in_beat, may_write, wrote = threading.Event(), threading.Event(), threading.Event()
+    beat = owner_mod.beat
+    held: list[Path] = []
+
+    def held_beat(path: Path, owned: owner_mod.OwnerFile) -> owner_mod.OwnerFile:
+        if path != owner or held:
+            return beat(path, owned)
+        held.append(path)
+        in_beat.set()
+        may_write.wait(30)
+        try:
+            return beat(path, owned)
+        finally:
+            wrote.set()
+
+    def after_a_held_beat(chunks: Iterable[bytes]) -> Iterator[tuple[int | None, bytes]]:
+        assert in_beat.wait(30)  # the walk ends only once a beat of its owner file is in flight
+        yield from iter_log_paths(chunks)
+
+    monkeypatch.setattr(owner_mod, "beat", held_beat)
+    monkeypatch.setattr(git_sync_mod, "WATCH_TICK_S", 0.01)
+    monkeypatch.setattr(git_history, "iter_log_paths", after_a_held_beat)
+    dating = asyncio.ensure_future(repos.git.history.commit_dates(_repo(rig), rig.source.head(), ["src/f0.py"]))
+    try:
+        assert await until(lambda: in_beat.is_set() and _released(repos.git, owner))
+        may_write.set()  # the beat in flight writes now, after the walk's end began
+        assert await dating is not None
+        assert await until(wrote.is_set)
+    finally:
+        may_write.set()
+        await asyncio.gather(dating, return_exceptions=True)
+    assert not owner.exists(), "a beat landed after the walk's end: history.git names this live process"
+
+
+@needs_setpriv
+async def test_a_beat_in_flight_when_the_fetch_ends_never_keeps_its_staging_dir(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The history fetch's staging dir is removed once its packs are adopted. A run beat still writing its owner file during
+    that removal put the file back after the removal had listed the dir: the dir stayed, naming this live process."""
+    repos, _c = rig.repos()
+    staging = layout.repo_dir(repos.git.cache_root, repos.git.key_of(1)) / "staging"
+    in_beat, may_write, wrote = threading.Event(), threading.Event(), threading.Event()
+    removing = asyncio.Event()
+    beat, adopt, to_thread, rmtree = owner_mod.beat, git_history._adopt, asyncio.to_thread, shutil.rmtree
+    held: list[Path] = []
+
+    def held_beat(path: Path, owned: owner_mod.OwnerFile) -> owner_mod.OwnerFile:
+        if path.parent.parent != staging or held:
+            return beat(path, owned)
+        held.append(path)
+        in_beat.set()
+        may_write.wait(30)
+        try:
+            return beat(path, owned)
+        finally:
+            wrote.set()
+
+    def adopt_after_a_held_beat(work: Path, history: Path, head_sha: str) -> None:
+        assert in_beat.wait(30)  # the fetch ends only once a beat of its owner file is in flight
+        adopt(work, history, head_sha)
+
+    def remove(stage: Path) -> None:
+        """``rmtree(stage, True)`` in its own order: every entry, then the dir itself (ENOTEMPTY ignored)."""
+        for entry in os.listdir(stage):
+            target = stage / entry
+            rmtree(target) if target.is_dir() and not target.is_symlink() else target.unlink()
+        may_write.set()  # a beat still in flight lands here, after the listing
+        wrote.wait(30)
+        with contextlib.suppress(OSError):
+            stage.rmdir()
+
+    def to_thread_seen(func, *args, **kwargs):  # noqa: ANN202
+        if func is shutil.rmtree and args and args[0].parent == staging:
+            removing.set()  # on the loop, in the step that starts the removal
+            return to_thread(remove, args[0])
+        return to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(owner_mod, "beat", held_beat)
+    monkeypatch.setattr(git_sync_mod, "WATCH_TICK_S", 0.01)
+    monkeypatch.setattr(git_history, "_adopt", adopt_after_a_held_beat)
+    monkeypatch.setattr(asyncio, "to_thread", to_thread_seen)
+    dating = asyncio.ensure_future(repos.git.history.commit_dates(_repo(rig), rig.source.head(), ["src/f0.py"]))
+    try:
+        assert await until(lambda: removing.is_set() or (in_beat.is_set() and _released(repos.git, held[0])))
+        if not removing.is_set():
+            may_write.set()  # the removal waits for the beat in flight: let it finish
+        assert await dating is not None
+    finally:
+        may_write.set()
+        await asyncio.gather(dating, return_exceptions=True)
+    assert list(staging.iterdir()) == [], "a beat landed during the removal: the staging dir names this live process"
+
+
+@needs_setpriv
+@pytest.mark.parametrize("where", ["fetch", "walk"])
+async def test_a_backfill_cancelled_while_its_end_waits_for_a_beat_still_removes_what_it_held(
+    rig: SyncRig, monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    """A new sync cancels the backfill. A cancel that lands while the fetch's or the walk's end waits for a beat in flight
+    must not skip the removal after it: the staging dir, or history.git's owner file, would stay naming this live process."""
+    repos, _c = rig.repos()
+    key = repos.git.key_of(1)
+    staging = layout.repo_dir(repos.git.cache_root, key) / "staging"
+    history_owner = layout.owner_file(layout.history_dir(repos.git.cache_root, key))
+    in_beat, may_write = threading.Event(), threading.Event()
+    beat, adopt = owner_mod.beat, git_history._adopt
+    held: list[Path] = []
+
+    def ours(path: Path) -> bool:
+        return path.parent.parent == staging if where == "fetch" else path == history_owner
+
+    def held_beat(path: Path, owned: owner_mod.OwnerFile) -> owner_mod.OwnerFile:
+        if ours(path) and not held:
+            held.append(path)
+            in_beat.set()
+            may_write.wait(30)
+        return beat(path, owned)
+
+    def adopt_after_a_held_beat(work: Path, history: Path, head_sha: str) -> None:
+        if where == "fetch":
+            assert in_beat.wait(30)  # the fetch ends only once a beat of its owner file is in flight
+        adopt(work, history, head_sha)
+
+    def walk_after_a_held_beat(chunks: Iterable[bytes]) -> Iterator[tuple[int | None, bytes]]:
+        if where == "walk":
+            assert in_beat.wait(30)  # the walk ends only once a beat of its owner file is in flight
+        yield from iter_log_paths(chunks)
+
+    monkeypatch.setattr(owner_mod, "beat", held_beat)
+    monkeypatch.setattr(git_sync_mod, "WATCH_TICK_S", 0.01)
+    monkeypatch.setattr(git_history, "_adopt", adopt_after_a_held_beat)
+    monkeypatch.setattr(git_history, "iter_log_paths", walk_after_a_held_beat)
+    dating = asyncio.ensure_future(repos.git.history.commit_dates(_repo(rig), rig.source.head(), ["src/f0.py"]))
+    try:
+        assert await until(lambda: in_beat.is_set() and _released(repos.git, held[0]))
+        dating.cancel()  # lands while the end waits for the beat in flight
+        for _ in range(5):
+            await asyncio.sleep(0)
+        may_write.set()
+        with pytest.raises(asyncio.CancelledError):
+            await dating
+    finally:
+        may_write.set()
+        await asyncio.gather(dating, return_exceptions=True)
+    assert list(staging.iterdir()) == [], "the cancel skipped the staging dir's removal"
+    assert not history_owner.exists(), "the cancel skipped the removal of history.git's owner file"
 
 
 @needs_setpriv
