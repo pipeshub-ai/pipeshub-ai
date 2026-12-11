@@ -169,7 +169,7 @@ def decode_source(raw: bytes) -> bytes:
         raw.decode("utf-8")
         return raw
     except UnicodeDecodeError:
-        return decode_text(raw).encode("utf-8")
+        return decode_text(raw, source_code=True).encode("utf-8")
 
 
 def _text(node: Node, src: bytes) -> str:

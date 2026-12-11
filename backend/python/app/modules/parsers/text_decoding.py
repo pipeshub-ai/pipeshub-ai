@@ -87,26 +87,37 @@ def _declared_codec(content: bytes) -> str | None:
 
 # PEP 263: a comment in the first two lines naming the encoding (`# -*- coding: latin-1 -*-`, `# vim:fileencoding=...`).
 _CODING_COOKIE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
+# Text codecs that cannot be a source file's encoding: multi-byte without a BOM (read as garbage), or ones that
+# rewrite the text (`unicode_escape` turns a `\n` in a string into a newline, moving every line after it).
+_NOT_SOURCE_CODECS = frozenset({"utf-7", "unicode-escape", "raw-unicode-escape", "punycode", "idna", "undefined"})
 
 
 def _coding_cookie(content: bytes) -> str | None:
-    for line in content.split(b"\n", 2)[:2]:
+    """The text codec a PEP 263 declaration names: on line 1, or on line 2 when line 1 is a comment or blank."""
+    for number, line in enumerate(content.split(b"\n", 2)[:2]):
         match = _CODING_COOKIE.match(line)
         if match:
             try:
-                return codecs.lookup(match.group(1).decode("ascii")).name
+                info = codecs.lookup(match.group(1).decode("ascii"))
             except (LookupError, UnicodeDecodeError):
                 return None
+            name = info.name.replace("_", "-")
+            if not getattr(info, "_is_text_encoding", True) or name in _NOT_SOURCE_CODECS \
+                    or name.startswith(("utf-16", "utf-32")):
+                return None  # base64, rot13, zlib, hex, undefined, ...
+            return info.name
+        if number == 0 and line.strip() and not line.lstrip().startswith(b"#"):
+            return None
     return None
 
 
-def decode_text(content: bytes | str, *, html: bool = False) -> str:
+def decode_text(content: bytes | str, *, html: bool = False, source_code: bool = False) -> str:
     """Return *content* as text, never raising on an unexpected encoding.
 
     Order: byte-order mark; for HTML, a declared stateful charset such as
     ISO-2022-JP; strict UTF-8; for HTML, any other declared charset, read the
-    way browsers read its label; otherwise a PEP 263 coding declaration in the
-    first two lines, as Python reads it; then Windows-1252 with undefined bytes
+    way browsers read its label; for *source_code*, a PEP 263 coding declaration
+    in the first two lines, as Python reads it; then Windows-1252 with undefined bytes
     replaced (a superset of Latin-1's printable range, which editors write as "latin-1").
     """
     if isinstance(content, str):
@@ -132,12 +143,12 @@ def decode_text(content: bytes | str, *, html: bool = False) -> str:
     except UnicodeDecodeError:
         pass
 
-    if not html:
+    if source_code:
         declared = _coding_cookie(content)
     if declared:
         try:
             return content.decode(declared)
-        except UnicodeDecodeError:
+        except (UnicodeError, LookupError):
             pass
 
     # A UTF-8 file with a few damaged bytes still has far more valid multi-byte
