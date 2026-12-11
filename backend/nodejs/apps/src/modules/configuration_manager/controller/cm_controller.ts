@@ -474,10 +474,6 @@ export const getStorageConfig =
         const encryptedS3Config = parsedConfig.s3;
 
         if (encryptedS3Config) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const s3Config = EncryptionService.getInstance(
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
@@ -485,6 +481,17 @@ export const getStorageConfig =
 
           const { accessKeyId, secretAccessKey, region, bucketName } =
             JSON.parse(s3Config);
+          const useIamRole =
+            resolveS3Credentials({ accessKeyId, secretAccessKey }).kind !==
+            'explicit';
+          // An admin's settings page sees where files go, never the keys.
+          if (userId) {
+            res
+              .status(200)
+              .json({ storageType, useIamRole, region, bucketName })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -507,10 +514,6 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const azureBlobConfig = JSON.parse(
             EncryptionService.getInstance(
               configManagerConfig.algorithm,
@@ -525,6 +528,19 @@ export const getStorageConfig =
             endpointSuffix,
             containerName,
           } = azureBlobConfig;
+          if (userId) {
+            res
+              .status(200)
+              .json({
+                storageType,
+                endpointProtocol,
+                accountName,
+                endpointSuffix,
+                containerName,
+              })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -543,14 +559,10 @@ export const getStorageConfig =
       }
 
       if (storageType === storageTypes.LOCAL) {
-        if (userId) {
-          res.status(200).json({}).end();
-          return;
-        }
         const localConfig = parsedConfig.local;
         res
           .status(200)
-          .json(JSON.parse(localConfig || '{}'))
+          .json({ storageType, ...JSON.parse(localConfig || '{}') })
           .end();
         return;
       }

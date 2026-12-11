@@ -11,6 +11,8 @@ vi.mock('@/lib/api', () => ({
 }));
 vi.mock('@/config', () => ({ WorkspaceMenu: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+// The footer's setup list reads the router and its own requests; this file tests the org and logo cache.
+vi.mock('@/app/(main)/components/setup-list/setup-list', () => ({ SetupList: () => null }));
 // Radix only renders the <img> once it has loaded, which never happens in jsdom.
 vi.mock('@/app/components/ui/user-avatar', async (importOriginal) => ({
   ...(await importOriginal<object>()),

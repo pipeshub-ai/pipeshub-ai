@@ -182,6 +182,23 @@ vi.mock('@/chat/project-api', () => ({
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
 
+// The setup chat has its own tests; here only where the page puts it.
+let setupChatVisible = false;
+vi.mock('../setup-chat/use-setup-chat', () => ({
+  useSetupChat: () => ({
+    visible: setupChatVisible,
+    current: 'model',
+    lines: [],
+    mailDone: false,
+    close: vi.fn(),
+    skip: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
+vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
+vi.mock('../setup-chat/setup-panels', () => ({ SetupPanels: () => null }));
+
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
   toast: {
@@ -320,6 +337,7 @@ beforeEach(() => {
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
+  setupChatVisible = false;
   window.history.replaceState(null, '', '/chat/');
   fetchConversations.mockResolvedValue({ conversations: [], pagination: PAGINATION });
   fetchModelsForContext.mockResolvedValue(undefined);
@@ -360,6 +378,43 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
+    setupChatVisible = true;
+    renderPage();
+    expect(screen.getByText('Setup conversation')).toBeTruthy();
+    expect(screen.getByText('Setup step card')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a project chat keeps its own new-chat view, without the setup chat', () => {
+    setupChatVisible = true;
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    renderPage('projectId=p1');
+    expect(screen.queryByText('Setup conversation')).toBeNull();
+    expect(screen.queryByText('Setup step card')).toBeNull();
+  });
+
+  it('tells a member what they can ask on their first new chat only; an admin never gets that line', () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const base = { firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test', avatarUrl: null, hasLoggedIn: true };
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:member-1');
+    useUserStore.setState({ profile: { ...base, userId: 'member-1', isAdmin: false } });
+    renderPage();
+    expect(screen.getByText(member)).toBeTruthy();
+    cleanup();
+
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    cleanup();
+
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:admin-1');
+    useUserStore.setState({ profile: { ...base, userId: 'admin-1', isAdmin: true } });
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {

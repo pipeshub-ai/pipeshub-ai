@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Ihrem Team beitreten",
+      "subtitle": "Wählen Sie ein Passwort, um Ihr Konto fertig einzurichten.",
+      "doneTitle": "Sie sind dabei",
+      "doneBody": "Ihr Konto ist bereit. Melden Sie sich an und stellen Sie Fragen: Antworten kommen mit ihren Quellen, aus dem, worauf Sie bereits Zugriff haben."
+    },
     "failure": {
       "missingTokenMessage": "Diese Seite ist nur über einen E-Mail-Link zum Zurücksetzen des Passworts zugänglich. Bitte verwenden Sie die Option „Passwort vergessen“ auf der Anmeldeseite.",
       "inviteExpiredMessage": "Dieser Einladungslink ist abgelaufen. Bitte bitten Sie Ihren Organisationsadministrator um eine neue Einladung.",
@@ -11774,6 +11780,160 @@
       "showCollections": "Sammlungen einblenden",
       "hideDetails": "Details ausblenden",
       "showDetails": "Details einblenden"
+    }
+  },
+  "setupRequired": {
+    "emailOff": {
+        "title": "E-Mail ist nicht eingerichtet",
+        "body": "Dieser Server kann noch keine E-Mails senden, daher kann kein Link und kein Code verschickt werden. Bitten Sie Ihren PipesHub-Admin, E-Mail zu aktivieren."
+      },
+    "llm": {
+      "title": "Verbinden Sie ein KI-Modell, um fortzufahren",
+      "body": "PipesHub braucht ein KI-Modell, bevor es antworten oder einen Agenten ausführen kann.",
+      "action": "Modell verbinden"
+    },
+    "embedding": {
+      "title": "Bestätigen Sie das Embedding-Modell, um fortzufahren",
+      "body": "Es macht Ihre Dateien durchsuchbar. Das integrierte Modell braucht keinen Schlüssel und lässt sich nach der Indexierung nur schwer ändern.",
+      "action": "Embeddings prüfen"
+    },
+    "storage": {
+      "title": "Wählen Sie einen Dateispeicher, um fortzufahren",
+      "body": "Hochgeladene und synchronisierte Dateien brauchen einen Ablageort.",
+      "action": "Speicher wählen"
+    },
+    "smtp": {
+      "title": "Aktivieren Sie E-Mail, um fortzufahren",
+      "body": "Einladungen werden über Ihren eigenen Mailserver versendet.",
+      "action": "E-Mail aktivieren"
+    },
+    "held": "Ihre Frage ist gespeichert: „{{question}}“",
+    "askAdmin": "Nur ein Workspace-Admin kann das einrichten.",
+    "askAgain": "Jetzt fragen",
+    "dismiss": "Schließen"
+  },
+  "storageSettings": {
+    "nav": "Speicher",
+    "title": "Speicher",
+    "subtitle": "Wo hochgeladene Dateien abgelegt werden. Die eigene Festplatte dieses Servers funktioniert sofort; Sie können auch Ihre Cloud angeben.",
+    "keysSaved": "Schlüssel sind gespeichert, werden aber nie angezeigt. Geben Sie sie erneut ein, um eine Änderung zu speichern."
+  },
+  "setupList": {
+    "title": "PipesHub einrichten",
+    "subtitle": "{{done}} von {{total}} erledigt. Die meisten Schritte dauern eine Minute.",
+    "completeTitle": "Alles eingerichtet",
+    "completeSubtitle": "Alles hier lässt sich in den Einstellungen ändern.",
+    "progress": "Einrichtungsfortschritt",
+    "collapse": "Einrichtungsschritte einklappen",
+    "expand": "Einrichtungsschritte anzeigen",
+    "hide": "Einrichtungsliste ausblenden",
+    "doneSuffix": "(erledigt)",
+    "needsEmail": "Braucht E-Mail",
+    "steps": {
+      "model": {
+        "label": "KI-Modell verbinden",
+        "hint": "Ohne Modell kann nichts antworten."
+      },
+      "embeddings": {
+        "label": "Embeddings wählen",
+        "hint": "Damit werden Ihre Datensätze durchsuchbar."
+      },
+      "storage": {
+        "label": "Dateispeicher wählen",
+        "hint": "Wo hochgeladene Dateien abgelegt werden."
+      },
+      "app": {
+        "label": "Erste App verbinden",
+        "hint": "Damit Antworten aus der Arbeit Ihres Unternehmens kommen."
+      },
+      "mail": {
+        "label": "E-Mail aktivieren",
+        "hint": "Einladungen und Passwort-Resets werden per E-Mail versendet."
+      },
+      "invite": {
+        "label": "Team einladen",
+        "hint": "PipesHub wird besser, je mehr Ihr Team es nutzt."
+      }
+    },
+    "spotlight": {
+      "title": "Zuerst die Einrichtung abschließen",
+      "body": "Ein paar Schritte, und PipesHub kann aus dem Wissen Ihres Teams antworten. Diese Liste merkt sich, wo Sie sind.",
+      "start": "Los geht’s",
+      "later": "Erst umsehen"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Fragen Sie nach den Dokumenten, Tickets und Unterhaltungen Ihres Teams. Antworten kommen mit ihren Quellen, und Sie sehen nur, worauf Sie bereits Zugriff haben.",
+    "title": "PipesHub einrichten",
+    "close": "Einrichtung schließen",
+    "closeFailed": "Der Einrichtungschat konnte nicht geschlossen werden",
+    "notNow": "Nicht jetzt",
+    "modelSaved": "{{name}} ist verbunden",
+    "lines": {
+      "hello": "Willkommen bei PipesHub. Ich richte den Rest hier mit Ihnen ein, Schritt für Schritt. Das dauert etwa fünf Minuten, und die Liste links merkt sich, wo Sie sind, falls Sie zwischendurch gehen.",
+      "model": {
+        "ask": "Zuerst das KI-Modell, das antwortet. PipesHub läuft auf Ihrem eigenen Server und nutzt daher einen Anbieter und Schlüssel, den Sie mitbringen, oder ein selbst gehostetes Modell. Ohne Modell kann nichts antworten.",
+        "done": "Ihr KI-Modell ist verbunden und antwortet ab jetzt."
+      },
+      "embeddings": {
+        "ask": "Als Nächstes das Embedding-Modell. Damit kann ich Ihre Dokumente nach Bedeutung durchsuchen, nicht nur nach passenden Wörtern. Das vom System bereitgestellte läuft auf diesem Server und braucht keinen Schlüssel.",
+        "done": "Erledigt. Die Suche ist eingerichtet."
+      },
+      "storage": {
+        "ask": "Dann der Speicher: wo die Dateien liegen, die ich indexiere. Die Festplatte dieses Servers funktioniert sofort, oder Sie verweisen mich auf Ihren S3-Bucket.",
+        "done": "Der Speicher ist eingerichtet."
+      },
+      "app": {
+        "ask": "Jetzt Ihre erste App. Von dort kommen die Antworten, also wählen Sie den Ort, an dem Ihr Team wirklich arbeitet.",
+        "done": "Ihre App ist verbunden, und ich lese sie gerade. Alles Indexierte taucht in Antworten auf, sobald es da ist.",
+        "skip": "In Ordnung. Solange keine App verbunden ist, kann ich nur aus hochgeladenen Dateien antworten. Sie bleibt auf der Liste, bis Sie so weit sind."
+      },
+      "mail": {
+        "ask": "Dann E-Mail. Einladungen und Passwort-Resets gehen über Ihren eigenen Mailserver, daher braucht es einen, bevor andere beitreten können.",
+        "done": "E-Mail ist aktiviert.",
+        "skip": "E-Mail kann warten, aber ohne sie können keine Einladungen verschickt werden."
+      },
+      "invite": {
+        "ask": "Zum Schluss Ihr Team. Laden Sie es ein, und alle erhalten eine E-Mail zum Beitreten.",
+        "askNoMail": "Zum Schluss Ihr Team. E-Mail ist noch nicht aktiviert: Sie können jetzt Personen hinzufügen, aber die Einladungen werden erst verschickt, wenn sie es ist.",
+        "done": "Ihr Team ist eingeladen. Bis zum Beitritt erscheinen die Personen unter Einstellungen, Benutzer als ausstehend.",
+        "skip": "Kein Problem. Sie können jederzeit unter Einstellungen, Benutzer Personen einladen."
+      },
+      "end": "Das war die Einrichtung. Alles Aufgeschobene steht weiter auf der Liste links. Fragen Sie mich unten alles, und ich antworte aus dem, was Sie verbunden haben, mit jeder Quelle zitiert."
+    },
+    "card": {
+      "eyebrow": "Einrichtung",
+      "model": {
+        "question": "Welches KI-Modell soll antworten?",
+        "hint": "Als Nächstes fügen Sie einen Schlüssel ein oder die Adresse eines selbst gehosteten Modells."
+      },
+      "embeddings": {
+        "question": "Welches Embedding-Modell soll die Suche nutzen?",
+        "hint": "Das Standardmodell braucht keinen Schlüssel. Das eines Anbieters schon.",
+        "default": "Standard (vom System bereitgestellt)"
+      },
+      "storage": {
+        "question": "Wo sollen Dateien gespeichert werden?",
+        "hint": "Später können Sie unter Einstellungen, Speicher in Ihre Cloud wechseln.",
+        "local": "Dieser Server (lokal)",
+        "s3": "Amazon S3"
+      },
+      "app": {
+        "question": "Welche App soll ich zuerst lesen?",
+        "hint": "Unter Connectors können Sie jederzeit weitere verbinden.",
+        "action": "App auswählen"
+      },
+      "mail": {
+        "question": "Mailserver einrichten?",
+        "hint": "Sie brauchen den SMTP-Server, seinen Port und eine Absenderadresse.",
+        "action": "E-Mail einrichten"
+      },
+      "invite": {
+        "question": "Ihr Team dazuholen?",
+        "hint": "Alle erhalten eine E-Mail mit einem Link zum Beitreten.",
+        "hintNoMail": "E-Mail ist noch nicht aktiviert, daher können noch keine Einladungen verschickt werden.",
+        "action": "Personen einladen"
+      }
     }
   }
 }

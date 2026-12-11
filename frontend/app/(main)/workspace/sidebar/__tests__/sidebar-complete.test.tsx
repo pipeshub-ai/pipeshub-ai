@@ -101,7 +101,7 @@ const ADMIN_WORKSPACE = [
   '/workspace/connectors/team', '/workspace/actions/team', '/workspace/mcp-servers/team', '/workspace/bots',
   '/workspace/authentication', '/workspace/service-accounts', '/workspace/mcp-access',
   '/workspace/enterprise/audit-logs', '/workspace/enterprise/agent-activity',
-  '/workspace/license', '/workspace/mail', '/workspace/services',
+  '/workspace/license', '/workspace/mail', '/workspace/storage', '/workspace/services',
   '/workspace/enterprise/usage',
   '/workspace/developer-settings/oauth2',
   '/workspace/enterprise',

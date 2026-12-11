@@ -12,6 +12,7 @@ import {
 } from './token-refresh';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
+import { watchSetupRequired } from './setup-required';
 import { i18n } from '@/lib/i18n';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { applyElectronOverrides } from '@/lib/electron';
@@ -263,6 +264,8 @@ apiClient.interceptors.response.use(
     return rejectShown(processed, originalRequest);
   },
 );
+
+watchSetupRequired(apiClient);
 
 // `isRefreshInProgress` is exported for callers that want to coordinate with
 // the shared lock without triggering a new refresh themselves.

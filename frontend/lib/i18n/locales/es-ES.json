@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Únete a tu equipo",
+      "subtitle": "Elige una contraseña para terminar de configurar tu cuenta.",
+      "doneTitle": "Ya estás dentro",
+      "doneBody": "Tu cuenta está lista. Inicia sesión y pregunta lo que quieras: las respuestas incluyen sus fuentes, de lo que ya puedes ver."
+    },
     "failure": {
       "missingTokenMessage": "Esta página solo es accesible desde un enlace de correo electrónico para restablecer la contraseña. Por favor, utilice la opción Olvidé mi contraseña en la página de inicio de sesión.",
       "inviteExpiredMessage": "Este enlace de invitación ha caducado. Por favor, pida a su administrador de la organización que le envíe una nueva invitación.",
@@ -11983,6 +11989,160 @@
       "showCollections": "Mostrar colecciones",
       "hideDetails": "Ocultar detalles",
       "showDetails": "Mostrar detalles"
+    }
+  },
+  "setupRequired": {
+    "emailOff": {
+        "title": "El correo no está configurado",
+        "body": "Este servidor aún no puede enviar correos, así que no se puede enviar ningún enlace ni código. Pide a tu administrador de PipesHub que active el correo."
+      },
+    "llm": {
+      "title": "Conecta un modelo de IA para continuar",
+      "body": "PipesHub necesita un modelo de IA antes de poder responder o ejecutar un agente.",
+      "action": "Conectar un modelo"
+    },
+    "embedding": {
+      "title": "Confirma el modelo de embeddings para continuar",
+      "body": "Hace que tus archivos se puedan buscar. El modelo integrado no necesita clave y es difícil de cambiar una vez indexados los archivos.",
+      "action": "Revisar embeddings"
+    },
+    "storage": {
+      "title": "Elige el almacenamiento de archivos para continuar",
+      "body": "Los archivos subidos y sincronizados necesitan un lugar donde guardarse.",
+      "action": "Elegir almacenamiento"
+    },
+    "smtp": {
+      "title": "Activa el correo para continuar",
+      "body": "Las invitaciones se envían desde tu propio servidor de correo.",
+      "action": "Activar correo"
+    },
+    "held": "Tu pregunta está guardada: «{{question}}»",
+    "askAdmin": "Solo un administrador del espacio de trabajo puede configurarlo.",
+    "askAgain": "Preguntar ahora",
+    "dismiss": "Descartar"
+  },
+  "storageSettings": {
+    "nav": "Almacenamiento",
+    "title": "Almacenamiento",
+    "subtitle": "Dónde se guardan los archivos subidos. El disco de este servidor funciona desde el principio; si lo prefieres, usa tu nube.",
+    "keysSaved": "Las claves están guardadas pero nunca se muestran. Vuelve a introducirlas para guardar un cambio."
+  },
+  "setupList": {
+    "title": "Configura PipesHub",
+    "subtitle": "{{done}} de {{total}} hechos. La mayoría de los pasos lleva un minuto.",
+    "completeTitle": "Todo listo",
+    "completeSubtitle": "Todo esto se puede cambiar en Ajustes.",
+    "progress": "Progreso de la configuración",
+    "collapse": "Contraer pasos de configuración",
+    "expand": "Mostrar pasos de configuración",
+    "hide": "Ocultar lista de configuración",
+    "doneSuffix": "(hecho)",
+    "needsEmail": "Necesita correo",
+    "steps": {
+      "model": {
+        "label": "Conecta un modelo de IA",
+        "hint": "Nada puede responder hasta que haya uno conectado."
+      },
+      "embeddings": {
+        "label": "Elige embeddings",
+        "hint": "Lo que hace que tus registros se puedan buscar."
+      },
+      "storage": {
+        "label": "Elige el almacenamiento de archivos",
+        "hint": "Dónde se guardan los archivos subidos."
+      },
+      "app": {
+        "label": "Conecta tu primera app",
+        "hint": "Para que las respuestas salgan del trabajo de tu empresa."
+      },
+      "mail": {
+        "label": "Activa el correo",
+        "hint": "Las invitaciones y los restablecimientos de contraseña se envían por correo."
+      },
+      "invite": {
+        "label": "Invita a tu equipo",
+        "hint": "PipesHub mejora cuanto más lo usa tu equipo."
+      }
+    },
+    "spotlight": {
+      "title": "Termina la configuración primero",
+      "body": "Unos pocos pasos y PipesHub podrá responder con el conocimiento de tu equipo. Esta lista guarda tu progreso.",
+      "start": "Empezar",
+      "later": "Echar un vistazo primero"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Pregunta por los documentos, tickets y conversaciones de tu equipo. Las respuestas incluyen sus fuentes y solo ves lo que ya tienes permiso para ver.",
+    "title": "Configura PipesHub",
+    "close": "Cerrar configuración",
+    "closeFailed": "No se pudo cerrar el chat de configuración",
+    "notNow": "Ahora no",
+    "modelSaved": "{{name}} está conectado",
+    "lines": {
+      "hello": "Te damos la bienvenida a PipesHub. Configuraré el resto contigo aquí, paso a paso. Lleva unos cinco minutos, y la lista de la izquierda guarda tu progreso si te vas.",
+      "model": {
+        "ask": "Primero, el modelo de IA que responde. PipesHub se ejecuta en tu propio servidor, así que usa un proveedor y una clave que aportes tú, o un modelo que alojes. Nada puede responder hasta que haya uno conectado.",
+        "done": "Tu modelo de IA está conectado y responderá a partir de ahora."
+      },
+      "embeddings": {
+        "ask": "Después, el modelo de embeddings. Me permite buscar en tus documentos por significado, no solo por palabras que coinciden. El que proporciona el sistema se ejecuta en este servidor y no necesita clave.",
+        "done": "Hecho. La búsqueda está configurada."
+      },
+      "storage": {
+        "ask": "Luego el almacenamiento: dónde se guardan los archivos que indexo. El disco de este servidor funciona sin más, o indícame tu bucket de S3.",
+        "done": "El almacenamiento está configurado."
+      },
+      "app": {
+        "ask": "Ahora tu primera app. De ahí salen las respuestas, así que elige el lugar donde tu equipo trabaja de verdad.",
+        "done": "Tu app está conectada y la estoy leyendo. Todo lo indexado aparecerá en las respuestas según llegue.",
+        "skip": "De acuerdo. Hasta que conectes una app solo puedo responder con los archivos que subas. Sigue en la lista para cuando quieras."
+      },
+      "mail": {
+        "ask": "Después, el correo. Las invitaciones y los restablecimientos de contraseña salen por tu propio servidor de correo, así que hace falta uno antes de que nadie más se una.",
+        "done": "El correo está activado.",
+        "skip": "El correo puede esperar, pero sin él no se pueden enviar invitaciones."
+      },
+      "invite": {
+        "ask": "Por último, tu equipo. Invítalos y recibirán un correo para unirse.",
+        "askNoMail": "Por último, tu equipo. El correo aún no está activado: puedes añadir personas ya, pero sus invitaciones no se enviarán hasta que lo esté.",
+        "done": "Tu equipo está invitado. Aparecerán como pendientes en Ajustes, Usuarios hasta que se unan.",
+        "skip": "Sin problema. Puedes invitar a personas cuando quieras desde Ajustes, Usuarios."
+      },
+      "end": "Ya está la configuración. Lo que hayas dejado para después sigue en la lista de la izquierda. Pregúntame lo que quieras abajo y responderé con lo que conectaste, citando cada fuente."
+    },
+    "card": {
+      "eyebrow": "Configuración",
+      "model": {
+        "question": "¿Qué modelo de IA debe responder?",
+        "hint": "Después pegarás una clave, o la dirección de un modelo que alojes."
+      },
+      "embeddings": {
+        "question": "¿Qué modelo de embeddings debe usar la búsqueda?",
+        "hint": "El predeterminado no necesita clave. El de un proveedor sí.",
+        "default": "Predeterminado (del sistema)"
+      },
+      "storage": {
+        "question": "¿Dónde se guardan los archivos?",
+        "hint": "Más adelante puedes pasar a tu nube en Ajustes, Almacenamiento.",
+        "local": "Este servidor (local)",
+        "s3": "Amazon S3"
+      },
+      "app": {
+        "question": "¿Qué app leo primero?",
+        "hint": "Puedes conectar más cuando quieras desde Conectores.",
+        "action": "Elegir una app"
+      },
+      "mail": {
+        "question": "¿Configuramos tu servidor de correo?",
+        "hint": "Necesitarás el servidor SMTP, su puerto y una dirección de remitente.",
+        "action": "Configurar correo"
+      },
+      "invite": {
+        "question": "¿Traemos a tu equipo?",
+        "hint": "Recibirán un correo con un enlace para unirse.",
+        "hintNoMail": "El correo aún no está activado, así que no se pueden enviar invitaciones hasta que lo esté.",
+        "action": "Invitar personas"
+      }
     }
   }
 }

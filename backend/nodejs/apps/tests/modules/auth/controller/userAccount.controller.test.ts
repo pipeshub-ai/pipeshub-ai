@@ -44,6 +44,7 @@ import { MAX_WRONG_CREDENTIAL_ATTEMPTS } from '../../../../src/libs/repositories
 type ClaimedCredentials = Awaited<ReturnType<typeof UserCredentials.findOneAndUpdate>>;
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
+import * as orgRepositoryModule from '../../../../src/libs/repositories/org';
 import { AgentPrincipalErasureModel } from '../../../../src/libs/repositories/agent-harness/principal-erasure/schema/principal-erasure.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import {
@@ -112,6 +113,8 @@ describe('UserAccountController', () => {
   let next: sinon.SinonStub;
 
   beforeEach(() => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     mockConfig = {
       iamBackend: 'http://iam:3000',
       cmBackend: 'http://cm:3001',
@@ -932,6 +935,64 @@ describe('UserAccountController', () => {
       );
     });
   });
+
+  describe('a reset link or sign-in code with email not ready', () => {
+    const useRealCheck = () =>
+      (UserAccountController.prototype as unknown as { assertSignInEmailReady: sinon.SinonStub }).assertSignInEmailReady.restore()
+    const withOrg = () =>
+      sinon.stub(orgRepositoryModule, 'getOrgRepository').returns({
+        getFirstLive: async () => ({ _id: 'o1' }),
+      } as unknown as ReturnType<typeof orgRepositoryModule.getOrgRepository>)
+
+    for (const [stored, reasonCode] of [
+      [{}, 'smtp_not_configured'],
+      [{ host: 'smtp.example.com', port: 587, fromEmail: 'a@example.com', enabled: false }, 'email_turned_off'],
+    ] as const) {
+      it(`forgot password answers 400 ${reasonCode}, the same for any address, before any account lookup`, async () => {
+        useRealCheck()
+        withOrg()
+        mockConfigService.getConfig.resolves({ statusCode: 200, data: stored })
+
+        for (const email of ['known@example.com', 'nobody@example.com']) {
+          const next = sinon.spy()
+          await controller.forgotPasswordEmail({ body: { email }, ip: '127.0.0.1' } as any, res, next)
+          await settle()
+          const [error] = next.lastCall.args as [{ statusCode: number; reasonCode?: string; metadata?: { reasonCode?: string } }]
+          expect(error.statusCode).to.equal(400)
+          expect(JSON.stringify(error)).to.contain(reasonCode)
+        }
+        expect(mockIamService.getUserByEmail.called).to.be.false
+        expect(res.status.called).to.be.false
+      })
+    }
+
+    it('a sign-in code is refused the same way', async () => {
+      useRealCheck()
+      withOrg()
+      mockConfigService.getConfig.resolves({ statusCode: 200, data: {} })
+
+      let refused: unknown
+      try {
+        await controller.getLoginOtp({ body: { email: 'known@example.com' }, ip: '127.0.0.1' } as any, res)
+      } catch (error) {
+        refused = error
+      }
+      expect((refused as { statusCode?: number })?.statusCode).to.equal(400)
+      expect(mockIamService.getUserByEmail.called).to.be.false
+    })
+
+    it('a failed read of the email settings is an error, not "sent"', async () => {
+      useRealCheck()
+      withOrg()
+      mockConfigService.getConfig.rejects(new Error('config store down'))
+      const next = sinon.spy()
+
+      await controller.forgotPasswordEmail({ body: { email: 'known@example.com' } } as any, res, next)
+
+      expect(next.calledOnce).to.be.true
+      expect(res.status.called).to.be.false
+    })
+  })
 
   describe('forgotPasswordEmail', () => {
     it('should send password reset email for valid user', async () => {

@@ -122,6 +122,8 @@ import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
+import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
   Event,
@@ -930,6 +932,8 @@ export class UserAccountController {
         }
       }
 
+      // Before any lookup, so every address gets the same answer.
+      await this.assertSignInEmailReady();
       res.status(200).send(PASSWORD_RESET_REQUESTED);
       // Lookup and mail run after the reply so latency does not reveal whether the account exists.
       void this.sendResetIfAccountExists(email);
@@ -939,6 +943,23 @@ export class UserAccountController {
       next(error);
     }
   };
+
+  /**
+   * A reset link or sign-in code goes out by email: with email not set up or turned off, say so
+   * (400, `smtp_not_configured` or `email_turned_off`) rather than answer "sent" for a mail that
+   * never comes. It is a fact about the install, not about any account. A failed read raises.
+   */
+  protected async assertSignInEmailReady(): Promise<void> {
+    const org = await getOrgRepository().getFirstLive();
+    if (!org) return;
+    const response = await this.configurationManagerService.getConfig(
+      this.config.cmBackend,
+      mailConfigInternalUrl,
+      { orgId: org._id, email: '', _id: '' },
+      this.config.scopedJwtSecret,
+    );
+    assertSmtpReady(response.data as Record<string, unknown> | null);
+  }
 
   private async sendResetIfAccountExists(email: string): Promise<void> {
     try {
@@ -1459,6 +1480,7 @@ export class UserAccountController {
         throw new BadRequestError('Email is required');
       }
 
+      await this.assertSignInEmailReady();
       await getActivityRepository().record({
         email: email,
         activityType: OTP_GENERATE,

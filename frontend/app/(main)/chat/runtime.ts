@@ -17,7 +17,6 @@ import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
-import { showNoModelToast } from './utils/no-model-toast';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import {
@@ -310,9 +309,7 @@ export function buildStreamChatRequestForSlot(
   const modelCtxKey = ctxKeyFromAgent(effectiveAgentId ?? null);
   // A compared slot keeps its own model for card and approval follow-ups, whatever the composer shows.
   const rawModel = compareModelForSlot(slotId) ?? getEffectiveModel(modelCtxKey);
-  if (!rawModel) {
-    showNoModelToast();
-  }
+  // No model in the list (yet): the server picks the org's default, or refuses with SETUP_REQUIRED and the setup card.
   const effectiveModel = rawModel ?? { modelKey: '', modelName: '', modelFriendlyName: '' };
   const reasoningEffort = getRequestReasoningEffort(modelCtxKey, effectiveModel);
 

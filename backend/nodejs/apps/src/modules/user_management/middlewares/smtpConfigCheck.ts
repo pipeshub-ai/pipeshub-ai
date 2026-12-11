@@ -1,7 +1,6 @@
 import { Response, NextFunction } from 'express';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
-  BadRequestError,
   InternalServerError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
@@ -17,7 +16,7 @@ import {
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import { fetchConfigJwtGenerator } from '../../../libs/utils/createJwt';
 import { mailConfigInternalUrl } from '../constants/constants';
-import { assertSmtpConfigured } from '../../mail/utils/smtp-configured';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
 
 export const smtpConfigCheck =
   (cmBackend: string, scopedJwtSecret: string) =>
@@ -68,14 +67,7 @@ export const smtpConfigCheck =
           credential: 'service',
         });
       }
-      const credentialsData = response.data;
-      if ((credentialsData as { enabled?: unknown } | null)?.enabled === false) {
-        throw new BadRequestError(
-          'Email is turned off. An admin can turn it on in Mail settings.',
-          { reasonCode: 'email_turned_off' },
-        );
-      }
-      assertSmtpConfigured(credentialsData);
+      assertSmtpReady(response.data);
       next();
     } catch (error) {
       next(error);
