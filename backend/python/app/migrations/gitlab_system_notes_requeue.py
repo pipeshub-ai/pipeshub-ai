@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import ProgressStatus, RecordTypes
 from app.connectors.services.reindex_events import build_reindex_event
 from app.core.org_context import for_org
@@ -114,45 +115,54 @@ async def _save(config_service: ConfigurationService, key: str, value: dict[str,
         return False
 
 
-async def _drop(config_service: ConfigurationService, logger: logging.Logger, key: str) -> None:
+async def _drop(config_service: ConfigurationService, logger: logging.Logger, key: str) -> bool:
+    """True when the entry is gone, also when it was gone already."""
     try:
-        await config_service.delete_config(key)
+        if await delete_config_confirmed(config_service, key):
+            return True
+        log_event(logger, "migration.gitlab_system_notes_requeue.outbox_delete_failed", level=logging.WARNING)
     except Exception as exc:
-        # Harmless: the next drain finds the records moved on and drops it then.
+        # The next drain finds the records moved on and drops it then.
         error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.outbox_delete_failed", exc,
                                 level=logging.WARNING, include_error_text=False)
+    return False
 
 
 async def _move_and_send(
     config_service: ConfigurationService, graph_provider: IGraphDBProvider, kafka_service: Any,
     logger: logging.Logger, *, org_id: str, connector_id: str, connector_type: str, ids: list[str],
     expected: str = ProgressStatus.COMPLETED.value,
-) -> tuple[list[str], bool | None]:
+) -> tuple[list[str], bool | None, bool]:
     """Move the ids from ``expected`` to QUEUED and send their event, behind an outbox entry saved first.
 
-    Returns the ids moved and whether the event was sent (None when nothing moved)."""
+    Returns the ids moved, whether the event was sent (None when nothing moved), and whether the outbox entry
+    records the send; when it does not, the next start sends the page again at once instead of after the wait."""
     key = f"{OUTBOX_DIRECTORY}{uuid4().hex}"
     entry: dict[str, Any] = {"orgId": org_id, "connectorId": connector_id, "connectorType": connector_type,
                              "ids": ids, "sent": False}
     if not await _save(config_service, key, entry):
         log_event(logger, "migration.gitlab_system_notes_requeue.outbox_not_saved", level=logging.WARNING,
                   connector_id=connector_id, records=len(ids))
-        return [], False
+        return [], False, True
     with for_org(org_id, job=_JOB):
         won = await graph_provider.compare_and_set_indexing_status(
             ids, expected, ProgressStatus.QUEUED.value,
         )
     if not won:
         await _drop(config_service, logger, key)
-        return [], None
+        return [], None, True
     entry["ids"] = won
     await _save(config_service, key, entry)  # a superset left behind only costs the drain a read
     sent = await _publish(kafka_service, logger, org_id=org_id, connector_id=connector_id,
                           connector_type=connector_type, ids=won)
+    recorded = True
     if sent:
         entry["sent"], entry["sentAt"] = True, get_epoch_timestamp_in_ms()
-        await _save(config_service, key, entry)
-    return won, sent
+        recorded = await _save(config_service, key, entry)
+        if not recorded:
+            log_event(logger, "migration.gitlab_system_notes_requeue.outbox_not_saved", level=logging.WARNING,
+                      connector_id=connector_id, records=len(won))
+    return won, sent, recorded
 
 
 def _resend_wait_ms(attempts: int) -> int:
@@ -178,7 +188,7 @@ async def _drain_outbox(
             ids = [i for i in (entry.get("ids") or []) if isinstance(i, str)] if isinstance(entry, dict) else []
             if not (len(fields) == 3 and all(fields) and ids):
                 log_event(logger, "migration.gitlab_system_notes_requeue.outbox_malformed", level=logging.ERROR)
-                await _drop(config_service, logger, key)
+                drained = await _drop(config_service, logger, key) and drained
                 continue
             org_id, connector_id, connector_type = fields
             with for_org(org_id, job=_JOB):
@@ -188,14 +198,14 @@ async def _drain_outbox(
                        and d.get("indexingStatus") == ProgressStatus.QUEUED.value]
             waiting_ids = [str(d.get("_key") or d.get("id")) for d in waiting]
             if not waiting_ids:
-                await _drop(config_service, logger, key)
+                drained = await _drop(config_service, logger, key) and drained
                 continue
             resends = entry.get("resends") if isinstance(entry.get("resends"), int) else 0
             if entry.get("sent") is True:
                 if resends >= MAX_RESENDS:
                     log_event(logger, "migration.gitlab_system_notes_requeue.resends_exhausted", level=logging.WARNING,
                               connector_id=connector_id, records=len(waiting_ids))
-                    await _drop(config_service, logger, key)
+                    drained = await _drop(config_service, logger, key) and drained
                     continue
                 last = entry.get("sentAt") if isinstance(entry.get("sentAt"), int) else 0
                 wait = _resend_wait_ms(resends)
@@ -211,7 +221,8 @@ async def _drain_outbox(
                 else:
                     if entry.get("sent") is True:
                         entry["resends"] = resends + 1
-                    entry["sent"], entry["sentAt"] = True, now
+                    # The time of this send, not of the drain's start: the pauses before it would shorten its wait.
+                    entry["sent"], entry["sentAt"] = True, get_epoch_timestamp_in_ms()
                     if pause_seconds:
                         await asyncio.sleep(pause_seconds)
             if not await _save(config_service, key, entry):
@@ -249,7 +260,7 @@ async def _walk_connector(
                    and getattr(r.indexing_status, "value", r.indexing_status) == status]
             if not ids:
                 continue
-            moved, sent = await _move_and_send(
+            moved, sent, recorded = await _move_and_send(
                 config_service, graph_provider, kafka_service, logger, org_id=org_id, connector_id=connector_id,
                 connector_type=connector_type, ids=ids, expected=status,
             )
@@ -260,6 +271,9 @@ async def _walk_connector(
                 result.events += 1
                 if pause_seconds:
                     await asyncio.sleep(pause_seconds)
+            if not recorded:
+                # Sent, but the entry still says unsent: not done, and the cursor stays before this page.
+                return False
         after = page[-1].id
         cursors[connector_id] = after
         # After the send: a stop in between sends the page again, which the outbox makes harmless.
@@ -298,15 +312,14 @@ async def run_gitlab_system_notes_requeue(
         # Again, under the lease: another replica may have finished while this one waited for it.
         try:
             flag = await config_service.get_config(FLAG_KEY, use_cache=False, raise_on_error=True)
-            progress = await config_service.get_config(PROGRESS_KEY, use_cache=False, raise_on_error=True)
             pending = await config_service.list_keys_in_directory(OUTBOX_DIRECTORY)
-            apps = await _list_apps(graph_provider)
         except Exception as exc:
             error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.skipped", exc, level=logging.WARNING,
                                     include_error_text=False, reason="state_unreadable")
             return result
         done = isinstance(flag, dict) and flag.get("done") is True
         complete = True
+        # Before the walk's own reads: a failure there must not hold back events that only wait to be sent again.
         if pending:
             complete = await _drain_outbox(config_service, graph_provider, kafka_service, lock, logger, pending,
                                            pause_seconds)
@@ -315,6 +328,14 @@ async def run_gitlab_system_notes_requeue(
             if pending:
                 log_event(logger, "migration.gitlab_system_notes_requeue.drained", entries=len(pending),
                           complete=complete)
+            return result
+        try:
+            progress = await config_service.get_config(PROGRESS_KEY, use_cache=False, raise_on_error=True)
+            apps = await _list_apps(graph_provider)
+        except Exception as exc:
+            error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.skipped", exc, level=logging.WARNING,
+                                    include_error_text=False, reason="state_unreadable")
+            result.complete = False
             return result
         raw = progress.get("cursors") if isinstance(progress, dict) else None
         cursors: dict[str, str] = {k: v for k, v in (raw or {}).items() if isinstance(k, str) and isinstance(v, str)}

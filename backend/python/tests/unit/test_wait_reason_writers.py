@@ -114,7 +114,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/code_path_scope_migration.py', 'dict', "'rows remain that the backfill cannot fill'"): 1,
     # The GitLab re-index migration's skip and failure log lines; never a record's reason.
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'no_lease'"): 1,
-    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'state_unreadable'"): 2,
+    ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'state_unreadable'"): 3,
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,

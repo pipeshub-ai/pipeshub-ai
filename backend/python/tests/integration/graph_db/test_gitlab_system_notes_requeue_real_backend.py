@@ -153,6 +153,8 @@ async def _seed(w: _World) -> None:
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_World]:
     monkeypatch.delenv("GITLAB_SYSTEM_NOTES_REQUEUE", raising=False)
+    # A shell value of 0 would resend the acknowledged page at once and fail the no-repeat check.
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
     async with contextlib.AsyncExitStack() as cleanup:
         if request.param == "postgres":
             if not os.environ.get("PG_CORE_URL"):
@@ -247,8 +249,11 @@ async def test_the_selected_records_are_queued_and_every_other_record_keeps_its_
     own = [k for k in world.keys if k not in world.other_keys]
     now = await _statuses(world, world.org, own)
     assert {k for k, s in now.items() if s == "QUEUED" and world.kind[k][1] in ("COMPLETED", "FAILED")} == world.expected
-    # A trashed record is not returned by the live read: it was never moved either.
-    assert all(now.get(k, world.kind[k][1]) == world.kind[k][1] for k in own if k not in world.expected), "a record that was not selected changed status"
+    controls = [k for k in own if k not in world.expected]
+    # The live read leaves out only the records seeded as trashed; every other control must be there.
+    missing = [k for k in controls if k not in now and "isDeleted" not in world.kind[k][2]]
+    assert not missing, ("a record that was not selected is gone", {world.kind[k] for k in missing})
+    assert all(now[k] == world.kind[k][1] for k in controls if k in now), "a record that was not selected changed status"
     other = await _statuses(world, world.other_org, world.other_keys)
     assert set(other) == set(world.other_keys), "every record of the other org reads back under that org"
     assert set(other.values()) == {"COMPLETED"}, "another org's records were moved"

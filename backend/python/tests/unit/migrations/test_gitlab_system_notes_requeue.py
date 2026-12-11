@@ -28,7 +28,7 @@ from app.migrations.gitlab_system_notes_requeue import (
     run_gitlab_system_notes_requeue_at_startup,
 )
 from app.models.entities import RecordType, TicketRecord
-from tests.support.log_capture import failure_line, logged_line
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 DONE = ProgressStatus.COMPLETED.value
 QUEUED = ProgressStatus.QUEUED.value
@@ -87,8 +87,11 @@ class FakeConfig:
         self.values: dict[str, Any] = {}
         self.fail = fail or set()
         self.refuse: set[str] = set()  # keys, or directories ending in "/", whose writes are answered False
+        self.refuse_if: Any = None  # (key, value) -> bool: a write answered False, without raising
+        self.keep_on_delete = False  # a delete answered False with the key left in place
 
-    async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+    async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False,
+                         **_: object) -> Any:  # noqa: ANN401
         if key in self.fail:
             # As ConfigurationService: a failed read answers the default unless asked to raise.
             if raise_on_error:
@@ -101,10 +104,14 @@ class FakeConfig:
             raise ConnectionError("config store down")
         if any(key == r or (r.endswith("/") and key.startswith(r)) for r in self.refuse):
             return False
+        if self.refuse_if is not None and self.refuse_if(key, value):
+            return False
         self.values[key] = copy.deepcopy(value)
         return True
 
     async def delete_config(self, key: str) -> bool:
+        if self.keep_on_delete:
+            return False
         return self.values.pop(key, None) is not None
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
@@ -483,10 +490,10 @@ def _flaky_broker(rng: random.Random, crash_at: int | None, *, flaky: bool) -> F
     return Broker()
 
 
-def _index_all(graph: FakeGraph) -> None:
-    """The indexer finishes everything that waits."""
+def _index_all(graph: FakeGraph, received: set[str] | None = None) -> None:
+    """The indexer finishes what waits; with ``received``, only the records an event named."""
     for r in graph.records:
-        if r.indexing_status == QUEUED:
+        if r.indexing_status == QUEUED and (received is None or r.id in received):
             r.indexing_status = DONE
 
 
@@ -554,7 +561,7 @@ async def test_random_crash_and_refusal_schedules_send_every_record_and_strand_n
     for world in range(30):
         records = [_rec(f"r{i:03d}", rng.choice(["c-gl", "c-glp"]), rng.choice(["TICKET", "PULL_REQUEST", "FILE"]),
                         rng.choice([DONE, DONE, QUEUED, "FAILED"])) for i in range(rng.randrange(1, 30))]
-        eligible = {r.id for r in records if r.indexing_status == DONE and r.record_type != "FILE"}
+        eligible = {r.id for r in records if r.indexing_status in (DONE, "FAILED") and r.record_type != "FILE"}
         graph, config = FakeGraph([GITLAB, PERSONAL], records), FakeConfig()
         sent: list[str] = []
         for start in range(12):
@@ -562,7 +569,7 @@ async def test_random_crash_and_refusal_schedules_send_every_record_and_strand_n
             result, kafka = await _run_surviving_a_crash(graph, config, _flaky_broker(rng, crash_at, flaky=start < 6))
             sent += kafka.ids()
             if start >= 6:
-                _index_all(graph)
+                _index_all(graph, set(sent))
             if result and result.complete and not config.outbox():
                 break
         context = (seed, world)
@@ -731,14 +738,13 @@ async def test_every_event_is_followed_by_the_pause_in_the_walk_and_in_the_drain
     assert pauses.at == [1, 2]
 
 
-async def test_a_broker_failure_is_logged_once_by_the_producer_and_not_again_with_its_text(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_a_refused_send_adds_no_line_of_the_kafka_services_own(caplog: pytest.LogCaptureFixture) -> None:
+    """The service passes the producer's answer on: the failure stays the producer's one line (its own tests)."""
     from app.connectors.services.kafka_service import KafkaService
 
     producer = MagicMock()
     producer.start = AsyncMock()
-    # As the producers: one call raises after logging, the batch call logs once and reports False.
+    # As the producers: the single send raises (the service would log its text and raise again); the batch reports False.
     producer.send_message = AsyncMock(side_effect=ConnectionError("broker 10.9.8.7:9092 refused"))
     producer.send_messages = AsyncMock(return_value=[False])
     service_logger = MagicMock(spec=logging.Logger)
@@ -752,8 +758,9 @@ async def test_a_broker_failure_is_logged_once_by_the_producer_and_not_again_wit
 
     assert not result.complete
     assert producer.send_messages.await_count >= 1
-    service_logger.error.assert_not_called()
-    assert "10.9.8.7" not in caplog.text
+    warned = [c for c in service_logger.mock_calls if c[0] in ("error", "warning", "exception", "critical")]
+    assert warned == [], warned
+    assert_not_logged(caplog.records, "10.9.8.7")
 
 
 async def test_a_raising_batch_call_is_logged_once_without_its_text(caplog: pytest.LogCaptureFixture) -> None:
@@ -762,3 +769,69 @@ async def test_a_raising_batch_call_is_logged_once_without_its_text(caplog: pyte
     assert not result.complete
     failure_line(caplog.records, "migration.gitlab_system_notes_requeue.publish_failed", "unavailable",
                  logging.WARNING, "broker down", handler="_publish")
+
+
+async def test_an_entry_the_store_does_not_delete_leaves_the_drain_not_complete() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config)
+    _index_all(graph)
+    assert config.outbox()
+    config.keep_on_delete = True
+
+    result, _, _ = await _run(graph, config)
+
+    assert config.outbox(), "the store kept the entries"
+    assert not result.complete
+
+    config.keep_on_delete = False
+    result, _, _ = await _run(graph, config)
+    assert result.complete and not config.outbox(), "an entry already gone counts as dropped"
+
+
+async def test_a_send_whose_outbox_mark_is_refused_leaves_the_run_not_complete_and_the_next_start_sends_it() -> None:
+    graph, config = _world(), FakeConfig()
+    config.refuse_if = lambda key, value: key.startswith(OUTBOX_DIRECTORY) and value.get("sent") is True
+
+    first, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ALL_INDEXED
+    assert first.requeued == 6, "what the broker took stays counted"
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+    assert all(e["sent"] is False for e in config.outbox().values())
+
+    config.refuse_if = None
+    second, _, kafka = await _run(graph, config)
+    assert second.complete
+    assert kafka.ids() == ALL_INDEXED, "sent again at once: the entries never said sent"
+
+
+async def test_each_resend_stores_the_time_it_was_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    assert len(config.outbox()) == 2
+    ticks = iter(range(10**12, 10**12 + 10**6, 1000))
+    monkeypatch.setattr(migration, "get_epoch_timestamp_in_ms", lambda: next(ticks))
+
+    await _run(graph, config)
+
+    sent_at = sorted(e["sentAt"] for e in config.outbox().values())
+    assert sent_at[0] > 10**12, "read after the send, not at the drain's start"
+    assert sent_at[0] != sent_at[1]
+
+
+async def test_the_outbox_is_drained_when_the_walks_own_state_cannot_be_read() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    assert config.outbox()
+    graph.get_documents_paginated = AsyncMock(side_effect=ConnectionError("graph down"))  # type: ignore[method-assign]
+
+    result, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ALL_INDEXED, "what waited was sent again"
+    assert not result.complete, "the walk did not run"
+    assert FLAG_KEY not in config.values
+
+    config.values[FLAG_KEY] = {"done": True}
+    _, _, kafka = await _run(graph, config)
+    assert kafka.events == [], "a done run reads nothing of the walk's"
