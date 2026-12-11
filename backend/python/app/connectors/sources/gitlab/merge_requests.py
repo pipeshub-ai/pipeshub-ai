@@ -286,7 +286,7 @@ class MergeRequestsSync:
         try:
             mr_number = parse_item_id_from_url(raw_url)
         except ValueError as e:
-            raise HTTPException(HttpStatusCode.BAD_REQUEST.value, f"Web URL is not a merge request URL: {raw_url}") from e
+            raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Web URL is not a merge request URL") from e
         external_group_id = getattr(record, "external_record_group_id")
         if not external_group_id:
             raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Project id not found.")

@@ -373,6 +373,9 @@ async def test_a_record_whose_url_has_no_item_number_streams_a_400(harness, gitl
     with pytest.raises(HTTPException) as err:
         await connector.stream_record(bad)
     assert err.value.status_code == 400
+    # A 4xx detail reaches the caller: it names no stored path.
+    assert "acme/web" not in str(err.value.detail) and "commits" not in str(err.value.detail)
+    assert isinstance(err.value.__cause__, ValueError)
 
 
 async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db) -> None:
