@@ -151,3 +151,16 @@ async def test_a_dropped_record_with_a_second_parent_is_charged_for_each_read_of
     tx = _Tx(tree)
     await access._down_kept(tx, "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
     assert tx.rows_read >= 26
+
+
+async def test_the_whole_subtree_of_a_record_read_again_is_charged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """S -> R and G1; G1 -> R; R -> C (one parent) -> 25 leaves, all dropped. R is read twice, so C and its leaves are read twice: the repeat of C's 25 leaf rows passes the
+    allowance of 20 rows. The first path reads them free."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 2)
+    graph = {_g("S"): [_r("R"), _g("G1")], _g("G1"): [_r("R")], _r("R"): [_r("C")], _r("C"): [_r(f"leaf{i}") for i in range(25)]}
+    with pytest.raises(access.ReachOverflow):
+        await access._down_kept(_Tx(graph), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+    tree = {_g("S"): [_r("R")], _r("R"): graph[_r("R")], _r("C"): graph[_r("C")]}
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 0)
+    await access._down_kept(_Tx(tree), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]

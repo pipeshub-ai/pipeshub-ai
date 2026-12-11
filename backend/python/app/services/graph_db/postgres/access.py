@@ -623,7 +623,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                     child = (r["to_coll"], r["to_id"])
                     if seen.get(child, depth + 1) > depth and child not in children:
                         children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
-                        if child in seen:
+                        if child in seen or (r["from_coll"], r["from_id"]) in again:      # held before, or below a node that is read again
                             again_below.add(child)
                         if r["shared"]:
                             shared.add(child)
