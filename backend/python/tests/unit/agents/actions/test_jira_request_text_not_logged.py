@@ -15,7 +15,7 @@ import pytest
 
 from app.agents.actions.jira.jira import Jira
 from app.agents.actions.jira_data_center.jira_data_center import JiraDataCenter
-from tests.support.log_capture import assert_not_logged, logged_line
+from tests.support.log_capture import assert_not_logged, failure_line, logged_line
 
 _EMAIL = "dana.reyes@acme.example"
 # "currentUser" without parentheses is auto-fixed, so this JQL takes the auto-fix path too.
@@ -69,8 +69,8 @@ async def test_a_failed_search_logs_neither_the_jql_nor_the_error_text(
 
     assert ok is False
     assert json.loads(payload)["jql_query"] == _JQL
-    record = logged_line(caplog.records, logging.ERROR, event)
-    assert record.jql_chars == len(_JQL)
+    fields = failure_line(caplog.records, event, "internal", logging.ERROR, _EMAIL, "payroll dispute")
+    assert fields["jql_chars"] == len(_JQL)
     # Logged once: no other WARNING-or-above line for the same failure.
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == [event]
     assert_not_logged(caplog.records, _EMAIL, "payroll dispute")
@@ -87,8 +87,8 @@ async def test_every_jira_request_that_raises_logs_its_operation_not_the_error_t
     ok, payload = await jira.get_issue("PT-1")
 
     assert ok is False and _EMAIL not in payload
-    record = logged_line(caplog.records, logging.ERROR, "jira.request_failed")
-    assert record.operation == "getting issue"
+    fields = failure_line(caplog.records, "jira.request_failed", "internal", logging.ERROR, _EMAIL)
+    assert fields["operation"] == "getting issue"
     assert_not_logged(caplog.records, _EMAIL)
 
 
