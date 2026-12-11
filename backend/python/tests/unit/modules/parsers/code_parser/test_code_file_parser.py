@@ -4,6 +4,7 @@ import pytest
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
 from app.modules.parsers.code_parser.engine import decode_source, parse_code
 from app.modules.parsers.code_parser.languages import cython
+from app.modules.parsers.text_decoding import decode_text
 
 NESTED_PY = b'''
 class Outer:
@@ -183,6 +184,29 @@ def test_decode_source_honours_a_pep_263_coding_declaration(raw: bytes, expected
     """A file that is not UTF-8 is read in the encoding its first two lines declare (PEP 263); a cookie further
     down, or a codec Python does not know, leaves the Windows-1252 fallback."""
     assert decode_source(raw).decode("utf-8") == expected
+
+
+@pytest.mark.parametrize("codec", ["base64", "rot13", "undefined", "unicode_escape", "utf-16", "utf-7", "zlib"])
+def test_a_cookie_naming_a_codec_no_source_is_in_is_ignored(codec: str) -> None:
+    """Binary transforms raise and escape codecs rewrite the text (`\\n` becoming a newline moves every line):
+    such a declaration leaves the Windows-1252 fallback, and decoding never raises."""
+    raw = f"# -*- coding: {codec} -*-\ns = 'a\\nb'  # caf\xe9\n".encode("latin-1")
+    assert decode_source(raw).decode("utf-8") == f"# -*- coding: {codec} -*-\ns = 'a\\nb'  # café\n"
+
+
+def test_a_cookie_on_line_2_counts_only_under_a_comment_or_blank_line_1() -> None:
+    raw = "x = 1\n# coding: koi8-r\n# ж\n".encode("koi8-r")
+    assert decode_source(raw).decode("utf-8") == "x = 1\n# coding: koi8-r\n# Ö\n"
+
+
+def test_text_that_is_not_source_ignores_a_coding_line() -> None:
+    """A Markdown heading such as "# Video transcoding: base64 notes" is no declaration: decode_text without
+    ``source_code`` neither applies it nor raises."""
+    raw = "# Video transcoding: base64 notes\ncaf\xe9\n".encode("latin-1")
+    assert decode_text(raw) == "# Video transcoding: base64 notes\ncafé\n"
+    koi = "# coding: koi8-r\n# ж\n".encode("koi8-r")
+    assert decode_text(koi) == "# coding: koi8-r\n# Ö\n"
+    assert decode_text(koi, source_code=True) == "# coding: koi8-r\n# ж\n"
 
 
 def test_a_declared_encoding_keeps_block_text_and_offsets() -> None:
