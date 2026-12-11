@@ -275,7 +275,7 @@ class TestTheWalkReturnsDates:
         rows = await getattr(provider, method)(*args, time_range=SPAN, with_dates=True)
         assert rows == [DatedRow("v", "a", 1, 2, None), DatedRow("v", "b", 3, 4, None)]
         query = provider.execute_query.await_args.args[0]
-        # Every pair comes back; the first in range is picked after the range is applied.
+        # Every pair comes back; the smallest record id in range is picked after the range is applied.
         assert "COLLECT virtualRecordId" not in query
         assert "created: record.sourceCreatedAtTimestamp" in query
 
