@@ -3917,7 +3917,8 @@
         "title": "Plan",
         "description": "Código abierto y autoalojado. Business añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
         "descriptionPro": "Business incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
-      }
+      },
+      "dataCollectionActive": "Se están recopilando datos de uso y se envían al servidor de métricas configurado. Desactívalo para detenerlo."
     },
     "mcpAccess": {
       "title": "Acceso MCP",

@@ -3981,7 +3981,8 @@
         "title": "Plan",
         "description": "Open source and self-hosted. Business adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
         "descriptionPro": "Business includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
-      }
+      },
+      "dataCollectionActive": "Usage data is being collected and sent to the configured metrics server. Turn this off to stop it."
     },
     "mcpAccess": {
       "title": "MCP access",

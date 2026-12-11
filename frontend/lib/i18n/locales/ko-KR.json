@@ -3945,7 +3945,8 @@
         "title": "플랜",
         "description": "오픈 소스이며 직접 호스팅합니다. Business는 권한 동기화와 SAML 로그인을 추가하고, Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다.",
         "descriptionPro": "Business에는 권한 동기화와 SAML 로그인이 포함됩니다. 이 설치의 키에 포함된 내용은 {{license}} 페이지에서 확인할 수 있습니다. Enterprise Edition은 멀티 테넌시, SCIM 프로비저닝, 감사 로그 등을 추가합니다."
-      }
+      },
+      "dataCollectionActive": "사용 데이터가 수집되어 구성된 메트릭 서버로 전송되고 있습니다. 중지하려면 이 옵션을 끄세요."
     },
     "mcpAccess": {
       "title": "MCP 액세스",

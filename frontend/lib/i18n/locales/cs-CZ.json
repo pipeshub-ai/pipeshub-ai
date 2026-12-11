@@ -4105,7 +4105,8 @@
         "title": "Plán",
         "description": "Open source a vlastní hosting. Business přidává synchronizaci oprávnění a přihlášení přes SAML; edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další.",
         "descriptionPro": "Business zahrnuje synchronizaci oprávnění a přihlášení přes SAML; stránka {{license}} ukazuje, co klíč této instalace pokrývá. Edice Enterprise přidává multitenanci, zřizování přes SCIM, auditní protokoly a další."
-      }
+      },
+      "dataCollectionActive": "Data o využití se shromažďují a odesílají na nakonfigurovaný server metrik. Vypnutím tohoto přepínače to zastavíte."
     },
     "mcpAccess": {
       "title": "Přístup MCP",

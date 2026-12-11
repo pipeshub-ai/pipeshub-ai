@@ -3867,7 +3867,8 @@
         "title": "Plan",
         "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
         "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
-      }
+      },
+      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden."
     },
     "mcpAccess": {
       "title": "MCP-Zugriff",

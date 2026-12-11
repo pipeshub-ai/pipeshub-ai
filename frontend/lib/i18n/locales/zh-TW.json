@@ -3945,7 +3945,8 @@
         "title": "方案",
         "description": "開放原始碼，自行託管。Business 新增權限同步和 SAML 登入；企業版新增多租戶、SCIM 佈建、稽核記錄等。",
         "descriptionPro": "Business 包含權限同步和 SAML 登入；「{{license}}」頁面會顯示此安裝的金鑰涵蓋哪些內容。企業版另外提供多租戶、SCIM 佈建、稽核記錄等。"
-      }
+      },
+      "dataCollectionActive": "正在收集使用資料並傳送到已設定的指標伺服器。關閉此項即可停止。"
     },
     "mcpAccess": {
       "title": "MCP 存取",

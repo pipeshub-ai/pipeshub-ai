@@ -18,7 +18,7 @@ const VALID_URL = 'http://localhost:3031/collect-metrics';
 
 // Config stored under /services/metricsCollection. Collection is disabled by
 // default so constructing the service never starts the real push interval.
-function storedConfig(overrides: Record<string, string> = {}): string {
+function storedConfig(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     serverUrl: VALID_URL,
     apiKey: 'test-api-key',
@@ -184,6 +184,29 @@ describe('TelemetryService', () => {
 
       expect((svc as any).pushIntervalMs).to.equal(300000);
       expect(kv.set.calledOnce).to.be.true;
+    });
+
+    it('reads a switch stored as a boolean (an older config): start-up completes and collection follows it', async () => {
+      for (const stored of [true, false]) {
+        (TelemetryService as any).instance = undefined;
+        sandbox.restore();
+        sandbox.stub(cmConfigModule, 'loadConfigurationManagerConfig').returns({
+          secretKey: 'a'.repeat(64),
+          algorithm: 'aes-256-gcm',
+        } as any);
+        const start = sandbox.stub(TelemetryService.prototype as any, 'startMetricsPush').resolves();
+        const stop = sandbox.stub(TelemetryService.prototype as any, 'stopMetricsPush');
+        const kv = mockKvStore(storedConfig({ enableMetricCollection: stored, pushIntervalMs: 60000 }));
+        const svc = new TelemetryService(kv as any);
+        await flushAsync();
+
+        expect((svc as any).enableMetricCollection, `stored ${stored}`).to.equal(stored);
+        expect((svc as any).pushIntervalMs, `stored ${stored}`).to.equal(60000);
+        expect(start.called, `push started, stored ${stored}`).to.equal(stored);
+        expect(stop.called, `push stopped, stored ${stored}`).to.equal(!stored);
+        // Nothing is missing, so nothing is written back.
+        expect(kv.set.called).to.be.false;
+      }
     });
 
     it('should return an empty config when the store is empty or invalid JSON', async () => {
