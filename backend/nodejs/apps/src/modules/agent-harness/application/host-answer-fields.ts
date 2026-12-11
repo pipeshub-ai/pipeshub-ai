@@ -1,3 +1,4 @@
+import { pinsHistory } from '../domain/admission';
 import type { HarnessRun } from '../domain/execution';
 import { joinLabels, type TurnLabel } from '../domain/turn-labels';
 
@@ -37,9 +38,13 @@ export function hostRowFields(
   row: Readonly<Record<string, unknown>>,
   label?: TurnLabel,
 ): Record<string, unknown> {
-  if (run.turnRows === undefined) return {};
   const answer =
     row['messageType'] === 'bot_response' || row['messageType'] === 'error';
+  if (run.turnRows === undefined) {
+    // A pinned run whose host gave no row fields still saw the pinned turns: its answer is stored unknown all the
+    // same, or a tool-free answer would keep a complete, empty label that a private copy passes.
+    return answer && pinsHistory(run) ? { label: joinLabels([label ?? null, null]) } : {};
+  }
   let made: Record<string, unknown> = {};
   if (maker !== undefined && answer) {
     try {

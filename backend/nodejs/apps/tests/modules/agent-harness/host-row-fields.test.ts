@@ -80,6 +80,18 @@ describe('the fields a host stores on the rows of a turn it pinned (hostRowField
     expect(maker.called).to.equal(false);
   });
 
+  it('a pinned run whose host gave no row fields still stores its answer and failure unknown, nothing else', () => {
+    const maker = sinon.spy(() => ({ made: true }));
+    setHostAnswerFields(maker);
+    const pinned = runOf({ requires: { features: [PINNED_HISTORY_FEATURE] } } as Partial<HarnessRun>);
+    expect(pinsHistory(pinned)).to.equal(true);
+    // A tool-free answer has a complete, empty own-work label; stored as such, a private copy would pass it.
+    expect(hostRowFields(pinned, { messageType: 'bot_response' }, labelOf())).to.deep.equal({ label: UNKNOWN });
+    expect(hostRowFields(pinned, { messageType: 'error' })).to.deep.equal({ label: UNKNOWN });
+    expect(hostRowFields(pinned, { messageType: 'tool_call' })).to.deep.equal({});
+    expect(maker.called).to.equal(false);
+  });
+
   it('a run with them: the host\'s own, the question it answers and the run that wrote it', () => {
     expect(hostRowFields(hosted(), { messageType: 'bot_response' })).to.deep.equal({
       ...HOST,
