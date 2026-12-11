@@ -9,6 +9,7 @@ are swept, and each stored item missing from the sweep is looked up on its own. 
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -17,12 +18,13 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 from app.models.entities import RecordType
+from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
 from .common.utils import parse_item_id_from_url
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
     from datetime import datetime
 
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -107,7 +109,14 @@ class DeletedWorkItems:
     async def _sweep(self, project_id: int, method: Callable[..., GitLabResponse], created_after: datetime | None,
                      created_before: datetime | None, present: set[int] | None) -> bool:
         c, kind = self.c, self.kind
-        stored = await self._stored(project_id)
+        try:
+            stored = await self._stored(project_id)
+        except Exception as e:
+            # An unreadable store is not an empty one: the sweep is not done and runs again.
+            error_class.log_failure(self.logger, "gitlab.deleted_items_read_failed", e, level=logging.ERROR,
+                                    include_error_text=False, kind=kind.label, project_id=project_id)
+            c.note_sync_problem(f"stored {kind.label}s of project {project_id} could not be read to look for deleted ones")
+            return False
         if not stored:
             return True
         if present is None:
@@ -143,6 +152,7 @@ class DeletedWorkItems:
                     filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}{suffix}",
                              "recordType": self.kind.record_type},
                     return_fields=["_key", "externalRecordId", "webUrl", "isDeleted"],
+                    raise_on_error=True,
                 )
                 for node in nodes:
                     if node.get("isDeleted"):
@@ -153,6 +163,27 @@ class DeletedWorkItems:
                         continue
                     out[iid] = node
         return out
+
+    async def remove_all(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
+        """The feature is turned off in GitLab: remove every stored item of this kind with its attachments and
+        return how many there were. ``before_removing(n)`` runs once the ``n`` live items are known and before the
+        first one goes. A failed read or removal raises: an unreadable store is not an empty
+        one, so the caller keeps its checkpoint and tries again."""
+        nodes: list[dict[str, Any]] = []
+        async with self.c.data_store_provider.transaction() as tx_store:
+            for suffix in self.kind.group_suffixes:
+                nodes += await tx_store.get_nodes_by_filters(
+                    collection=CollectionNames.RECORDS.value,
+                    filters={"connectorId": self.c.connector_id, "externalGroupId": f"{project_id}{suffix}",
+                             "recordType": self.kind.record_type},
+                    return_fields=["_key", "externalRecordId", "isDeleted"],
+                    raise_on_error=True,
+                )
+        live = [n for n in nodes if not n.get("isDeleted")]
+        await before_removing(len(live))
+        for node in live:
+            await self._remove(node)
+        return len(live)
 
     async def _remove(self, node: dict[str, Any]) -> None:
         """The item and the attachment records filed under it."""

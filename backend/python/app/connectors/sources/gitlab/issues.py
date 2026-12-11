@@ -107,7 +107,15 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         )
         if not issues_res.success:
             self.logger.error("Error fetching issues for project %s: %s", project_id, issues_res.error)
-            c.note_failed_read(f"issues of project {project_id}", issues_res)
+            if getattr(issues_res, "status_code", None) == 403:
+                # The project read succeeded this run and its issues are not turned off, so the account
+                # cannot read them: what was synced stays and the admin hears of it every run.
+                c.note_sync_problem(
+                    f"the connected account cannot read the issues of project {project_id} (it needs Guest or "
+                    "higher, or the feature is private); its content is kept as last synced"
+                )
+            else:
+                c.note_failed_read(f"issues of project {project_id}", issues_res)
             return
 
         all_issues = issues_res.data or []

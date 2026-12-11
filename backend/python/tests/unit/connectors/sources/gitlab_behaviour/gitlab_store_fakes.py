@@ -387,6 +387,7 @@ class FakeDataStore:
         else:
             nodes = [{"id": r.id, "connectorId": r.connector_id, "externalRecordId": r.external_record_id,
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
+                      "isDeleted": bool(getattr(r, "is_deleted", False)),
                       "recordType": str(getattr(r.record_type, "value", r.record_type)),
                       "sourceCreatedAtTimestamp": r.source_created_at,
                       "sourceLastModifiedTimestamp": r.source_updated_at} for r in self.db.records.values()]

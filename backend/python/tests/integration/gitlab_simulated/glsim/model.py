@@ -228,6 +228,7 @@ class Project:
     deleted: bool = False
     issues_enabled: bool = True
     merge_requests_enabled: bool = True
+    repository_enabled: bool = True
     members: dict[int, Membership] = field(default_factory=dict)
     shared_with: dict[int, int] = field(default_factory=dict)  # invited group id -> max level
     issues: dict[int, Issue] = field(default_factory=dict)
@@ -242,6 +243,18 @@ class Project:
     def path_with_namespace(self) -> str:
         ns = self.namespace.full_path if isinstance(self.namespace, Group) else self.namespace.username
         return f"{ns}/{self.path}"
+
+    @property
+    def merge_requests_on(self) -> bool:
+        """GitLab turns merge requests off with the repository (``ProjectFeature``: the features that need
+        the repository are forced to ``disabled`` when it is)."""
+        return self.merge_requests_enabled and self.repository_enabled
+
+    def feature_levels(self) -> dict[str, str]:
+        on = {True: "enabled", False: "disabled"}
+        return {"repository_access_level": on[self.repository_enabled],
+                "issues_access_level": on[self.issues_enabled],
+                "merge_requests_access_level": on[self.merge_requests_on]}
 
     def head(self) -> Commit | None:
         sha = self.branches.get(self.default_branch)
@@ -533,14 +546,14 @@ class World:
     def can_read_code(self, u: User | None, p: Project) -> bool:
         """Repository and merge requests: Reporter+ on a private project; any reader of a
         public or internal project."""
-        if not self.can_read_project(u, p):
+        if not p.repository_enabled or not self.can_read_project(u, p):
             return False
         if p.visibility in ("public", "internal"):
             return True
         return bool(u and (u.is_admin or u.is_auditor)) or self.access_level(u, p) >= REPORTER
 
     def can_read_mr(self, u: User | None, mr: MergeRequest) -> bool:
-        return not mr.deleted and mr.project.merge_requests_enabled and self.can_read_code(u, mr.project)
+        return not mr.deleted and mr.project.merge_requests_on and self.can_read_code(u, mr.project)
 
     def visible_groups(self, u: User) -> list[Group]:
         out = []

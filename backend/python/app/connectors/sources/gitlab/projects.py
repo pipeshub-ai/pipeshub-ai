@@ -20,6 +20,8 @@ from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 
+from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
+
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
@@ -54,6 +56,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
     def __init__(self, connector: "GitLabConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        self.features = ProjectFeatures(connector)
 
     # ------------------------------------------------------------------
     # Entry point
@@ -88,19 +91,28 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             project_id: int = project.id
             project_path: str = project.path_with_namespace
             problems_before = len(self.c.sync_problems)
-            for step_name, step in (
+            try:
+                off = await self.features.apply(project, project_path)
+            except ReconnectRequiredError:
+                raise
+            except Exception as e:
+                self.logger.error("Could not apply the feature states of project %s: %s", project_id, e, exc_info=True)
+                self.c.note_sync_problem(f"features of project {project_path}: {e}")
+                off = set()
+            steps = [
                 ("members", lambda: self._sync_project_members_as_pseudo(project)),
                 ("issues", lambda: self.c.issues.fetch_issues_batched(project_id)),
                 ("milestones and iterations", lambda pid=project_id: self.c.work_periods.sync_project(pid)),
                 # Before the MRs: indexing links an MR to the code files it changed (MODIFIES) through
                 # the code checkpoint, which a first walk writes only when it ends. An MR indexed before
                 # that is never linked, and it is not indexed again until it changes.
-                (
-                    "code",
-                    lambda: self.c.repos.run(project_id, project_path, project.default_branch),
-                ),
+                ("code", lambda: self.features.sync_code(project, project_path)),
                 ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
-            ):
+            ]
+            skipped = {"issues": ISSUES, "code": REPOSITORY, "merge_requests": MERGE_REQUESTS}
+            for step_name, step in steps:
+                if skipped.get(step_name) in off:
+                    continue
                 self.c.run_state.raise_if_rejected()
                 try:
                     await step()
