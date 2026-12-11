@@ -334,7 +334,7 @@ jobs:
               printf 'https://archive.ubuntu.com/ubuntu/\tpriority:1\nhttps://security.ubuntu.com/ubuntu/\tpriority:2\n' \
                 | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
               # Fresh lists from archive.ubuntu.com: the image's lists can name versions the archive has since
-              # replaced (404 Not Found), and a retry on those lists would ask for the same missing files.
+              # replaced and no longer serves, and a retry on those lists would ask for the same missing files.
               refresh_lists
             else
               # No mirror list to rewrite: the sources name their host directly, so the second attempt is a fresh list and a retry.
