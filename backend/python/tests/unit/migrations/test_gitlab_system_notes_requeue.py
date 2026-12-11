@@ -835,3 +835,20 @@ async def test_the_outbox_is_drained_when_the_walks_own_state_cannot_be_read() -
     config.values[FLAG_KEY] = {"done": True}
     _, _, kafka = await _run(graph, config)
     assert kafka.events == [], "a done run reads nothing of the walk's"
+
+
+async def test_an_entry_kept_after_a_move_that_won_nothing_leaves_the_run_not_complete() -> None:
+    graph, config = FakeGraph([GITLAB], [_rec("t1", "c-gl")]), FakeConfig()
+
+    async def lost_race(ids: list[str], expected: str, new: str) -> list[str]:
+        return []  # another operation moved every record first
+
+    graph.compare_and_set_indexing_status = lost_race  # type: ignore[method-assign]
+    config.keep_on_delete = True
+
+    result, _, kafka = await _run(graph, config)
+
+    assert kafka.events == []
+    assert config.outbox(), "the store kept the entry"
+    assert not result.complete
+    assert FLAG_KEY not in config.values

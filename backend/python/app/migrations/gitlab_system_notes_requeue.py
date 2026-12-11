@@ -136,7 +136,8 @@ async def _move_and_send(
     """Move the ids from ``expected`` to QUEUED and send their event, behind an outbox entry saved first.
 
     Returns the ids moved, whether the event was sent (None when nothing moved), and whether the outbox entry
-    records the send; when it does not, the next start sends the page again at once instead of after the wait."""
+    is as it should be: recording the send (else the next start sends the page again at once instead of after the
+    wait), or gone when nothing moved."""
     key = f"{OUTBOX_DIRECTORY}{uuid4().hex}"
     entry: dict[str, Any] = {"orgId": org_id, "connectorId": connector_id, "connectorType": connector_type,
                              "ids": ids, "sent": False}
@@ -149,8 +150,8 @@ async def _move_and_send(
             ids, expected, ProgressStatus.QUEUED.value,
         )
     if not won:
-        await _drop(config_service, logger, key)
-        return [], None, True
+        # A kept entry is drained by the next start; until then the run is not done.
+        return [], None, await _drop(config_service, logger, key)
     entry["ids"] = won
     await _save(config_service, key, entry)  # a superset left behind only costs the drain a read
     sent = await _publish(kafka_service, logger, org_id=org_id, connector_id=connector_id,
