@@ -169,18 +169,24 @@ async def lookup_recent_people(
     summary = await _within_deadline(graph_provider.get_records_people_summary(
         list(stamp), org, author_edges=edge_types, modifier_edges=[], name_from_email=True), deadline)
     newest: dict[tuple[str, str], int] = {}
+    # The name the summary chose for a node (full name, else first and last name; a member's email at most): the
+    # node read below gives the full name only.
+    summary_name: dict[tuple[str, str], str] = {}
     for record_id, roles_of in summary.items():
         person = (roles_of or {}).get("author")
         if person and record_id in stamp and person.get("id") and person.get("collection") in (_USERS, _PEOPLE):
             node_key = (person["collection"], str(person["id"]))
             newest[node_key] = max(newest.get(node_key, stamp[record_id]), stamp[record_id])
+            if person.get("name"):
+                summary_name[node_key] = person["name"]
     if not newest:
         return head
     wanted = sorted({i for _, i in newest})
     nodes = await _within_deadline(graph_provider.get_person_nodes(org, wanted, limit=RECENT_NODE_READ), deadline)
     if len(nodes) >= RECENT_NODE_READ:
         raise PeopleLookupUndecided()
-    rows = [{"id": str(n["id"]), "collection": n["collection"], "fullName": n.get("name"), "email": n.get("email")}
+    rows = [{"id": str(n["id"]), "collection": n["collection"], "email": n.get("email"),
+             "fullName": n.get("name") or summary_name.get((n["collection"], str(n["id"])))}
             for n in nodes if n.get("id") and n.get("collection") in (_USERS, _PEOPLE)]
     # The asked nodes (an id may exist in both collections) and the nodes that share an email with one of them.
     asked = {(c, i) for c, i in newest}

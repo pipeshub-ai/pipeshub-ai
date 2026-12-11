@@ -101738,8 +101738,10 @@ paths:
         in those apps or collections count.
 
         An empty `q` lists the caller first, marked `isCurrentUser`, then other people
-        linked by that role to the records the caller can read that changed most recently
-        (the newest 500 of them), newest first. `limit` counts the whole result, the
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
         caller included, so `limit=1` returns the caller alone. A listed person is named
         by their name; an exact-email search may not find them (no email, or an address
         that search does not accept). The caller is listed even when no readable record

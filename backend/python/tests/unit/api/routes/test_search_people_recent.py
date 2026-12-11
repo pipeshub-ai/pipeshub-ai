@@ -591,6 +591,17 @@ async def test_a_member_with_an_email_and_no_name_is_listed_by_the_email() -> No
         (ME_KEY, "Ada Lovelace"), ("u-mail", "mail.only@acme.test"), ("u-priya", "Priya Shah")]
 
 
+async def test_an_outsider_named_only_by_first_and_last_name_is_listed_by_that_name() -> None:
+    # A source person with first and last name and no full name (a CRM contact, say) keeps the name the summary chose;
+    # an outsider is still never named by an email.
+    alice = {"id": "p-alice", "firstName": "Alice", "lastName": "Smith", "email": "alice@partner.test"}
+    world = World(users=[ADA, PRIYA], people=[alice], links={"u-priya": authored("a1"), "p-alice": authored("b1")},
+                  readable={"a1", "b1"}, record_ts={"a1": 5, "b1": 9})
+    got = await _recent(world)
+    assert [(p["id"], p["name"]) for p in got] == [
+        (ME_KEY, "Ada Lovelace"), ("p-alice", "Alice Smith"), ("u-priya", "Priya Shah")]
+
+
 async def test_an_email_only_member_on_a_record_the_caller_cannot_read_is_not_listed() -> None:
     world = World(users=[ADA, PRIYA, EMAIL_ONLY], links={"u-priya": authored("a1"), "u-mail": authored("b1")},
                   readable={"a1"}, record_ts={"a1": 5, "b1": 9})

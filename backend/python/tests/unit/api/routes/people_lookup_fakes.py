@@ -22,6 +22,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.services.graph_db.common.record_people_summary import display_name
 from app.services.graph_db.common.utils import PermittedEntityRows
 
 ORG, OTHER_ORG, USER, ME_KEY = "org-1", "org-2", "user-1", "ukey"
@@ -162,13 +163,13 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
             return out
         for rid in record_ids:
             hits = sorted((n_id, coll) for coll, n in nodes for n_id in [n["id"]]
-                          if ((n.get("fullName") or "").strip()
+                          if (display_name(n.get("fullName"), n.get("firstName"), n.get("lastName"))
                               or (name_from_email and coll == "users" and (n.get("email") or "").strip()))
                           and any(k == rid and e in set(author_edges) for k, e in world.links.get(n_id, ())))
             if hits:
                 n_id, coll = hits[0]
                 n = next(n for c, n in nodes if c == coll and n["id"] == n_id)
-                name = (n.get("fullName") or "").strip() or n["email"]
+                name = display_name(n.get("fullName"), n.get("firstName"), n.get("lastName")) or n["email"]
                 out[rid] = {"author": {"id": n_id, "collection": coll, "name": name}, "lastModifiedBy": None}
         return out
 
