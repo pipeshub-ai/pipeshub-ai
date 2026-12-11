@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 
     from app.core.db import Tx
 
@@ -479,6 +479,20 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
     LIMIT $7"""
 
 
+def _paged(sql: str, name: str, after: tuple[int, int], limit: int) -> str:
+    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``)."""
+    key = 'AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>\'relationshipType\' = ANY($4::text[])'
+    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1
+    return (sql.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
+            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}').replace("pipeshub:graph.access_children", name, 1))
+
+
+# The children of one parent a page at a time, for a parent with more than a page of them: the statements above with a keyset on the child key ($8 and $9 of
+# CHILDREN, $6 and $7 of CHILDREN_OPEN).
+CHILDREN_PAGE = _paged(CHILDREN, "pipeshub:graph.access_children_page", (8, 9), 7)
+CHILDREN_OPEN_PAGE = _paged(CHILDREN_OPEN, "pipeshub:graph.access_children_open_page", (6, 7), 5)
+
+
 async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str = "", *,
                 cap: int | None = None) -> set[Node]:
     """The nodes below ``starts`` over hierarchy edges, a level at a time (``MAX_HOPS``, as the walks up). The statement holds the whole hop rule of
@@ -530,41 +544,59 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     """``_down`` for a bounded read: the nodes below ``starts`` that are not records (the groups and anything else the walk goes through) and the ids of the
     records ``keep`` admits (the search's filters and dates). The walk goes depth first, a statement's children at a time: the records of a statement are decided by
     ``keep`` at once, and only the admitted ones are kept and counted against ``cap``. A record the filters drop is followed (it may have children) but held only
-    while its children are read, so what the walk holds is the other nodes it went through and the rows of the statements of one path down, each at most
-    ``2 * WALK_NODE_BOUND`` rows (a parent with more children than that answers incomplete), whatever ``cap`` is. A dropped record reached by two paths is read twice."""
+    while its children are read, so what the walk holds is the other nodes it went through (at most ``WALK_NODE_BOUND``) and a page of ``WALK_NODE_BOUND`` child
+    rows for each level of one path down, whatever ``cap`` is. A parent with more children than a page is read by keyset, so its number of children bounds nothing.
+    A dropped record reached by two paths is read twice."""
     seen = set(starts)
     others: set[Node] = set()
     kept: set[str] = set()
+
+    async def pages(pairs: list[Node]) -> AsyncIterator[list[Any]]:
+        """The children rows of ``pairs``, at most ``WALK_NODE_BOUND`` at a time. A statement cut at a page is read again a parent at a time, each parent by keyset on its
+        children, so no statement holds more than a page and a parent of any number of children is read whole."""
+        async with seeks(tx):
+            if mode == "open":
+                rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
+            else:
+                rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
+        if len(rows) < WALK_NODE_BOUND:
+            yield rows
+            return
+        for parent in pairs:
+            after = ("", "")
+            while True:
+                async with seeks(tx):
+                    if mode == "open":
+                        page = await tx.fetch(CHILDREN_OPEN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
+                    else:
+                        page = await tx.fetch(CHILDREN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
+                if page:
+                    yield page
+                if len(page) < WALK_NODE_BOUND:
+                    break
+                after = (page[-1]["to_coll"], page[-1]["to_id"])
 
     async def below(parents: list[Node], depth: int) -> None:
         if depth > MAX_HOPS:
             return
         for k in range(0, len(parents), _CHUNK):
-            pairs = parents[k:k + _CHUNK]
-            limit = 2 * (WALK_NODE_BOUND + 1)
-            async with seeks(tx):
-                if mode == "open":
-                    rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, limit)
-                else:
-                    rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, limit)
-            if len(rows) >= limit:
-                raise ReachOverflow
-            children: dict[Node, bool] = {}      # the new nodes of this statement, and whether the walk goes on below each
-            for r in rows:
-                child = (r["to_coll"], r["to_id"])
-                if child not in seen and child not in children:
-                    children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
-            decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
-            kept.update(decided)
-            over_cap(cap, len(kept))
-            for child in children:
-                if child[0] != "records":
-                    others.add(child)
-                    seen.add(child)
-                elif child[1] in decided:
-                    seen.add(child)
-            over_cap(WALK_NODE_BOUND, len(others))
-            await below([c for c, follow in children.items() if follow], depth + 1)
+            async for rows in pages(parents[k:k + _CHUNK]):
+                children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
+                for r in rows:
+                    child = (r["to_coll"], r["to_id"])
+                    if child not in seen and child not in children:
+                        children[child] = not (r["model"] == "RECORD_GROUP_LEVEL" and r["cid"] == app_id)
+                decided = await keep({i for c, i in children if c == "records"}) if any(c == "records" for c, _ in children) else set()
+                kept.update(decided)
+                over_cap(cap, len(kept))
+                for child in children:
+                    if child[0] != "records":
+                        others.add(child)
+                        seen.add(child)
+                    elif child[1] in decided:
+                        seen.add(child)
+                over_cap(WALK_NODE_BOUND, len(others))
+                await below([c for c, follow in children.items() if follow], depth + 1)
 
     await below(list(starts), 1)
     return others, kept

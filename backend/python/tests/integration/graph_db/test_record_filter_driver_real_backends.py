@@ -47,7 +47,7 @@ async def test_a_reach_past_the_walk_bound_is_complete_when_the_search_reads_lit
     from app.services.graph_db.postgres import access
 
     monkeypatch.setattr(access, "WALK_NODE_BOUND", 20)
-    await drivers.check_narrow_searches_by_access_path(store, sizes=(26, 40))
+    await drivers.check_narrow_searches_by_access_path(store, sizes=(26, 40, 61))
 
 
 async def test_a_reach_wider_than_the_answer_is_complete(store: GraphStore) -> None:
