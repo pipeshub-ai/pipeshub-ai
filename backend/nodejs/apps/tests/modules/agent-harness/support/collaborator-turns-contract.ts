@@ -33,6 +33,7 @@ import { SessionRoleLookup } from '../../../../src/modules/agent-harness/ports/s
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
 import { SESSION_ROLES_FEATURE } from '../../../../src/modules/agent-harness/domain/session-audience';
 import {
+  joinLabels,
   TURN_LABELS_FEATURE,
   TurnLabel,
 } from '../../../../src/modules/agent-harness/domain/turn-labels';
@@ -572,6 +573,18 @@ export function describeCollaboratorTurnsContract(
         expect(await backend.executionStore.historyLabels(second.run)).to.deep.equal([{ complete: false, sources: [] }]);
         await answer(second, labelOf('r2'));
         expect(await storedLabels(first.sessionId, bob)).to.deep.equal([]);
+      });
+
+      it('ST-7: a run after a pinned one never takes its stored label for everything that run saw', async () => {
+        // The pinned run's own label leaves out the turns its host pinned, which a later run's model can still read
+        // through its answer: the later run joins it as unknown.
+        const first = await send(alice, { pinnedHistory: [{ role: 'user', content: 'a private earlier turn' }] } as never);
+        expect(first.run.requires?.features).to.include('pinned_history');
+        await answer(first, labelOf('r1'));
+        const second = await send(alice, { sessionId: first.sessionId });
+        expect(second.run.requires?.features ?? []).to.not.include('pinned_history');
+        const joined = joinLabels(await backend.executionStore.historyLabels(second.run));
+        expect(joined.complete).to.equal(false);
       });
 
       it('ST-6: a label that cannot be joined is unknown, and the run still ends', async () => {

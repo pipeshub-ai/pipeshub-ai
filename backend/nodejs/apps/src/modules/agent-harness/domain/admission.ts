@@ -12,6 +12,7 @@ import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
+import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
 import type { ExecutorKind, RunVia } from './run-spec';
@@ -557,3 +558,13 @@ export function withPinnedHistory(
 /** Whether the run's host pinned its earlier turns (`pinned_history`): its model saw those and its own turn only. */
 export const pinsHistory = (run: Pick<HarnessRun, 'requires'>): boolean =>
   (run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE);
+
+/**
+ * An earlier run's stored label as a later run's history joins it. A pinned run's label counts its own work only, not
+ * the turns its host pinned, yet a later run's model reads its answer: it joins as unknown, never as complete.
+ */
+export const earlierRunLabel = (
+  run: Pick<HarnessRun, 'requires'> | { requires?: unknown },
+  label: TurnLabel | null,
+): TurnLabel | null =>
+  pinsHistory(run as Pick<HarnessRun, 'requires'>) ? joinLabels([label, null]) : label;

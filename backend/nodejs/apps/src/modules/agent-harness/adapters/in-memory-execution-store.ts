@@ -164,6 +164,7 @@ import {
   rootRunRequirements,
   withPinnedHistory,
   durableSessionTitle,
+  earlierRunLabel,
 } from '../domain/admission';
 import { AgentRunDefinition } from '../domain/agent-definition';
 import {
@@ -1749,8 +1750,15 @@ export class InMemoryExecutionStore
       )
       .pop();
     return [
-      ...(latest === undefined ? [] : [labelOf(latest.runId)]),
-      ...(seen?.visible ?? []).map(labelOf),
+      ...(latest === undefined
+        ? []
+        : [earlierRunLabel(latest, labelOf(latest.runId))]),
+      ...(seen?.visible ?? []).map((runId) => {
+        const earlier = this.runs.get(scope(run.orgId, runId));
+        return earlier === undefined
+          ? labelOf(runId)
+          : earlierRunLabel(earlier, labelOf(runId));
+      }),
     ];
   }
 
