@@ -262,3 +262,27 @@ async def test_a_decorator_under_a_builtin_and_a_redefined_class_name(graph, ind
     assert _callers_of(graph, edges, "method:K.make_decorator") == {"method:K.m"}
     assert _callers_of(graph, edges, "method:K.f#2") == {"field:K.value"}
     assert not _callers_of(graph, edges, "function:make_decorator") | _callers_of(graph, edges, "function:f")
+
+
+PROPERTY_ALIAS = b'''
+class F:
+    @property
+    def left_expr(self):
+        return 1
+
+    @left_expr.setter
+    def left_expr(self, value):
+        pass
+
+    left = left_expr
+'''
+
+
+async def test_a_class_body_alias_of_a_property_is_its_getter(graph, index_file) -> None:
+    # sqlalchemy `FunctionAsBinary`: `left = left_expr` after the setter names the property, whose getter is the
+    # `@property` definition, not the setter written last.
+    await index_file("recF", "app/f.py", PROPERTY_ALIAS, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"])
+            for e in graph.code_edges(RecordRelations.INDIRECT_CALL.value)} == {("field:F.left", "method:F.left_expr")}

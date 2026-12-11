@@ -1251,7 +1251,14 @@ class _Builder:
                  if rows[cid].name == name and cid != block_id and rows[cid].parent_block_id == row.parent_block_id
                  and (cid in self.index.callable_blocks or not indirect and cid in self.index.type_blocks)
                  and (rows[cid].start_line or 0) < line]
-        return max(above)[1] if above else None
+        if not above:
+            return None
+        above.sort()
+        found = above[-1][1]
+        if rows[found].is_accessor:   # `left = left_expr` after `@left_expr.setter` names the property: its getter
+            found = next((cid for _, cid in reversed(above)
+                          if "setter" not in (mods := rows[cid].modifiers) and "deleter" not in mods), found)
+        return found
 
     def _property_roles(self, owner: str, name: str, seen: frozenset[str] = frozenset()) -> tuple[str | None, str | None]:
         """(getter, setter) of the property *name* class *owner* ends up with, from its same-named definitions in
