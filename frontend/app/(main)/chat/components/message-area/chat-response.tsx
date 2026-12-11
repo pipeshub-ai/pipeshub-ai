@@ -641,9 +641,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     askQuestionMatchesRow && pendingAskUserQuestion ? questionSendKey(pendingAskUserQuestion.assistantMessageId) : null;
   const questionSend = useCardSend(questionSendKeyOfRow);
   const questionRetrying = questionSend?.phase === 'retrying' && pendingAskUserQuestion?.status === 'submitted';
-  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6).
+  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6). In a room only its
+  // asker's own next question does that (`askCardWaits`): the room's newest answer may be someone else's.
   const questionPending =
-    askQuestionMatchesRow && (pendingAskUserQuestion?.status === 'pending' || questionRetrying) && isLastMessage;
+    askQuestionMatchesRow &&
+    (pendingAskUserQuestion?.status === 'pending' || questionRetrying) &&
+    (ext.askCardWaits ?? isLastMessage);
   const interactionWaiting = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );

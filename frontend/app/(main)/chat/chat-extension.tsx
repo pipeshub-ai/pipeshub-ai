@@ -646,6 +646,11 @@ export interface ChatResponseExtension {
   approvalCardReadOnlyFor?: { name: string | null } | null;
   /** The approval card in this reply still waits, or was passed over. Unset: it waits on the latest reply alone. */
   approvalCardWaits?: boolean;
+  /**
+   * The question card in this reply still waits on its asker: a new question of theirs passes it over, anyone else's
+   * does not. Unset: it waits on the latest reply alone (UXINT-5 D6).
+   */
+  askCardWaits?: boolean;
   /** When the asker's next question passed the approval card over (epoch ms). Unset: not known. */
   approvalCardClosedAt?: number;
   /** The approval card can be read but not answered yet; the text says why. */
