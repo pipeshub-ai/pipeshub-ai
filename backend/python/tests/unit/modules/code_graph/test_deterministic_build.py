@@ -7,6 +7,7 @@ ids and projects the files in a shuffled order; one more runs in a process with 
 iterating a set of strings cannot pick a winner either.
 """
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -47,6 +48,7 @@ FILES = {
     "web/shape.ts": ("export class Shape {\n  area(x: number): number;\n  area(x: string): string;\n"
                      "  area(x: any): any { return x; }\n}\nexport function make(): number;\n"
                      "export function make(a: number): number;\nexport function make(a?: number): number { return 1; }\n"),
+    # Box.get twice: the runtime keeps the later one; the build's pick is arbitrary, only required to be stable.
     "web/dup.ts": "export class Box { get() { return 1; } get() { return 2; } }\nexport function use(b: Box) { return b.get(); }\n",
     "web/a.ts": "export function helper() { return 1; }\nexport class Base { run() { return 1; } stop() {} }\n",
     "web/b.ts": "export function helper() { return 2; }\nexport class Base { run() { return 2; } stop() {} }\n",
@@ -81,7 +83,8 @@ async def _edges(salt: str, seed: int) -> set[str]:
     files = list(FILES.items())
     random.Random(seed).shuffle(files)
     for path, source in files:
-        language, record_id = LANGUAGES[path.rsplit(".", 1)[1]], f"{salt}-{path}"
+        # Hashed, as a uuid4 is not in path order: the records are met in another order every run.
+        language, record_id = LANGUAGES[path.rsplit(".", 1)[1]], hashlib.sha1(f"{salt}-{path}".encode()).hexdigest()
         container = parser.parse_to_blocks(source.encode(), path.rsplit("/", 1)[-1], path, language)
         graph.code_files[record_id] = path
         graph.blobs[record_id] = {"block_containers": container.model_dump(mode="json", exclude_none=True)}
@@ -113,15 +116,14 @@ async def test_the_same_repo_indexed_again_builds_the_same_edges() -> None:
         assert got == want, f"run {run}\n{_diff(want, got)}"
 
 
-async def test_the_ties_go_to_the_first_definition_and_the_last_import() -> None:
+async def test_the_ties_go_to_the_body_the_first_definition_and_the_last_import() -> None:
     edges = await _edges("first", 0)
     assert {
         "py/main.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "py/late.py::function:go2 -CALLS/import-binding-> py/b.py::function:helper",
         "src/main/java/com/x/Main.java::method:Main.go -CALLS/receiver-type-> src/main/java/com/x/Util.java::method:Util.f",
         "cs/Main.cs::method:X.Main.Go -CALLS/receiver-type-> cs/Util.cs::method:X.Util.F",
-        "web/main.ts::function:go -CALLS/receiver-type-> web/shape.ts::method:Shape.area",
-        "web/dup.ts::function:use -CALLS/receiver-type-> web/dup.ts::method:Box.get",
+        "web/main.ts::function:go -CALLS/receiver-type-> web/shape.ts::method:Shape.area#3",
     } <= edges
 
 
@@ -130,10 +132,11 @@ def test_another_hash_seed_builds_the_same_edges() -> None:
     backend = Path(__file__).resolve().parents[4]
     script = ("import asyncio, json\nfrom tests.unit.modules.code_graph.test_deterministic_build import _edges\n"
               "print(json.dumps(sorted(asyncio.run(_edges('first', 0)))))\n")
-    runs = [
-        set(json.loads(subprocess.run([sys.executable, "-c", script], cwd=backend, check=True, capture_output=True,
-                                      text=True, env={**os.environ, "PYTHONHASHSEED": seed}).stdout.splitlines()[-1]))
-        for seed in ("1", "2")
-    ]
+    runs = []
+    for seed in ("1", "2"):
+        proc = subprocess.run([sys.executable, "-c", script], cwd=backend, check=False, capture_output=True,
+                              text=True, env={**os.environ, "PYTHONHASHSEED": seed})
+        assert proc.returncode == 0, proc.stderr
+        runs.append(set(json.loads(proc.stdout.splitlines()[-1])))
     assert runs[0] == runs[1], _diff(*runs)
     assert runs[0] == asyncio.run(_edges("first", 0)), "a subprocess build differs from an in-process one"

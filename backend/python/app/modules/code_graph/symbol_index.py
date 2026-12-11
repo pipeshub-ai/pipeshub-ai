@@ -290,11 +290,12 @@ class SymbolIndex:
                     # `Task IHandler.Handle(..)` is IHandler.Handle's implementation, never `Handle` of its type.
                     self.explicit_impls[row.key] = explicit
                 else:
-                    # Overloads share (owner, name): the first declared holds it, not the last the key-ordered scan
-                    # met, which follows the record id's hash and so differs between two indexings of one repo.
+                    # Overloads share (owner, name): a body holds it (a TS overload's implementation, not its
+                    # signatures), then the first declared -- never the last the key-ordered scan met, which follows
+                    # the record id's hash and so differs between two indexings of one repo.
                     method = (row.parent_block_id, row.name)
                     held = self.method_index.get(method)
-                    if held is None or _source_order(row) < _source_order(self.rows[held]):
+                    if held is None or _overload_order(row) < _overload_order(self.rows[held]):
                         self.method_index[method] = row.key
         if row.kind in CALLABLE_KINDS:
             self.callable_blocks.add(row.key)
@@ -332,6 +333,10 @@ def _source_order(row: BlockRow) -> tuple[str, int, str, str]:
     whatever order it was scanned in."""
     return (row.file_path or "", row.start_line if row.start_line is not None else -1, row.qualified_name or "",
             row.key)
+
+
+def _overload_order(row: BlockRow) -> tuple[bool, tuple[str, int, str, str]]:
+    return DECLARATION in row.modifiers, _source_order(row)
 
 
 def build_symbol_index(
