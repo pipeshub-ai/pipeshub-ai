@@ -311,3 +311,42 @@ async def test_a_lambda_or_comprehension_in_a_class_field_skips_the_class_body(g
     edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
     assert _callers_of(graph, edges, "method:C.f") == {"field:C.firsts"}
     assert _callers_of(graph, edges, "function:f") == {"field:C.callback", "field:C.values"}
+
+
+LAMBDA_DEFAULTS = b'''
+def f():
+    return 0
+
+
+def g():
+    return 0
+
+
+def wrap(h):
+    return h
+
+
+class C:
+    def f():
+        return 1
+
+    def g():
+        return 1
+
+    callback = lambda value=f(): g()
+
+    @wrap(lambda value=g(): f())
+    def m(self):
+        return 1
+'''
+
+
+async def test_a_lambda_default_reads_the_class_body_and_its_body_does_not(graph, index_file) -> None:
+    # A lambda's defaults are evaluated where it is written (the class body); only its body runs later.
+    await index_file("recL", "app/l.py", LAMBDA_DEFAULTS, "python")
+    await _build(graph)
+    edges = {(e["_from"].partition("/")[2], e["_to"].partition("/")[2]) for e in graph.code_edges(CALLS)}
+    assert _callers_of(graph, edges, "method:C.f") == {"field:C.callback"}
+    assert _callers_of(graph, edges, "method:C.g") == {"method:C.m"}
+    assert _callers_of(graph, edges, "function:g") == {"field:C.callback"}
+    assert _callers_of(graph, edges, "function:f") == {"method:C.m"}

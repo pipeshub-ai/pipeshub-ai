@@ -1122,13 +1122,18 @@ def _py_function_types(func: Node, src: bytes, table: dict[str, str], cfg: Langu
 
 
 def _nested_scopes(node: Node) -> list[tuple[int, int]]:
-    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own. A
-    comprehension's first iterable (`f()` of `[x for x in f()]`) runs in the enclosing scope, so is left out."""
+    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own. What
+    runs in the enclosing scope is left out: a lambda's or function's defaults (`lambda v=f(): v`), and a
+    comprehension's first iterable (`f()` of `[x for x in f()]`)."""
     spans, stack = [], list(node.named_children)
     while stack:
         child = stack.pop()
         if child.type not in _VALUE_SCOPE_TYPES:
             stack.extend(child.named_children)
+            continue
+        if child.type in ("lambda", "function_definition") and (body := _field(child, "body")) is not None:
+            spans.append((body.start_byte, body.end_byte))
+            stack.extend(c for c in child.named_children if c != body)
             continue
         clause = next((c for c in child.named_children if c.type == "for_in_clause"), None)
         first = _field(clause, "right") if clause is not None and child.type != "lambda" else None
