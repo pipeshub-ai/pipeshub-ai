@@ -469,14 +469,14 @@ export class StorageController {
   ): Promise<void> {
     try {
       const adapter = await this.initializeStorageAdapterForWrite(req);
-      const storageType = await this.readConfiguredStorageType(req);
-      if (!isValidStorageVendor(storageType ?? '')) {
+      const storageType = await this.getConfiguredStorageType(req);
+      if (!isValidStorageVendor(storageType)) {
         throw new BadRequestError(`Invalid storage type: ${storageType}`);
       }
       const uploadDocumentService = new UploadDocumentService(
         adapter,
         req.body.fileBuffer as FileBufferInfo,
-        getStorageVendor(storageType ?? ''),
+        getStorageVendor(storageType),
         this.keyValueStoreService,
         this.config,
       );
@@ -521,8 +521,9 @@ export class StorageController {
       }
 
       const fullDocumentPath = getFullDocumentPath(orgId, documentPath);
-      const storageType = await this.readConfiguredStorageType(req);
-      const storageVendor = getStorageVendor(storageType ?? '');
+      const storageVendor = getStorageVendor(
+        await this.getConfiguredStorageType(req),
+      );
       const documentInfo: Partial<Document> = {
         documentName,
         documentPath: fullDocumentPath,
@@ -2912,8 +2913,7 @@ export class StorageController {
       }
       assertVersionStored(document, resolvedVersion);
 
-      const storageType = await this.readConfiguredStorageType(req);
-      const storageVendorInETCD = storageType;
+      const storageVendorInETCD = await this.getConfiguredStorageType(req);
 
       // TODO: fix this usage
       if (document.storageVendor !== storageVendorInETCD) {
@@ -3189,9 +3189,7 @@ export class StorageController {
           throw new InternalServerError(STORAGE_WRITE_FAILED_MESSAGE);
         }
 
-        const configStorageType = (await this.readConfiguredStorageType(
-          req,
-        )) as string;
+        const configStorageType = await this.getConfiguredStorageType(req);
 
         addVersion({
           version: 0,
