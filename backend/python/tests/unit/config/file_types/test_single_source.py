@@ -55,7 +55,7 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "modules/artifacts/writer.py": (1, _IMAGES),
     "modules/code_graph/family_rules.py": (1, _CODE_GRAPH),
     "modules/code_graph/guards.py": (1, _CODE_GRAPH),
-    "modules/code_graph/import_resolution.py": (3, _CODE_GRAPH),
+    "modules/code_graph/import_resolution.py": (4, _CODE_GRAPH),
     "modules/code_graph/module_refs.py": (2, _CODE_GRAPH),
     "modules/code_graph/resolvers/c_family.py": (2, _CODE_GRAPH),
     "modules/parsers/code_parser/engine.py": (3, _CODE_GRAPH),

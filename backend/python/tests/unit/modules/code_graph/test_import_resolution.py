@@ -47,3 +47,25 @@ def test_a_registered_resolver_gets_the_build_index_and_the_built_in_branches_ig
     monkeypatch.setitem(resolvers.RESOLVERS, "rust", lambda spec, src, paths, idx: got.append(idx))
     with_index.resolve("crate::x", "src/x.rs", "rust")
     assert got == [index]
+
+
+_SKLEARN = {"sklearn/__init__.py", "sklearn/tree/__init__.py", "sklearn/tree/_tree.pyx", "sklearn/tree/_tree.pxd",
+            "sklearn/tree/_classes.py"}
+
+
+@pytest.mark.parametrize(("specifier", "from_file"), [
+    ("sklearn.tree._tree", "sklearn/tree/_classes.py"),
+    ("._tree", "sklearn/tree/_classes.py"),
+], ids=["absolute", "relative"])
+def test_a_python_import_reaches_a_cython_module_and_prefers_its_pyx(specifier: str, from_file: str) -> None:
+    assert resolve_import_specifier(specifier, from_file, "py", _SKLEARN) == "sklearn/tree/_tree.pyx"
+
+
+def test_a_cython_module_under_a_source_root_is_found_by_its_tail() -> None:
+    files = {"src/mylib/__init__.py", "src/mylib/_tree.pyx", "src/mylib/_tree.pxd", "tools/run.py"}
+    assert resolve_import_specifier("mylib._tree", "tools/run.py", "py", files) == "src/mylib/_tree.pyx"
+
+
+def test_a_cython_declarations_file_alone_is_the_module() -> None:
+    files = {"pkg/__init__.py", "pkg/_util.pxd", "pkg/a.py"}
+    assert resolve_import_specifier("pkg._util", "pkg/a.py", "py", files) == "pkg/_util.pxd"
