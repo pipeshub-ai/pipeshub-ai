@@ -1964,8 +1964,9 @@ _PROPERTY_ROLES = frozenset({"setter", "deleter"})
 
 
 # What an attribute target sits in on its way to the statement binding it: `self.a, self.b = ...`,
-# `with f() as self.fh`.
-_TARGET_PATTERNS = frozenset({"pattern_list", "tuple_pattern", "list_pattern", "as_pattern_target"})
+# `with f() as self.fh`, `a, *self.rest = ...`.
+_TARGET_PATTERNS = frozenset({"pattern_list", "tuple_pattern", "list_pattern", "list_splat_pattern",
+                              "as_pattern_target"})
 
 
 # Receiver types no property of the repo can be on (`x: dict`, `Optional[str]`).

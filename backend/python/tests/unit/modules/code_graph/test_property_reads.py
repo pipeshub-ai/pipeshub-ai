@@ -98,6 +98,9 @@ class P:
         self.ro = 1
         self.n += 1
         self.a, (self.n, self.gone) = 1, (2, 3)
+        first, *self.a = [1, 2]
+        for first, *self.a in items:
+            pass
         for self.n in items:
             pass
         with f as self.n:
