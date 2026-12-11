@@ -25,7 +25,7 @@ from app.plugins.telemetry.pusher import MetricsPusher
 @pytest.fixture(autouse=True)
 def _consent_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.delenv(flag.TELEMETRY_COLLECTION_FLAG, raising=False)
-    monkeypatch.setattr(flag, "TELEMETRY_DEFAULT_ENABLED", True)
+    monkeypatch.setattr(flag, "USAGE_DATA_DEFAULT_ENABLED", True)
     set_collection_consent(METRICS_CONSENT_DEFAULT)
     yield
     set_collection_consent(METRICS_CONSENT_DEFAULT)

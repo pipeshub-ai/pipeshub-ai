@@ -91,6 +91,7 @@ describe('TelemetryService.shutdown', () => {
     const svc: any = Object.create(service.TelemetryService.prototype);
     svc.pushInterval = setInterval(() => undefined, 60_000);
     svc.enableMetricCollection = enabled;
+    svc.inFlight = new Set<AbortController>();
     const flush = sinon.stub(svc, 'flush').resolves();
     return { svc, flush };
   };

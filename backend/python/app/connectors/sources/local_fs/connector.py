@@ -95,10 +95,10 @@ from app.services.notification.types import (
     NotificationType,
 )
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 from app.utils.user_messages import action_failed
-from app.utils.http_client_events import aiohttp_tracing
 
 from .models import (
     LocalFsFileEvent,
