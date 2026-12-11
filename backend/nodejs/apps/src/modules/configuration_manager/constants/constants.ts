@@ -50,6 +50,19 @@ export const AI_MODEL_TYPES = [
 
 export type AIModelType = (typeof AI_MODEL_TYPES)[number];
 
+/**
+ * The types the AI service can health-check. A model is saved only after its
+ * check passes, so these are the only types a model can be added or edited as.
+ */
+export const HEALTH_CHECKED_MODEL_TYPES = [
+  'llm',
+  'embedding',
+  'imageGeneration',
+  'tts',
+  'stt',
+  'decision',
+] as const satisfies readonly AIModelType[];
+
 export function isAIModelType(value: string): value is AIModelType {
   return (AI_MODEL_TYPES as readonly string[]).includes(value);
 }
