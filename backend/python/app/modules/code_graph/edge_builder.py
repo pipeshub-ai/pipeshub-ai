@@ -994,7 +994,10 @@ class _Builder:
                 for one in (target if isinstance(target, list) else [target] if target else []):
                     if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
                         continue
-                    accessor = self._setter_of(one) if fact["context"] == WRITE else one
+                    accessor = getter = self._getter_of(one)
+                    if fact["context"] == WRITE:   # Child's `@Base.x.setter` is itself the setter
+                        accessor = one if "setter" in self.index.rows[one].modifiers \
+                            else self._setter_of(getter) if getter else None
                     if accessor:
                         self._add_edge(self._source_key(block_id, fact), self._block_key(accessor), relation,
                                        confidence=confidence, line=fact.get("line"), resolution=resolution,
@@ -1239,12 +1242,23 @@ class _Builder:
                 or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR):
             return None
         line = fact.get("line") or 0
-        wanted = self.index.callable_blocks if fact.get("relation") == _INDIRECT \
-            else self.index.callable_blocks | self.index.type_blocks
+        indirect = fact.get("relation") == _INDIRECT
         above = [(self.index.rows[cid].start_line or 0, cid) for cid in self._named_in(row.record_id, name)
-                 if cid != block_id and cid in wanted and self.index.rows[cid].parent_block_id == row.parent_block_id
+                 if cid != block_id and self.index.rows[cid].parent_block_id == row.parent_block_id
+                 and (cid in self.index.callable_blocks or not indirect and cid in self.index.type_blocks)
                  and (self.index.rows[cid].start_line or 0) < line]
         return max(above)[1] if above else None
+
+    def _getter_of(self, accessor: str) -> str | None:
+        """What a read of *accessor* runs: itself, or for a subclass's `@Base.x.setter` / `.deleter` (no getter of
+        its own) the base's getter it copied."""
+        row = self.index.rows[accessor]
+        if "setter" not in row.modifiers and "deleter" not in row.modifiers:
+            return accessor
+        owner = row.parent_block_id or ""
+        return next((found for base, _ in self._type_chain(owner) if base != owner
+                     and (found := self._resolve_self_method(base, row.name or "", prefer_body=False))
+                     and "setter" not in (mods := self.index.rows[found].modifiers) and "deleter" not in mods), None)
 
     def _setter_of(self, getter: str) -> str | None:
         """A property's setter: the getter's same-named definition marked `setter` (`@x.setter`, `Box.name#2` of

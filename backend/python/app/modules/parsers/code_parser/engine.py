@@ -1120,6 +1120,18 @@ def _py_function_types(func: Node, src: bytes, table: dict[str, str], cfg: Langu
             table.setdefault(f"{owner}.{attr}", value)
 
 
+def _nested_scopes(node: Node) -> list[tuple[int, int]]:
+    """Byte spans of the lambdas, comprehensions and functions under *node*: bodies with a scope of their own."""
+    spans, stack = [], list(node.named_children)
+    while stack:
+        child = stack.pop()
+        if child.type in _VALUE_SCOPE_TYPES:
+            spans.append((child.start_byte, child.end_byte))
+        else:
+            stack.extend(child.named_children)
+    return spans
+
+
 def _py_enclosing_function(node: Node) -> Node | None:
     scope = node.parent
     while scope is not None and scope.type not in ("function_definition", "lambda"):
@@ -1995,7 +2007,8 @@ def _access_contexts(node: Node) -> tuple[str, ...]:
     if holder.type == "augmented_assignment" and left:
         return (READ, WRITE)
     if holder.type in ("assignment", "for_statement", "for_in_clause", "as_pattern") and left:
-        return (WRITE,)
+        # `self.x: int` only annotates: nothing is assigned, no setter runs.
+        return (WRITE,) if holder.type != "assignment" or _field(holder, "right") is not None else ()
     return (READ,)
 
 
@@ -2698,6 +2711,13 @@ class _Walker:
                 self.out.pending[before].context = DECORATOR
             if expr.type in cfg.call_types:
                 self._walk_facts(expr, enclosing)
+            if cfg.type_table_handler_name == "python":
+                # `@wrap(make())`: what the decorator expression runs now reads the class body as it does; a lambda
+                # or comprehension inside it has its own scope.
+                deferred = _nested_scopes(expr)
+                for fact in self.out.pending[before + 1:]:
+                    if fact.context is None and not any(a <= fact.byte_offset < b for a, b in deferred):
+                        fact.context = DECORATOR
 
     def _run_handler(self, node: Node, idx: int) -> None:
         cfg = self.cfg
@@ -3126,7 +3146,8 @@ class _Walker:
         if not name or not receiver:
             return
         receiver_type = self._receiver_type(node, receiver, qualifier)
-        if not receiver_type and qualifier != receiver:  # `self.engine.power`: the chain, as a call on it is typed
+        # `self.engine.power`, `Engine().power`: the chain, as a call on it is typed
+        if not receiver_type and (qualifier != receiver or receiver.endswith(")")):
             receiver_type = _as_type(_python_chain(_field(node, "object"), self.src, self._python_name_type, 1))
         if qualifier == "self":
             if self._plain_self_attribute(_python_owner_class(node), name):
