@@ -129,6 +129,23 @@ export function asAccount<T>(
   );
 }
 
+/**
+ * `fn` for an account the server itself resolved (see `asAccount`), as its own org when no org is bound yet: a sign-in that
+ * exchanges an address-verified session, a claim. Inside a request or job of an org, `fn` runs as that org.
+ */
+export function inAccountOrg<T>(
+  orgId: string,
+  userId: string,
+  source: string,
+  fn: () => T,
+): T {
+  if (getCurrentOrgId() !== undefined) return fn();
+  // an account that names no org is read as no org's: fail closed
+  if (typeof orgId !== 'string' || orgId === '')
+    throw new MissingOrgContext(`'${source}' has no org id`);
+  return asAccount(orgId, userId, source, fn);
+}
+
 /** Explicit cross-org scope (enumeration, boot). A read of one org's data must still be inside `forOrg`. */
 export function system<T>(reason: string, fn: () => T): T {
   return runWithOrgContext(

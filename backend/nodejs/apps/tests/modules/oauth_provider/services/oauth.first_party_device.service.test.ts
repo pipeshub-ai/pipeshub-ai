@@ -13,7 +13,7 @@ import { FIRST_PARTY_DEVICE_CLIENT_ID } from '../../../../src/modules/oauth_prov
 import { AgentMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 import { setOAuthAppRepository } from '../../../../src/libs/repositories/oauth-app'
 import { setIdentityPort } from '../../../../src/libs/repositories/identity'
-import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
+import { getCurrentOrgId, system } from '../../../../src/libs/context/orgContext'
 import { createMockLogger, createSnakeCaseLogKeyGuard, MockLogger } from '../../../helpers/mock-logger'
 import { NO_APP_CREATOR } from '../../../../src/libs/repositories/oauth-app'
 
@@ -69,20 +69,22 @@ describe('FirstPartyDeviceAppService', () => {
   })
 
   // Discovery and the device endpoint have no session, so nothing is bound when this runs.
-  it('runs as the install organisation when nothing is bound (PostgreSQL)', async () => {
-    process.env.DOC_STORE = 'postgres'
-    setIdentityPort({ oldestOrgId: async () => 'org-1' } as any)
-    let bound: string | undefined
-    setOAuthAppRepository({
-      findByClientId: async () => {
-        bound = getCurrentOrgId()
-        return { _id: 'a', clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] }
-      },
-    } as any)
+  for (const store of ['mongo', 'postgres']) {
+    it(`runs as the install organisation when nothing is bound (${store})`, async () => {
+      process.env.DOC_STORE = store
+      setIdentityPort({ oldestOrgId: async () => 'org-1' } as any)
+      let bound: string | undefined
+      setOAuthAppRepository({
+        findByClientId: async () => {
+          bound = getCurrentOrgId()
+          return { _id: 'a', clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] }
+        },
+      } as any)
 
-    expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
-    expect(bound).to.equal('org-1')
-  })
+      expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+      expect(bound).to.equal('org-1')
+    })
+  }
 
   // Whoever asks first, the app is the instance's: stored where instance clients are, never derived from the caller.
   it('stores the app in the organisation the instance client store names, and reads it back there (PostgreSQL)', async () => {
@@ -141,6 +143,7 @@ describe('FirstPartyDeviceAppService', () => {
     const oldPreset = AgentMcpScopes.filter((s) => s !== 'kb:write' && s !== 'kb:upload')
     sinon.stub(OAuthApp, 'findOne').resolves({
       _id: appId,
+      orgId,
       clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
       allowedScopes: [...oldPreset, 'custom:kept'],
     } as any)
@@ -152,6 +155,26 @@ describe('FirstPartyDeviceAppService', () => {
       { _id: appId.toString() },
       { $addToSet: { allowedScopes: { $each: ['kb:write', 'kb:upload'] } } },
     ])
+  })
+
+  // The store scopes the update to the org of the call, so the top-up binds the org the stored app row names
+  // even when it runs with no request org, as at boot.
+  it('tops up the scopes as the org the stored app names when no request org is bound', async () => {
+    const seen: Array<string | undefined> = []
+    setOAuthAppRepository({
+      addAllowedScopes: async () => {
+        seen.push(getCurrentOrgId())
+      },
+    } as any)
+    const app = {
+      _id: new Types.ObjectId().toString(),
+      orgId: orgId.toString(),
+      clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
+      allowedScopes: AgentMcpScopes.filter((s) => s !== 'kb:write'),
+    }
+
+    await system('boot', () => (service as any).addNewPresetScopes(app))
+    expect(seen).to.deep.equal([orgId.toString()])
   })
 
   // Refresh tokens are minted only for offline_access: without it every device
@@ -171,7 +194,7 @@ describe('FirstPartyDeviceAppService', () => {
     expect((create.firstCall.args[0] as Record<string, unknown>).allowedScopes).to.include('offline_access')
 
     const appId = new Types.ObjectId()
-    findOne.onSecondCall().resolves({ _id: appId, clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] } as any)
+    findOne.onSecondCall().resolves({ _id: appId, orgId, clientId: FIRST_PARTY_DEVICE_CLIENT_ID, allowedScopes: [...AgentMcpScopes] } as any)
     const update = sinon.stub(OAuthApp, 'updateOne').resolves({} as any)
     await service.getOrCreate()
     expect(update.firstCall.args).to.deep.equal([

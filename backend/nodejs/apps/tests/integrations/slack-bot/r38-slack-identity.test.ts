@@ -36,6 +36,7 @@ import {
   setSlackIdentityLinksForTests,
   type LinkedAccountUsers,
 } from '../../../src/modules/configuration_manager/slack-identity/slack-linked-account'
+import { currentOrgContext } from '../../../src/libs/context/orgContext'
 import {
   decideSlackLinkRequest,
   inspectSlackLinkRequest,
@@ -103,6 +104,7 @@ function users(people: FakeUser[]): LinkedAccountUsers & { getLiveByEmail: sinon
       return p && !p.deleted && p.orgId === orgId ? { _id: p._id, orgId: p.orgId, email: p.email, fullName: p.fullName } : null
     },
     getAccountState: async (id) => {
+      currentOrgContext() // as a store reads it: fails closed when no org is bound, and a Slack bot's request binds none
       const p = byId(id)
       return p ? { kind: p.kind ?? 'human', isDisabled: p.isDisabled } : null
     },

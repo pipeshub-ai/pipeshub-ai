@@ -1,3 +1,4 @@
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token';
@@ -191,6 +192,17 @@ export async function deactivateUser(
     reason: 'delete' | 'suspend';
     deleteData?: boolean;
   },
+): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
+  // As the org it names: a sandbox claim or a directory-sync timer calls it with none bound, and the stores read it there.
+  return forEnumeratedOrg(orgId, 'user.removal', () =>
+    removeAsOrg(orgId, userId, opts),
+  );
+}
+
+async function removeAsOrg(
+  orgId: string,
+  userId: string,
+  opts: Parameters<typeof deactivateUser>[2],
 ): Promise<{ heirUserId: string | null; handedOverProjects: string[] }> {
   await revokeUserAccess(orgId, userId);
   if (opts.reason === 'suspend')

@@ -1870,9 +1870,14 @@ describe('OAuthTokenService - branch coverage', () => {
       }
 
       let rotate: sinon.SinonStub
+      let rotateAs: Array<string | undefined>
 
       beforeEach(() => {
-        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+        rotateAs = []
+        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').callsFake((() => {
+          rotateAs.push(getCurrentOrgId())
+          return Promise.resolve({ modifiedCount: 1 })
+        }) as any)
         stubCurrentApp({ allowedScopes: ['user:read', 'offline_access'] })
       })
 
@@ -2025,6 +2030,8 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(result.refreshToken).to.be.a('string')
         const [filter, update] = rotate.firstCall.args as any[]
         expect(filter).to.deep.equal({ _id: stored._id, isRevoked: false })
+        // as the org the stored token names: the token endpoint binds none of its own
+        expect(rotateAs).to.deep.equal([orgId.toString()])
         expect(update.$set.isRevoked).to.equal(true)
         expect(update.$set.revokedReason).to.equal('rotated')
         expect(accessCreate.calledOnce).to.be.true
