@@ -643,6 +643,15 @@ def inherited_grants(spec: RunSpec, *, enabled: bool = True) -> ConversationGran
     return ConversationGrants(grants_from_wire(pinned), enabled=enabled, principal=spec.principal_ref)
 
 
+def _pins_history(spec: object) -> bool:
+    """Whether a pinned spec (``run.spec_pinned``'s ``spec``, as wire JSON) says its host pinned the run's earlier
+    turns (``x.pipeshub.history`` ``earlierTurns: pinned``)."""
+    extensions = spec.get("extensions") if isinstance(spec, dict) else None
+    extension = extensions.get("x.pipeshub") if isinstance(extensions, dict) else None
+    history = extension.get("history") if isinstance(extension, dict) else None
+    return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -671,6 +680,9 @@ class SessionSourceLedger:
         self.provenance = ProvenanceLedger(PipeshubReplay(self._tool_names))
         self._parents: dict[str, str | None] = {}
         self._answers: dict[str, TurnLabel | None] = {}
+        # Runs whose host pinned their earlier turns (their pinned spec's ``x.pipeshub.history``): an answer's label
+        # counts the run's own work only, never the turns it was given.
+        self._pinned: set[str] = set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
 
@@ -686,6 +698,9 @@ class SessionSourceLedger:
             if event.type == "run.admitted":
                 parent = event.data.get("parentRunId")
                 self._parents[run] = parent if isinstance(parent, str) else None
+            elif event.type == "run.spec_pinned":
+                if _pins_history(event.data.get("spec")):
+                    self._pinned.add(run)
             elif event.type == ANSWER_EVENT:
                 self._answers[run] = label_from_wire(event.data.get("label"))
             elif event.type in _TERMINAL:
@@ -704,6 +719,9 @@ class SessionSourceLedger:
         for run in self.provenance.runs:
             if run in working:
                 labels.append(turn_label(self.provenance.run_provenance(run)))
+            elif run in self._pinned:
+                # Another run's answer built on the turns its host pinned, which its label leaves out: unknown.
+                labels.append(None)
             else:
                 labels.append(self._answers.get(run))
         return join_labels(labels)

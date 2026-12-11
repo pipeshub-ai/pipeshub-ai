@@ -190,3 +190,42 @@ def test_a_pinned_runs_outcome_gathers_no_import() -> None:
     assert gathered_sources(outcome_feed(session, "r", pinned=True), "r") == ()
     # The session's own ledger still counts the import, as before.
     assert session.source_records("r") == frozenset({"rec-imported"})
+
+
+def _spec_pinned(run: str, earlier_turns: str | None) -> JournalEvent:
+    extension: dict[str, object] = {"via": "session"}
+    if earlier_turns is not None:
+        extension["history"] = {"earlierTurns": earlier_turns}
+    return event("run.spec_pinned", run, specDigest="d", spec={"extensions": {"x.pipeshub": extension}})
+
+
+@pytest.mark.parametrize("earlier_turns", ["pinned"])
+def test_a_later_run_counts_a_pinned_runs_answer_unknown(earlier_turns: str) -> None:
+    """A pinned run's answer label counts its own work only, not the turns its host pinned, yet a later run of the
+    session reads its answer: the later run's context counts it unknown, never as complete."""
+    stream = [
+        event("run.admitted", "r1", principalRef="p", runKind="interactive"),
+        _spec_pinned("r1", earlier_turns),
+        event("x.pipeshub.answer.finalized", "r1", writer="worker", label={"complete": True, "sources": []}),
+        event("run.completed", "r1", outcome="answered"),
+        event("run.admitted", "r2", principalRef="p", runKind="interactive"),
+        _spec_pinned("r2", None),
+    ]
+    ledger = SessionSourceLedger()
+    ledger.apply(stream)
+    assert not ledger.label_for("r2").complete
+    assert ledger.source_records("r2") is None
+
+
+@pytest.mark.parametrize("earlier_turns", [None, "answers"])
+def test_a_later_run_counts_an_unpinned_runs_answer_by_its_label(earlier_turns: str | None) -> None:
+    stream = [
+        event("run.admitted", "r1", principalRef="p", runKind="interactive"),
+        _spec_pinned("r1", earlier_turns),
+        event("x.pipeshub.answer.finalized", "r1", writer="worker", label={"complete": True, "sources": []}),
+        event("run.completed", "r1", outcome="answered"),
+        event("run.admitted", "r2", principalRef="p", runKind="interactive"),
+    ]
+    ledger = SessionSourceLedger()
+    ledger.apply(stream)
+    assert ledger.source_records("r2") == frozenset()
