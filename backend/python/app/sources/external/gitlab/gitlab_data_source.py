@@ -33,7 +33,7 @@ from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Iterable
     from datetime import datetime
 
 
@@ -55,7 +55,7 @@ MR_DIFF_PAGE_SIZE = 20
 
 
 def _cap_diffs(
-    entries: Any, max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES
+    entries: Iterable[dict[str, Any]], max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES
 ) -> dict[str, Any]:
     """Keep the first files' patches within the caps; name the rest.
 

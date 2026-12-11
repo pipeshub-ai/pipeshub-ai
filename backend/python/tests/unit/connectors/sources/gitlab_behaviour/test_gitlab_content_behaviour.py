@@ -1076,14 +1076,15 @@ async def test_no_gitlab_request_of_an_mr_stream_runs_on_the_event_loop(harness,
 
 async def test_slow_diff_pages_do_not_stall_the_loop(harness, gitlab, db) -> None:
     build_acme(gitlab)
-    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(30)) for i in range(900)])
+    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(30)) for i in range(300)])
     connector = await harness.sync()
-    _slow(gitlab, r"/diffs$", 0.03)
+    # Each page takes 0.2 s: a page read on the loop stalls it at least that long, while CI noise stays well below.
+    _slow(gitlab, r"/diffs$", 0.2)
 
     async with _LoopLag() as lag:
         await _stream(connector, db)
 
-    assert lag.worst < 0.05, lag.worst
+    assert lag.worst < 0.15, lag.worst
 
 
 async def test_a_failed_diff_page_fails_the_stream_rather_than_a_short_record(harness, gitlab, db) -> None:
