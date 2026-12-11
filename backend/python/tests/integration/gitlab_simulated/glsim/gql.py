@@ -46,12 +46,19 @@ def _tree_page(gl: World, p: Project, ref: str, after: str) -> dict[str, Any]:
     if sha is None:
         return {"nodes": [], "pageInfo": {"endCursor": None, "hasNextPage": False}}
     tree = p.commits[sha].tree
-    dirs = sorted({"/".join(path.split("/")[:k]) for path in tree for k in range(1, path.count("/") + 1)})
-    entries = sorted([(d, "tree") for d in dirs] + [(f, "blob") for f in tree])
+    # The sorted entries of a tree are the same for every page of a walk: keep them while the tree is the same
+    # object, as a large tree (100k files) would otherwise be sorted again for each of its 1,000 pages.
+    cached = getattr(gl, "_tree_entries_cache", None)
+    if cached is None or cached[0] is not tree:
+        dirs = sorted({"/".join(path.split("/")[:k]) for path in tree for k in range(1, path.count("/") + 1)})
+        entries = sorted([(d, "tree") for d in dirs] + [(f, "blob") for f in tree])
+        cached = (tree, entries, {path: n for n, (path, _) in enumerate(entries)})
+        gl._tree_entries_cache = cached
+    entries = cached[1]
     start = 0
     if after:
         last = base64.b64decode(after.encode()).decode()
-        start = next((n + 1 for n, (path, _) in enumerate(entries) if path == last), len(entries))
+        start = cached[2][last] + 1 if last in cached[2] else len(entries)
     size = gl.behaviour.graphql_tree_page_size
     chunk = entries[start:start + size]
 

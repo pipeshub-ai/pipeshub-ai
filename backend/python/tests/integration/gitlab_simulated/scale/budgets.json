@@ -1,0 +1,41 @@
+{
+  "S": {
+    "full": {
+      "calls": 1720,
+      "wall_s": 200,
+      "longest_op_s": 5
+    },
+    "incremental": {
+      "calls": 200,
+      "wall_s": 60,
+      "longest_op_s": 5
+    }
+  },
+  "M": {
+    "full": {
+      "calls": 15500,
+      "wall_s": 1300,
+      "longest_op_s": 5
+    },
+    "incremental": {
+      "calls": 2150,
+      "wall_s": 150,
+      "longest_op_s": 5
+    }
+  },
+  "L": {
+    "issues": {
+      "wall_s": 500,
+      "connector_s": 40,
+      "longest_op_s": 6
+    },
+    "mr_commits": {
+      "calls": 610,
+      "wall_s": 150
+    },
+    "members_fast": {
+      "wall_s": 200,
+      "connector_s": 60
+    }
+  }
+}

@@ -471,6 +471,18 @@
         "type": "integer",
         "x-source": "docs/group_milestones.md example (\"group_id\": 16)"
       }
+    },
+    "API_Entities_Group": {
+      "parent_id": {
+        "type": "integer",
+        "x-source": "GitLab groups API docs show parent_id as an integer for a subgroup (Grape documents a string); not re-checked live"
+      }
+    },
+    "API_Entities_GroupDetail": {
+      "parent_id": {
+        "type": "integer",
+        "x-source": "GitLab groups API docs show parent_id as an integer for a subgroup (Grape documents a string); not re-checked live"
+      }
     }
   }
 }

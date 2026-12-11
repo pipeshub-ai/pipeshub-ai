@@ -7,7 +7,7 @@ Needs the graph stack from deployment/docker-compose/integration/docker-compose.
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import pytest
@@ -26,7 +26,8 @@ def pytest_collection_modifyitems(items) -> None:
     for item in items:
         if "gitlab_simulated" in str(item.fspath):
             item.add_marker(pytest.mark.integration)
-            item.add_marker(pytest.mark.timeout(900))
+            if item.get_closest_marker("timeout") is None:  # a scale case sets its own
+                item.add_marker(pytest.mark.timeout(900))
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -57,6 +58,29 @@ async def world(request, monkeypatch, trash) -> AsyncIterator[World]:
 
 
 @pytest.fixture
+def scaled_budgets(monkeypatch: pytest.MonkeyPatch) -> Callable[[float], dict[str, float]]:
+    """``scaled_budgets(factor)``: cut the connector's wall-clock budgets (the per-operation and per-page
+    budgets and the tree-page retry wait) by ``factor``, to run on a clock ``factor`` times as long as
+    the real one. Pair it with ``Behaviour.latency_s`` cut by the same factor, so the ratio of work to
+    budget is the real one. Returns the scaled values."""
+    from app.connectors.sources.gitlab import constants, repos, runtime
+
+    def apply(factor: float) -> dict[str, float]:
+        scaled = {
+            "_GITLAB_OP_DEFAULT_TIMEOUT_SECONDS": constants._GITLAB_OP_DEFAULT_TIMEOUT_SECONDS * factor,
+            "_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS": constants._GITLAB_PAGE_BATCH_TIMEOUT_SECONDS * factor,
+            "_GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS": constants._GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS * factor,
+        }
+        for name, value in scaled.items():
+            for module in (constants, runtime, repos):
+                if hasattr(module, name):
+                    monkeypatch.setattr(module, name, value)
+        return scaled
+
+    return apply
+
+
+@pytest.fixture
 async def org(world) -> dict[str, Any]:
     """The standard instance with matching PipesHub users, configured on its one project."""
     people = acme(world.gl, world.domain)
@@ -70,3 +94,5 @@ async def org(world) -> dict[str, Any]:
 def pytest_configure(config) -> None:
     config.addinivalue_line("markers", "behaviour(**fields): simulator behaviour switches for this test")
     config.addinivalue_line("markers", "personal: run the GitLab Personal connector")
+    for size in ("s", "m", "l"):
+        config.addinivalue_line("markers", f"gitlab_scale_{size}: the {size.upper()} scale world (test_gitlab_sim_scale.py)")
