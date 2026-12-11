@@ -160,15 +160,23 @@ async def _settle(deps: OrgPurgeDeps, org_id: str, now: int) -> dict[str, Any] |
     state = await deps.config_service.get_config(key, use_cache=False)
     if not isinstance(state, dict) or not state.get("skipped"):
         return None
-    settle_from = state.get("settleFrom")
-    if not isinstance(settle_from, (int, float)):
-        await deps.config_service.update_config(
-            key,
-            lambda current: {**current, "settleFrom": now}
-            if isinstance(current, dict) and not isinstance(current.get("settleFrom"), (int, float)) else NO_CHANGE,
-            keep_in_cache=False,
-        )
-        settle_from = now
+    if not isinstance(state.get("settleFrom"), (int, float)):
+        stored: dict[str, Any] | None = None
+
+        def mark(current: Any) -> Any:  # noqa: ANN401
+            # Computed from the record as stored: another pass may have erased it or started the settle meanwhile.
+            nonlocal stored
+            stored = current if isinstance(current, dict) and current.get("skipped") else None
+            if stored is None or isinstance(stored.get("settleFrom"), (int, float)):
+                return NO_CHANGE
+            stored = {**stored, "settleFrom": now}
+            return stored
+
+        await deps.config_service.update_config(key, mark, keep_in_cache=False)
+        if stored is None:
+            return None
+        state = stored
+    settle_from = state["settleFrom"]
     if now - settle_from < sweep_window_seconds() * 1000:
         return {"state": "busy", "at": now, "reason": "indexingSettle", "indexingSkipped": state["skipped"]}
     return None
