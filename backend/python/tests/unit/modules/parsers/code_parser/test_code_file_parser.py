@@ -1,4 +1,6 @@
 """Parsing source files into blocks and deferred edge facts."""
+import time
+
 import pytest
 
 from app.modules.parsers.code_parser import CodeFileParser, code_file_parser
@@ -524,3 +526,34 @@ def test_a_cython_file_with_no_definitions_is_read_as_lines() -> None:
     spans = container.blocks[:-1]
     assert len(spans) > 1 and max(b.data["end_line"] - b.data["start_line"] + 1 for b in spans) <= 80
     assert "".join(b.data["text"] for b in spans) == source.decode()
+
+
+def test_a_cython_file_read_as_lines_keeps_its_imports_and_calls() -> None:
+    parsed = parse_code(b"import os\n\nos.getcwd()\n", "python", cython_source=True)
+    assert all(s.name is None for s in parsed.symbols)
+    assert {"os", "getcwd"} <= {f.to_name for f in parsed.pending}
+
+
+def test_an_escaped_newline_keeps_a_cython_string_open() -> None:
+    source = b'cdef int n\ns = "foo\\\ncdef NOT_A_DECL"\ndef f(): pass\n'
+    assert cython.mask(source)[11:] == source[11:]
+
+
+def test_a_one_line_cython_class_is_a_class() -> None:
+    source = b"cdef class Foo(Base): pass\ncdef class Bar: pass\n"
+    assert [(s.kind, s.name) for s in parse_code(source, "python", cython_source=True).symbols if s.name] == [
+        ("class", "Foo"), ("class", "Bar")]
+
+
+def test_cython_cast_masking_is_linear_in_the_statement() -> None:
+    """Each cast looks back only at the bytes before it, never at the whole statement so far."""
+    source = b"x = (" + b" and ".join([b"b <double>a", b"(<double>a)"] * 8000) + b")\n"
+    started = time.monotonic()
+    masked = cython.mask(source)
+    assert time.monotonic() - started < 2  # quadratic took ~16 s here
+    assert masked.count(b"<double>") == 8000 and len(masked) == len(source)
+
+
+def test_code_between_block_comments_is_not_a_trailing_comment() -> None:
+    source = b"void f() {} /*a*/ int x = compute(); /*b*/\nvoid g() {}\n"
+    assert "compute" in {f.to_name for f in parse_code(source, "cpp").pending}

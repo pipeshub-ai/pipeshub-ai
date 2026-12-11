@@ -29,6 +29,8 @@ _JS_INDEX_FILES = tuple(f"index{ext}" for ext in _JS_EXTENSIONS)
 # Cython after Python, and its implementation (.pyx) before its declarations (.pxd).
 _PY_EXTENSIONS = (".py", ".pyi", ".pyx", ".pxd")
 _PY_MODULE_EXTENSIONS = tuple(ext for ext in _PY_EXTENSIONS if ext != ".pyi")
+# A package's initializer: Cython compiles `__init__.pyx` as one.
+_PY_INITS = tuple(f"__init__{ext}" for ext in _PY_MODULE_EXTENSIONS)
 # TypeScript ESM (node16/nodenext/bundler) imports a source by its emitted name:
 # `./foo.js` while the repo holds `foo.ts`.
 _TS_SOURCE_FOR_EMITTED = {
@@ -104,8 +106,8 @@ class ImportResolution:
                     if root not in roots:
                         roots.append(root)
                     break
-            if path == "__init__.py" or path.endswith("/__init__.py"):
-                module, table = path[: -len("__init__.py")].rstrip("/"), self._packages_by_suffix
+            if posixpath.basename(path) in _PY_INITS:
+                module, table = posixpath.dirname(path), self._packages_by_suffix
             elif path.endswith(_PY_MODULE_EXTENSIONS):
                 module, table = posixpath.splitext(path)[0], self._modules_by_suffix
             else:
@@ -140,7 +142,7 @@ class ImportResolution:
         for table, package in ((self._modules_by_suffix, False), (self._packages_by_suffix, True)):
             by_root: dict[str, list[str]] = {}
             for p in table.get(rel, ()):
-                suffix = f"/{rel}/__init__.py" if package else f"/{rel}{posixpath.splitext(p)[1]}"
+                suffix = f"/{rel}/{posixpath.basename(p)}" if package else f"/{rel}{posixpath.splitext(p)[1]}"
                 if self._is_source_root(p[: -len(suffix)]):
                     by_root.setdefault(p[: -len(suffix)], []).append(p)
             if len(by_root) == 1:
@@ -153,7 +155,10 @@ class ImportResolution:
         return None
 
     def _is_source_root(self, directory: str) -> bool:
-        return f"{directory}/__init__.py" not in self._files
+        return not self._is_package(directory)
+
+    def _is_package(self, directory: str) -> bool:
+        return any(f"{directory}/{init}" in self._files for init in _PY_INITS)
 
     def _inside_package(self, directory: str, from_file: str) -> bool:
         """A source root candidate that is a namespace folder somewhere inside a package (`app/modules/parsers`,
@@ -161,15 +166,14 @@ class ImportResolution:
         exception, which a script run or pytest puts on sys.path (`from gcal_fakes import ...`)."""
         parts = directory.split("/")
         return directory != posixpath.dirname(from_file) and any(
-            f"{'/'.join(parts[:i])}/__init__.py" in self._files for i in range(1, len(parts)))
+            self._is_package("/".join(parts[:i])) for i in range(1, len(parts)))
 
     def _python_candidates(self, base: str) -> str | None:
         for ext in _PY_EXTENSIONS:
             candidate = f"{base}{ext}"
             if candidate in self._files:
                 return candidate
-        init = f"{base}/__init__.py"
-        return init if init in self._files else None
+        return next((f"{base}/{init}" for init in _PY_INITS if f"{base}/{init}" in self._files), None)
 
     # -- javascript / typescript ----------------------------------------
 

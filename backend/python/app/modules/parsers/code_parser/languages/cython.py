@@ -57,9 +57,10 @@ def _skeleton(src: bytes) -> bytes:
                     break  # an unterminated one-line string ends with its line
                 if src[i] != 0x0A:
                     out[i] = 0x20
-                if src[i] == 0x5C and i + 1 < size and src[i + 1] != 0x0A:  # backslash escape
-                    out[i + 1] = 0x20
-                    i += 1
+                if src[i] == 0x5C and i + 1 < size:  # backslash escape; an escaped newline continues the string
+                    if src[i + 1] not in (0x0A, 0x0D):
+                        out[i + 1] = 0x20
+                    i += 2 if src.startswith(b"\r\n", i + 1) else 1
                 i += 1
             pos = min(size, i + len(quote)) if src.startswith(quote, i) else i
         else:
@@ -146,8 +147,12 @@ def _uncast(code: bytes, out: bytearray, start: int, end: int) -> None:
     for match in _C_CHAR.finditer(code, start, end):
         out[match.start()] = 0x20
     for match in _CAST.finditer(code, start, end):
-        before = code[start:match.start()].rstrip()
-        if before and (before[-1:].isalnum() or before[-1:] in b"_)]\"'") and not _OPERAND_FOLLOWS.search(before):
+        last = match.start() - 1  # the byte before it, past whitespace: never a copy of the statement so far
+        while last >= start and code[last] in b" \t\n\r\x0b\x0c":
+            last -= 1
+        if last >= start and (code[last:last + 1].isalnum() or code[last] in b"_)]\"'") and not (
+                # The longest keyword is 6 bytes; a window from start - 1 still sees the `\W` before it.
+                _OPERAND_FOLLOWS.search(code, max(start - 1, last - 7, 0), last + 1)):
             continue  # an operand precedes it: a comparison or a bitwise and
         _blank(out, match.start(), match.end())
 
@@ -176,7 +181,7 @@ def mask(src: bytes) -> bytes:
         func = _FUNCTION.match(code, start)
         close = _closing(code, func.end() - 1, line_end) if func else -1
         colon = code.find(b":", close + 1, line_end) if close >= 0 else -1
-        if cls and code[start:line_end].rstrip().endswith(b":"):
+        if cls and code[cls.end():line_end].lstrip().startswith(b":"):  # `cdef class C: pass` too
             keyword = code.index(b"class", start)
             out[start:keyword + 5] = b"class".ljust(keyword + 5 - start)
             if cls.group("c_names"):
