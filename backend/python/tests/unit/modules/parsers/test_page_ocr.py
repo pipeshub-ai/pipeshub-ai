@@ -642,14 +642,16 @@ async def test_a_private_parse_after_the_ocr_route_names_no_page_unread(pdf: byt
 
 
 async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_priority_order() -> None:
-    """``_UNREAD_CAUSES`` is the order of precedence: over_cap, unreadable, refused, no_model, error, uninspectable. Page 1 is over the cap and also
-    refused, page 2 unreadable and refused, page 3 refused alone: each page is counted once, under its highest cause."""
+    """``_UNREAD_CAUSES`` is the order of precedence: over_cap, unreadable, refused, no_model, error, uninspectable, whichever cause is noted first.
+    ``apply`` notes over_cap, then uninspectable, then the handler's unreadable and refused pages, so a page that has the second of those and an
+    earlier-ranked cause later (page 4: uninspectable, then unreadable) is what tells a ranking from "the first cause noted wins".
+    Page 1 is over the cap and refused, page 2 unreadable and refused, page 3 refused alone, page 4 uninspectable and unreadable."""
     from app.modules.parsers.pdf.pdf_inspection import TextlessScan
 
-    pages = [SimpleNamespace(page_number=n, regions=[]) for n in (1, 2, 3)]
-    handler = SimpleNamespace(process_document=AsyncMock(return_value={"pages": [], "unreadable_pages": [2], "refused_pages": [1, 2, 3]}))
+    pages = [SimpleNamespace(page_number=n, regions=[]) for n in (1, 2, 3, 4)]
+    handler = SimpleNamespace(process_document=AsyncMock(return_value={"pages": [], "unreadable_pages": [2, 4], "refused_pages": [1, 2, 3]}))
     plan = page_ocr.PageOcrPlan(
-        scan=TextlessScan(selected=[1, 2, 3], over_cap=[1], uninspectable=[]), handler=handler, logger=logging.getLogger("t"),  # type: ignore[arg-type]
+        scan=TextlessScan(selected=[1, 2, 3, 4], over_cap=[1], uninspectable=[4]), handler=handler, logger=logging.getLogger("t"),  # type: ignore[arg-type]
     )
     counted: list[str] = []
     with (
@@ -658,5 +660,5 @@ async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_pri
     ):
         parsed = await plan.apply(b"%PDF", pages)  # type: ignore[arg-type]
 
-    assert sorted(counted) == ["over_cap", "refused", "unreadable"]
-    assert parsed.unread_pages == [1, 2, 3]
+    assert sorted(counted) == ["over_cap", "refused", "unreadable", "unreadable"]
+    assert parsed.unread_pages == [1, 2, 3, 4]
