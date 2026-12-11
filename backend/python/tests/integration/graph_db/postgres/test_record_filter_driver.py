@@ -59,6 +59,36 @@ async def test_a_reach_past_the_walk_bound_is_complete_when_the_search_reads_lit
     await drivers.check_narrow_searches_by_access_path(store, sizes=(26, 40, 61))
 
 
+async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_whole(
+    store: PgStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk down an app that opens everything (``opens=True``, the whole-app read) pages a parent's children by keyset: with a page of 20, the 61 records of a
+    space come back as with the default page."""
+    from app.services.graph_db.postgres import access
+    from tests.integration.graph_db.record_filter_driver_support import _connectors, _path_world, rp
+    from tests.unit.modules.retrieval.people_oracle import token
+
+    w = _path_world("space", 61, set(), 0)
+    await store.load(w)
+    try:
+        with store.scope(rp.ORG):
+            (app,) = sorted(await _connectors(store, rp.ORG, rp.MEI, {}, frozenset()))
+
+            async def below(page: int) -> set[str]:
+                monkeypatch.setattr(access, "WALK_NODE_BOUND", page)
+
+                async def keep_all(ids: set[str]) -> set[str]:
+                    return ids
+
+                return await store.provider._q(lambda tx: access.records_below_app(tx, store.org(rp.ORG), app, set(), opens=True, cap=10_000, keep=keep_all), None)
+
+            whole = await below(100_000)
+            assert whole == set(w.records), "the open walk misses records with the default page"
+            assert await below(20) == whole, "the open walk with a page of 20 differs from the whole read"
+    finally:
+        await store.clear(w)
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 
