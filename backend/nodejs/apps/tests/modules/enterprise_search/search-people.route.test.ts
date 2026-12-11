@@ -112,7 +112,7 @@ describe('GET /search/people', () => {
     expect(next.firstCall.args[0]).to.be.instanceOf(Error)
   })
 
-  it('matches the published spec: the same five parameters and bounds, behind the semantic scopes', () => {
+  it('matches the published spec: the same parameters and bounds, behind the semantic scopes', () => {
     const spec: any = yaml.load(
       readFileSync(join(__dirname, '..', '..', '..', 'src', 'modules', 'api-docs', 'pipeshub-openapi.yaml'), 'utf8'),
     )
@@ -123,8 +123,9 @@ describe('GET /search/people', () => {
     expect(params.q.schema.maxLength).to.equal(200)
     expect(params.role.schema.enum).to.deep.equal(['author', 'editor'])
     expect(params.connectorIds.schema.maxLength).to.equal(8000)
+    expect(params.members.schema.type).to.equal('boolean')
     expect(op.security).to.deep.include({ oauth2: ['semantic:read'] })
     expect(op.responses['200'].content['application/json'].schema.items.$ref).to.equal('#/components/schemas/PersonOption')
-    expect(Object.keys(spec.components.schemas.PersonOption.properties).sort()).to.deep.equal(['id', 'isCurrentUser', 'name'])
+    expect(Object.keys(spec.components.schemas.PersonOption.properties).sort()).to.deep.equal(['id', 'isCurrentUser', 'linked', 'name'])
   })
 })
