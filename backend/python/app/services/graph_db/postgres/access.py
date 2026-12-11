@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Awaitable, Callable, Iterable
 
     from app.core.db import Tx
 
@@ -526,12 +526,13 @@ async def records_below_app(tx: Tx, org: str, app_id: str, granted: set[str], *,
 
 
 async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: list[str], *,
-                            cap: int | None = None) -> tuple[set[str], dict[str, set[str]]]:
+                            cap: int | None = None, keep: Callable[[set[str]], Awaitable[set[str]]] | None = None) -> tuple[set[str], dict[str, set[str]]]:
     """Ids of the records of the record-level apps ``app_ids`` that an arm of ``accessible_rows`` could admit, found by walking down from what the
     user reaches: the app itself, the records and groups granted to them, and the groups that declare a scope. Never more than the arms: the final decision
     stays with ``accessible_rows``; this only keeps the candidates to what the user can reach, not to everything in the app. Also, per app, the part
     that ``from_app`` itself reaches (``records_below_app``), which needs no further check. With ``cap``, raises ``ReachOverflow`` once more than
-    ``cap`` nodes are reached (``record_filter_readable``)."""
+    ``cap`` nodes are reached (``record_filter_readable``). ``keep`` narrows a bounded walk's reached records to those the search reads (its filters and
+    dates), and the cap on the records then counts those, as the other graph stores count the rows their filtered walks return."""
     granted = Grants(g for ids in access["by_connector"].values() for g in ids)
     out: set[str] = set()
     sure: dict[str, set[str]] = {}
@@ -557,6 +558,8 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
             for r in members:
                 reached.add(("records", r["from_id"]))
         out |= {i for c, i in reached if c == "records"}
+        if cap is not None and keep is not None and len(out) > cap:
+            out = await keep(out)
         over_cap(cap, len(out))
     return out, sure
 

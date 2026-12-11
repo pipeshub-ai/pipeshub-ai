@@ -30,6 +30,10 @@ async def test_the_readable_walk_equals_the_copies_enumeration(store: GraphStore
     await drivers.check_readable_equals_the_copies_walk(store, range(4))
 
 
+async def test_a_narrow_filter_over_a_wide_reach_is_complete(store: GraphStore) -> None:
+    await drivers.check_a_narrow_filter_over_a_wide_reach_is_complete(store, range(4))
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: GraphStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 

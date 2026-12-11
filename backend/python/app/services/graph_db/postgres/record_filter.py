@@ -28,18 +28,6 @@ if TYPE_CHECKING:
     from app.core.db import Tx
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
 
-# The least read budget (nodes and rows) of ``record_filter_readable``. The budget is READ_BUDGET_FACTOR times the ceiling so that a reader whose
-# reach is wider than the answer still gets a complete one, but the walk counts what it reaches before the search's filters narrow it (a
-# department, a topic), so a narrow answer (a ceiling of one or two) came with a reach of a few records and read as incomplete. The floor keeps the
-# bound for memory (a thousand nodes is a few hundred kilobytes) and leaves the answer's own ceiling (``result_cap``) as it was.
-READ_BUDGET_FLOOR = 1000
-
-
-def read_budget(ceiling: int) -> int:
-    """The walk's read budget for an answer of at most ``ceiling`` virtual record ids."""
-    return max(READ_BUDGET_FACTOR * max(1, int(ceiling)), READ_BUDGET_FLOOR)
-
-
 # A record the search may read: the bound org's, live, indexed (or holding an indexed copy), with a virtual record id.
 _RECORD = """r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1 AND <gate>
               AND r.doc->'isDeleted' IS DISTINCT FROM 'true'::jsonb""".replace("<gate>", _SEARCHABLE_GATE)
@@ -180,7 +168,7 @@ class RecordFilterMixin(PgBase):
         ceiling: int,
     ) -> tuple[list[str], bool]:
         """See ``IGraphDBProvider.record_filter_readable``: ``get_accessible_virtual_record_copies``'s read (``_accessible_records``) with
-        each of its reads before the access check cut a row past ``read_budget(ceiling)`` and the answer a vrid past ``ceiling``.
+        each of its reads before the access check cut a row past ``READ_BUDGET_FACTOR * ceiling`` and the answer a vrid past ``ceiling``.
         Raises with no org bound (``_accessible_records`` reads the bound org)."""
         _bound(org_id)
         if not connector_ids:
@@ -191,7 +179,7 @@ class RecordFilterMixin(PgBase):
             found = await self._accessible_records(  # type: ignore[attr-defined]
                 user_id, org_id, record_filter_scope(filters, connector_ids), dict(time_range) if time_range else None,
                 raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True,
-                cap=read_budget(ceiling), result_cap=max(1, int(ceiling)),
+                cap=READ_BUDGET_FACTOR * max(1, int(ceiling)), result_cap=max(1, int(ceiling)),
             )
         except ReachOverflow:
             return [], False

@@ -39,6 +39,10 @@ async def test_the_readable_walk_without_an_org_raises(pg_provider: PostgresGrap
                                                  time_range=None, ceiling=10)
 
 
+async def test_a_narrow_filter_over_a_wide_reach_is_complete(store: PgStore) -> None:
+    await drivers.check_a_narrow_filter_over_a_wide_reach_is_complete(store, range(4))
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 

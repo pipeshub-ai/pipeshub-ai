@@ -177,6 +177,36 @@ async def check_a_reach_wider_than_the_answer_is_complete(store: Store) -> None:
     await store.clear(w)
 
 
+async def check_a_narrow_filter_over_a_wide_reach_is_complete(store: Store, seeds: range) -> None:
+    """The read budget counts what the search reads (the records its filters keep), not everything the reader reaches: with a
+    department filter that keeps a fraction of the reader's reach, a ceiling equal to the answer completes and one below it is
+    incomplete, whatever the reach. Every store gives the same answer, so the same outcomes are asserted on each. Needs a seed
+    whose unfiltered answer is more than twice the filtered one (the walk's old budget)."""
+    g = store.provider
+    wide = 0
+    for seed in seeds:
+        w = rp.generated_copies_world(seed)
+        await store.load(w)
+        with store.scope(rp.ORG):
+            for dept in ("Legal", "Sales"):
+                flt = {"departments": [dept]}
+                connectors = await _connectors(store, rp.ORG, rp.MEI, flt, frozenset())
+                want = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), flt, None))
+                every = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), {}, None))
+                wide += bool(want) and len(every) > 2 * len(want)
+                if not want:
+                    continue
+                exact, complete = await g.record_filter_readable(
+                    token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=None, ceiling=len(want))
+                assert complete and set(exact) == want, f"{store.kind} seed {seed} {dept}: ceiling == answer ({len(want)}) read as incomplete"
+                if len(want) > 1:
+                    cut, complete_cut = await g.record_filter_readable(
+                        token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=None, ceiling=len(want) - 1)
+                    assert (cut, complete_cut) == ([], False), f"{store.kind} seed {seed} {dept}: past the ceiling read as complete"
+        await store.clear(w)
+    assert wide, f"{store.kind}: no seed has a reach wider than twice the filtered answer"
+
+
 # ---- both drivers, same answer ------------------------------------------------------------------------------------
 
 AUTHORSHIP_SPECS = [
