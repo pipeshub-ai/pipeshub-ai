@@ -7971,7 +7971,7 @@ components:
           description: |
             Whether the app can securely store secrets.
             - `true`: Server-side app (secret required for token requests)
-            - `false`: Browser/mobile app (must use PKCE, and may not use `client_credentials`)
+            - `false`: Browser/mobile app (must use PKCE). A public app cannot be created with `client_credentials`, and an update cannot add the grant to one; a public app that already had it before this rule keeps it.
           default: true
         accessTokenLifetime:
           type: integer
