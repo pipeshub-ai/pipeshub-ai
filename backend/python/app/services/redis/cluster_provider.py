@@ -106,7 +106,8 @@ class ClusterRedisProvider(IRedisConnectionProvider):
             # dropped it, and RedisCluster raises TypeError on it. A Retry is
             # what that argument built in 5.x.
             # Exactly the requested count, zero included: a best-effort client (``ADVISORY_OPTIONS``) must not try a timed-out command again.
-            # (``cluster_error_retry_attempts`` above is the pipeline's loop count, which needs one; it is not this.)
+            # (``cluster_error_retry_attempts`` above is kept at one for older redis-py, whose pipeline loop needs it; redis-py 8.1 ignores it once
+            # ``retry`` is passed, so this is the count that counts.)
             "retry": Retry(default_backoff(), options.retry_attempts),
         }
         if self._config.username:

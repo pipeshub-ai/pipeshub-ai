@@ -229,6 +229,8 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         finally:
             # The paid-result cache of this world's config service is kept by the process for as long as the process lives; drop it with the world.
             paid_cache_access._caches.pop(id(config_service), None)
+            with contextlib.suppress(Exception):
+                await w.handler.aclose()      # the handler's Redis clients (the replay set's and the delete markers'), on the loop that owns them
             await qdrant.delete_points(w.collection, await qdrant.filter_collection(must={"orgId": w.org}))
             with contextlib.suppress(Exception):
                 await graph.delete_nodes([w.rec], RECORDS)
