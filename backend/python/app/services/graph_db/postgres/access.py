@@ -27,6 +27,12 @@ class ReachOverflow(Exception):
     """A bounded read (``record_filter_readable``) reached more than its cap: the caller answers incomplete."""
 
 
+# The most nodes (groups and records) a bounded walk reaches before it answers incomplete, whatever the answer's ceiling: the memory bound of the walk (100k
+# nodes are about 25 MB, as ``dated_scope.READ_BUDGET_FACTOR`` notes). What the search reads is bounded by the ceiling, after its filters (``reachable_records``'
+# ``keep``), so a narrow answer over a wide reach completes.
+WALK_NODE_BOUND = 100_000
+
+
 def over_cap(cap: int | None, n: int) -> None:
     if cap is not None and n > cap:
         raise ReachOverflow()
@@ -534,6 +540,7 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
     ``cap`` nodes are reached (``record_filter_readable``). ``keep`` narrows a bounded walk's reached records to those the search reads (its filters and
     dates), and the cap on the records then counts those, as the other graph stores count the rows their filtered walks return."""
     granted = Grants(g for ids in access["by_connector"].values() for g in ids)
+    walk = cap if cap is None or keep is None else max(cap, WALK_NODE_BOUND)     # what the walk may reach; ``cap`` bounds what the search reads
     out: set[str] = set()
     sure: dict[str, set[str]] = {}
     for app_id in app_ids:
@@ -543,21 +550,22 @@ async def reachable_records(tx: Tx, org: str, access: dict[str, Any], app_ids: l
         info = await _info(tx, org, seeds)
         open_seeds = [n for n in seeds if (v := info.get(n)) and v["cid"] == app_id and not v["deleted"] and v["rule"] == "OPEN"]
         declared = await _declared_groups(tx, org, app_id)
-        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False, cap=cap)
-        reached = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted), cap=cap)}
+        sure[app_id] = await records_below_app(tx, org, app_id, granted, opens=False, cap=walk)
+        reached = {*open_seeds, *(("records", i) for i in sure[app_id]), *await _down(tx, org, open_seeds, "seed", sorted(granted), cap=walk)}
         if declared:     # a declared group that is granted, or that the app reaches, opens the groups below it and what belongs to them
             ok = {g for g in declared if g in granted}
             rest = [g for g in declared if g not in ok]
             if rest:
                 ok |= {r["sid"] for r in await from_app(tx, org, rest, ["recordGroups"] * len(rest), [app_id] * len(rest), [False] * len(rest), granted)}
-            below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=cap)
+            below = await _down(tx, org, [("recordGroups", g) for g in sorted(ok)], "group", [], cap=walk)
             groups = sorted({*ok, *(i for _, i in below)})
             members = await tx.fetch("""/* pipeshub:graph.access_group_members */ SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo'
-                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""", org, groups, None if cap is None else cap + 1)
-            over_cap(cap, len(members))      # a cut list (rows, not records) answers incomplete
+                AND e.from_coll = 'records' AND e.to_coll = 'recordGroups' AND e.to_id = ANY($2::text[]) LIMIT $3""", org, groups, None if walk is None else walk + 1)
+            over_cap(walk, len(members))      # a cut list (rows, not records) answers incomplete
             for r in members:
                 reached.add(("records", r["from_id"]))
         out |= {i for c, i in reached if c == "records"}
+        over_cap(walk, len(out))
         if cap is not None and keep is not None and len(out) > cap:
             out = await keep(out)
         over_cap(cap, len(out))

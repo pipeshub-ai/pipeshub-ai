@@ -207,6 +207,29 @@ async def check_a_narrow_filter_over_a_wide_reach_is_complete(store: Store, seed
     assert wide, f"{store.kind}: no seed has a reach wider than twice the filtered answer"
 
 
+async def check_a_narrow_filter_over_inherited_records_is_complete(store: Store) -> None:
+    """The records the reader opens by inheriting from the space of a record-level connector (no grant of their own): three, one in
+    Legal. A ceiling equal to the filtered answer completes and one below it is incomplete, on every store."""
+    w = rp.world(restricted=False, readable=False)
+    for n in range(3):
+        rid = f"RP-inh-{n}"
+        w.records[rid] = {**rp._pdf(rid, rp.ORG, rp.SPACE, rule="OPEN", created=2000 + n), "vrid": f"v-{rid}", "departments": ["Legal"] if n == 0 else ["Sales"]}
+    await store.load(w)
+    g = store.provider
+    with store.scope(rp.ORG):
+        flt = {"departments": ["Legal"]}
+        connectors = await _connectors(store, rp.ORG, rp.MEI, flt, frozenset())
+        want = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), flt, None))
+        assert len(want) == 1, f"{store.kind}: the world answers {len(want)} for Legal"
+        got, complete = await g.record_filter_readable(
+            token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=None, ceiling=1)
+        assert complete and set(got) == want, f"{store.kind}: ceiling == answer over inherited records read as incomplete"
+        cut, complete_cut = await g.record_filter_readable(
+            token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters={}, time_range=None, ceiling=2)
+        assert (cut, complete_cut) == ([], False), f"{store.kind}: three records past a ceiling of two read as complete"
+    await store.clear(w)
+
+
 # ---- both drivers, same answer ------------------------------------------------------------------------------------
 
 AUTHORSHIP_SPECS = [

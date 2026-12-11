@@ -43,6 +43,10 @@ async def test_a_narrow_filter_over_a_wide_reach_is_complete(store: PgStore) -> 
     await drivers.check_a_narrow_filter_over_a_wide_reach_is_complete(store, range(4))
 
 
+async def test_a_narrow_filter_over_inherited_records_is_complete(store: PgStore) -> None:
+    await drivers.check_a_narrow_filter_over_inherited_records_is_complete(store)
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 
