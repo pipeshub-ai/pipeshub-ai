@@ -1387,7 +1387,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 redis_config=await MessagingUtils._get_redis_config(app_container),
             )
         except Exception as e:
-            logger.error(f"GitLab system-notes re-index failed: {e}", exc_info=True)
+            error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.failed", e, include_error_text=False)
 
     post_startup_task = spawn_detached(_post_startup(), name="connector_post_startup")
     app_container.post_startup_task = post_startup_task

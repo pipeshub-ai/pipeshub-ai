@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -29,6 +28,7 @@ from app.core.org_context import for_org
 from app.migrations.file_type_requeue.migration import _list_apps, _org_of
 from app.modules.indexing.connector_off_events import ConnectorState, connector_state
 from app.utils import error_class
+from app.utils.env_config import env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -93,15 +93,18 @@ async def _publish(kafka_service: Any, logger: logging.Logger, *, org_id: str, c
     try:
         # Signed under the org: an enforcing consumer rejects an event that carries no org context.
         with for_org(org_id, job=_JOB):
-            return bool(await kafka_service.publish_event(event["topic"], {
+            # The batch call reports a refused send instead of raising, so the broker's failure is logged once, by
+            # the producer; publish_event logs it again with its error text before raising.
+            acks = await kafka_service.publish_events(event["topic"], [{
                 "eventType": event["eventType"],
                 "timestamp": get_epoch_timestamp_in_ms(),
                 "payload": event["payload"],
-            }))
+            }])
     except Exception as exc:
         error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.publish_failed", exc,
                                 level=logging.WARNING, include_error_text=False, connector_id=connector_id, records=len(ids))
         return False
+    return bool(acks) and all(acks)
 
 
 async def _save(config_service: ConfigurationService, key: str, value: dict[str, Any]) -> bool:
@@ -154,16 +157,14 @@ async def _move_and_send(
 
 def _resend_wait_ms(attempts: int) -> int:
     """How long after its last send a still-queued record is sent again: the stranded-record age, doubled per send."""
-    try:
-        base = int(float(os.environ.get("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")) * 1000)
-    except ValueError:
-        base = 3600 * 1000
-    return min(base * (2 ** max(0, attempts)), _RESEND_WAIT_CAP_MS)
+    # Capped before the conversion: a huge value would otherwise overflow the int.
+    base_s = min(env_seconds("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", 3600.0), _RESEND_WAIT_CAP_MS / 1000)
+    return min(int(base_s * 1000) * (2 ** max(0, attempts)), _RESEND_WAIT_CAP_MS)
 
 
 async def _drain_outbox(
     config_service: ConfigurationService, graph_provider: IGraphDBProvider, kafka_service: Any,
-    lock: LeaderLock, logger: logging.Logger, keys: list[str],
+    lock: LeaderLock, logger: logging.Logger, keys: list[str], pause_seconds: float,
 ) -> bool:
     """Send again what an earlier run moved and that still waits. False while anything is left unsent or unread."""
     now = get_epoch_timestamp_in_ms()
@@ -211,7 +212,11 @@ async def _drain_outbox(
                     if entry.get("sent") is True:
                         entry["resends"] = resends + 1
                     entry["sent"], entry["sentAt"] = True, now
-            await _save(config_service, key, entry)
+                    if pause_seconds:
+                        await asyncio.sleep(pause_seconds)
+            if not await _save(config_service, key, entry):
+                # The stored entry still shows the send count before this one; the next start reads it again.
+                drained = False
         except _LeaseLost:
             raise
         except Exception as exc:
@@ -238,7 +243,6 @@ async def _walk_connector(
             )
         if not page:
             return True
-        won: list[str] = []
         for status in _REQUEUE_STATUSES:
             ids = [r.id for r in page
                    if not r.is_internal and getattr(r.record_type, "value", r.record_type) in _RECORD_TYPES
@@ -252,9 +256,10 @@ async def _walk_connector(
             if sent is False:
                 return False
             if sent:
-                won += moved
                 result.requeued += len(moved)
                 result.events += 1
+                if pause_seconds:
+                    await asyncio.sleep(pause_seconds)
         after = page[-1].id
         cursors[connector_id] = after
         # After the send: a stop in between sends the page again, which the outbox makes harmless.
@@ -262,8 +267,6 @@ async def _walk_connector(
             return False
         if not await lock.refresh():
             raise _LeaseLost
-        if won and pause_seconds:
-            await asyncio.sleep(pause_seconds)
         if len(page) < PAGE_SIZE:
             return True
 
@@ -305,7 +308,8 @@ async def run_gitlab_system_notes_requeue(
         done = isinstance(flag, dict) and flag.get("done") is True
         complete = True
         if pending:
-            complete = await _drain_outbox(config_service, graph_provider, kafka_service, lock, logger, pending)
+            complete = await _drain_outbox(config_service, graph_provider, kafka_service, lock, logger, pending,
+                                           pause_seconds)
         if done:
             result.complete = complete
             if pending:
@@ -338,11 +342,13 @@ async def run_gitlab_system_notes_requeue(
                 complete = False
                 error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.connector_failed", exc,
                                         include_error_text=False, connector_id=connector_id)
-        result.complete = complete
         if complete and not await _save(config_service, FLAG_KEY, {
             "done": True, "requeued": result.requeued, "timestamp": get_epoch_timestamp_in_ms(),
         }):
+            # Not done: the next start finds no flag and walks again.
             log_event(logger, "migration.gitlab_system_notes_requeue.flag_not_saved", level=logging.WARNING)
+            complete = False
+        result.complete = complete
     except _LeaseLost:
         log_event(logger, "migration.gitlab_system_notes_requeue.lease_lost", level=logging.WARNING)
         result.complete = False

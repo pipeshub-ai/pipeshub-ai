@@ -72,7 +72,10 @@ class _World:
         self.kind: dict[str, tuple[str, str, tuple[str, ...]]] = {}
         self.other_keys: list[str] = []
         self.keys: list[str] = []
-        self.typed: dict[str, list[str]] = {}
+        self.typed: dict[str, list[dict[str, object]]] = {}
+
+    def org_of(self, key: str) -> str:
+        return self.other_org if key in self.other_keys else self.org
 
     @property
     def app_keys(self) -> list[str]:
@@ -89,6 +92,7 @@ async def _postgres() -> tuple[IGraphDBProvider, Any]:
 
 
 async def _seed(w: _World) -> None:
+    """Writes each org's rows under that org: PostgreSQL keys a row by the bound org, not the document's ``orgId``."""
     run, org = w.run, w.org
     ids = w.ids
     apps = [
@@ -131,13 +135,19 @@ async def _seed(w: _World) -> None:
             w.expected.add(key)
         if cid == ids["other"]:
             w.other_keys.append(key)
-    assert await w.graph.batch_upsert_nodes(apps, "apps")
-    for start in range(0, len(nodes), 500):
-        assert await w.graph.batch_upsert_nodes(nodes[start:start + 500], "records")
-    for coll, rows in w.typed.items():
-        assert await w.graph.batch_upsert_nodes(rows, coll)
-    for start in range(0, len(edges), 500):
-        assert await w.graph.batch_create_edges(edges[start:start + 500], "isOfType")
+    for tenant in (org, w.other_org):
+        mine = {k for k in w.keys if w.org_of(k) == tenant}
+        with for_org(tenant, job="test"):
+            assert await w.graph.batch_upsert_nodes([a for a in apps if a["orgId"] == tenant], "apps")
+            rows = [n for n in nodes if n["_key"] in mine]
+            for start in range(0, len(rows), 500):
+                assert await w.graph.batch_upsert_nodes(rows[start:start + 500], "records")
+            for coll, typed in w.typed.items():
+                if part := [t for t in typed if t["_key"] in mine]:
+                    assert await w.graph.batch_upsert_nodes(part, coll)
+            links = [e for e in edges if e["from_id"] in mine]
+            for start in range(0, len(links), 500):
+                assert await w.graph.batch_create_edges(links[start:start + 500], "isOfType")
 
 
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
@@ -161,19 +171,21 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w = _World(graph, uuid.uuid4().hex[:10])
 
         async def remove() -> None:
-            # Only what this run wrote: every key and app id ends with the run id.
-            with contextlib.suppress(Exception), for_org(w.org, job="test"):
-                if isinstance(graph, Neo4jProvider):
-                    await graph.client.execute_query("MATCH (n) WHERE n.id ENDS WITH $run DETACH DELETE n", parameters={"run": w.run})
-                    return
-                await graph.delete_nodes_and_edges(w.keys, "records")
-                for coll, rows in w.typed.items():
-                    await graph.delete_nodes_and_edges([r["_key"] for r in rows], coll)
-                await graph.delete_nodes(w.app_keys, "apps")
+            # Only what this run wrote: every key and app id ends with the run id. Each org's rows under that org.
+            for tenant in (w.org, w.other_org):
+                with contextlib.suppress(Exception), for_org(tenant, job="test"):
+                    if isinstance(graph, Neo4jProvider):
+                        await graph.client.execute_query("MATCH (n) WHERE n.id ENDS WITH $run DETACH DELETE n", parameters={"run": w.run})
+                        continue
+                    keys = {k for k in w.keys if w.org_of(k) == tenant}
+                    await graph.delete_nodes_and_edges(sorted(keys), "records")
+                    for coll, rows in w.typed.items():
+                        await graph.delete_nodes_and_edges([r["_key"] for r in rows if r["_key"] in keys], coll)
+                    await graph.delete_nodes([w.ids["other"]] if tenant == w.other_org else
+                                             [k for k in w.app_keys if k != w.ids["other"]], "apps")
 
         cleanup.push_async_callback(remove)
-        with for_org(w.org, job="test"):
-            await _seed(w)
+        await _seed(w)
         yield w
 
 
@@ -205,9 +217,10 @@ def _mine(kafka: FakeKafka, w: _World) -> list[str]:
 
 async def _statuses(w: _World, org: str, keys: list[str]) -> dict[str, str]:
     out: dict[str, str] = {}
-    for start in range(0, len(keys), 500):
-        for d in await w.graph.get_records_by_record_ids(keys[start:start + 500], org, raise_on_error=True):
-            out[str(d.get("_key") or d.get("id"))] = d.get("indexingStatus")
+    with for_org(org, job="test"):
+        for start in range(0, len(keys), 500):
+            for d in await w.graph.get_records_by_record_ids(keys[start:start + 500], org, raise_on_error=True):
+                out[str(d.get("_key") or d.get("id"))] = d.get("indexingStatus")
     return out
 
 
@@ -237,6 +250,7 @@ async def test_the_selected_records_are_queued_and_every_other_record_keeps_its_
     # A trashed record is not returned by the live read: it was never moved either.
     assert all(now.get(k, world.kind[k][1]) == world.kind[k][1] for k in own if k not in world.expected), "a record that was not selected changed status"
     other = await _statuses(world, world.other_org, world.other_keys)
+    assert set(other) == set(world.other_keys), "every record of the other org reads back under that org"
     assert set(other.values()) == {"COMPLETED"}, "another org's records were moved"
 
 

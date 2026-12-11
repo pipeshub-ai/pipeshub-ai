@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import logging
 import os
@@ -27,6 +28,7 @@ from app.migrations.gitlab_system_notes_requeue import (
     run_gitlab_system_notes_requeue_at_startup,
 )
 from app.models.entities import RecordType, TicketRecord
+from tests.support.log_capture import failure_line, logged_line
 
 DONE = ProgressStatus.COMPLETED.value
 QUEUED = ProgressStatus.QUEUED.value
@@ -84,6 +86,7 @@ class FakeConfig:
     def __init__(self, *, fail: set[str] | None = None) -> None:
         self.values: dict[str, Any] = {}
         self.fail = fail or set()
+        self.refuse: set[str] = set()  # keys, or directories ending in "/", whose writes are answered False
 
     async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
         if key in self.fail:
@@ -91,12 +94,14 @@ class FakeConfig:
             if raise_on_error:
                 raise ConnectionError("config store down")
             return None
-        return self.values.get(key)
+        return copy.deepcopy(self.values.get(key))  # as a real store: a copy, not the stored object
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
         if key in self.fail:
             raise ConnectionError("config store down")
-        self.values[key] = value
+        if any(key == r or (r.endswith("/") and key.startswith(r)) for r in self.refuse):
+            return False
+        self.values[key] = copy.deepcopy(value)
         return True
 
     async def delete_config(self, key: str) -> bool:
@@ -122,6 +127,9 @@ class FakeKafka:
             return False
         self.events.append({"topic": topic, **event})
         return True
+
+    async def publish_events(self, topic: str, events: list[dict[str, Any]]) -> list[bool]:
+        return [await self.publish_event(topic, e) for e in events]
 
     def ids(self) -> list[str]:
         return sorted(i for e in self.events for i in e["payload"]["recordIds"])
@@ -169,6 +177,8 @@ async def _run(graph: FakeGraph, config: FakeConfig | None = None, kafka: FakeKa
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("GITLAB_SYSTEM_NOTES_REQUEUE", raising=False)
+    # The default age: a value set in the shell (0 resends at once) would make the no-resend checks fail.
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "3600")
 
 
 def _world() -> FakeGraph:
@@ -334,10 +344,10 @@ async def test_a_crash_between_the_move_and_the_send_leaves_an_entry_the_next_st
     async def crash(*_: object, **__: object) -> bool:
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(migration, "_publish", crash)
-    with pytest.raises(asyncio.CancelledError):
-        await _run(graph, config)
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(migration, "_publish", crash)
+        with pytest.raises(asyncio.CancelledError):
+            await _run(graph, config)
     assert any(r.indexing_status == QUEUED and r.id != "t-not-indexed" for r in graph.records)
 
     _, _, kafka = await _run(graph, config)
@@ -446,6 +456,11 @@ def test_the_connectors_service_runs_it_at_startup_after_the_file_type_requeue()
     source = inspect.getsource(connectors_main)
     assert "run_gitlab_system_notes_requeue_at_startup(" in source
     assert source.index("run_file_type_requeue(") < source.index("run_gitlab_system_notes_requeue_at_startup(")
+    # Its failure is logged as a static event without the error text, and startup goes on.
+    handler = source[source.index("run_gitlab_system_notes_requeue_at_startup("):].split("except Exception as e:", 1)[1]
+    handler = handler.split("\n\n", 1)[0]
+    assert 'error_class.log_failure(logger, "migration.gitlab_system_notes_requeue.failed", e, include_error_text=False)' in handler
+    assert "raise" not in handler
 
 
 class _Crash(BaseException):
@@ -580,9 +595,9 @@ async def test_a_start_that_only_drains_the_outbox_says_so(caplog: pytest.LogCap
     with caplog.at_level(logging.INFO, logger="gitlab-notes-requeue-test"):
         await _run(graph, config)
 
-    drained = [r for r in caplog.records if r.getMessage() == "migration.gitlab_system_notes_requeue.drained"]
-    assert len(drained) == 1, "a start that only empties the outbox must leave a line an operator can see"
-    assert drained[0].entries == entries
+    # A start that only empties the outbox must leave a line an operator can see.
+    drained = logged_line(caplog.records, logging.INFO, "migration.gitlab_system_notes_requeue.drained")
+    assert drained.entries == entries
 
 
 async def test_a_lease_lost_while_draining_stops_before_the_next_entry() -> None:
@@ -638,3 +653,112 @@ async def test_the_drains_events_are_signed_under_their_org(_signing: None) -> N
     assert kafka.wire
     unsigned = [m["eventType"] for m in kafka.wire if "ctx" not in m]
     assert not unsigned, f"the drain sent unsigned: {unsigned}"
+
+
+async def test_a_done_marker_the_store_refuses_leaves_the_run_not_complete_and_the_next_start_walks_again() -> None:
+    graph, config = _world(), FakeConfig()
+    config.refuse = {FLAG_KEY}
+
+    first, _, kafka = await _run(graph, config)
+
+    assert kafka.ids() == ALL_INDEXED, "what was sent stays counted"
+    assert first.requeued == 6
+    assert not first.complete
+    assert FLAG_KEY not in config.values
+
+    config.refuse = set()
+    second, _, _ = await _run(graph, config)
+    assert second.complete
+    assert config.values[FLAG_KEY]["done"] is True
+
+
+async def test_a_resend_whose_entry_update_the_store_refuses_leaves_the_drain_not_complete() -> None:
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    assert config.outbox()
+    config.values[FLAG_KEY] = {"done": True}
+    config.refuse = {OUTBOX_DIRECTORY}
+
+    result, _, kafka = await _run(graph, config)
+
+    assert kafka.events, "the waiting records were sent again"
+    assert not result.complete, "the stored entry still shows the old send count"
+    assert all(e["sent"] is False for e in config.outbox().values())
+
+
+@pytest.mark.parametrize("value", ["inf", "1e400", "-5", "nan", "soon"])
+def test_a_resend_age_that_is_not_a_finite_duration_falls_back_to_the_default(
+    monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", value)
+    assert migration._resend_wait_ms(0) == 3600 * 1000
+    assert migration._resend_wait_ms(migration.MAX_RESENDS) == 24 * 3600 * 1000
+
+
+def test_a_huge_resend_age_is_capped_at_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STRANDED_RECORD_REPUBLISH_AFTER_SECONDS", "1e300")
+    assert migration._resend_wait_ms(0) == 24 * 3600 * 1000
+
+
+class _Pauses:
+    def __init__(self, kafka: FakeKafka) -> None:
+        self.kafka = kafka
+        self.at: list[int] = []  # events sent when each pause began
+
+    async def sleep(self, _seconds: float) -> None:
+        self.at.append(len(self.kafka.events))
+
+
+async def test_every_event_is_followed_by_the_pause_in_the_walk_and_in_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    # One page holding both statuses: two events from one page.
+    graph = FakeGraph([GITLAB], [_rec("t1", "c-gl"), _rec("ft1", "c-gl", status=FAILED)])
+    config, kafka = FakeConfig(), FakeKafka()
+    pauses = _Pauses(kafka)
+    monkeypatch.setattr(migration, "asyncio", SimpleNamespace(sleep=pauses.sleep))
+    await run_gitlab_system_notes_requeue(config, graph, kafka, logging.getLogger("t"), lock=FakeLock(), pause_seconds=0.5)
+    assert len(kafka.events) == 2
+    assert pauses.at == [1, 2]
+
+    # The drain: two entries whose events were refused, sent again by the next start.
+    graph, config = _world(), FakeConfig()
+    await _run(graph, config, FakeKafka(ack_events=0))
+    assert len(config.outbox()) == 2
+    kafka = FakeKafka()
+    pauses = _Pauses(kafka)
+    monkeypatch.setattr(migration, "asyncio", SimpleNamespace(sleep=pauses.sleep))
+    await run_gitlab_system_notes_requeue(config, graph, kafka, logging.getLogger("t"), lock=FakeLock(), pause_seconds=0.5)
+    assert len(kafka.events) == 2
+    assert pauses.at == [1, 2]
+
+
+async def test_a_broker_failure_is_logged_once_by_the_producer_and_not_again_with_its_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.connectors.services.kafka_service import KafkaService
+
+    producer = MagicMock()
+    producer.start = AsyncMock()
+    # As the producers: one call raises after logging, the batch call logs once and reports False.
+    producer.send_message = AsyncMock(side_effect=ConnectionError("broker 10.9.8.7:9092 refused"))
+    producer.send_messages = AsyncMock(return_value=[False])
+    service_logger = MagicMock(spec=logging.Logger)
+    service = KafkaService(MagicMock(), service_logger, producer)
+
+    with caplog.at_level(logging.DEBUG, logger="gitlab-notes-requeue-test"):
+        result = await run_gitlab_system_notes_requeue(
+            FakeConfig(), _world(), service, logging.getLogger("gitlab-notes-requeue-test"), lock=FakeLock(),
+            pause_seconds=0,
+        )
+
+    assert not result.complete
+    assert producer.send_messages.await_count >= 1
+    service_logger.error.assert_not_called()
+    assert "10.9.8.7" not in caplog.text
+
+
+async def test_a_raising_batch_call_is_logged_once_without_its_text(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="gitlab-notes-requeue-test"):
+        result, _, _ = await _run(FakeGraph([GITLAB], [_rec("t1", "c-gl")]), kafka=FakeKafka(raises=True))
+    assert not result.complete
+    failure_line(caplog.records, "migration.gitlab_system_notes_requeue.publish_failed", "unavailable",
+                 logging.WARNING, "broker down", handler="_publish")
