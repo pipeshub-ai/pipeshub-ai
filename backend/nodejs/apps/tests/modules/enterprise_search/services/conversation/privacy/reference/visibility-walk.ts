@@ -1713,10 +1713,11 @@ class Judge {
         ? 'pass'
         : 'label_missing';
     }
-    if (state !== 'ok' || !label)
-      return isAsker
-        ? 'pass'
-        : HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
+    if (state !== 'ok' || !label) {
+      if (!isAsker) return HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
+      // As an earlier answer, for their own model: what it read is not confirmed, as a record whose check failed.
+      return own || this.opts.forModel !== true ? 'pass' : 'sources';
+    }
     if (this.cut.has(`${idOf(row._id) ?? ''}@${ver}`)) return 'parent';
     return combine([
       this.direct(label, isAsker),
@@ -1852,17 +1853,57 @@ class Judge {
         );
         continue;
       }
-      outcomes.push(this.asParent(row, this.judge(row, ver, false)));
+      // A version given as text and shared then is kept whole by a closure, never read through (`lostBehind`).
+      const shared = parent.mode === 'text' && consentAt(row, ver) !== undefined;
+      outcomes.push(
+        this.asParent(row, this.judge(row, ver, false), shared ? undefined : ver),
+      );
     }
     return outcomes;
   }
 
   /** An earlier answer as a parent; for the reader's own model, one of their own hides a later one for what it lost. */
-  private asParent(row: ReaderRow, outcome: Outcome): Outcome {
+  private asParent(row: ReaderRow, outcome: Outcome, ver?: string): Outcome {
     if (outcome === 'pass' || outcome === 'unchecked') return outcome;
-    return this.opts.forModel === true && PRIORITY.includes(outcome as HiddenReason) && this.askerOf(row) === this.reader.userId
-      ? outcome
-      : 'parent';
+    if (this.opts.forModel !== true || !PRIORITY.includes(outcome as HiddenReason)) return 'parent';
+    if (this.askerOf(row) === this.reader.userId) return outcome;
+    // Someone else's answer it was given (not a file's writer): what an answer of the reader's own behind it lost counts.
+    return ver === undefined ? 'parent' : this.lostBehind(row, ver);
+  }
+
+  private readonly lostMemo = new Map<string, Outcome>();
+
+  /** What the reader's own answers behind `ver` of someone else's `row` lost: through what it was given, a file's writer or a version shared then only when the reader's own. */
+  private lostBehind(row: ReaderRow, ver: string): Outcome {
+    const key = `${idOf(row._id) ?? ''}@${ver}`;
+    const known = this.lostMemo.get(key);
+    if (known !== undefined) return known;
+    this.lostMemo.set(key, 'parent');
+    const mine = (r: ReaderRow): boolean => this.askerOf(r) === this.reader.userId;
+    const outcomes: Outcome[] = [];
+    const read = (r: ReaderRow, v: string): void => {
+      outcomes.push(this.asParent(r, this.judge(r, v, false), v));
+    };
+    for (const parent of listOf<LabelParent>(versionAt(row, ver, false).label?.parents)) {
+      if (!isPlain(parent)) continue;
+      if (typeof parent.id !== 'string' || parent.id === '') {
+        const runId = writingRunOf(parent);
+        for (const w of runId === undefined ? [] : (this.writers.get(runId) ?? [])) {
+          const wrow = this.rows.get(w.id);
+          if (wrow && mine(wrow)) read(wrow, w.ver);
+        }
+        continue;
+      }
+      const prow = this.rows.get(parent.id);
+      const pver = parent.ver;
+      if (!prow || typeof pver !== 'string' || pver === LEGACY_LABEL_VER) continue;
+      if (parent.mode === 'text' && consentAt(prow, pver) !== undefined && (!mine(prow) || this.covered(prow, pver))) continue;
+      read(prow, pver);
+    }
+    const outcome = combine(outcomes.filter((o) => o !== 'parent'));
+    const lost = outcome === 'pass' || outcome === 'unchecked' ? 'parent' : outcome;
+    this.lostMemo.set(key, lost);
+    return lost;
   }
 }
 

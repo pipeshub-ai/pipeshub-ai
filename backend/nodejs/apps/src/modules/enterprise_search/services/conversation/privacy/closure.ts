@@ -42,6 +42,11 @@ export interface AskerPart {
   /** A version whose label cannot be relied on, or is missing: only its asker reads past it. */
   unsure: boolean;
   /**
+   * Of those, one labelled once (not from before labels), or earlier answers the size cap dropped: what it read cannot
+   * be told, so the asker's own model counts it as lost.
+   */
+  unread: boolean;
+  /**
    * The people, agents and upload chats its labels name, also in the fold's own sets: kept by asker too, so the
    * asker's own model can tell what their own answers lost from what someone else's were built on.
    */
@@ -100,6 +105,7 @@ export class Fold {
         projects: new Set(),
         marks: false,
         unsure: false,
+        unread: false,
         personal: new Set(),
         agents: new Set(),
         uploads: new Set(),
@@ -128,6 +134,7 @@ export class Fold {
       for (const p of part.projects) mine.projects.add(p);
       mine.marks = mine.marks || part.marks;
       mine.unsure = mine.unsure || part.unsure;
+      mine.unread = mine.unread || part.unread;
       for (const p of part.personal) mine.personal.add(p);
       for (const a of part.agents) mine.agents.add(a);
       for (const u of part.uploads) mine.uploads.add(u);
@@ -173,6 +180,7 @@ export class Fold {
       );
       const marks = part.marks && !theirs.some((p) => p.marks);
       const unsure = part.unsure && !theirs.some((p) => p.unsure);
+      const unread = part.unread && !theirs.some((p) => p.unread);
       const named = (['personal', 'agents', 'uploads'] as const).map((field) =>
         [...part[field]].filter((v) => !theirs.some((p) => p[field].has(v))),
       );
@@ -181,6 +189,7 @@ export class Fold {
         projects.length === 0 &&
         !marks &&
         !unsure &&
+        !unread &&
         named.every((list) => list.length === 0) &&
         theirs.length > 0
       )
@@ -190,6 +199,7 @@ export class Fold {
       for (const pid of projects) mine.projects.add(pid);
       mine.marks = marks;
       mine.unsure = unsure;
+      mine.unread = unread;
       for (const p of named[0] ?? []) mine.personal.add(p);
       for (const a of named[1] ?? []) mine.agents.add(a);
       for (const u of named[2] ?? []) mine.uploads.add(u);
@@ -235,6 +245,7 @@ export class Fold {
         ...(part.projects.size > 0 && { projects: [...part.projects] }),
         ...(part.marks && { marks: true }),
         ...(part.unsure && { unsure: true }),
+        ...(part.unread && { unread: true }),
         ...(part.personal.size > 0 && { personal: [...part.personal] }),
         ...(part.agents.size > 0 && { agents: [...part.agents] }),
         ...(part.uploads.size > 0 && { uploads: [...part.uploads] }),
@@ -279,6 +290,7 @@ export class Fold {
         for (const pid of projects) part.projects.add(pid);
         part.marks = raw.marks === true;
         part.unsure = raw.unsure === true;
+        part.unread = raw.unread === true;
         for (const p of named[0] as string[]) part.personal.add(p);
         for (const a of named[1] as string[]) part.agents.add(a);
         for (const u of named[2] as string[]) part.uploads.add(u);
@@ -340,6 +352,7 @@ export interface StoredFold {
       projects?: string[];
       marks?: true;
       unsure?: true;
+      unread?: true;
       personal?: string[];
       agents?: string[];
       uploads?: string[];
@@ -406,7 +419,7 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 // ---- stored closures ------------------------------------------------------------------------------------------
 
 /** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 8;
+export const CLOSURE_REV = 9;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;
