@@ -1269,6 +1269,7 @@ The parsing pod's stop settings as they stand before the checks in templates/par
   delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
     (empty or null); a blank extraEnv entry is not set.
   overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  unread: an extraEnv entry sets one of them without a value the chart can read (valueFrom).
   window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
     ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
     of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
@@ -1278,7 +1279,9 @@ The parsing pod's stop settings as they stand before the checks in templates/par
     window ends refuses requests, which the caller cannot tell from an outage.
   default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
     (the one set, the answer window set plus 10 s, or at least 15 s) and the 30 s after it, but never below the earlier
-    default (10 s, or grace - 45 down to 0), so a release that does not set the delay renders as it did before.
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
+    unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
+    known to leave room for what the pod will read.
   graceForWindow: the grace period that holds the full window with that in-flight bound.
 */}}
 {{- define "pipeshub-ai.parsingDrainSettings" -}}
@@ -1286,11 +1289,13 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
 {{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
 {{- $overridden := list -}}
+{{- $unread := false -}}
 {{- range .Values.parsing.extraEnv -}}
 {{- $v := toString .value -}}
 {{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
 {{- $_ := set $drainSet (get $names .name) $v -}}
 {{- $overridden = append $overridden .name -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
@@ -1306,11 +1311,12 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- end -}}
 {{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
 {{- $room := sub (sub $grace 30) $inflightNeeded -}}
-{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before renders the same. */ -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before still renders. */ -}}
 {{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
 {{- $_ := set $drainSet "overridden" $overridden -}}
 {{- $_ := set $drainSet "window" $window -}}
-{{- $_ := set $drainSet "default" (max $earlier (min $window $room)) -}}
+{{- $_ := set $drainSet "unread" $unread -}}
+{{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
 {{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $inflightNeeded) -}}
 {{- $drainSet | toJson -}}
 {{- end -}}
