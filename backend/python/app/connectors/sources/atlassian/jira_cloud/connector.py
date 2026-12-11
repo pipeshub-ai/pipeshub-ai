@@ -4605,7 +4605,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info(f"🔍 JQL Query for {project_key}: {jql}")
+        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         next_page_token = None

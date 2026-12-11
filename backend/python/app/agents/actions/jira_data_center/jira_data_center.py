@@ -45,6 +45,7 @@ from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -567,7 +568,8 @@ class JiraDataCenter:
                 if isinstance(data, list) and data:
                     return data[0].get("name") or data[0].get("key")
         except Exception as e:
-            logger.warning(f"Error resolving user to name: {e}")
+            # The class alone: a client error's text can carry the request URL, and the query (a name or an email) in it.
+            logger.warning("Jira Data Center user lookup failed: %s, query of %d characters", type(e).__name__, len(query))
         return None
 
     async def _get_site_url(self) -> Optional[str]:
@@ -935,7 +937,8 @@ class JiraDataCenter:
 
         warning_msg = "; ".join(warnings) if warnings else None
         if fixed_jql != original_jql:
-            logger.info(f"JQL auto-fixed: '{original_jql}' -> '{fixed_jql}'")
+            # JQL is request text (names, emails, search terms): the number of fixes and the lengths, never the query.
+            logger.info("JQL auto-fixed: %d fix(es), %d -> %d characters", len(warnings), len(original_jql), len(fixed_jql))
         return fixed_jql, warning_msg
 
     def _comment_url(self, site_url: str, issue_key: str, comment_id: str) -> str:
@@ -1829,7 +1832,10 @@ class JiraDataCenter:
             except Exception:
                 return error_result
         except Exception as e:
-            logger.error(f"Error searching issues - JQL: {jql}, error: {e}")
+            # No JQL and no exception text (a client error can quote the request); the stack keeps its frames.
+            error_class.log_failure(
+                logger, "jira_data_center.search_issues", e, include_error_text=False, jql_chars=len(jql),
+            )
             return False, json.dumps({"error": str(e), "jql_query": jql})
 
     @tool(

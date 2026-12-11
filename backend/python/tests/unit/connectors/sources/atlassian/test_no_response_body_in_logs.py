@@ -1,21 +1,26 @@
-"""No Atlassian code logs an upstream response body (docs/logging.md: never log request or response bodies).
+"""No Atlassian code logs an upstream response body or request text (docs/logging.md: never log request or
+response bodies).
 
 A Jira or Confluence error body can be a whole HTML sign-in page, or a short JSON error that names a person; a
-search or issue body is customer content. The handlers log the HTTP status and their own context instead.
+search or issue body is the organisation's own content. Request text is the same: a JQL or CQL query, or a user lookup's query,
+holds the names, emails and search terms the agent or the person asked for. The handlers log the HTTP status, their
+own context and lengths instead.
 
 The guard reads every Atlassian module (agent toolsets, connectors, clients, permission sync) and fails on:
 
 * a log call whose arguments read a body: ``response.text()``, a name assigned from one, or ``json.dumps(...)``;
-* a ``raise`` whose message reads a body: the exception text reaches the sync and stream logs as ``{e}``.
+* a log call whose arguments hold request text: a name or attribute called ``*jql*``, ``*cql*`` or ``*query``;
+* a ``raise`` whose message does either: the exception text reaches the sync and stream logs as ``{e}``.
 
-A body may still be read for a decision (``"free plan" in body``), measured (``len(body)``) or returned to the
-agent in ``details``; only logging it is refused.
+A body or a query may still be read for a decision (``"free plan" in body``), measured (``len(jql)``) or returned to
+the agent; only logging it is refused.
 """
 
 from __future__ import annotations
 
 import ast
 import logging
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -28,6 +33,8 @@ _APP = Path(__file__).resolve().parents[5] / "app"
 _ATLASSIAN = ("jira", "confluence", "atlassian")
 _LOG_LEVELS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
 _PERSONAL_BODY = '{"errorMessages":["User dana.reyes@acme.example does not have permission"]}'
+# A name that holds request text: a JQL or CQL query, or a search or lookup query.
+_REQUEST_TEXT = re.compile(r"jql|cql|query$", re.IGNORECASE)
 
 
 def _atlassian_modules() -> list[Path]:
@@ -54,7 +61,7 @@ def _is_log_call(node: ast.AST) -> bool:
     return "log" in name.lower()
 
 
-def _measured(name: ast.Name, parents: dict[ast.AST, ast.AST]) -> bool:
+def _measured(name: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
     """``len(body)`` or ``type(body)`` says nothing of the content."""
     parent = parents.get(name)
     return isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name) and parent.func.id in {"len", "type"}
@@ -69,11 +76,14 @@ def _body_in(args: list[ast.AST], bodies: set[str], parents: dict[ast.AST, ast.A
                 return "json.dumps(...)"
             if isinstance(node, ast.Name) and node.id in bodies and not _measured(node, parents):
                 return node.id
+            text = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+            if text and _REQUEST_TEXT.search(text) and not _measured(node, parents):
+                return text
     return None
 
 
 def _body_logs(source: str, name: str) -> list[str]:
-    """Each ``name:line`` in ``source`` where a log call or a raised message reads a response body."""
+    """Each ``name:line`` in ``source`` where a log call or a raised message reads a response body or request text."""
     tree = ast.parse(source)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     found = []
@@ -117,6 +127,10 @@ def test_the_guard_reads_the_atlassian_modules() -> None:
         ('def f(r):\n    body = r.text()\n    self.logger.error(f"failed: {body}")', "body"),
         ('def f(r):\n    raise Exception(f"Failed to fetch users: {r.text()}")', "response.text()"),
         ('def f(d):\n    logger.debug(f"full response: {json.dumps(d)[:2000]}")', "json.dumps(...)"),
+        ('def f(jql):\n    logger.info(f"Calling Jira search API with JQL: {jql}")', "jql"),
+        ('def f(query, r):\n    logger.warning("Jira user lookup for %r failed: HTTP %s", query, r.status)', "query"),
+        ('def f(self):\n    self.logger.info("CQL: %s", self.cql)', "cql"),
+        ('def f(fixed_jql):\n    raise ValueError(f"Invalid JQL: {fixed_jql}")', "fixed_jql"),
     ],
 )
 def test_the_guard_finds_a_logged_body(snippet: str, expected: str) -> None:
@@ -131,13 +145,15 @@ def test_the_guard_finds_a_logged_body(snippet: str, expected: str) -> None:
         'def f(r):\n    body = r.text()\n    if "free plan" in body:\n        logger.warning("refused: HTTP %s", r.status)',
         'def f(r):\n    body = r.text()\n    logger.error("failed", extra={"body_chars": len(body)})',
         'def f(r):\n    raise Exception(f"Failed to fetch users: HTTP {r.status}")',
+        'def f(jql):\n    logger.info("Calling Jira search API: JQL of %d characters", len(jql))',
+        'def f(jql, e):\n    error_class.log_failure(logger, "jira.search_issues", e, include_error_text=False, jql_chars=len(jql))',
     ],
 )
 def test_the_guard_lets_a_body_be_read_without_logging_it(snippet: str) -> None:
     assert _body_logs(snippet, "probe.py") == []
 
 
-def test_no_atlassian_module_logs_a_response_body() -> None:
+def test_no_atlassian_module_logs_a_response_body_or_request_text() -> None:
     found = [
         line
         for path in _atlassian_modules()

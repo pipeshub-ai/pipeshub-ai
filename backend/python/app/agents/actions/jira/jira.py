@@ -41,6 +41,7 @@ from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from harness_core.effects.reconcile import current_effect_tag
 
 if TYPE_CHECKING:
@@ -810,11 +811,13 @@ class Jira:
                 maxResults=_USER_LOOKUP_LIMIT,
             )
             if response.status != HttpStatusCode.SUCCESS.value:
-                logger.warning("Jira user lookup for %r failed: HTTP %s", query, response.status)
+                # The query is what the agent asked for: a name or an email. Its length, never its text.
+                logger.warning("Jira user lookup failed: HTTP %s, query of %d characters", response.status, len(query))
                 return None, not_looked_up
             candidates = [u for u in (response.json() or []) if isinstance(u, dict) and u.get("accountId")]
         except Exception as e:
-            logger.warning("Jira user lookup for %r failed: %s", query, e)
+            # The class alone: a transport error's text can carry the request URL, query included.
+            logger.warning("Jira user lookup failed: %s, query of %d characters", type(e).__name__, len(query))
             return None, not_looked_up
 
         wanted = query.strip().casefold()
@@ -1550,7 +1553,8 @@ class Jira:
         warning_msg = "; ".join(warnings) if warnings else None
 
         if fixed_jql != original_jql:
-            logger.info(f"JQL auto-fixed: '{original_jql}' -> '{fixed_jql}'")
+            # JQL is request text (names, emails, search terms): the number of fixes and the lengths, never the query.
+            logger.info("JQL auto-fixed: %d fix(es), %d -> %d characters", len(warnings), len(original_jql), len(fixed_jql))
 
         return fixed_jql, warning_msg
 
@@ -2746,9 +2750,6 @@ class Jira:
             # Validate and fix JQL query
             fixed_jql, jql_warning = self._validate_and_fix_jql(jql)
 
-            if fixed_jql != jql:
-                logger.info(f"JQL query auto-corrected: '{jql}' -> '{fixed_jql}'")
-
             # Note: currentUser() is a native JQL function that Jira handles correctly.
             # We do NOT replace it with accountId as that can cause JQL syntax errors.
             # The enhanced search API properly recognizes currentUser() as a restriction.
@@ -2756,7 +2757,7 @@ class Jira:
             # Use the enhanced search endpoint (POST /rest/api/3/search/jql)
             # The standard search endpoint (/rest/api/3/search) has been removed (410 Gone)
             # Pass ["*all"] to get all fields; passing [] returns only IDs
-            logger.info(f"Calling Jira search API with JQL: {fixed_jql}")
+            logger.info("Calling Jira search API: JQL of %d characters", len(fixed_jql))
             response = await self.client.search_and_reconsile_issues_using_jql_post(
                 jql=fixed_jql,
                 maxResults=maxResults or 50,
@@ -2874,10 +2875,9 @@ class Jira:
                     # If parsing fails, return original error
                     return error_result
         except Exception as e:
-            logger.error(
-                f"Error searching issues - JQL: {jql}, "
-                f"Exception: {type(e).__name__}: {e}, "
-                f"Traceback: {traceback.format_exc()}"
+            # No JQL and no exception text (a client error can quote the request); the stack keeps its frames.
+            error_class.log_failure(
+                logger, "jira.search_issues", e, include_error_text=False, jql_chars=len(jql),
             )
             error_response = json.loads(_jira_failure("searching issues", e)[1])
             error_response["jql_query"] = jql
