@@ -118,7 +118,6 @@ import { serverFailureMessage } from '../../../../src/libs/errors/reader-friendl
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { noContentAccess, testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
-import { inRequestOrg } from '../../../helpers/request-org-context'
 
 /** A query stub that `await` resolves to `doc`, for `ChatSession.findOne` in the error-message tests. */
 const resolvingTo = (doc: unknown) =>
