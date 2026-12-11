@@ -2918,7 +2918,7 @@ export class StorageController {
       const storageVendorInETCD = await this.getConfiguredStorageType(req);
 
       // TODO: fix this usage
-      if (document.storageVendor !== storageVendorInETCD) {
+      if (document.storageVendor !== getStorageVendor(storageVendorInETCD)) {
         throw new ConflictError(
           'Storage vendor mismatch, provided storage vendor is not the same as the one used to create the document',
         );
