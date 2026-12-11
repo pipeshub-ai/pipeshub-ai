@@ -15,6 +15,10 @@ import { VerdictStore } from '../../../../src/modules/enterprise_search/services
 import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import { Logger } from '../../../../src/libs/services/logger.service'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** Runs `fn` as a request of `orgId` does: the store acts only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 
 /** The row writer keeps each answer version's closure as it stores the answer, and never fails a write for it. */
 
@@ -100,12 +104,12 @@ describe('the row writer keeps the closure of each answer it stores', () => {
     sinon.stub(ChatSessionMessage, 'findOne').resolves(existing as never)
     sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 5 } as never)
     const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({ ...existing } as never)
-    await updateMessageById(existing._id, ORG, {
+    await inOrg(ORG, () => updateMessageById(existing._id, ORG, {
       messageType: 'bot_response',
       content: 'Regenerated.',
       requestedBy: DANA,
       provenance: label(['rec-s'], [{ id: parent._id, ver: parent.labelVer, mode: 'text' }]),
-    } as never)
+    } as never))
     const written = replace.firstCall.args[1] as unknown as { labelVer: string }
     expect(kept.docs.has(`${existing._id.toString()}@${written.labelVer}`)).to.equal(true)
   })

@@ -1906,7 +1906,7 @@ export class MongoConversationRepository implements ConversationRepository {
   ): Promise<RunReservation | null> {
     const filter = {
       _id: id,
-      orgId: actor.orgId,
+      orgId: orgOfCall(actor.orgId),
       isDeleted: false,
       ...scopeFilter(scope),
       ...ownerOrWriter(scope, actor.userId),

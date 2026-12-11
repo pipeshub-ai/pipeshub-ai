@@ -59,6 +59,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   const ledger = new OrgLedger();
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    unbound: new MongoConversationRepository(),
     uow: new MongoUnitOfWork(rsAvailable),
     transactional: rsAvailable,
     editionPolicies: true,

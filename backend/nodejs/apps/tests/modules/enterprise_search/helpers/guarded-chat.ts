@@ -4,6 +4,7 @@ import { DefaultConversationGuards } from '../../../../src/modules/enterprise_se
 import { GUARD_MARK, GuardMarkValue, IConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-guards'
 import { ConversationOperation } from '../../../../src/modules/enterprise_search/services/conversation/domain/types'
 import { getProjectRepository } from '../../../../src/libs/repositories/project'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 /** The real default guards; only the project port is stubbed. */
 export function realGuards(): DefaultConversationGuards {
@@ -51,10 +52,20 @@ export function behindGuard(
   return behind(guards.authorize(op, kind), handler)
 }
 
-/** Runs any guard middleware (a list scope, say), then the handler, as the router does. */
+/** The signed-in user of a request, with its ids as the token carries them (strings; some tests put ObjectIds there). */
+const signedIn = (req: unknown): { orgId: string; userId?: string } | undefined => {
+  const user = (req as { user?: { orgId?: unknown; userId?: unknown } }).user
+  if (!user?.orgId) return undefined
+  return { orgId: String(user.orgId), ...(user.userId != null && { userId: String(user.userId) }) }
+}
+
+/**
+ * Runs any guard middleware (a list scope, say), then the handler, as the router does: behind the auth middleware, in
+ * the org context of `req.user`.
+ */
 export function behind(guard: RequestHandler, handler: Handler): (req: never, res: never, next: never) => Promise<void> {
   return (req, res, next) =>
-    new Promise<void>((resolve, reject) => {
+    asRequestUser(signedIn(req), () => new Promise<void>((resolve, reject) => {
       const forward: NextFunction = (err?: unknown) => {
         if (err !== undefined) {
           ;(next as unknown as NextFunction)(err)
@@ -64,7 +75,7 @@ export function behind(guard: RequestHandler, handler: Handler): (req: never, re
         Promise.resolve(handler(req, res, next)).then(() => resolve(), reject)
       }
       void guard(req as unknown as Request, res as unknown as Response, forward)
-    })
+    }))
 }
 
 /** Guards that mark each layer and pass through, so route-table tests can read `{op, kind}` off `router.stack`. */

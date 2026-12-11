@@ -24,6 +24,8 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { PassThrough } from 'stream'
 import { asRequestUser } from '../../../helpers/request-org-context'
+/** Runs `fn` as a request of `orgId` does: the helpers act only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 import { InMemoryChatStore } from '../controller/chat-test-harness'
 import { MongoTx } from '../../../../src/libs/repositories/mongo'
 import { ConflictError, InternalServerError, NotFoundError } from '../../../../src/libs/errors/http.errors'
@@ -186,7 +188,8 @@ describe('Saving chat answers (enterprise search utils)', () => {
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ sessionId: 's', orgId: 'o', seq: 3 } as never)
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as never)
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({} as never)
-      await savePartialConversation(asDoc(makeConversation()), text, null, { replaceMessageId: id })
+      const conversation = makeConversation()
+      await inOrg(conversation.orgId, () => savePartialConversation(asDoc(conversation), text, null, { replaceMessageId: id }))
       assertClean((replace.firstCall.args[1] as IMessage).content)
     })
 
@@ -194,7 +197,8 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const replace = sinon.stub(ChatSessionMessage, 'findOneAndReplace').resolves({} as never)
       sinon.stub(ChatSessionMessage, 'findOne').resolves({ sessionId: 's', orgId: 'o', seq: 3 } as never)
       sinon.stub(ChatSession, 'findOneAndUpdate').resolves({ rev: 1 } as never)
-      await updateMessageById(new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId(), buildAIResponseMessage({ statusCode: 200, data: { answer: text } } as any))
+      const orgId = new mongoose.Types.ObjectId()
+      await inOrg(orgId, () => updateMessageById(new mongoose.Types.ObjectId(), orgId, buildAIResponseMessage({ statusCode: 200, data: { answer: text } } as any)))
       assertClean((replace.firstCall.args[1] as IMessage).content)
     })
 
@@ -490,7 +494,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     const USER = new mongoose.Types.ObjectId()
     /** The owner's reservation of their own chat; `user` asks as someone else. */
     const reserveMine = (id: unknown, settleMs?: number, user: unknown = USER) =>
-      reserveRun({ kind: 'chat' }, String(id), { orgId: String(ORG), userId: String(user) }, settleMs)
+      asOwner(() => reserveRun({ kind: 'chat' }, String(id), { orgId: String(ORG), userId: String(user) }, settleMs))
 
     let store: InMemoryChatStore
     const addThread = (fields: Record<string, unknown> = {}): ReturnType<InMemoryChatStore['addSession']> =>
