@@ -254,7 +254,7 @@ if TYPE_CHECKING:
     from harness_core.engines.outcome.loop import LoopSettled
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
-    from harness_core.journal.types import JournalEvent
+    from harness_core.journal.types import JournalEvent, NewEvent
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
@@ -445,15 +445,28 @@ def _provenance_events(ledger: object, run_id: str) -> Sequence[JournalEvent]:
     return provenance.events_of(run_id) if provenance is not None else ()
 
 
+def outcome_feed(fed: object, run_id: str, *, pinned: bool) -> object:
+    """The provenance a run's outcome lists what it gathered from. A run whose host pinned its history never received
+    the session's imported history: its outcome is replayed from its own events without imports
+    (``PipeshubReplay(imports_shown=False)``, as its own-work label is). The session's policy ledger ``fed`` stays as it
+    is, conservative, for the flow rules and classification."""
+    if not pinned:
+        return fed
+    own = ProvenanceLedger(PipeshubReplay(imports_shown=False))
+    own.apply(_provenance_events(fed, run_id))
+    return ProvenanceFeed(own)
+
+
 def cut_short_settle(
-    fed: object, run_id: str, deliverable: Deliverable
+    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False
 ) -> Callable[[RunEnding], LoopSettled | None]:
     """A loop run's settle step (WP-100): its cut-short answer's outcome, from what the session's provenance ledger
     ``fed`` saw it gather and the files it showed the person (R36COVER-FU-5, R50JFIX-1)."""
 
     def settle(ending: RunEnding) -> LoopSettled | None:
+        feed = outcome_feed(fed, run_id, pinned=pinned)
         return loop_settled(
-            ending, run_id, with_sources(_provenance_events(fed, run_id), run_id, fed), deliverable,
+            ending, run_id, with_sources(_provenance_events(feed, run_id), run_id, feed), deliverable,
             saved=presented_names(ending.events, run_id),
         )
 
@@ -756,10 +769,16 @@ class PipesHubRuntimeAssembler:
                 else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
+                pinned = run.history_pinned
+
+                def outcome() -> list[NewEvent]:
+                    feed = outcome_feed(fed, run.run_id, pinned=pinned)
+                    return loop_outcome_events(_provenance_events(feed, run.run_id), run.run_id, feed)
+
                 built.presenter.use_outcome(
-                    lambda: loop_outcome_events(_provenance_events(fed, run.run_id), run.run_id, fed),
+                    outcome,
                     # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
-                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query))
+                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned)
                     if claim.journal_accepts(OUTCOME_WORDS)
                     else None,
                 )

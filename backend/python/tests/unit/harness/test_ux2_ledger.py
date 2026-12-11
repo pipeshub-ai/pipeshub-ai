@@ -171,3 +171,22 @@ def test_vc6_a_finished_run_that_imported_counts_by_its_answer() -> None:
     ledger = SessionSourceLedger()
     ledger.apply(stream)
     assert ledger.source_records("r2") == frozenset()
+
+
+def test_a_pinned_runs_outcome_gathers_no_import() -> None:
+    """The outcome lists what the run gathered: a pinned run's model never received the session's imported history,
+    so an import's records are no ``SourceGathered`` of its outcome. The session policy ledger stays conservative."""
+    from app.harness.assembly.assembler import outcome_feed
+    from harness_core.engines.outcome.gathered import gathered_sources
+
+    stream = [
+        event("run.admitted", "r", principalRef="p", runKind="interactive"),
+        imported("r"),
+        labelled("r", {"complete": True, "sources": [{"kind": "indexed", "recordId": "rec-imported"}]}),
+    ]
+    session = SessionSourceLedger()
+    session.apply(stream)
+    assert gathered_sources(outcome_feed(session, "r", pinned=False), "r") != ()
+    assert gathered_sources(outcome_feed(session, "r", pinned=True), "r") == ()
+    # The session's own ledger still counts the import, as before.
+    assert session.source_records("r") == frozenset({"rec-imported"})
