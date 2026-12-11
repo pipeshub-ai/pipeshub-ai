@@ -136,10 +136,15 @@ async def test_members_sharing_an_email_are_one_person_and_a_listed_email_hides_
                    {"id": "u-b1", "name": "Bob Stone", "isCurrentUser": False, "linked": False}]
 
 
-async def test_a_failed_member_read_leaves_the_linked_people_and_never_an_empty_list() -> None:
-    """The members are an addition: an outage there answers what the route always answered, not 503 and not []."""
+async def test_a_failed_member_read_is_503_not_an_empty_list() -> None:
+    """An outage is not an absence: with members asked for, a member list that cannot be read answers 503."""
     world = World(users=[ADA, PRIYA, BOB], links={"u-priya": authored("a1")}, readable={"a1"})
-    assert await _call(world, graph=graph_of(world, fail="get_users")) == [
+    for q in ("", "Bob"):
+        with pytest.raises(et.HTTPException) as raised:
+            await _call(world, graph=graph_of(world, fail="get_users"), q=q)
+        assert raised.value.status_code == 503
+    # Callers that do not ask for members never read the member list, so its outage does not reach them.
+    assert await _call(world, graph=graph_of(world, fail="get_users"), members=False) == [
         _row(ADA, linked=True, me=True), _row(PRIYA, linked=True)]
     graph = MagicMock()
     graph.get_users = AsyncMock(side_effect=RuntimeError("down"))
@@ -202,3 +207,15 @@ async def test_a_disabled_or_inactive_member_is_never_listed() -> None:
     ])
     got = await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[])
     assert [p["id"] for p in got] == ["u-on"]
+
+
+async def test_a_listed_members_other_account_is_not_listed_when_only_it_matches_the_name() -> None:
+    """Two accounts share an email; the listed one does not match the typed name, the other does: still one person."""
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[
+        {"_key": "u-r1", "orgId": ORG, "fullName": "Robert Stone", "email": "rstone@acme.test"},
+        {"_key": "u-r2", "orgId": ORG, "fullName": "Bob Stone", "email": "RStone@acme.test"},
+    ])
+    listed = [{"id": "u-r1", "name": "Robert Stone", "isCurrentUser": False}]
+    got = await add_org_members(graph, ORG, listed, q="Bob", limit=20, caller_nodes=[])
+    assert got == [{**listed[0], "linked": True}]

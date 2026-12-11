@@ -432,12 +432,7 @@ async def search_people(
                 graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
             )
         if members and _may_list_members(request):
-            try:
-                people = await add_org_members(graph_provider, org_id, people, q=asked, limit=limit, caller_nodes=mine)
-            except PermissionVerificationUnavailableError as exc:
-                # The linked people are the answer this route always gave; an unreadable member list leaves the
-                # members out (logged) rather than failing the picker.
-                logger.warning("search_people.members_unavailable", extra={"error_class": type(exc).__name__})
+            people = await add_org_members(graph_provider, org_id, people, q=asked, limit=limit, caller_nodes=mine)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
         raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
