@@ -1283,7 +1283,7 @@ The parsing pod's stop settings as they stand before the checks in templates/par
     unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
     known to leave room for what the pod will read.
   graceForWindow: the grace period that holds the full window with that in-flight bound. Meaningless while unread: the
-    hidden value may be the bound, so NOTES names no grace period until the values are readable.
+    hidden value may be the bound, so NOTES gives the rule instead of the figure until the values are readable.
 */}}
 {{- define "pipeshub-ai.parsingDrainSettings" -}}
 {{- $drain := .Values.parsing.drain | default dict -}}
@@ -1306,7 +1306,7 @@ The parsing pod's stop settings as they stand before the checks in templates/par
 {{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
 {{- $inflightNeeded := 15 -}}
 {{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
-{{- $inflightNeeded = int $drainSet.inflight -}}
+{{- $inflightNeeded = max 15 (int $drainSet.inflight) -}}
 {{- else if regexMatch "^[0-9]+$" $drainSet.answer -}}
 {{- $inflightNeeded = max 15 (add (int $drainSet.answer) 10) -}}
 {{- end -}}
