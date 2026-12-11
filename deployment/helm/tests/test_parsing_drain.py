@@ -335,8 +335,8 @@ class ParsingDrain(unittest.TestCase):
                 self.assertIn("are refused", text)
                 self.assertIn(f"{WINDOW} s", text)
                 # The correction covers both places the delay can come from: an extraEnv entry wins over parsing.drain.
-                self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv", text)
-                self.assertIn("leave\n  parsing.drain.delaySeconds empty", text)
+                self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv", " ".join(text.split()))
+                self.assertIn("leave parsing.drain.delaySeconds empty", " ".join(text.split()))
         # 0 stops at once: the widest gap, so it is named too.
         self.assertIn("are refused", notes(*sets("parsing.drain.delaySeconds=0")))
         for args in (
@@ -361,23 +361,29 @@ class ParsingDrain(unittest.TestCase):
 
         def follow(parsing: dict[str, Any], text: str, pod_reads: dict[str, str]) -> None:
             """Do what the fix sentence says, with the numbers the operator has: the ones the pod reads."""
-            self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is one", text)
-            self.assertIn("give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead of valueFrom", text)
-            rule = re.search(r"terminationGracePeriodSeconds to at least (\d+) s \+ 30 s \+ the in-flight bound", text)
+            flat_text = " ".join(text.split())
+            self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is one", flat_text)
+            self.assertIn("give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead of valueFrom", flat_text)
+            rule = re.search(r"terminationGracePeriodSeconds to at least (\d+) s \+ 30 s \+ the in-flight bound", " ".join(text.split()))
             self.assertIsNotNone(rule, text)
             extra = [e for e in parsing.get("extraEnv", []) if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
             parsing["extraEnv"] = [{"name": e["name"], "value": pod_reads[e["name"]]} if "valueFrom" in e else e for e in extra]
             parsing["drain"]["delaySeconds"] = ""
-            values = {**{k: str(v) for k, v in parsing["drain"].items()}, **{
-                {"PARSING_DRAIN_INFLIGHT_SECONDS": "inflightSeconds", "PARSING_DRAIN_ANSWER_SECONDS": "answerSeconds"}[e["name"]]: e["value"]
-                for e in parsing["extraEnv"]
-            }}
-            if values.get("inflightSeconds", "") != "":
-                bound = int(values["inflightSeconds"])
-            elif values.get("answerSeconds", "") != "":
-                bound = int(values["answerSeconds"]) + 10
-            else:
-                bound = 15
+            def where(name: str, key: str) -> tuple[str, Any]:
+                entry = next((e for e in parsing["extraEnv"] if e["name"] == name), None)
+                return (str(entry["value"]), entry) if entry else (str(parsing["drain"].get(key, "")), None)
+
+            answer, answer_entry = where("PARSING_DRAIN_ANSWER_SECONDS", "answerSeconds")
+            inflight, inflight_entry = where("PARSING_DRAIN_INFLIGHT_SECONDS", "inflightSeconds")
+            floor = max(15, int(answer) + 10) if answer else 15
+            flat = " ".join(text.split())
+            if inflight and int(inflight) < floor and "in-flight bound you set at least" in flat:
+                inflight = str(floor)
+                if inflight_entry:
+                    inflight_entry["value"] = inflight
+                else:
+                    parsing["drain"]["inflightSeconds"] = floor
+            bound = int(inflight) if inflight else floor
             needed = int(rule.group(1)) + 30 + max(15, bound)
             figure = re.search(r"(\d+) s with the values set now", text)
             if figure:
@@ -408,6 +414,9 @@ class ParsingDrain(unittest.TestCase):
             ({"terminationGracePeriodSeconds": 70, "drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
             ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "90"}),
             ({"drain": {"delaySeconds": 5}, "extraEnv": [hidden(answer)]}, {answer: "75"}),
+            # The answer window and the in-flight bound must fit each other too, whatever the grace.
+            ({"drain": {"delaySeconds": 10, "inflightSeconds": 20}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
+            ({"drain": {"delaySeconds": 10, "answerSeconds": 70}, "extraEnv": [hidden(inflight)]}, {inflight: "20"}),
         )
         for case, pod_reads in cases:
             with self.subTest(case=case):
@@ -421,6 +430,130 @@ class ParsingDrain(unittest.TestCase):
                 self.assertNotIn("are refused", text)
                 self.assertNotIn("takes its value from valueFrom", text)
 
+    def test_any_drain_note_followed_once_renders_the_full_window(self) -> None:
+        # Property: for value sets drawn at random (seeded), wherever each drain value lives (parsing.drain, a plain
+        # extraEnv entry, or an extraEnv valueFrom whose number only the pod knows), a release that renders and shows a
+        # drain note reaches the full window with no note after one change that does what the note says, with the
+        # smallest numbers it allows. This is the proof that the advice meets every check parsing.yaml makes.
+        import json
+        import random
+        import re
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / "chart"
+            shutil.copytree(CHART, chart)
+            text = (chart / "templates" / "NOTES.txt").read_text(encoding="utf-8")
+            (chart / "templates" / "NOTES.txt").unlink()
+            (chart / "templates" / "_zz_notes.tpl").write_text(
+                '{{- define "zz.notes" -}}\n' + text + "\n{{- end }}\n", encoding="utf-8")
+            (chart / "templates" / "zz-notes.yaml").write_text('notes: {{ include "zz.notes" . | toJson }}\n', encoding="utf-8")
+
+            def render(parsing: dict[str, Any]) -> tuple[dict[str, str], str] | None:
+                with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, dir=tmp) as handle:
+                    json.dump({"parsing": parsing}, handle)
+                out = subprocess.run(
+                    ["helm", "template", "ci", str(chart), *SECRETS, "-f", handle.name], capture_output=True, text=True)
+                if out.returncode:
+                    return None
+                docs = [d for d in yaml.safe_load_all(out.stdout) if d]
+                notes_text = next(d["notes"] for d in docs if "notes" in d and "kind" not in d)
+                deployment = next(d for d in docs if d.get("kind") == "Deployment" and d["metadata"]["name"].endswith("-parsing"))
+                container = next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "parsing")
+                return {e["name"]: e.get("value") for e in container["env"]}, " ".join(notes_text.split())
+
+            names = {"delay": "PARSING_DRAIN_DELAY_SECONDS", "inflight": "PARSING_DRAIN_INFLIGHT_SECONDS",
+                     "answer": "PARSING_DRAIN_ANSWER_SECONDS"}
+            keys = {"delay": "delaySeconds", "inflight": "inflightSeconds", "answer": "answerSeconds"}
+            choices = {"delay": ["", 0, 5, 10, 20, 40, 60], "inflight": [15, 20, 40, 60, 80, 100, 150],
+                       "answer": [3, 5, 20, 45, 70, 90]}
+
+            def draw(rng: random.Random) -> tuple[dict[str, Any], dict[str, str]]:
+                parsing: dict[str, Any] = {"enabled": True, "drain": {}, "extraEnv": [],
+                                           "terminationGracePeriodSeconds": rng.choice([30, 60, 70, 90, 120, 150, 200, 300])}
+                if rng.random() < 0.25:
+                    parsing["healthCheck"] = {"readinessProbe": {"periodSeconds": rng.choice([5, 10, 15])}}
+                hidden: dict[str, str] = {}
+                for what in ("delay", "inflight", "answer"):
+                    value = rng.choice(choices[what])
+                    where = rng.choice(["unset", "values", "values", "plain", "valueFrom"])
+                    if where == "values":
+                        parsing["drain"][keys[what]] = value
+                    elif where == "plain":
+                        parsing["extraEnv"].append({"name": names[what], "value": str(value)})
+                    elif where == "valueFrom":
+                        parsing["extraEnv"].append({"name": names[what], "valueFrom": {"configMapKeyRef": {"name": "d", "key": what}}})
+                        hidden[names[what]] = str(value)
+                return parsing, hidden
+
+            def current(parsing: dict[str, Any], what: str) -> str:
+                for entry in parsing["extraEnv"]:
+                    if entry["name"] == names[what]:
+                        return str(entry.get("value", ""))
+                return str(parsing["drain"].get(keys[what], ""))
+
+            def put(parsing: dict[str, Any], what: str, value: int) -> None:
+                for entry in parsing["extraEnv"]:
+                    if entry["name"] == names[what]:
+                        entry["value"] = str(value)
+                        return
+                parsing["drain"][keys[what]] = value
+
+            def follow(parsing: dict[str, Any], text: str, hidden: dict[str, str]) -> None:
+                """Do what the note says, with the numbers the pod reads and the smallest values the note allows."""
+                if "remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text:
+                    parsing["extraEnv"] = [e for e in parsing["extraEnv"] if e["name"] != names["delay"]]
+                if "leave parsing.drain.delaySeconds empty" in text:
+                    parsing["drain"]["delaySeconds"] = ""
+                if "a plain value" in text:
+                    parsing["extraEnv"] = [{"name": e["name"], "value": hidden[e["name"]]} if "valueFrom" in e else e
+                                           for e in parsing["extraEnv"]]
+                answer = current(parsing, "answer")
+                if answer and "answer window you set at 5 s or more" in text and int(answer) < 5:
+                    put(parsing, "answer", 5)
+                    answer = "5"
+                floor = max(15, int(answer) + 10) if answer else 15
+                inflight = current(parsing, "inflight")
+                if inflight and "in-flight bound you set at least" in text and int(inflight) < floor:
+                    put(parsing, "inflight", floor)
+                    inflight = str(floor)
+                rule = re.search(r"terminationGracePeriodSeconds to at least (\d+) s \+ 30 s \+ the in-flight bound", text)
+                if rule:
+                    bound = int(inflight) if inflight else floor
+                    parsing["terminationGracePeriodSeconds"] = max(
+                        parsing["terminationGracePeriodSeconds"], int(rule.group(1)) + 30 + bound)
+
+            def run_case(seed: int) -> tuple[str, str] | None:
+                rng = random.Random(seed)
+                parsing, hidden = draw(rng)
+                first = render(parsing)
+                if first is None:
+                    return None
+                _, text = first
+                if "NOTE: parsing" not in text and "NOTE: a PARSING_DRAIN_" not in text and "are refused" not in text:
+                    return ("no note", "")
+                period = (parsing.get("healthCheck") or {}).get("readinessProbe", {}).get("periodSeconds", 10)
+                window = max(period, 5) * 3 + 10
+                before = json.dumps(parsing)
+                follow(parsing, text, hidden)
+                second = render(parsing)
+                if second is None:
+                    return ("refused", f"{before} -> {json.dumps(parsing)}")
+                env, after = second
+                if int(env["PARSING_DRAIN_DELAY_SECONDS"]) != window or "NOTE: parsing" in after \
+                        or "NOTE: a PARSING_DRAIN_" in after or "are refused" in after:
+                    return ("short", f"{before} -> {json.dumps(parsing)}: delay {env['PARSING_DRAIN_DELAY_SECONDS']}")
+                return ("ok", "")
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results = list(pool.map(run_case, range(400)))
+        rendered = [r for r in results if r is not None]
+        followed = [r for r in rendered if r[0] != "no note"]
+        failures = [r for r in followed if r[0] != "ok"]
+        self.assertGreaterEqual(len(followed), 100, "too few cases exercised a drain note")
+        self.assertEqual(failures, [], f"{len(failures)} of {len(followed)} followed notes did not reach the window")
+        print(f"property: {len(results)} drawn, {len(rendered)} rendered, {len(followed)} with a drain note followed")
+
     def test_a_note_names_no_grace_figure_while_a_drain_value_is_unread(self) -> None:
         # The grace the window needs depends on the in-flight bound, which a valueFrom entry hides: the note gives the
         # rule, which the operator applies to the value they write in, and no figure that could be too short.
@@ -432,7 +565,7 @@ class ParsingDrain(unittest.TestCase):
         )
         text = notes(*args)
         self.assertIn("are refused", text)
-        self.assertIn(f"at least {WINDOW} s + 30 s + the in-flight bound", text)
+        self.assertIn(f"at least {WINDOW} s + 30 s + the in-flight bound", " ".join(text.split()))
         self.assertNotIn("with the values set now", text)
 
     def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
