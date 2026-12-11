@@ -1,5 +1,4 @@
 import { expect } from 'chai'
-import { startsTurn } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { labelStateOf } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import * as closures from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import * as walk from './reference/visibility-walk'
@@ -147,14 +146,14 @@ describe('closures give the verdicts of the walk they replace', function () {
           const theirs = shape(await walk.visibleRows(reader, session, page, opts))
           judged += page.length
           // The cards the history rules turn on: a call waiting on its asker (its own or a sub-agent's), one answered,
-          // and a card that names no run after a reply in its turn.
+          // and a card that names no run after an answer to a card in its turn.
           for (const [i, row] of page.entries()) {
             if (closures.waitsForApproval(row)) met.waiting += 1
             const parts = Array.isArray(row.parts) ? (row.parts as Array<Record<string, unknown>>) : []
             if (closures.waitsForApproval(row) && parts.some((part) => Array.isArray(part.parts))) met.nestedWaiting += 1
             if (row.approvalAnswered !== undefined) met.answeredCard += 1
             const before = page[i - 1]
-            if (row.messageType === 'tool_call' && row.runId === undefined && before !== undefined && before.messageType === 'user_query' && !startsTurn(before as never)) met.runlessAfterReply += 1
+            if (row.messageType === 'tool_call' && row.runId === undefined && before !== undefined && closures.answersACard(before)) met.runlessAfterReply += 1
           }
           const skip = decidedByPage(world, page)
           pageDecided += skip.size

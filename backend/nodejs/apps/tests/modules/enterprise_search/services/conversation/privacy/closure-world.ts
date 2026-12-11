@@ -101,8 +101,8 @@ const nextId = (at: Date): string => {
 /** A card's expiry: long past, or far ahead of any clock the check reads. */
 const EXPIRED = Date.UTC(2020, 0, 1)
 const NOT_EXPIRED = Date.UTC(2100, 0, 1)
-/** What a reply to a card in the same turn says. */
-const REPLIES = ['Tool approval: allow', 'Tool approval: deny', 'User selections:\n1. "Which?" → Yes']
+/** What a reply to a card in the same turn says, and a question of a person's own that only opens like one. */
+const REPLIES = ['Tool approval: allow', 'Tool approval: deny', 'User selections:\n1. "Which?" → Yes', 'Tool approval: who signs off on the Q3 plan?']
 
 const emptyDirect = (): Record<string, unknown[]> => Object.fromEntries(DIRECT_KEYS.map((k) => [k, []]))
 

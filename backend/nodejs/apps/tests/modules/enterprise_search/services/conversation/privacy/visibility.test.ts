@@ -3375,12 +3375,24 @@ describe("the asker's own answer once she can no longer read what it was built o
     const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "The board file is R"' })
     const q1 = question('What does R say?')
     const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
-    const reply = question('Tool approval: approve create_ticket')
+    const reply = question('Tool approval: allow')
     const after = runless()
     const fine = answer('The ticket is filed.', {}, { direct: { records: [] } })
     const rows = [q1, lost, reply, after, fine]
     const given = await modelOf(rows, losing(world(rows), [R]))
     const card = given.find((m) => String(m._id) === after._id)
     expect(card).to.not.include({ content: after.content })
+  })
+
+  it('a question of her own that only opens like an approval starts a turn: the card after it goes with that turn', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "Q3 sign-off"' })
+    const q1 = question('What does R say?')
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const own = question('Tool approval: who signs off on the Q3 plan?')
+    const card = runless()
+    const fine = answer('Priya signs off.', {}, { direct: { records: [] } })
+    const rows = [q1, lost, own, card, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    expect(given.find((m) => String(m._id) === card._id)).to.include({ content: card.content })
   })
 })
