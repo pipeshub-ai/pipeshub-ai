@@ -1,5 +1,6 @@
 import base64
 import html
+import re
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextvars import ContextVar
@@ -171,6 +172,8 @@ from app.utils.time_conversion import (
 _shared_mailbox: ContextVar[str | None] = ContextVar("outlook_shared_mailbox", default=None)
 # A shared mailbox's source user id, so its mailbox root (``mailbox:shared:<address>``) names it.
 SHARED_MAILBOX_PREFIX = "shared:"
+# One "@", and a domain of dot-separated labels: anything else would reach Graph as a mailbox name.
+_MAILBOX_ADDRESS = re.compile(r"[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+")
 _USERS_METHODS = {
     "me_list_mail_folders": "users_list_mail_folders",
     "me_get_mail_folders": "users_get_mail_folders",
@@ -672,9 +675,23 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         mailboxes_filter = self.sync_filters.get(SyncFilterKey.SHARED_MAILBOXES)
         if not mailboxes_filter or mailboxes_filter.is_empty():
             return []
+        if mailboxes_filter.operator_value != FilterOperator.IN:
+            # The field offers only "in"; an exclusion saved through the API names mailboxes not to add.
+            return []
         own = (self.creator_email or "").lower()
         addresses = {str(a).strip().lower() for a in mailboxes_filter.get_value() or []}
-        return sorted(a for a in addresses if a and a != own)
+        return sorted(a for a in addresses if _MAILBOX_ADDRESS.fullmatch(a) and a != own)
+
+    @classmethod
+    def sync_filter_problems(cls, sync_values: dict) -> list[str]:
+        entry = sync_values.get(SyncFilterKey.SHARED_MAILBOXES.value)
+        raw = entry.get("value") if isinstance(entry, dict) else None
+        items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+        return [
+            f"Shared Mailboxes: entry {n} is not an email address."
+            for n, value in enumerate(items, start=1)
+            if not (isinstance(value, str) and (not value.strip() or _MAILBOX_ADDRESS.fullmatch(value.strip())))
+        ]
 
     async def _process_shared_mailbox(self, org_id: str, address: str) -> None:
         """Sync the folders of a shared mailbox the signed-in user can read, like their own mailbox.
