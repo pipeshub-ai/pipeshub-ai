@@ -493,7 +493,7 @@ class _Route:
         self._patch.stop()
 
     async def call(self, **params: object) -> list:
-        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
         return await et.search_people(_request(), graph_provider=self.graph, **args)
 
 

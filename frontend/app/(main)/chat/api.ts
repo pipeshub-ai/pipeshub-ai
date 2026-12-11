@@ -1396,6 +1396,7 @@ export const ChatApi = {
         ...(params.agentKey ? { agentKey: params.agentKey } : {}),
         ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
         limit: 20,
+        members: true,
       },
       signal,
       suppressErrorToast: true,

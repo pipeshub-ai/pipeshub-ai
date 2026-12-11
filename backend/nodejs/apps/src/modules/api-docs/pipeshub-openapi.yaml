@@ -31716,8 +31716,9 @@ components:
         linked:
           type: boolean
           description: |
-            False for a member of the caller's organization listed after the people linked to readable records: no
-            record they can read in this scope names this person, so a filter on them matches nothing.
+            False for a member of the caller's organization listed after the people linked to readable records
+            (only with `members=true`): no record they can read in this scope names this person, so a filter on them
+            matches nothing. The caller's own row on an empty `q` is always true.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -102000,13 +102001,15 @@ paths:
         filter): those whose name starts with `q`, or whose email is `q`, and who are
         linked by that role to a record the caller can read. With `agentKey`, only
         records in that agent's knowledge count. With `connectorIds`, only records
-        in those apps or collections count. Active members of the caller's
-        organization that the same name rules match (every member for an empty `q`)
-        follow, by name, marked `linked: false`, until `limit` (for an OAuth app or
-        token, only when it also holds `user:read`). Service accounts are never
-        listed. A person who is not a member is listed only through a record
-        the caller can read: a name that matches no member and a non-member linked
-        only to records the caller cannot read both give no row.
+        in those apps or collections count. With `members=true`, active members of the
+        caller's organization that the same name rules match (every member for an empty
+        `q`) follow, by name, marked `linked: false`, until `limit` (for an OAuth app or
+        token, only when it also holds `user:read`); type more of a name to reach a
+        member past `limit`. Service accounts and disabled users are never listed, and a
+        removed member may stay listed for a short while. If the member list cannot be
+        read, the linked people are returned alone. A person who is not a member is
+        listed only through a record the caller can read: a name that matches no member
+        and a non-member linked only to records the caller cannot read both give no row.
 
         An empty `q` lists the caller first, marked `isCurrentUser`, then other people
         linked by that role to the searchable (indexed) records the caller can read,
@@ -102022,7 +102025,8 @@ paths:
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
-        The members after them are read from the organization's member list.
+        With `members=true`, the members after them are read from the organization's
+        member list.
       operationId: searchPeople
       security:
         - bearerAuth: []
@@ -102071,6 +102075,13 @@ paths:
             type: string
             maxLength: 8000
             pattern: '^[A-Za-z0-9_\-:.,]*$'
+        - name: members
+          in: query
+          required: false
+          description: "`true` also lists the organization's other members after the linked people, marked `linked: false`."
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: >-

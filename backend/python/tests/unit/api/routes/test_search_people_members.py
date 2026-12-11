@@ -52,7 +52,7 @@ async def _call(world: World, *, graph: MagicMock | None = None, user: dict | No
         request = MagicMock()
         request.state.user = user or {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
         request.app.container.logger.return_value = MagicMock()
-        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
         return [p.model_dump() for p in await et.search_people(request, graph_provider=graph, **args)]
 
 
@@ -136,11 +136,11 @@ async def test_members_sharing_an_email_are_one_person_and_a_listed_email_hides_
                    {"id": "u-b1", "name": "Bob Stone", "isCurrentUser": False, "linked": False}]
 
 
-async def test_a_failed_member_read_is_503_not_an_empty_list() -> None:
-    world = World(users=[ADA, PRIYA])
-    with pytest.raises(et.HTTPException) as raised:
-        await _call(world, graph=graph_of(world, fail="get_users"))
-    assert raised.value.status_code == 503
+async def test_a_failed_member_read_leaves_the_linked_people_and_never_an_empty_list() -> None:
+    """The members are an addition: an outage there answers what the route always answered, not 503 and not []."""
+    world = World(users=[ADA, PRIYA, BOB], links={"u-priya": authored("a1")}, readable={"a1"})
+    assert await _call(world, graph=graph_of(world, fail="get_users")) == [
+        _row(ADA, linked=True, me=True), _row(PRIYA, linked=True)]
     graph = MagicMock()
     graph.get_users = AsyncMock(side_effect=RuntimeError("down"))
     with pytest.raises(PermissionVerificationUnavailableError):
@@ -169,3 +169,36 @@ async def test_an_oauth_token_lists_members_only_with_user_read(scopes: list[str
     linked = [_row(ADA, linked=True, me=True), _row(PRIYA, linked=True)]
     assert got == ([*linked, _row(BOB, linked=False)] if members else linked)
     assert graph.get_users.await_count == (1 if members else 0)
+
+
+async def test_without_members_the_answer_is_the_linked_people_alone() -> None:
+    """Existing API, SDK and token callers do not send ``members``: their answer keeps its meaning."""
+    world = World(users=[ADA, PRIYA, BOB], links={"u-priya": authored("a1")}, readable={"a1"})
+    graph = graph_of(world)
+    for q in ("", "bob", "Priya"):
+        got = await _call(world, graph=graph, q=q, members=False)
+        assert all(p["linked"] for p in got)
+        assert "u-bob" not in {p["id"] for p in got}
+    graph.get_users.assert_not_awaited()
+
+
+async def test_a_member_behind_a_listed_person_node_with_their_email_is_not_listed_again() -> None:
+    """A non-member person node that shares a member's email is that member: listed once, as linked."""
+    p_bob = node("p-bob", "Bob Stone", "BOB@acme.test")
+    world = World(users=[ADA, BOB], people=[p_bob], links={"p-bob": authored("r1")}, readable={"r1"})
+    for q in ("", "Bob", "bob@acme.test"):
+        got = await _call(world, q=q)
+        assert [p["id"] for p in got if p["id"] != ME_KEY] == ["p-bob"], q
+        assert all(p["linked"] for p in got)
+
+
+async def test_a_disabled_or_inactive_member_is_never_listed() -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[
+        {"_key": "u-off", "orgId": ORG, "fullName": "Off Duty", "email": "off@acme.test", "isActive": True,
+         "isDisabled": True},
+        {"_key": "u-gone", "orgId": ORG, "fullName": "Gone Away", "email": "gone@acme.test", "isActive": False},
+        {"_key": "u-on", "orgId": ORG, "fullName": "On Duty", "email": "on@acme.test", "isActive": True},
+    ])
+    got = await add_org_members(graph, ORG, [], q="", limit=20, caller_nodes=[])
+    assert [p["id"] for p in got] == ["u-on"]

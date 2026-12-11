@@ -145,12 +145,24 @@ describe('People search', () => {
     expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-bo']);
   });
 
-  it('a name with no author shows No authors match above the members it names', async () => {
+  it('a name only members match shows them alone, with no No authors match above them', async () => {
     searchPeople.mockResolvedValue([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }]);
     wrap(<ComposerFiltersPanel />);
     fireEvent.change(search(), { target: { value: 'bo' } });
+    const members = await screen.findByRole('group', { name: 'Other members' });
+    expect(within(members).getByText('Bo Chen')).toBeTruthy();
+    expect(members.getAttribute('aria-describedby')).toBeTruthy();
+    expect(document.getElementById(members.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Nothing by them is in what you can access here.');
+    expect(screen.queryByText('No authors match')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'People' })).toBeNull();
+  });
+
+  it('a name nobody matches still says No authors match', async () => {
+    searchPeople.mockResolvedValue([]);
+    wrap(<ComposerFiltersPanel />);
+    fireEvent.change(search(), { target: { value: 'zz' } });
     expect(await screen.findByText('No authors match')).toBeTruthy();
-    expect(within(screen.getByRole('group', { name: 'Other members' })).getByText('Bo Chen')).toBeTruthy();
   });
 
   it('shows no Other members group when every person is linked', async () => {

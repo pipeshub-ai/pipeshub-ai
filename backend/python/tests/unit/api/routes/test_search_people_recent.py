@@ -504,7 +504,7 @@ class _Route:
         request = MagicMock()
         request.state.user = {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
         request.app.container.logger.return_value = MagicMock()
-        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
         return await et.search_people(request, graph_provider=self.graph, **args)
 
 

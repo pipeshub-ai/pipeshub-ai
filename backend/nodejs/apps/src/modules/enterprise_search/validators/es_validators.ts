@@ -1655,6 +1655,8 @@ export const enterpriseSearchPeopleSchema = z.object({
         'Name at most 100 sources.',
       )
       .optional(),
+    // `true` also lists the org's other members after the linked people (the pickers ask for it).
+    members: z.enum(['true', 'false']).optional(),
   }),
 });
 
