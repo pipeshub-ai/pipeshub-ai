@@ -4,6 +4,7 @@
 // a PipesHub licence key.
 
 import {
+  featureLicensedAt,
   licenseNow,
   licenseStatus,
   type LicenseStatusView,
@@ -148,8 +149,10 @@ export const daysLeftUntil = (iso: string, now: Date): number =>
   Math.ceil((Date.parse(iso) - now.getTime()) / DAY_MS);
 
 /**
- * When permission sync stops because the key in force runs out, once that is close; else null. Never during the
- * upgrade grace's own notice, and never when a key dated ahead that turns permission sync on starts in time.
+ * When permission sync stops because the key in force runs out, once that is close; else null. Only when that key
+ * turns permission sync on and its own grace is the stop: with enforcement on, the upgrade grace can outlast it, and
+ * then the upgrade grace's notice speaks once the key is out of force. Says nothing about other keys installed;
+ * `syncEndingFor` checks those.
  */
 export function syncEndingNotice(
   view: LicenseStatusView,
@@ -158,10 +161,11 @@ export function syncEndingNotice(
   if (upgradeGraceNotice(view, now) !== null) return null;
   const until = view.permissionSync?.allowed ? view.permissionSync.until : null;
   const license = view.license;
-  if (!IN_FORCE.has(view.status) || !license || until === null) return null;
   if (
-    view.upcoming?.features.includes(PERMISSION_SYNC_FEATURE) &&
-    Date.parse(view.upcoming.startDate) <= Date.parse(until)
+    !IN_FORCE.has(view.status) ||
+    !license?.features.includes(PERMISSION_SYNC_FEATURE) ||
+    until === null ||
+    Date.parse(until) !== Date.parse(license.graceEndsAt)
   )
     return null;
   if (daysLeftUntil(until, now) > syncEndingWarningDays(license.type))
@@ -172,6 +176,27 @@ export function syncEndingNotice(
     keyDate: license.endDate,
     keyEnded: now.getTime() >= Date.parse(license.endDate),
   };
+}
+
+/**
+ * `syncEndingNotice`, unless another installed key that turns permission sync on is in force when that key's grace
+ * ends (one dated ahead, or an earlier one still running): sync then does not stop.
+ */
+export async function syncEndingFor(
+  store: LicenseStore,
+  view: LicenseStatusView,
+  now: Date,
+): Promise<SyncEndingNotice | null> {
+  const ending = syncEndingNotice(view, now);
+  return ending &&
+    !(await featureLicensedAt(
+      store,
+      PERMISSION_SYNC_FEATURE,
+      now,
+      new Date(ending.endsAt),
+    ))
+    ? ending
+    : null;
 }
 
 export interface NoticeViewer {
@@ -223,7 +248,7 @@ export async function licenseNotice(
   const now = await licenseNow(store, clock);
   const view = await licenseStatus(store, now);
   const grace = upgradeGraceNotice(view, now);
-  const syncEnding = syncEndingNotice(view, now);
+  const syncEnding = await syncEndingFor(store, view, now);
   // When permission sync stops for the connectors listed as affected: the upgrade grace's end or the key's.
   const graceEndsAt = keyTakesOver(view, grace)
     ? null

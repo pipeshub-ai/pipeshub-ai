@@ -558,7 +558,7 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
       expect(ended).to.contain('The trial on this');
       expect(ended).to.contain('ended on <strong>November 29, 2026</strong>');
       expect(ended).to.contain(
-        'until a new key is installed. Nothing is deleted.',
+        'until a key that includes copying access from sources is in force. Nothing is deleted.',
       );
       expect(ended).to.contain('Buy or install a license key');
       expect(ended).to.not.contain('upgrade grace');

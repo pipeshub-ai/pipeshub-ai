@@ -5,7 +5,7 @@
 
 import {
   keyTakesOver,
-  syncEndingNotice,
+  syncEndingFor,
   upgradeGraceNotice,
   type UpgradeGraceNotice,
 } from './license-notice';
@@ -128,7 +128,7 @@ const toldNoMail = new Set<string>();
  * Mails the install's admins the reminder due now, while the upgrade grace runs
  * with no licence key in force, unless a key dated ahead takes over before it
  * ends (as the banner decides, `keyTakesOver`); or, outside that grace, while
- * the key in force runs out and permission sync stops with it (`syncEndingNotice`). Each reminder is claimed in the
+ * the key in force runs out and permission sync stops with it (`syncEndingFor`). Each reminder is claimed in the
  * store before it is sent, so restarts and other replicas never send it again.
  * Each admin is mailed separately; the reminder counts as sent when one admin
  * got it, and when nobody did, a send that can be retried gives the claim back.
@@ -143,7 +143,8 @@ export async function sendGraceReminder(
   const grace = upgradeGraceNotice(view, now);
   if (grace !== null && keyTakesOver(view, grace)) return null;
   // Without the upgrade grace: the key in force running out, which stops permission sync the same way.
-  const ending = grace === null ? syncEndingNotice(view, now) : null;
+  const ending =
+    grace === null ? await syncEndingFor(deps.store, view, now) : null;
   const target = grace
     ? {
         endsAt: grace.endsAt,

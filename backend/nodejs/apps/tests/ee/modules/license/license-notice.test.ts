@@ -470,6 +470,48 @@ describe('license notice: what every signed-in user may read', () => {
       expect(stopped.syncEnding).to.equal(null);
     });
 
+    it('with enforcement on, a key still in force says nothing while the upgrade grace outlasts it', async () => {
+      // The key's grace ends in 4 days, the upgrade grace in 10: sync stops at the later one, not the key's.
+      install({ type: 'trial', startDate: at(-24), endDate: at(-10) });
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 10);
+      const notice = await licenseNotice(store, ADMIN, NOW);
+      expect(notice.permissionSync).to.equal(true);
+      expect(notice.upgradeGrace).to.equal(null);
+      expect(notice.syncEnding).to.equal(null);
+      // A key without permission sync, kept on only by the upgrade grace, is not a key end either.
+      install({ type: 'trial', features: ['sso'], endDate: at(30) });
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS - 5);
+      expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.equal(
+        null,
+      );
+    });
+
+    it('nothing when an earlier key still running takes over once the newer one stops', async () => {
+      const older = {
+        licenseId: 'lic_older',
+        type: 'trial' as const,
+        issuedAt: at(-20),
+        startDate: at(-20),
+        endDate: at(-2),
+      };
+      // Newer, so in force now, but its grace ends in 4 days while the older key's runs 12.
+      const newer = {
+        licenseId: 'lic_newer',
+        type: 'trial' as const,
+        issuedAt: at(-1),
+        startDate: at(-12),
+        endDate: at(-10),
+      };
+      install(older, newer);
+      expect((await licenseNotice(store, ADMIN, NOW)).syncEnding).to.equal(
+        null,
+      );
+      install(newer);
+      expect(
+        (await licenseNotice(store, ADMIN, NOW)).syncEnding?.endsAt,
+      ).to.equal(at(DEFAULT_GRACE_DAYS - 10));
+    });
+
     it('with enforcement on: the upgrade grace speaks while it runs, then the key the same way', async () => {
       install({ type: 'trial', startDate: at(-16), endDate: at(-2) });
       upgradedDaysAgo(1);
