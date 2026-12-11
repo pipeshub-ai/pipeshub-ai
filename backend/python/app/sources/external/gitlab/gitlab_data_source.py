@@ -20,10 +20,14 @@ not guarantees.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+import logging
+from itertools import islice
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 
 import httpx
 from gitlab import Gitlab
+from gitlab.exceptions import GitlabError
 
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.client.http.address_guard import guarded_async_client
@@ -31,6 +35,79 @@ from app.sources.client.http.address_guard import guarded_async_client
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
     from datetime import datetime
+
+
+logger = logging.getLogger(__name__)
+
+# Per merge request: the newest commits read, and the diff kept.
+MR_COMMITS_LIMIT = 250
+MR_DIFF_MAX_FILES = 300
+MR_DIFF_MAX_BYTES = 2 * 1024 * 1024
+MR_DIFF_MAX_NAMED = 5000
+# The paths of omitted files that are kept (for naming them and linking them as changed), in UTF-8 bytes. Git paths
+# can be 4 KB long, so a count alone does not bound them.
+MR_DIFF_MAX_NAME_BYTES = 1024 * 1024
+# Small pages: a page holds up to ``per_page`` full patches (response bytes plus parsed JSON) at once, so the
+# peak memory of one merge request is set by this, not by the merge request's size.
+# The peak assumes GitLab's default 200 KB patch limit per file; a self-managed admin can raise it (to 500 KB), and the
+# peak grows with it. A page of patches with emoji or CJK in them is held at 4 or 2 bytes per character as Python str.
+MR_DIFF_PAGE_SIZE = 20
+
+
+def _cap_diffs(
+    entries: Any, max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES
+) -> dict[str, Any]:
+    """Keep the first files' patches within the caps; name the rest.
+
+    Streams ``entries`` so an omitted file's patch is dropped as soon as it is
+    seen. Once one file does not fit, every later file is named only, so the
+    kept files are always the first ones in GitLab's order. A named file keeps
+    its new path, its old path when it differs, and its new/deleted/renamed
+    flags when set (the merge request still links to it as changed), never its
+    patch.
+
+    ``omitted_exact`` is false when the count is only a lower bound: reading
+    stopped early and GitLab sent no total (it omits it above 10,000 files).
+    """
+    kept: list[dict[str, Any]] = []
+    used = 0
+    named: list[dict[str, Any]] = []
+    named_bytes = 0
+    omitted = 0
+    full = False
+    stopped_early = False
+    for entry in entries:
+        if not full:
+            size = len((entry.get("diff") or "").encode("utf-8"))
+            if len(kept) < max_files and used + size <= max_bytes:
+                kept.append(entry)
+                used += size
+                continue
+            full = True
+        omitted += 1
+        new_path, old_path = entry.get("new_path") or "", entry.get("old_path") or ""
+        name_size = len(new_path.encode("utf-8")) + len(old_path.encode("utf-8"))
+        if len(named) >= max_named or named_bytes + name_size > max_name_bytes:
+            # Enough names; the rest of the pages are not read, only counted from GitLab's total.
+            stopped_early = True
+            break
+        named_bytes += name_size
+        # Up to 5,000 of these are held while the pages are read: only the keys that carry something.
+        name = {"new_path": new_path, "omitted": True}
+        if old_path != new_path:
+            name["old_path"] = old_path
+        for flag in ("new_file", "deleted_file", "renamed_file"):
+            if entry.get(flag):
+                name[flag] = True
+        named.append(name)
+    exact = not stopped_early
+    total = getattr(entries, "total", None)
+    if isinstance(total, int):
+        omitted = max(omitted, total - len(kept))
+        exact = True
+    return {
+        "changes": kept + named, "truncated": omitted > 0, "omitted_count": omitted, "omitted_exact": exact,
+    }
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -84,6 +161,8 @@ class GitLabDataSource:
         # and direct HTTP calls to avoid per-request TCP+TLS setup overhead.
         # Callers must use aclose() to tear it down.
         self._http_client: httpx.AsyncClient | None = None
+        # The old-GitLab fallback is logged once per data source (one per connector run), not once per merge request.
+        self._warned_no_diffs = False
 
     # ------------------------------------------------------------------
     # HTTP client lifecycle
@@ -588,7 +667,7 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
-    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks
+    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks (fallback for old GitLab)
     def list_merge_request_changes(
         self, project_id: int | str, mr_iid: int
     ) -> GitLabResponse:
@@ -602,6 +681,10 @@ class GitLabDataSource:
         Without it, GitLab collapses (empties) any patch of 10% of that limit
         or more on a merge request that changes more than one file, so a
         medium-sized edit would arrive with no diff.
+
+        This endpoint is deprecated and returns every patch in one response;
+        ``list_merge_request_diffs`` is the bounded read and uses this only on
+        GitLab versions that lack ``/diffs``.
         """
         try:
             p = self._sdk.projects.get(project_id, lazy=True)
@@ -611,15 +694,74 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
+    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks
+    def list_merge_request_diffs(
+        self,
+        project_id: int | str,
+        mr_iid: int,
+        *,
+        max_files: int = MR_DIFF_MAX_FILES,
+        max_bytes: int = MR_DIFF_MAX_BYTES,
+        max_named: int = MR_DIFF_MAX_NAMED,
+        max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES,
+    ) -> GitLabResponse:
+        """Read a merge request's diff, bounded, entirely in the calling worker thread.
+
+        Pages ``GET .../merge_requests/:iid/diffs`` (20 per page; GitLab serves
+        it with the patches expanded, so medium patches are not emptied the way
+        a plain ``/changes`` does). Files keep their patch until ``max_files``
+        files or ``max_bytes`` of patch text; later files are returned by name
+        only (their paths, flags and ``"omitted": True``), up to ``max_named`` names
+        and ``max_name_bytes`` of paths, and the rest are counted.
+
+        ``data`` is ``{"changes": [...], "truncated": bool, "omitted_count": int, "omitted_exact": bool}``.
+        On GitLab before 15.7 (404 on ``/diffs``) the deprecated ``/changes`` is
+        read once and the same caps are applied after the fetch.
+        """
+        try:
+            pid = quote(str(project_id), safe="") if not isinstance(project_id, int) else project_id
+            path = f"/projects/{pid}/merge_requests/{mr_iid}/diffs"
+            try:
+                entries = self._sdk.http_list(path, iterator=True, per_page=MR_DIFF_PAGE_SIZE)
+                data = _cap_diffs(entries, max_files, max_bytes, max_named, max_name_bytes)
+            except GitlabError as e:
+                if getattr(e, "response_code", None) != 404:
+                    raise
+                legacy = self.list_merge_request_changes(project_id, mr_iid)
+                if not legacy.success:
+                    return legacy
+                if not self._warned_no_diffs:
+                    self._warned_no_diffs = True
+                    logger.warning("GitLab has no /diffs endpoint (404); reading the deprecated /changes")
+                data = _cap_diffs(
+                    (legacy.data or {}).get("changes", []), max_files, max_bytes, max_named, max_name_bytes
+                )
+            return GitLabResponse(success=True, data=data)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
     #   gitlab/merge_requests.py - MergeRequestsSync._build_pull_request_blocks
     def list_merge_requests_commits(
-        self, project_id: int | str, mr_iid: int, get_all: bool | None = None
+        self, project_id: int | str, mr_iid: int, *, limit: int = MR_COMMITS_LIMIT
     ) -> GitLabResponse:
-        """List commits included in a merge request.  ``data`` is a list of ``ProjectCommit``."""
+        """Read the newest ``limit`` commits of a merge request, in the calling worker thread.
+
+        GitLab lists a merge request's commits newest first. python-gitlab
+        returns a lazy list whose later pages are fetched by whoever iterates
+        it, so it is drained here (at most ``ceil((limit + 1) / 100)`` requests,
+        100 per page) and never handed to the event loop.
+
+        ``data`` is ``{"commits": [ProjectCommit, ...], "more": bool}``;
+        ``more`` is true when the merge request has more than ``limit`` commits.
+        """
         try:
             p = self._sdk.projects.get(project_id, lazy=True)
             mr = p.mergerequests.get(id=mr_iid, lazy=True)
-            return GitLabResponse(success=True, data=mr.commits(get_all=get_all))
+            items = list(islice(mr.commits(per_page=100), limit + 1))
+            return GitLabResponse(
+                success=True, data={"commits": items[:limit], "more": len(items) > limit}
+            )
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
