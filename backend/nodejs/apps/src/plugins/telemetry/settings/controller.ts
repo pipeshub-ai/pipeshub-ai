@@ -121,7 +121,8 @@ export const getMetricsCollection =
   (keyValueStoreService: KeyValueStoreService): SettingsHandler =>
   async (_req, res, next) => {
     try {
-      const metricsCollection =
+      // The install secret authenticates this install's pushes: never shown.
+      const { installSecret: _secret, ...metricsCollection } =
         await getMetricsCollectionConfig(keyValueStoreService);
       // A build or deployment that cannot collect says so, whatever was stored.
       const canCollect = getCapability('data-collection')?.isActive() === true;
