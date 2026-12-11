@@ -229,3 +229,78 @@ async def test_a_property_decorator_imported_under_an_alias(graph, index_file) -
     assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
              graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
         ("method:Cfg.use", "method:Cfg.value")}
+
+
+INHERITED_SETTER = b'''
+class Base:
+    @property
+    def x(self):
+        return 1
+
+
+class Child(Base):
+    @Base.x.setter
+    def x(self, value):
+        pass
+
+
+def use(c: Child):
+    c.x = 1
+    return c.x
+'''
+
+
+async def test_a_subclass_setter_on_the_base_property_reads_the_base_getter(graph, index_file) -> None:
+    # `@Base.x.setter` in Child copies Base's getter: a read runs Base.x, a write Child's own setter.
+    await index_file("recI", "app/i.py", INHERITED_SETTER, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
+        ("function:use", "method:Base.x"), ("function:use", "method:Child.x")}
+
+
+ANNOTATED = b'''
+class A:
+    @property
+    def x(self):
+        return 1
+
+    @x.setter
+    def x(self, value):
+        pass
+
+    def declare(self):
+        self.x: int
+
+    def assign(self):
+        self.x: int = 2
+'''
+
+
+def test_an_annotation_without_a_value_is_no_write() -> None:
+    # `self.x: int` assigns nothing; `self.x: int = 2` runs the setter.
+    container = CodeFileParser().parse_to_blocks(ANNOTATED, "a.py", "app/a.py", "python")
+    facts = {(block.name, fact["context"]) for block in container.blocks
+             for fact in (block.code_metadata.pending_edges if block.code_metadata else None) or ()
+             if fact.get("toName") == "x" and fact.get("context") in ("read", "write")}
+    assert facts == {("assign", "write")}
+
+
+CONSTRUCTED = b'''
+class Engine:
+    @property
+    def power(self):
+        return 1
+
+
+def use():
+    return Engine().power
+'''
+
+
+async def test_a_property_read_on_a_constructed_receiver(graph, index_file) -> None:
+    await index_file("recE", "app/e.py", CONSTRUCTED, "python")
+    await _build(graph)
+    assert ("function:use", "method:Engine.power") in {
+        (graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+         graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)}
