@@ -217,6 +217,13 @@ export class UsageV3Sender {
     return 'v3';
   }
 
+  /** Opt-out: drop the batches not yet acknowledged and count from zero again. */
+  discard(): void {
+    this.pendingMetrics = undefined;
+    this.pendingEvents = undefined;
+    this.tracker.rebase([]);
+  }
+
   /** The legacy endpoints delivered the registry as it is now: do not send those counts again. */
   async deliveredByLegacy(): Promise<void> {
     this.pendingMetrics = undefined;
