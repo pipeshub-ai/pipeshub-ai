@@ -567,4 +567,6 @@ export const earlierRunLabel = (
   run: Pick<HarnessRun, 'requires'> | { requires?: unknown },
   label: TurnLabel | null,
 ): TurnLabel | null =>
-  pinsHistory(run as Pick<HarnessRun, 'requires'>) ? joinLabels([label, null]) : label;
+  pinsHistory(run as Pick<HarnessRun, 'requires'>)
+    ? joinLabels([label, null])
+    : label;

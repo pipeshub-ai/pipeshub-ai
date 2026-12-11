@@ -43,7 +43,9 @@ export function hostRowFields(
   if (run.turnRows === undefined) {
     // A pinned run whose host gave no row fields still saw the pinned turns: its answer is stored unknown all the
     // same, or a tool-free answer would keep a complete, empty label that a private copy passes.
-    return answer && pinsHistory(run) ? { label: joinLabels([label ?? null, null]) } : {};
+    return answer && pinsHistory(run)
+      ? { label: joinLabels([label ?? null, null]) }
+      : {};
   }
   let made: Record<string, unknown> = {};
   if (maker !== undefined && answer) {

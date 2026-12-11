@@ -1266,9 +1266,9 @@ export class WorkspaceService {
    * parent the store no longer holds counts as pinned (fail closed).
    */
   private async principalOf(run: HarnessRun): Promise<WorkspacePrincipal> {
-    if (run.parent === undefined || run.parent === null) return run;
+    if (run.parent === undefined) return run;
     let current: HarnessRun = run;
-    for (let hops = 0; current.parent !== undefined && current.parent !== null; hops += 1) {
+    for (let hops = 0; current.parent !== undefined; hops += 1) {
       const up: HarnessRun | null =
         hops < MAX_PRINCIPAL_HOPS
           ? await this.runs.get(run.orgId, current.parent.runId)
