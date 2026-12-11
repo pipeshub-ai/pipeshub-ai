@@ -69,3 +69,13 @@ async def test_cloud_metadata_stays_refused(simulator_url: str, url: str) -> Non
     del simulator_url
     with pytest.raises(AddressNotAllowedError):
         _session().get(url)
+
+
+def test_the_schema_check_takes_an_integer_group_parent_id_and_rejects_a_string() -> None:
+    """A subgroup's ``parent_id`` is an integer on a real GitLab; the vendor spec says string."""
+    from tests.integration.gitlab_simulated.glsim import spec
+
+    schema = spec.response_schema("/api/v4/groups/{id}")
+    base = spec.make("API_Entities_GroupDetail", id=2, name="n", path="n", full_path="a/n", parent_id=1)
+    assert spec.validate(schema, base) == []
+    assert spec.validate(schema, {**base, "parent_id": "1"})

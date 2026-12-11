@@ -376,7 +376,10 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             raise HTTPException(
                 HttpStatusCode.BAD_REQUEST.value, "Web URL is required for indexing ticket"
             )
-        issue_number = parse_item_id_from_url(raw_url)
+        try:
+            issue_number = parse_item_id_from_url(raw_url)
+        except ValueError as e:
+            raise HTTPException(HttpStatusCode.BAD_REQUEST.value, f"Web URL is not a ticket URL: {raw_url}") from e
         external_group_id: str = getattr(record, "external_record_group_id")
         if not external_group_id:
             raise HTTPException(HttpStatusCode.BAD_REQUEST.value, "Project id not found.")
