@@ -229,9 +229,10 @@ async def check_a_narrow_filter_over_inherited_records_is_complete(store: Store)
     await store.clear(w)
 
 
-def _path_world(path: str, n: int, legal: set[int], seed: int) -> World:
+def _path_world(path: str, n: int, legal: set[int], seed: int, *, mixed_ids: bool = False) -> World:
     """Mei reaches ``n`` records, by a grant on each (``direct``) or by a grant on a space of the connector whose records inherit
-    from it (``space``); those in ``legal`` are in the Legal department, the others Sales or none; created 1000, 1100, ...."""
+    from it (``space``); those in ``legal`` are in the Legal department, the others Sales or none; created 1000, 1100, .... ``mixed_ids``: record ids of upper and lower case and
+    punctuation, whose order in a database collation differs from byte order (``COLLATE "C"``)."""
     import random
 
     from tests.unit.modules.retrieval.people_world import World as _World
@@ -241,7 +242,7 @@ def _path_world(path: str, n: int, legal: set[int], seed: int) -> World:
     if path == "space":
         w.grants.append({"kind": "space", "user": rp.MEI, "space": rp.SPACE})
     for j in range(n):
-        rid = f"rf-{path}-{seed}-{j}"
+        rid = f"{('A-b', 'a_B', 'a.b', 'B-a', 'b B')[j % 5]}-{path}-{seed}-{j}" if mixed_ids else f"rf-{path}-{seed}-{j}"
         rec = {"id": rid, "org": rp.ORG, "recordType": "FILE", "created": 1000 + 100 * j, "updated": 1000 + 100 * j,
                "extension": "pdf", "mimeType": "application/pdf", "vrid": f"v-{rid}"}
         if j in legal:

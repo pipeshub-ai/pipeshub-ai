@@ -63,7 +63,7 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
     store: PgStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The walk down an app that opens everything (``opens=True``, the whole-app read) pages a parent's children by keyset: with a page of 20, the 61 records of a
-    space come back as with the default page."""
+    space (ids of mixed case and punctuation, so a collation other than the keyset's would skip or repeat children) come back as with the default page."""
     from app.services.graph_db.postgres import access
     from tests.integration.graph_db import restricted_page_support as rp
     from tests.integration.graph_db.record_filter_driver_support import (
@@ -71,7 +71,7 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
         _path_world,
     )
 
-    w = _path_world("space", 61, set(), 0)
+    w = _path_world("space", 61, set(), 0, mixed_ids=True)
     await store.load(w)
     try:
         with store.scope(rp.ORG):
@@ -90,6 +90,14 @@ async def test_the_open_walk_reads_a_parent_with_more_than_a_page_of_children_wh
             assert await below(20) == whole, "the open walk with a page of 20 differs from the whole read"
     finally:
         await store.clear(w)
+
+
+async def test_a_plain_tree_past_the_work_bound_is_complete(store: PgStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows the walk may read again are bounded, not the first reads: with the bound at 20 (400 rows) a tree of 450 records under a space is read whole, as on the other stores."""
+    from app.services.graph_db.postgres import access
+
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 20)
+    await drivers.check_narrow_searches_by_access_path(store, sizes=(450,))
 
 
 async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:

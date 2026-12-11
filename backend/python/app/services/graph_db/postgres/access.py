@@ -540,6 +540,26 @@ async def _down(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list
     return reached
 
 
+class _ReadBefore:
+    """A bounded sketch of the nodes whose children a walk has read (two hashes into a fixed bit array, 16 MB at the production bound): ``seen`` says whether a node was
+    asked about before. It has false positives (a first read counted as a repeat, a few in a hundred at the bound) and no false negatives."""
+
+    def __init__(self, nodes: int) -> None:
+        self.bits = min(1 << 28, max(1 << 20, 64 * min(nodes, 1 << 24)))
+        self.array = bytearray(self.bits // 8 + 1)
+
+    def seen(self, node: Node) -> bool:
+        """Whether ``node`` was asked about before; remembers it."""
+        before = True
+        for key in (hash(node), hash((node[1], node[0], 1))):
+            at = key % self.bits
+            mask = 1 << (at & 7)
+            if not self.array[at >> 3] & mask:
+                before = False
+                self.array[at >> 3] |= mask
+        return before
+
+
 async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l: list[str], app_id: str, *, cap: int,
                      keep: Callable[[set[str]], Awaitable[set[str]]]) -> tuple[set[Node], set[str]]:
     """``_down`` for a bounded read: the nodes below ``starts`` that are not records (the groups and anything else the walk goes through) and the ids of the
@@ -548,17 +568,21 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
     while its children are read, so what the walk holds is the other nodes it went through (at most ``WALK_NODE_BOUND``) and a page of ``WALK_NODE_BOUND`` child
     rows for each level of one path down, whatever ``cap`` is. A parent with more children than a page is read by keyset, so its number of children bounds nothing.
     A node is read again when a shorter path reaches it (``seen`` holds the shallowest depth of each node the walk keeps), and a dropped record reached by two paths is read
-    twice: the rows read in all are bounded by ``WALK_WORK_FACTOR`` pages, so a walk whose paths converge answers incomplete rather than read without end. The caller's own
-    allowance (``cap``, as the unbounded read of a search with no kind index passes it) widens the bound on the nodes held and the rows read, never narrows it."""
+    twice: the rows a node's children are read again for (a repeat, told by a bounded sketch of the nodes already read) are bounded by ``WALK_WORK_FACTOR`` pages, so a
+    walk whose paths converge answers incomplete rather than read without end; the first read of each node is not charged, so a tree of any size is read whole. The caller's
+    own allowance (``cap``, as the unbounded read of a search with no kind index passes it) widens the bound on the nodes held and the repeat reads, never narrows it."""
     held = max(WALK_NODE_BOUND, cap)
     work = 0
     seen: dict[Node, int] = dict.fromkeys(starts, 0)
     others: set[Node] = set()
     kept: set[str] = set()
 
-    def count(rows: list[Any]) -> None:
+    read_before = _ReadBefore(WALK_WORK_FACTOR * held)
+
+    def count(rows: list[Any], repeated: float) -> None:
+        """Charge the share of ``rows`` that is a repeat read against the work bound."""
         nonlocal work
-        work += len(rows)
+        work += int(len(rows) * repeated + 0.999)
         over_cap(WALK_WORK_FACTOR * held, work)
 
     async def pages(pairs: list[Node]) -> AsyncIterator[list[Any]]:
@@ -569,7 +593,8 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                 rows = await tx.fetch(CHILDREN_OPEN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
             else:
                 rows = await tx.fetch(CHILDREN, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
-        count(rows)
+        again = {parent: read_before.seen(parent) for parent in pairs}
+        count(rows, sum(again.values()) / len(pairs))
         if len(rows) < WALK_NODE_BOUND:
             yield rows
             return
@@ -581,7 +606,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                         page = await tx.fetch(CHILDREN_OPEN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
                     else:
                         page = await tx.fetch(CHILDREN_PAGE, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
-                count(page)
+                count(page, 1.0 if again[parent] else 0.0)
                 if page:
                     yield page
                 if len(page) < WALK_NODE_BOUND:

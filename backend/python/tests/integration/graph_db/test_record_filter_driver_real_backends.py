@@ -50,6 +50,14 @@ async def test_a_reach_past_the_walk_bound_is_complete_when_the_search_reads_lit
     await drivers.check_narrow_searches_by_access_path(store, sizes=(26, 40, 61))
 
 
+async def test_a_plain_tree_past_the_work_bound_is_complete(store: GraphStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rows the walk may read again are bounded, not the first reads: with the bound at 20 (400 rows) a tree of 450 records under a space is read whole, as on the other stores."""
+    from app.services.graph_db.postgres import access
+
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 20)
+    await drivers.check_narrow_searches_by_access_path(store, sizes=(450,))
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: GraphStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 
