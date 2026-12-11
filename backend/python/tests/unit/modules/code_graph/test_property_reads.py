@@ -304,3 +304,51 @@ async def test_a_property_read_on_a_constructed_receiver(graph, index_file) -> N
     assert ("function:use", "method:Engine.power") in {
         (graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
          graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)}
+
+
+ROLE_CHAIN = b'''
+class A:
+    @property
+    def x(self):
+        return 1
+
+    @x.setter
+    def x(self, value):
+        pass
+
+
+class B(A):
+    @A.x.setter
+    def x(self, value):
+        pass
+
+
+class D(B):
+    @B.x.deleter
+    def x(self):
+        pass
+
+
+class G(A):
+    @A.x.getter
+    def x(self):
+        return 2
+
+
+def use_d(d: D):
+    d.x = 1
+
+
+def use_g(g: G):
+    g.x = 1
+    return g.x
+'''
+
+
+async def test_a_copied_property_keeps_the_nearest_setter_and_getter(graph, index_file) -> None:
+    # D's `.deleter` copies B's property, whose setter is B's own; G's `.getter` copies A's, whose setter is A's.
+    await index_file("recR", "app/r.py", ROLE_CHAIN, "python")
+    await _build(graph)
+    assert {(graph.blocks[e["_from"].split("/", 1)[1]]["qualifiedName"],
+             graph.blocks[e["_to"].split("/", 1)[1]]["qualifiedName"]) for e in graph.code_edges(CALLS)} == {
+        ("function:use_d", "method:B.x"), ("function:use_g", "method:A.x#2"), ("function:use_g", "method:G.x")}
