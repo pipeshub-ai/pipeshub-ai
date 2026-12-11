@@ -89,7 +89,10 @@ import {
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
-import { principalRefFor } from '../../../../modules/agent-harness/domain/run-spec';
+import {
+  PINNED_HISTORY_FEATURE,
+  principalRefFor,
+} from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
   UserTurn,
@@ -1183,8 +1186,16 @@ export class PgRunAdmissionStore
         `/* pipeshub:harness.runs_labelled_turns */ SELECT doc FROM harness.runs
           WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
             AND doc->'label'->'complete' = 'true'::jsonb
+            AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
           ORDER BY created_at DESC, admission_order DESC LIMIT $4`,
-        [orgId, sessionId, actorId, MAX_VISIBLE_RUNS],
+        // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+        [
+          orgId,
+          sessionId,
+          actorId,
+          MAX_VISIBLE_RUNS,
+          JSON.stringify([PINNED_HISTORY_FEATURE]),
+        ],
       );
       return runs.map((run) => ({
         id: run['runId'] as string,

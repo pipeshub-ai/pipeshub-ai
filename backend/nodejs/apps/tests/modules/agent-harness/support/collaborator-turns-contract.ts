@@ -615,6 +615,22 @@ export function describeCollaboratorTurnsContract(
         expect(audience).to.deep.include({ visibleRuns: [first.run.runId] });
       });
 
+      it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {
+        // Its stored label counts its own work only, never the turns its host pinned: a check of that label cannot
+        // say Bob may read what its answer built on.
+        records.grant(`Bearer ${bob}`, 'r1');
+        const first = await sharedSession();
+        await answer(first, labelOf('r1'));
+        const pinned = await send(alice, {
+          sessionId: first.sessionId,
+          pinnedHistory: [{ role: 'user_query', content: 'a private earlier turn' }],
+        } as never);
+        expect(pinned.run.requires?.features).to.include('pinned_history');
+        await answer(pinned, labelOf('r1'));
+        const mine = await send(bob, { sessionId: first.sessionId });
+        expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
+      });
+
       it('S2-2 (two users, not readable): a turn from a record Bob cannot read, an unlabelled one and an incomplete one stay stubs', async () => {
         records.grant(`Bearer ${bob}`, 'r1');
         const first = await sharedSession();

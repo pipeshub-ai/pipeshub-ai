@@ -165,6 +165,7 @@ import {
   withPinnedHistory,
   durableSessionTitle,
   earlierRunLabel,
+  pinsHistory,
 } from '../domain/admission';
 import { AgentRunDefinition } from '../domain/agent-definition';
 import {
@@ -1699,6 +1700,8 @@ export class InMemoryExecutionStore
       .filter(
         (run) =>
           run.actorId !== actorId &&
+          // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+          !pinsHistory(run) &&
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
       .reverse()

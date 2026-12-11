@@ -99,7 +99,10 @@ import {
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
-import { principalRefFor } from '../../../../modules/agent-harness/domain/run-spec';
+import {
+  PINNED_HISTORY_FEATURE,
+  principalRefFor,
+} from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
   UserTurn,
@@ -1217,6 +1220,8 @@ export class MongoRunAdmissionStore
       parent: null,
       actorId: idOperator({ $ne: actorId }),
       'label.complete': true,
+      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
     })
       .sort({ createdAt: -1, _id: -1 })
       .limit(MAX_VISIBLE_RUNS)
