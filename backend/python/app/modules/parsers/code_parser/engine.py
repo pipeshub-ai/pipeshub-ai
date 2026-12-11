@@ -1971,8 +1971,8 @@ _SELF_RECEIVERS = frozenset({"self", "this"})
 # Decorators (their last segment) that make a method read like an attribute. A setter shares the
 # property's name, so `self.x` may resolve to either.
 _ACCESSOR_DECORATORS = frozenset({"property", "cached_property", "setter", "getter", "deleter"})
-# The modifier words of a Python property's setter and deleter (`@x.setter`).
-_PROPERTY_ROLES = frozenset({"setter", "deleter"})
+# The modifier words of a Python property's setter, deleter and copied getter (`@x.setter`, `@Base.x.getter`).
+_PROPERTY_ROLES = frozenset({"setter", "deleter", "getter"})
 
 
 # What an attribute target sits in on its way to the statement binding it: `self.a, self.b = ...`,
@@ -3330,7 +3330,8 @@ class _Walker:
         trailing_body = any(node.type in self.cfg.trailing_body_types for node in span.nodes)
         if kind in _CALLABLE_KINDS and _body_of(def_node, self.cfg) is None and not trailing_body:
             words = (DECLARATION, *words)
-        # `@x.setter` / `@x.deleter`: which of a property's same-named methods an assignment or `del` runs.
+        # `@x.setter` / `@x.deleter` / `@Base.x.getter`: which of a property's same-named methods an assignment,
+        # `del` or read runs.
         if kind == "method" and self.cfg.type_table_handler_name == "python":
             words = (*words, *(role for d in span.decorators
                                if (role := d.strip().rpartition(".")[2]) in _PROPERTY_ROLES and "." in d))
