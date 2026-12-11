@@ -599,7 +599,7 @@ class EntityResolver:
             return {}
         if not await self._model_allowed(org_id):
             # The names stay unresolved and become new nodes, as when the model call fails.
-            metrics.record_fallback("ai_mode", len(unresolved))
+            platform_events.emit("entity_resolution.names.fell_back", reason="ai_mode", count=len(unresolved))
             return {}
         stats.model_calls += 1
         prompt = build_prompt(metadata.summary, unresolved, candidates)
