@@ -66,7 +66,7 @@ if [[ $EUID -ne 0 ]] && \
     _keep=""
     for _v in PIPESHUB_DEPLOY_TYPE PIPESHUB_GRAPH_DB PIPESHUB_BROKER PIPESHUB_KV_STORE PIPESHUB_VERSION PIPESHUB_IMAGE_SOURCE \
               PIPESHUB_NO_PULL PIPESHUB_PORT PIPESHUB_PROJECT PIPESHUB_PUBLIC_URL PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES \
-              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
+              PIPESHUB_ENV_EXTRA PIPESHUB_INSTALL_REF PIPESHUB_BLOCK_PRIVATE_ADDRESSES PIPESHUB_WEB_FETCH_VIA_PROXY HEALTH_WAIT_SECS APP_MEMORY_LIMIT \
               APP_MEMSWAP_LIMIT APP_VERSION GIT_COMMIT IMAGE_TAG DEPLOY_TYPE DATA_STORE KV_STORE_TYPE MESSAGE_BROKER \
               COMPOSE_PROFILES QDRANT_MEMORY_LIMIT QDRANT_MEMORY_RESERVATION QDRANT_STEP_READY_SECS PIPESHUB_QDRANT_STORAGE_VERSION \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
@@ -684,11 +684,27 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
+env_assignments() {
+  awk '
+    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
+    q != "" { if (closes($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
   if [[ -f "$ENV_FILE" ]]; then
-    val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2-)"
+    # Read the assignments as the carry-over below reads them (env_assignments): an `export KEY=`
+    # line counts, and a line inside a multi-line quoted value does not. Reading `^KEY=` alone
+    # missed an exported setting, so a reconfigure wrote a "# KEY=" hint in its place, and the
+    # carry-over, seeing that hint, dropped the operator's value.
+    val="$(env_assignments "$ENV_FILE" | grep -E "^${key}=" | tail -n 1 | cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
@@ -726,17 +742,6 @@ sourceable_env_value() {
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
-# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
-env_assignments() {
-  awk '
-    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
-    q != "" { if (closes($0, q)) q = ""; next }
-    { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
-}
 
 # Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
@@ -3919,6 +3924,9 @@ if ! ${SKIP_WIZARD:-false}; then
   # Same for the private-address switch: dropping it on --reconfigure would let AI
   # model endpoints reach internal addresses again without anyone noticing.
   PIPESHUB_BLOCK_PRIVATE_ADDRESSES="$(get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES "${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}")"
+  # And for the page-fetch proxy switch: dropping it would send pages the assistant reads
+  # straight out again, past a proxy that still sees the model and search traffic.
+  PIPESHUB_WEB_FETCH_VIA_PROXY="$(get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY "${PIPESHUB_WEB_FETCH_VIA_PROXY:-}")"
 
   # And every Private AI mode setting --ai-mode wrote or the admin set since: the mode and its switch, the model
   # server's URL, key, key file, group and size, and the embedder the stored vectors were indexed with (changing it
@@ -4164,6 +4172,9 @@ $(optional_env_line APP_MEMSWAP_LIMIT "$APP_MEMSWAP_LIMIT" "16G")
 # Set to true when organisations that don't trust each other share this deployment:
 # AI model endpoints on private or internal addresses are then refused.
 $(optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES "$PIPESHUB_BLOCK_PRIVATE_ADDRESSES" "true")
+# Set to true to send pages the assistant reads, and the Web and RSS connectors' fetches,
+# through HTTP(S)_PROXY as well (see env.template).
+$(optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY "$PIPESHUB_WEB_FETCH_VIA_PROXY" "true")
 
 ${AI_MODE_ENV_LINES}
 

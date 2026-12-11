@@ -396,6 +396,17 @@ check "wizard port scan skips this project's own port" "$inner" 'port_in_use "$A
 check "reconfigure seeds port from existing .env" "$inner" 'get_existing_val APP_PORT "$DEFAULT_APP_PORT"'
 check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
+check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
+# The installer reads .env at load time (ARANGO_MEMORY_LIMIT_WAS), so every helper that read uses must be
+# defined above that line: replay the file's function definitions in order up to it, then the line itself.
+_load_env="$(mktemp)"
+printf 'export ARANGO_MEMORY_LIMIT=6g\n' >"$_load_env"
+_load_defs="$(awk '/^ARANGO_MEMORY_LIMIT_WAS=/{exit} f{print; if (/^\}/) f=0; next} /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/{print; if (!/\}[[:space:]]*$/) f=1}' "$INNER_INSTALLER")"
+_load_line="$(grep -m1 '^ARANGO_MEMORY_LIMIT_WAS=' "$INNER_INSTALLER")"
+_load_out="$(ENV_FILE="$_load_env" bash -c "$_load_defs"$'\n'"$_load_line"$'\n''printf %s "$ARANGO_MEMORY_LIMIT_WAS"' 2>&1)"
+check "the load-time .env read works with the helpers defined above it" "[$_load_out]" "[6g]"
+rm -f "$_load_env"
 check "reconfigure keeps Qdrant's memory limit" "$inner" 'get_existing_val QDRANT_MEMORY_LIMIT'
 # install.sh supports bash 3.2 (macOS); case-conversion expansions need bash 4.
 if grep -vE '^[[:space:]]*#' "$INNER_INSTALLER" | grep -E '\$\{[A-Za-z_0-9]+(,,?|\^\^?)[^}]*\}' >/dev/null; then
@@ -897,7 +908,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 # Every port in the window held by another program: stop, and save none (a saved busy port would fail every later run).
 (
   ENV_FILE="$TMP_ROOT/env_ports_full"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT
   persist_env_var() { printf '%s=%s\n' "$1" "$2" >>"$ENV_FILE"; }
   port_in_use() { true; }; port_owned_by_project() { false; }
@@ -908,7 +919,7 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
 )
 (
   ENV_FILE="$TMP_ROOT/env_ports"; printf 'COMPOSE_PROFILES=postgres,postgres-metrics\n' >"$ENV_FILE"
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"; eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"; eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   warn() { :; }; FLAG_PRINT_ENV_ONLY=false; COMPOSE_PROFILES=postgres,postgres-metrics; unset PG_EXPORTER_PORT PGBOUNCER_EXPORTER_PORT PG_BACKUP_EXPORTER_PORT
   port_in_use() { [[ "$1" == 9187 || "$1" == 9189 ]]; }; port_owned_by_project() { [[ "$1" == 9189 ]]; }
   eval "$port_block"
@@ -1245,7 +1256,7 @@ else
 fi
 
 echo "== In-tree installer: Compose project name helpers (real functions) =="
-eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
 eval "$(extract_fn resolve_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn valid_compose_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn sanitize_compose_project_name "$INNER_INSTALLER")"
@@ -1659,7 +1670,7 @@ echo "== Image signatures: a distribution names its own signer, never a wider on
 
 echo "== Agent harness switch: on by default, an upgrade keeps a named choice (ADR-OPS-06 as amended 2026-11-20) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn agent_harness_switch "$INNER_INSTALLER")"
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
   unset PIPESHUB_AGENT_HARNESS
@@ -2016,7 +2027,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
 
 echo "== In-tree installer: record_qdrant_storage_version (real function, stubbed Docker) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
   eval "$(extract_fn record_qdrant_storage_version "$INNER_INSTALLER")"
   info() { :; }; success() { :; }; warn() { echo "WARN $*"; }; sleep() { :; }
@@ -2034,7 +2045,7 @@ echo "== In-tree installer: record_qdrant_storage_version (real function, stubbe
 
 echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docker) =="
 (
-  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
   eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
   eval "$(extract_fn _unquote "$INNER_INSTALLER")"
   eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"

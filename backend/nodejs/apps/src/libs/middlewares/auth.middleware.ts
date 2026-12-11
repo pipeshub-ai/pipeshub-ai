@@ -33,6 +33,7 @@ import {
 import { assertDelegationStillHolds } from '../../modules/oauth_provider/services/delegation-guard';
 import { resolveOAuthTokenService } from '../services/oauth-token-service.provider';
 import {
+  hasEditableKnowledgeLimit,
   isPatClientId,
   PAT_TOKEN_PREFIX,
   SERVICE_TOKEN_PREFIX,
@@ -435,10 +436,10 @@ export class AuthMiddleware {
       // A token issued before config:write was retired keeps it in its claim; it no longer counts.
       oauthScopes: grantedScopes,
       oauthAudience: payload.aud,
-      // The Python services take a personal access token's limit from here,
-      // via /api/v1/users/me/role, because its owner can change it after the
-      // token was signed. null: everything the owner can see.
-      ...(isPatClientId(payload.client_id)
+      // The Python services take an editable limit (a personal access
+      // token's) from here, via /api/v1/users/me/role, because it can change
+      // after the token was signed. null: everything the owner can see.
+      ...(hasEditableKnowledgeLimit(payload.client_id)
         ? { knowledgeLimit: payload.knowledgeLimit ?? null }
         : {}),
       // An OAuth app token keeps the limit its user agreed to, signed into the

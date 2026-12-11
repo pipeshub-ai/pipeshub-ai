@@ -78,6 +78,7 @@ from app.harness.engines.instructions import (
     engine_answer_language,
     engine_task_instructions,
     engine_time_line,
+    org_instructions,
 )
 from app.harness.engines.org_references import attempt_references
 from app.harness.engines.presenter import PipesHubEngineRunPresenter, SessionRevisions
@@ -1100,7 +1101,12 @@ class PipesHubEngineAssembler:
             idempotent={effect.tool_id: effect.idempotent for effect in served.values()},
             skills=mounted.pins,
             instructions=gated_instructions(
-                with_memory(engine_task_instructions(claim.spec.run_kind) + mounted_skills_instructions(mounted), memory),
+                with_memory(
+                    engine_task_instructions(claim.spec.run_kind)
+                    + mounted_skills_instructions(mounted)
+                    + org_instructions(env.context.custom_instructions),
+                    memory,
+                ),
                 claim.spec,
             ),
             workspaces=workspaces,

@@ -22,7 +22,7 @@ describe('a durable chat whose latest answer is an error', () => {
   it("the error answer's run id is mapped, so the latest answer names its run", () => {
     const { messages } = loadHistoricalMessages(rows({ runId: 'run-2', errorCode: 'budget_exhausted' }));
     expect(latestAnswerRunId(messages)).toBe('run-2');
-    expect(conversationHarness({ convId: 'c1', messages, isOwner: true })).toBe('durable');
+    expect(conversationHarness({ convId: 'c1', messages, isOwner: true, durable: true })).toBe('durable');
   });
 
   it('a session the server says is durable stays durable even when the error answer has no run id (saved before the fix)', () => {

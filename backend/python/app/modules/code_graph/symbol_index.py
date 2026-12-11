@@ -26,6 +26,14 @@ __all__ = ["OVERRIDING_KINDS", "BlockRow", "SymbolIndex", "build_symbol_index"]
 OVERRIDING_KINDS = frozenset({"method", "constructor"})
 
 _REPEAT = re.compile(r"#\d+(?=\.|$)")
+_REPEAT_LAST = re.compile(r"#\d+$")
+# Since this parser version a Python `f#n` is an overload stub or setter; before it, `f#n` could be the body the
+# name runs (the first definition held the plain name), so older blocks keep binding as they did until re-parsed.
+_SHADOWED_SINCE = (2026, 12, 9)
+
+
+def _version(value: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in value.split(".") if p.isdigit())
 
 
 def _ensure_list(value: object) -> list[dict]:
@@ -88,6 +96,8 @@ class BlockRow:
     external_refs: tuple[str, ...] = ()
     # A property / getter (block `isAccessor`): a member value landing on it is a read.
     is_accessor: bool = False
+    # The PARSER_VERSION the block was projected under ("" when unstamped).
+    parser_version: str = ""
 
     @staticmethod
     def from_doc(doc: dict[str, Any], paths: dict[str, str]) -> "BlockRow":
@@ -117,6 +127,7 @@ class BlockRow:
             start_line=doc.get("startLine") if isinstance(doc.get("startLine"), int) else None,
             external_refs=_ensure_str_list(doc.get("externalRefs")),
             is_accessor=bool(doc.get("isAccessor")),
+            parser_version=str(doc.get("parserVersion") or ""),
         )
 
 
@@ -152,6 +163,9 @@ class SymbolIndex:
     # C/C++ per-file lookups memoized for one build (resolvers/c_family.py): same-stem sources, and the files seen.
     c_paired: dict[str, list[str]] = field(default_factory=dict)
     c_visible: dict[str, set[str]] = field(default_factory=dict)
+    # A Python name's other definitions in its file (`f#2`: an `@overload` stub, a property setter, a definition
+    # rebound later): the parser gives the plain name to the one the name is bound to, so nothing binds to these.
+    shadowed: set[str] = field(default_factory=set)
 
     def candidates(self, name: str) -> list[str]:
         return self.by_name.get(name, [])
@@ -194,8 +208,12 @@ class SymbolIndex:
             )
 
         if row.name:
-            self.by_name[row.name].append(row.key)
             self.names_by_record[row.record_id].add(row.name)
+        if (family == "py" and _REPEAT_LAST.search(row.qualified_name or "")
+                and _version(row.parser_version) >= _SHADOWED_SINCE):
+            self.shadowed.add(row.key)
+        elif row.name:
+            self.by_name[row.name].append(row.key)
             if row.parent_block_id and row.kind in OVERRIDING_KINDS:
                 explicit = next((m[len(EXPLICIT):] for m in row.modifiers if m.startswith(EXPLICIT)), None)
                 if explicit:

@@ -99,6 +99,7 @@ from app.modules.indexing.record_republish import (
     record_event,
     republish_eligible,
 )
+from app.modules.indexing.record_status_metrics import refresh_record_status
 from app.modules.indexing.record_title_consumer import build_record_title_consumer
 from app.modules.indexing.recovery_budget import (
     ExhaustedRecordSink,
@@ -219,6 +220,7 @@ from app.utils.user_errors import (
     RECOVERY_RETRY,
 )
 from harness_core.logs import HarnessLog
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -236,6 +238,7 @@ class CoordinationRunner(Protocol):
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
+check_prompt_cache_settings()
 
 container = IndexingAppContainer.init("indexing_service")
 container_lock = asyncio.Lock()
@@ -1564,6 +1567,16 @@ async def _repair_records_without_points(
             topic=topic, event_type=event["eventType"], payload=payload, key=str(payload.get("recordId") or ""),
         ))
 
+    rebuilding: bool | None = None
+
+    async def rebuild_running() -> bool:
+        # Once per pass, and only once an org is due: each check builds a TLS cluster client that holds megabytes until the
+        # garbage collector frees it, and one per org exhausted the indexing service's memory on an install with thousands.
+        nonlocal rebuilding
+        if rebuilding is None:
+            rebuilding = await vector_rebuild_running(config_service)
+        return rebuilding
+
     requeued = 0
     for org_id in org_ids:
         if org_id in deleted_orgs:
@@ -1578,7 +1591,7 @@ async def _repair_records_without_points(
                     config_service=config_service,
                     logger=logger,
                     settings=settings,
-                    rebuild_running=partial(vector_rebuild_running, config_service),
+                    rebuild_running=rebuild_running,
                 )
             requeued += result.requeued if result is not None else 0
         except Exception as exc:
@@ -4034,8 +4047,8 @@ async def stop_kafka_consumers(container: IndexingAppContainer, *, close_worker_
     if hasattr(container, 'kafka_consumers'):
         container.kafka_consumers = []
 
-def _reports_vector_memory(app: FastAPI) -> bool:
-    """One worker process reports the vector store's memory: the only one, or the holder of cell 0."""
+def _is_reporting_worker(app: FastAPI) -> bool:
+    """One worker process reports what is the same for every worker (the vector store's memory, the record status counts): the only one, or the holder of cell 0."""
     if _indexing_worker_count() <= 1:
         return True
     claim = getattr(app.state, "cell_claim", None)
@@ -4073,7 +4086,7 @@ def _start_vector_memory_guardrail(app: FastAPI, app_container: IndexingAppConta
             logger=logger,
             store=os.getenv("VECTOR_DB_TYPE", "qdrant").lower().strip() or "qdrant",
             interval_s=interval_s,
-            should_run=lambda: _reports_vector_memory(app),
+            should_run=lambda: _is_reporting_worker(app),
             # A short report moves the layout one step toward fitting (docs/deployment/vector-storage-autotune.md).
             # The rebuild claim is shared, since every indexing pod runs this.
             observers=(LayoutAutotuner(logger, rebuild_gate=SharedRebuildGate(config_service)),),
@@ -4140,8 +4153,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     attach_parse_admission_config(app_container.config_service())
     governor_task = asyncio.create_task(governor.run())
     ops_exporter = exporter_from_env(governor, "indexing")
+    app.state.record_status_task = None
     if ops_exporter is not None:
         ops_exporter.start()
+        app.state.record_status_task = spawn_detached(
+            refresh_record_status(cast(IGraphDBProvider, graph_provider), logger, lambda: _is_reporting_worker(app)),
+            name="record-status-metrics",
+        )
     # With several worker processes, each claims a cell index and publishes its stats, so that
     # whichever worker answers /health serves every cell's.
     await _start_cell(app, governor)
@@ -4316,6 +4334,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         except Exception as e:
             logger.error(f"Error during vector memory guardrail shutdown: {str(e)}")
+
+    record_status_task = getattr(app.state, "record_status_task", None)
+    if record_status_task:
+        record_status_task.cancel()
+        try:
+            await record_status_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_class.log_failure(logger, "indexing.status_counts.stop_failed", e, include_error_text=False)
 
     # Cancel background recovery if it's still running.
     recovery_task = getattr(app.state, "recovery_task", None)

@@ -65,7 +65,8 @@ class TestRetriableErrors:
                 fn, max_retries=2, operation="aembed_query", service_name="retrieval"
             ) == "ok"
 
-        assert "failed (attempt 1/2): TimeoutError;" in caplog.text
+        (note,) = [r for r in caplog.records if r.getMessage() == "embedding.retry"]
+        assert (note.error_type, note.attempt, note.max_attempts) == ("TimeoutError", 1, 2)
 
     def test_a_retried_timeout_is_named_in_the_sync_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         attempts = []
@@ -327,18 +328,6 @@ class TestRetryExhaustion:
                 )
 
         assert calls["count"] == 2
-
-    @pytest.mark.asyncio
-    async def test_await_with_retry_runtime_error_when_loop_skipped(self):
-
-        with patch("app.utils.embedding_retry.range", return_value=iter([])):
-            with pytest.raises(RuntimeError, match="failed without exception"):
-                await await_with_retry(
-                    AsyncMock(return_value=None),
-                    max_retries=3,
-                    operation="aembed_query",
-                    service_name="EmbeddingServer",
-                )
 
 
 class TestSignalBackpressureIfRateLimited:

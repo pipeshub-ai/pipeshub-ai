@@ -56,6 +56,8 @@ on:
       - 'backend/python/app/utils/db_query_log.py'
       # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      # The one-time re-index of GitLab tickets and merge requests (tests/integration/graph_db/test_gitlab_system_notes_requeue_real_backend.py).
+      - 'backend/python/app/migrations/gitlab_system_notes_requeue.py'
       - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
@@ -123,6 +125,13 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      - 'backend/python/tests/integration/coordination/**'
+      - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
       # Where real-graph tests live.
       - 'backend/python/tests/integration/*.py'
@@ -139,6 +148,24 @@ on:
       - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/app/modules/named_entities/**'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
+      # graph_db/test_people_{candidates,filter}_real_backends.py write the oracle's world through the provider
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
+      # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      - 'backend/python/app/agents/actions/storage_search/storage_search.py'
       - 'backend/python/tests/support/record_access_contract.py'
       - 'backend/python/tests/support/knowledge_read_*.py'
       - 'backend/python/app/harness/knowledge/**'
@@ -217,6 +244,7 @@ on:
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
       - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
@@ -371,8 +399,9 @@ jobs:
           - suite: vector
             backend: redis
             compose: integration/docker-compose.integration.vector-db.yml
-            services: redis-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            services: redis-vector-it redis-coordination-it
+            # tests/integration/coordination: the membership token on this Redis (its file names carry "redis", which `-k` selects)
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/coordination
             select: redis
           # Redis too: the stranded-record sweep publishes onto a real stream.
           # Qdrant too: the trash's vector cleanup runs against a real collection.
@@ -491,6 +520,10 @@ jobs:
       QDRANT_GRPC_PORT: '6334'
       OPENSEARCH_HOST: localhost
       REDIS_VECTOR_HOST: localhost
+      # The coordination tests (membership token) run on a Redis of their own, redis-coordination-it (host port 6401): they change its
+      # memory limit and eviction policy. COORDINATION_REDIS_DISPOSABLE says the server may be changed and emptied of the test's keys.
+      REDIS_RUNTIME_TEST_URL: localhost:6401
+      COORDINATION_REDIS_DISPOSABLE: '1'
 
     steps:
       - name: Checkout code
@@ -571,6 +604,8 @@ jobs:
           fi
           # shellcheck disable=SC2086
           # redis_restart tests restart their own AOF container; they are run by hand (see the marker in pytest.ini).
+          # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           pytest $TESTS -m "integration and not redis_restart" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped

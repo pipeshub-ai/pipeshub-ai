@@ -1964,6 +1964,10 @@ def _reasoning_effort_kwargs(
 
     if provider == LLMProvider.OLLAMA.value:
         return {"reasoning": _OLLAMA_EFFORT_MAP.get(effort_input, effort_input)}
+    if local and effort_input == "none" and provider == LLMProvider.LM_STUDIO.value:
+        # LM Studio has no "none" effort (its map floors it to "low", which asks the model to think): a local model
+        # with thinking off sends no effort at all.
+        return {}
 
     # Model-family first, not host: Qwen 3.8+ 400s on 'xhigh' whether the
     # caller reached OpenRouter, LiteLLM, or a self-hosted endpoint.
@@ -1991,6 +1995,15 @@ def _reasoning_effort_kwargs(
         effort = _GEMINI_EFFORT_MAP.get(effort_input, effort_input)
     elif provider == LLMProvider.ANTHROPIC.value:
         effort = _ANTHROPIC_EFFORT_MAP.get(effort_input, effort_input)
+        parsed = _parse_claude_version(model_name)
+        if parsed is not None and parsed[1:] == (4, 6):
+            # Claude 4.6 runs with no thinking unless asked, and langchain only
+            # adds adaptive thinking for models with "xhigh" (4.7+), so effort alone
+            # leaves it off. `display` is left out: "summarized" is already the 4.6 default.
+            return {"reasoning_effort": effort, "thinking": {"type": "adaptive"}}
+        if parsed is not None and (parsed[1], parsed[2] or 0) < (4, 6) and parsed != ("opus", 4, 5):
+            # `output_config.effort` starts at Opus 4.5 and Claude 4.6; Sonnet/Haiku 4.5 and older 400 on it.
+            return {}
 
     openai_custom_endpoint = _is_openai_custom_endpoint(provider, base_url)
     needs_responses_api = effort != "none" and not openai_custom_endpoint and (
@@ -2542,6 +2555,9 @@ def _get_generator_model_impl(
                 reasoning_effort, config, provider=provider, model_name=model_name, api_mode=api_mode,
             )
         )
+        if "thinking" in anthropic_kwargs:
+            # Anthropic rejects a non-default temperature while thinking is on.
+            anthropic_kwargs.pop("temperature", None)
         return ChatAnthropic(**anthropic_kwargs)
 
     elif provider == LLMProvider.AWS_BEDROCK.value:
@@ -2640,6 +2656,8 @@ def _get_generator_model_impl(
                     model_name=model_name, api_mode=api_mode,
                 )
             )
+            if "thinking" in azure_claude_kwargs:
+                azure_claude_kwargs.pop("temperature", None)
             return _guard_clients(ChatAnthropic(**azure_claude_kwargs), _OWN_CLIENTS, configuration.get("endpoint"))
         else:
             azure_ai_openai_kwargs: Dict[str, Any] = dict(

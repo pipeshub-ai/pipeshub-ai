@@ -225,3 +225,23 @@ class TestResponseLanguage:
 
     def test_without_one_the_prompt_is_unchanged(self) -> None:
         assert CompactPromptBuilder().build(None, None, None, [], {}) == COMPACT_SYSTEM_PROMPT  # type: ignore[arg-type]
+
+
+class TestThisTurnsNotes:
+    def test_a_turns_constraints_reach_the_volatile_block(self) -> None:
+        from types import SimpleNamespace
+
+        goal = SimpleNamespace(constraints=["The user attached handbook.pdf in an earlier message."])
+        stable, volatile = CompactPromptBuilder("Be brief.", "Cite the runbook.").build_blocks(
+            None, None, goal, [], {},  # type: ignore[arg-type]
+        )
+        assert stable == compact_system_prompt("Be brief.")
+        assert volatile.startswith("## Project Instructions") and "handbook.pdf in an earlier message" in volatile
+
+    def test_without_constraints_the_blocks_are_as_before(self) -> None:
+        from types import SimpleNamespace
+
+        builder = CompactPromptBuilder("Be brief.", None)
+        assert builder.build_blocks(None, None, SimpleNamespace(constraints=[]), [], {}) == (  # type: ignore[arg-type]
+            compact_system_prompt("Be brief."), "",
+        )

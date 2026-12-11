@@ -216,6 +216,13 @@ export interface ConversationCitations {
   updated_at: Date;
 }
 
+export interface ConversationRedactedRecords {
+  org_id: string;
+  id: string;
+  record_id: string;
+  at: Date;
+}
+
 export interface ConversationSemanticSearchMembers {
   org_id: string;
   search_id: string;
@@ -733,6 +740,7 @@ export interface DB {
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;
   'conversation.citations': ConversationCitations;
+  'conversation.redacted_records': ConversationRedactedRecords;
   'conversation.semantic_search_members': ConversationSemanticSearchMembers;
   'conversation.semantic_searches': ConversationSemanticSearches;
   'identity.org_auth_config': IdentityOrgAuthConfig;

@@ -37,6 +37,9 @@
   "": [
    "_REDUNDANT_PARENT"
   ],
+  "_app_member_rows": [
+   "dates"
+  ],
   "_collect_connector_taxonomy_targets": [
    "label",
    "rel"
@@ -362,6 +365,9 @@
    "relationship_type",
    "to_label",
    "to_node_label"
+  ],
+  "_rf_branch_cypher": [
+   "label"
   ],
   "_run_under_app_lock": [
    "columns",
@@ -864,6 +870,11 @@
   ],
   "purge_trashed_records": [
    "_cypher_by_id(\"r\", \"Record\", \"key\")"
+  ],
+  "query": [
+   "dates",
+   "hint",
+   "metadata_clause"
   ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",

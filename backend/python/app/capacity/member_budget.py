@@ -101,6 +101,9 @@ assert _BODY.size + MAX_HEADS * _HEAD.size <= HOT - _HDR.size
 class AdmissionTimeout(Exception):
     """``reserve`` reached its deadline; its waiter is removed."""
 
+    # Read by ``user_errors``: a wait for capacity is not a fact about the file.
+    waits_for_capacity = True
+
 
 class Cancelled(Exception):
     """``reserve`` was stopped by its :class:`CancelToken`."""

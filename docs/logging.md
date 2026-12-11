@@ -863,7 +863,7 @@ which every Postgres graph provider runs through) write one record per call that
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
 
 - **A graph provider that re-raises writes nothing.** A Neo4j, ArangoDB or PostgreSQL provider method whose handler re-raises
-  (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider line) and the handler
+  (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider method) and the handler
   that catches the exception are the record of that failure. A Neo4j knowledge-hub listing that ran out of transaction memory
   still writes `kh.listing.out_of_memory` (WARNING, `connector_id`, `duration_ms`, no error) before it is refused as too large or
   busy.
@@ -917,7 +917,10 @@ which every Postgres graph provider runs through) write one record per call that
   1655; Neo4j constraint, deadlock, entity lost to a delete; Postgres 23xxx, 40001, 40P01) are `conflict`; ArangoDB 18 and 1500,
   Neo4j transaction timeouts and Postgres 57014/55P03 are `timeout`; Postgres 22xxx, 54xxx, 23502 and 23514, and Neo4j data
   exceptions (GQL status 22xxx), are `bad_request` (a value or a size a caller handles), even when our own parameter caused them.
-- **`caller` and `[file:line]`** are the first frame outside the client: the provider line that called it. In a Postgres provider
+- **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
+  app-lock head, the write-conflict retry loops, `execute_query`): a provider method such as `batch_create_edges`, never
+  `_run_under_app_lock`, or the service code that called `execute_query`. The per-statement graph metrics use the same name, so a
+  wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
   unit's own `begin` and `prologue` there have `caller=unknown`.
 
@@ -1352,6 +1355,11 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **AI model rate-limit save that lost a race.** A save that changes only an embedding model's `rateLimit` skips the health
+  check; if another save changes the active embedding model (or this model's default mark) before it is written, the route
+  answers 409 itself in the documented `{ status, message }` shape. It marks the access line `conflict` and writes one
+  WARNING `ai_model.rate_limit_save.conflict` with `model_type`, `provider` and `reason=active_embedding_changed`; never a
+  stored value.
 - **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
   check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING

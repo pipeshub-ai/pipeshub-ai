@@ -23,6 +23,7 @@
 import { z } from 'zod';
 import { AIServiceCommand } from '../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../libs/enums/http-methods.enum';
+import { PERSON_ROLES } from '../../libs/validators/person-roles';
 import { ToolRegistrar } from './code-graph.tools';
 
 interface ToolResult {
@@ -105,21 +106,6 @@ const RECORD_ENTITY_TYPES = [
 const NAMED_ENTITY_TYPE = 'named_entity';
 // The query service's linking.mentions.MAX_MENTIONS: names past it would not be looked up.
 const MAX_MENTIONS = 5;
-// The query service's people.ROLE_EDGES.
-const PERSON_ROLES = [
-  'assignee',
-  'reporter',
-  'creator',
-  'author',
-  'owner',
-  'editor',
-  'shared_with',
-  'reviewer',
-  'recipient',
-  'lead',
-  'mentioned',
-  'involved',
-] as const;
 
 /** The actions each tool serves for these capabilities, in a fixed order. */
 export function entityActions(caps: EntityCapabilities): {

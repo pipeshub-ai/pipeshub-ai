@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Dict, List, Optional, TextIO, Tuple, TypeVar, Union
@@ -29,7 +30,18 @@ from app.modules.parsers.excel.prompt_template import (
     excel_header_detection_prompt,
     table_summary_prompt,
 )
+from app.modules.parsers.plain_table_layout import (
+    KEY_VALUE_COLUMNS,
+    ROW_CAP_KEY,
+    SCAN_ROWS,
+    first_row_layout,
+    plain_layout,
+    row_cap_lead,
+    table_row_cap,
+    table_summary_lead,
+)
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.llm_gateway.gateway import get_llm_gateway, provider_key
 from app.services.paid_cache.access import cached_model_call
 from app.services.paid_cache.keys import (
@@ -41,7 +53,7 @@ from app.services.resource_governor.kinds import ParseKind
 from app.utils.aimodels import INDEXING_SDK_RETRIES, coerce_message_content_to_text
 from app.utils.concurrency import max_table_rows_for_llm, table_row_batch_size
 from app.utils.error_class import log_failure
-from app.utils.indexing_helpers import generate_simple_row_text
+from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_text
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import get_llm_for_role
@@ -56,6 +68,8 @@ from app.utils.table_enrichment import (
     fallback_table_summary,
     gather_or_cancel,
     stored_row_texts,
+    tables_without_model,
+    with_plain_table_summaries,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -123,6 +137,71 @@ async def _off_loop_if_many_rows(row_count: int, fn: Callable[..., T], *args: ob
     return fn(*args)
 
 
+def _blank_row(row: list[Any]) -> bool:
+    return all(value is None or value == "" or value == "null" for value in row)
+
+
+def cap_tables(tables: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """``tables`` with each one's rows past its first ``cap`` data rows dropped (in place); a cut table keeps how many
+    data rows it had as ``rows_total``. The data starts where the layout puts it (``plain_layout``). A blank row is no
+    data row (the rows become no block): it is not counted, and the rows keep their places in the file."""
+    for table in tables:
+        raw = table.get("raw_rows") or []
+        if not raw:
+            continue
+        start = plain_layout([[None if v == "null" else v for v in r] for r in raw[:SCAN_ROWS]], len(raw[0])).data_start
+        filled = [i for i, row in enumerate(raw[start:], start) if not _blank_row(row)]
+        if len(filled) > cap:
+            table["rows_total"] = len(filled)
+            table["raw_rows"] = raw[: filled[cap - 1] + 1]
+    return tables
+
+
+def row_cap_entry(table_idx: int, indexed: int, total: int) -> dict[str, Any]:
+    return {"indexed": indexed, "total": total, "where": f"table {table_idx + 1}" if table_idx else ""}
+
+
+def _utf16_without_bom(content: bytes) -> str | None:
+    """'utf-16-le' or 'utf-16-be' when ``content`` (no byte-order mark) is UTF-16 text: its NULs fall on one side of
+    the byte pairs, and it decodes in that order to text with no control codes."""
+    sample = content[: 64 * 1024]
+    sample = sample[: len(sample) // 2 * 2]
+    pairs = len(sample) // 2
+    odd, even = sample[1::2].count(0), sample[0::2].count(0)
+    # Latin letters, digits and separators put a NUL in most pairs, always on the same side.
+    if max(odd, even) < 0.25 * pairs or min(odd, even) > 0.02 * pairs:
+        return None
+    for codec in ("utf-16-le", "utf-16-be") if odd >= even else ("utf-16-be", "utf-16-le"):
+        try:
+            text = sample.decode(codec)
+        except UnicodeDecodeError:
+            continue
+        if not any(ch < " " and ch not in "\t\r\n" for ch in text):
+            return codec
+    return None
+
+
+def delimited_text(content: bytes, extension: str, *, private: bool = False) -> str:
+    """The text of a file named as delimited text, or a refusal that fails the same way on every attempt.
+
+    Binary bytes (a workbook, a PDF) are refused: read as text they have no rows, and the record would end empty
+    with no reason. UTF-16 with no byte-order mark is read in a Private AI mode, and refused with an encoding reason
+    elsewhere (it used to be indexed as garbage). Any other text is decoded as before."""
+    from app.modules.parsers.text.capped_text import is_binary
+    from app.services.parsing.interface import UnreadableFileError
+    from app.utils.user_errors import binary_text_file, text_encoding_not_read
+
+    if content and b"\x00" in content[: 64 * 1024] and not content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        codec = _utf16_without_bom(content)
+        if codec is not None:
+            if private:
+                return content[: len(content) // 2 * 2].decode(codec, errors="replace")
+            raise UnreadableFileError(extension, text_encoding_not_read(extension))
+    if content and is_binary(content):
+        raise UnreadableFileError(extension, binary_text_file(extension))
+    return decode_text(content)
+
+
 def _simple_row_blocks(
     rows: list[dict[str, Any]],
     line_numbers: list[int],
@@ -176,16 +255,23 @@ class CSVParser:
         record_name: str,
         config: dict[str, Any] | None = None,
     ) -> ParseResult:
-            llm, _ = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            plain = await tables_without_model(config)
+            # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
+            private = (await indexing_mode()).private
+            text = delimited_text(content, record_name.rsplit(".", 1)[-1] if "." in record_name else "csv", private=private)
+            llm = None
+            if not plain:
+                llm, _ = await get_llm_for_role(
+                    self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             if parse_pool.should_offload(len(content)):
-                tables = await self.read_tables_in_worker(content, record_name)
+                tables = await self.read_tables_in_worker(text, record_name, **({"sniff": True} if private else {}))
             else:
                 try:
                     # Sync CSV scan; keep large files off the event loop.
-                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(decode_text(content)))
+                    # the sniff only in a Private mode: the cloud call stays as it was
+                    all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(text), *((True,) if private else ()))
                 except Exception as e:
                     logger.warning("Could not read rows from CSV %s: %s", record_name, e)
                     all_rows = None
@@ -200,7 +286,13 @@ class CSVParser:
                     },
                 )
 
-            block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            # A Private mode indexes the first rows of a very long table.
+            if private:
+                cap_tables(tables, table_row_cap())
+            if llm is None:
+                block_containers = self.build_plain_blocks(tables, private=private)
+            else:
+                block_containers = await self.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             return ParseResult(
                 block_container=block_containers,
@@ -209,26 +301,39 @@ class CSVParser:
                 },
             )
 
+    def build_plain_blocks(self, tables: list[dict[str, Any]], *, private: bool = True) -> BlocksContainer:
+        """Every row of ``tables`` as plain text with its headers, with no model call and a table summary written
+        without the model: for an org whose AI mode turns table summaries off. ``private``: read the header with the
+        Private modes' layout rules; a cloud org reads its first row as the header, as before."""
+        return with_plain_table_summaries(
+            self._build_basic_block_container_from_tables(tables, max_rows=sys.maxsize, private=private)
+        )
+
     async def parse_to_blocks_lightweight(
         self,
         content: bytes,
         max_rows: int = 500,
+        *,
+        private: bool = False,
     ) -> BlocksContainer:
         """Parse CSV/TSV bytes into blocks without LLM enrichment.
 
-        Assumes the first non-empty row of each detected table is a header row.
+        Assumes the first non-empty row of each detected table is a header row; ``private`` (a Private AI mode)
+        reads the header from the layout and another separator in a comma file, as indexing does.
         Caps data rows at ``max_rows`` across all tables to keep chat context bounded.
         """
-        all_rows = await asyncio.to_thread(self.read_raw_rows, io.StringIO(decode_text(content)))
+        all_rows = await asyncio.to_thread(
+            self.read_raw_rows, io.StringIO(decode_text(content)), *((True,) if private else ())
+        )
 
         if not all_rows:
             return BlocksContainer(blocks=[], block_groups=[])
 
         tables = await asyncio.to_thread(self.find_tables_in_csv, all_rows)
-        return self._build_basic_block_container_from_tables(tables, max_rows=max_rows)
+        return self._build_basic_block_container_from_tables(tables, max_rows=max_rows, private=private)
 
     async def read_tables_in_worker(
-        self, content: bytes | str, record_name: str
+        self, content: bytes | str, record_name: str, *, sniff: bool = False,
     ) -> list[dict[str, Any]] | None:
         """Rows and table boundaries, read in a parse worker process.
 
@@ -238,7 +343,7 @@ class CSVParser:
         """
         try:
             return await parse_pool.submit(
-                read_csv_tables, content, self.delimiter, self.quotechar,
+                read_csv_tables, content, self.delimiter, self.quotechar, sniff,
                 label=record_name, size=len(content), kind=ParseKind.CSV,
             )
         except DelimitedReadError as e:
@@ -249,6 +354,8 @@ class CSVParser:
         self,
         tables: List[Dict[str, Any]],
         max_rows: int = 500,
+        *,
+        private: bool = False,
     ) -> BlocksContainer:
         """Build TABLE → TABLE_ROW blocks from detected CSV tables without LLM calls."""
         blocks: List[Block] = []
@@ -267,17 +374,22 @@ class CSVParser:
             if column_count <= 0:
                 continue
 
-            # Lightweight path: treat the first row as headers.
+            # Lightweight path: in a Private mode the header is where the table's first rows put it (title rows
+            # above it, two header rows, or none in a key-value file); elsewhere it is the first row.
+            layout = (plain_layout if private else first_row_layout)(
+                [[None if v == "null" else v for v in row] for row in raw_rows[:SCAN_ROWS]], column_count
+            )
             headers = [
                 (v if v and v != "null" else f"Column_{i + 1}")
-                for i, v in enumerate(raw_rows[0])
+                for i, v in enumerate(layout.headers)
             ]
             # Pad/truncate to column_count.
             if len(headers) < column_count:
                 headers.extend(f"Column_{i + 1}" for i in range(len(headers), column_count))
-            headers = self._deduplicate_headers(headers[:column_count])
+            headers = KEY_VALUE_COLUMNS if layout.key_value else deduplicate_headers(headers[:column_count])
+            caption = layout.caption
 
-            data_rows = raw_rows[1:]
+            data_rows = raw_rows[layout.data_start:]
             remaining = max_rows - rows_emitted
             data_rows = data_rows[:remaining]
             start_row = int(table.get("start_row") or 1)
@@ -286,7 +398,7 @@ class CSVParser:
             block_groups.append(
                 BlockGroup(
                     index=tg_idx,
-                    name=None,
+                    name=caption or None,
                     type=GroupType.TABLE,
                     parent_index=None,
                     table_metadata=TableMetadata(
@@ -295,7 +407,8 @@ class CSVParser:
                         num_of_cells=len(data_rows) * column_count,
                     ),
                     data={
-                        "table_summary": "",
+                        # the title rows say what the table is; the plain summary follows them (written below)
+                        "table_summary": caption,
                         "column_headers": headers,
                         "table_number": table_idx + 1,
                     },
@@ -305,16 +418,22 @@ class CSVParser:
 
             row_indices: List[int] = []
             for idx, row in enumerate(data_rows):
-                row_dict = {
-                    headers[i]: self._parse_value(row[i]) if i < len(row) else None
-                    for i in range(column_count)
-                }
-                # Skip entirely empty rows.
-                if all(value is None or value == "" or value == "null" for value in row_dict.values()):
+                if layout.key_value:
+                    label = row[0] if row and row[0] not in ("", "null") else KEY_VALUE_COLUMNS[0]
+                    row_dict = {label: self._parse_value(row[1]) if len(row) > 1 else None}
+                else:
+                    row_dict = {
+                        headers[i]: self._parse_value(row[i]) if i < len(row) else None
+                        for i in range(column_count)
+                    }
+                # Skip entirely empty rows; a key-value row whose label is filled keeps the label ("Notes,").
+                if all(value is None or value == "" or value == "null" for value in row_dict.values()) and not (
+                    layout.key_value and row and row[0] not in ("", "null")
+                ):
                     continue
 
                 bi = len(blocks)
-                line_number = start_row + 1 + idx  # +1 skips the header row
+                line_number = start_row + layout.data_start + idx  # past the caption and header rows
                 blocks.append(
                     Block(
                         index=bi,
@@ -341,6 +460,14 @@ class CSVParser:
                     len(row_indices) * column_count
                 )
             rows_emitted += len(row_indices)
+            total = int(table.get("rows_total") or len(row_indices))
+            lead = table_summary_lead(caption, len(row_indices), total)
+            if lead:
+                block_groups[tg_idx].data["table_summary"] = (
+                    f"{lead} {fallback_table_summary(headers, len(row_indices))}"
+                )
+            if total > len(row_indices):
+                block_groups[tg_idx].data[ROW_CAP_KEY] = row_cap_entry(table_idx, len(row_indices), total)
 
         logger.info(
             "Lightweight CSV parsing complete: %d blocks, %d block groups (max_rows=%d)",
@@ -429,35 +556,7 @@ class CSVParser:
 
         return [row for _, row, _ in selected_rows]
 
-    def _deduplicate_headers(self, headers: List[str]) -> List[str]:
-        """
-        Add suffixes to duplicate headers: Header, Header_2, Header_3, etc.
-
-        Args:
-            headers: List of header strings (may contain duplicates)
-
-        Returns:
-            List of deduplicated headers with numeric suffixes
-        """
-        # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
-        # or two columns share a key and the row loses one of them.
-        seen: dict[str, int] = {}
-        used: set[str] = set()
-        deduplicated = []
-        for header in headers:
-            count = seen.get(header, 0) + 1
-            unique_name = header if count == 1 else f"{header}_{count}"
-            while unique_name in used:
-                count += 1
-                unique_name = f"{header}_{count}"
-            seen[header] = count
-            used.add(unique_name)
-            deduplicated.append(unique_name)
-
-        return deduplicated
-
-
-    def read_raw_rows(self, file_stream: TextIO) -> List[List[str]]:
+    def read_raw_rows(self, file_stream: TextIO, sniff: bool = False) -> List[List[str]]:  # noqa: FBT001, FBT002 - passed positionally to a thread or worker
         """
         Read CSV as raw list of lists without any processing.
 
@@ -467,7 +566,7 @@ class CSVParser:
         Returns:
             List of rows, where each row is a list of string values
         """
-        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar)
+        return table_detection.read_raw_rows(file_stream, self.delimiter, self.quotechar, sniff)
 
     def _is_empty_row(self, row: List[Any], start_col: Optional[int] = None, end_col: Optional[int] = None) -> bool:
         """
@@ -617,7 +716,7 @@ class CSVParser:
             data_start_line = start_row
 
 
-        headers = self._deduplicate_headers(headers)
+        headers = deduplicate_headers(headers)
 
         # A Python loop over every cell: seconds for a large table. In a thread
         # the interpreter hands the GIL back every few milliseconds, where
@@ -1012,7 +1111,7 @@ class CSVParser:
                 else:
                     header_rows = self._deterministic_header_rows(raw_rows)
                     headers = (
-                        self._deduplicate_headers(list(raw_rows[0])) if header_rows
+                        deduplicate_headers(list(raw_rows[0])) if header_rows
                         else [f"Column_{i + 1}" for i in range(width)]
                     )
                     csv_result, line_numbers = await _off_loop_if_many_rows(
@@ -1055,6 +1154,10 @@ class CSVParser:
                 decided["summary"] = table_summary
                 # The model's own summary is reused as written; the plain one (also its answer on a failure) is not.
                 decided["summary_by_model"] = table_summary != plain
+            # A table cut by the row cap (``cap_tables``, Private modes only) says so first.
+            rows_total = int(table.get("rows_total") or 0)
+            if rows_total > len(csv_result):
+                table_summary = f"{row_cap_lead(len(csv_result), rows_total)} {table_summary}"
 
             # Create table BlockGroup
             table_group_index = len(block_groups)
@@ -1138,6 +1241,8 @@ class CSVParser:
                 data={
                     "table_summary": table_summary,
                     "column_headers": column_headers,
+                    **({ROW_CAP_KEY: row_cap_entry(table_idx, len(csv_result), rows_total)}
+                       if rows_total > len(csv_result) else {}),
                 },
                 children=BlockGroupChildren.from_indices(block_indices=table_row_block_indices),
             )

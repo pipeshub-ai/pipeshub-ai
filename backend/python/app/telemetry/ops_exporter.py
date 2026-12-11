@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 
+from app.config.constants.arangodb import ProgressStatus
 from app.services.resource_governor.explain import (
     DOWNSTREAM_NAMES,
     PRESSURE_REASONS,
@@ -45,6 +46,7 @@ from app.services.resource_governor.explain import (
     project,
 )
 from app.services.resource_governor.probe import memory_domain_id, read_pressure
+from app.services.vector_db.membership_seq import MARK_RESULTS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -68,7 +70,7 @@ STOP_JOIN_S = 2.0  # how long stop() waits for a round in progress before it lea
 MAX_FILES = 64
 CARRY_FILE = "counters-carry.json"
 _FOLDED_KEPT = 256
-MAX_SERIES = 300
+MAX_SERIES = 320
 DEFAULT_BIND = "0.0.0.0"  # the scraper is another pod; the chart narrows it to the pod IP
 MAX_CONNECTIONS = 16  # handler threads of the port; past them the oldest unfinished request is evicted
 ADMIT_WAIT_S = 1.0  # how long a queued connection waits for a slot before it gets a 503
@@ -125,6 +127,7 @@ _EPISODE_STATES = frozenset({"ok", "pending", "open", "suppressed"})
 _NOTICE_EDGES = frozenset({"enter", "recover", "reminder"})
 _UPGRADE_FROM = frozenset({"small", "large"})
 _UPGRADE_TO = frozenset({"large", "huge"})
+RECORD_STATUSES = frozenset({s.value for s in ProgressStatus} | {"unknown"})
 
 
 # The pinned series table. Adding a series is a deliberate edit of this table (and its test).
@@ -175,6 +178,12 @@ SERIES: dict[str, SeriesSpec] = {
         ("edge",), "Notice edges skipped because the outbox was full.", allowed={"edge": _NOTICE_EDGES}
     ),
     "pipeshub_shutdown_grace_exceeded_total": _c((), "Requested stops that outlived their grace."),
+    # One indexing worker per container counts the graph's records; absent once its last count is three intervals old. Above the
+    # parse and fleet families, so a cut over MAX_SERIES takes those first.
+    "pipeshub_records_by_indexing_status": _g(
+        ("status",), "max",
+        "Records in the graph by indexing status, every org's, deleted (trashed) records included; unknown is a record with no "
+        "status or one outside this set."),
     # Parse admission and parsing (producers: parse workers and the in-process executor).
     "pipeshub_parse_units_total": _c(("class", "outcome"), "Parse units by outcome.", allowed={"outcome": _PARSE_OUTCOMES}),
     "pipeshub_parse_admission_running": _g(("pool", "class"), "sum", "Parse permits running.", allowed={"pool": _PARSE_POOLS}),
@@ -207,6 +216,12 @@ SERIES: dict[str, SeriesSpec] = {
     ),
     "pipeshub_load_evaluator_last_tick_timestamp_seconds": _g((), "max", "Last evaluator tick.", fleet=True),
     "pipeshub_load_clock_regressions_total": _c((), "Clock regressions the evaluator re-anchored.", fleet=True),
+    # The membership token (app/services/vector_db/membership_seq.py): what the post-write resync did, and the refused bumps behind the alert.
+    "pipeshub_membership_seq_bump_failed_total": _c((), "Membership token bumps the coordination store did not take."),
+    # only the result the alert reads: the series budget (MAX_SERIES) has two series of room, and the resync outcomes stay on the telemetry backend
+    "pipeshub_membership_refused_mark_total": _c(
+        ("result",), "Refused-mark writes that did not land after a refused bump.", allowed={"result": frozenset({"failed"})}
+    ),
     # The embedding rate limit, as the process sees it (the key is never a label).
     "pipeshub_embed_rate_limit_used_ratio": _g(
         ("service",), "max", "Share of the key's rate limit the process's embedding batches use, estimated for the fleet."),
@@ -233,6 +248,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "engine": frozenset({"docling", "cpu", "vlm"}),
     "outcome": frozenset({"ok", "failed", "retried", "abandoned_shutdown", "stale", "skipped", "completed",
                           "partial", "off", "sequential_fallback"}),
+    "result": MARK_RESULTS,
     "rule": frozenset({"A1", "A2", "A3", "A4"}),
     "edge": frozenset({"enter", "recover", "email", "reminder", "event"}),
     "state": frozenset({"strict", "compatible", "ok", "pending", "open", "suppressed", "unknown"}),
@@ -241,6 +257,7 @@ CLOSED_LABELS: dict[str, frozenset[str]] = {
     "from": frozenset({"small", "large", "huge"}),
     "to": frozenset({"small", "large", "huge"}),
     "by": frozenset({"rate", "window", "bytes", "records"}),
+    "status": RECORD_STATUSES,
 }
 # The values PIPESHUB_SERVICE takes (contracts section 16) plus the role names the governor reports:
 # the closed set of this container's own services. A name outside it is never a label value.
@@ -311,6 +328,34 @@ def embed_rate_metrics(service: str) -> dict[str, list[list[Any]]]:
     return out
 
 
+def membership_metrics() -> dict[str, list[list[Any]]]:
+    """The membership token counters of this process (resync outcomes, refused bumps, refused-mark writes); absent until one is counted."""
+    from app.services.vector_db.membership_seq import metrics_snapshot
+
+    return {name: rows for name, rows in metrics_snapshot().items() if name in SERIES}
+
+
+_record_status: tuple[dict[str, int], float, Callable[[], float]] | None = None
+
+
+def set_record_status_counts(
+    counts: Mapping[str, int] | None, *, fresh_until: float = float("inf"), clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """The counts ``pipeshub_records_by_indexing_status`` serves from this process until ``clock()`` passes ``fresh_until``
+    (whether or not a newer count is still running); ``None`` drops the series."""
+    global _record_status  # noqa: PLW0603 - one set of counts per process, read by the exporter thread
+    # replaced whole, never changed in place: the exporter thread reads it
+    _record_status = None if counts is None else (dict(counts), fresh_until, clock)
+
+
+def record_status_metrics() -> dict[str, list[list[Any]]]:
+    """The record status series of this process; absent unless it refreshes them, and once its counts are past their deadline."""
+    held = _record_status
+    if held is None or held[2]() > held[1]:
+        return {}
+    return {"pipeshub_records_by_indexing_status": [[[status], float(n)] for status, n in held[0].items()]}
+
+
 def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[list[Any]]]:
     """The gauge series one process's signal gives, as ``{name: [[label values, value], ...]}``."""
     out: dict[str, list[list[Any]]] = {}
@@ -347,6 +392,8 @@ def derive_metrics(service: str, signal: Mapping[str, Any]) -> dict[str, list[li
     put("pipeshub_cgroup_oom_kills_total", (service,), mem.get("oomKillsTotal"))
     put("pipeshub_draining", (service,), signal.get("draining"))
     out.update(embed_rate_metrics(service))
+    out.update(membership_metrics())
+    out.update(record_status_metrics())
     return out
 
 
@@ -1273,6 +1320,22 @@ class OpsExporter:
         if server is not None:
             server.shutdown()
             server.server_close()
+
+
+def publish_counters_at_exit(service: str, metrics: Callable[[], dict[str, list[list[Any]]]]) -> bool:
+    """For a short-lived process with no exporter of its own (a command-line job that writes membership): when ``PIPESHUB_METRICS_ENABLED``
+    is on, write its counters as a snapshot and fold it into the container's carry at once, so the service's exporter counts them after
+    the job has gone. True when they were published."""
+    if os.environ.get("PIPESHUB_METRICS_ENABLED", "").strip().lower() not in ("1", "true", "yes", "on"):
+        return False
+    run_dir = Path(os.environ.get("PIPESHUB_RUN_DIR", DEFAULT_RUN_DIR))
+    writer = SnapshotWriter(run_dir, service, lambda: ({}, metrics()))
+    if not writer.write():
+        return False
+    writer.retire()
+    with contextlib.suppress(Exception):
+        SignalCollector(run_dir).retire(writer.path)
+    return True
 
 
 def exporter_from_env(governor: ResourceGovernor, service: str, identity: Callable[[], Mapping[str, Any]] | None = None) -> OpsExporter | None:

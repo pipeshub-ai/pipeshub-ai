@@ -758,10 +758,11 @@ class PipesHubAgentFactory:
             _mark("f:pre_sandbox")
             try:
                 sandbox_manager = await build_coding_sandbox_manager(
-                    allow_network=network_enabled, ctx=context,
+                    allow_network=network_enabled, ctx=context, require_healthy=True,
                 )
             except SandboxUnavailableError as exc:
-                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo)
+                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo),
+                # or a backend that fails its health probe (Docker unreachable),
                 # means no code execution this turn, not an in-process
                 # fallback and not a 500.
                 code_exec_enabled = False
@@ -1138,8 +1139,16 @@ class PipesHubAgentFactory:
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
         if chat_profile.tools is not None:
-            tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
         if chat_profile.compact:
             prompt_builder = CompactPromptBuilder(
                 context.custom_instructions, context.project_instructions, context.response_language,

@@ -160,6 +160,35 @@ def test_lb2_the_pre_run_s_attachments_are_sources() -> None:
     assert run.label() == label_of({LabelSource("attachment", record_id="rec-up")})
 
 
+def test_lb2_a_record_lookup_names_the_records_it_listed() -> None:
+    """``lookup_record`` lists the records it resolved (names, dates, statuses) and nothing else; each one it shows is
+    a surfaced id (``remember_record_ids``), as the chat loop's label names them. Its answer is as readable as those
+    records, not the asker's alone."""
+    run = _Run()
+    run.calls("knowledgegraph__lookup_record")
+    run.cited(knownRecordIds=["rec-l"], records={"vr-l": {"id": "rec-l", "connector_name": "JIRA"}})
+    label = run.label()
+    assert label.complete
+    assert {s.record_id for s in label.sources} == {"rec-l"}
+
+
+def test_lb2_a_record_lookup_that_named_nothing_checkable_is_incomplete() -> None:
+    run = _Run()
+    run.calls("knowledgegraph__lookup_record")
+    run.cited(records={"vr-1": {"recordName": "untitled"}})
+    assert run.label() == unknown_label()
+
+
+@pytest.mark.parametrize("name", ["knowledgegraph__navigate", "knowledgegraph__list_files", "knowledgehub__list_files"])
+def test_lb2_a_listing_that_shows_folders_and_apps_stays_incomplete(name: str) -> None:
+    """A listing also shows containers (folders, record groups, apps) by name, which the chat loop's label names as
+    nodes and this one has no kind for: it stays unknown."""
+    run = _Run()
+    run.calls(name)
+    run.cited(knownRecordIds=["rec-1"])
+    assert run.label() == unknown_label()
+
+
 @pytest.mark.parametrize("name", ["internaltools__ask_user_question", "create_plan", "search_tools", "fetch_tools"])
 def test_lb2_a_tool_whose_results_carry_no_record_content_keeps_it_complete(name: str) -> None:
     run = _Run()

@@ -84,6 +84,8 @@ class HostBands:
     result_footers: Mapping[str, str] = field(default_factory=dict[str, str])
     # The session's tool list this request takes (``ModelCall.tool_list_key``); None: the tools as given.
     tool_list_key: str | None = None
+    # Tools a session list cut to the request's limit never drops (``ModelCall.kept_tools``).
+    kept_tools: frozenset[str] = frozenset()
     # Run slots the host records about this request (PipesHub: what the system prompt showed), journaled with the
     # turn's response when they changed, as a shaper's additions to ``ModelCall.slots`` are on the shaped path.
     slots: Mapping[str, JsonValue] = field(default_factory=dict[str, "JsonValue"])

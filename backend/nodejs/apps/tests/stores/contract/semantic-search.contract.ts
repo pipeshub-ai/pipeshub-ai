@@ -59,6 +59,25 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     carol = fx.newId();
   });
 
+  describe('a deleted record', () => {
+    it("leaves the org's saved searches that list it, and nothing else", async () => {
+      const a = await make(org, alice, { records: [['gone', '{"name":"salaries.pdf"}'], ['kept', '{"name":"q3.pdf"}']] });
+      // A record filed under its graph document id, as the search stores a result that carries one.
+      const b = await make(org, bob, { records: [['records/gone', '{"name":"salaries.pdf"}']] });
+      const c = await make(org, alice, { records: [['kept', '{"name":"q3.pdf"}']] });
+      const elsewhere = await make(fx.newId(), alice, { records: [['gone', '{"name":"salaries.pdf"}']] });
+
+      expect(await repo.dropRecords(org, ['gone', 'never-listed'])).to.equal(2);
+      expect(await repo.dropRecords(org, ['gone'])).to.equal(0);
+      expect(await repo.dropRecords(org, [])).to.equal(0);
+
+      expect((await repo.findVisible(org, alice, a._id, {}))!.records).to.deep.equal({ kept: '{"name":"q3.pdf"}' });
+      expect((await repo.findVisible(org, bob, b._id, {}))!.records).to.deep.equal({});
+      expect((await repo.findVisible(org, alice, c._id, {}))!.records).to.deep.equal({ kept: '{"name":"q3.pdf"}' });
+      expect((await repo.findVisible(elsewhere.orgId, alice, elsewhere._id, {}))!.records).to.deep.equal({ gone: '{"name":"salaries.pdf"}' });
+    });
+  });
+
   describe('create', () => {
     it('stores the search with its hits in order and returns string ids', async () => {
       const s = await make(org, alice);

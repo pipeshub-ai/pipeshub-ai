@@ -84,6 +84,9 @@ export function groupReads(direction: Direction, edgeTypes: readonly string[]): 
   return SIDES_FOR[direction].flatMap((side) => families.map((family) => ({ side, family, types: typesFor(family, types) })));
 }
 
+/** The knowledge graph's links are not code families: it reads what points in and what points out, unfiltered. */
+const KNOWLEDGE_READS: GroupRead[] = SIDES.map((side) => ({ side, family: 'calls' as const, types: [] }));
+
 const directionOf = (side: Side): Direction => (side === 'in' ? 'inbound' : 'outbound');
 
 /** The most nodes one view holds, drawn or not. Past it the person opens a node to start a new view. */
@@ -122,6 +125,8 @@ export class ExplorerController {
   private onPath = false;
   /** Expands in flight, by anchors and cursor: a second click for the same page waits for the first. */
   private inFlight = new Set<string>();
+  /** Per expanded node, the nodes its expansions added to the picture: a second double click takes them out again. */
+  private brought = new Map<NodeId, Set<NodeId>>();
 
   constructor(private readonly api: ExplorerApi = GraphApi) {}
 
@@ -144,6 +149,7 @@ export class ExplorerController {
     this.generation += 1;
     this.revoked.clear();
     this.inFlight.clear();
+    this.brought.clear();
     const ok = await this.readGroups([id], true);
     if (ok && track) useGraphStore.getState().focusOn(id);
     return ok;
@@ -161,6 +167,7 @@ export class ExplorerController {
     this.revoked.clear();
     // As open does: a read the new generation abandons would otherwise keep its guard, and its node could not expand.
     this.inFlight.clear();
+    this.brought.clear();
     const startEpoch = this.epoch;
     this.set({ failure: null });
     this.begin();
@@ -356,6 +363,55 @@ export class ExplorerController {
     await Promise.all(chunk(ids, MAX_EXPAND_ANCHORS).map((anchors) => this.readGroups(anchors, false)));
   }
 
+  /**
+   * A double click, as in the data explorer: expands a node, or takes back what expanding it added when it was already
+   * expanded. Taking back reads nothing, so it needs no permission check; expanding reads as any expand does.
+   */
+  async toggle(id: NodeId): Promise<void> {
+    if (this.brought.has(id)) this.collapse(id);
+    else await this.expand([id]);
+  }
+
+  /** Whether `toggle(id)` would collapse it now. */
+  canCollapse = (id: NodeId): boolean => this.brought.has(id);
+
+  /**
+   * Takes out what expanding `id` brought in, keeping any of it that also links to something else in view (it was reached
+   * another way too), the view's centre, and anything that was in view before. The node's groups go with it, so a later
+   * expand reads them again from the top rather than from a cursor past what was taken out.
+   */
+  collapse(id: NodeId): void {
+    const brought = this.brought.get(id);
+    this.brought.delete(id);
+    const { model } = this.snapshot;
+    if (!brought || !model.nodes[id]) return;
+    const near = new Map<NodeId, Set<NodeId>>();
+    for (const e of Object.values(model.edges)) {
+      if (!near.has(e.from)) near.set(e.from, new Set());
+      if (!near.has(e.to)) near.set(e.to, new Set());
+      near.get(e.from)!.add(e.to);
+      near.get(e.to)!.add(e.from);
+    }
+    const out = [...brought].filter(
+      (n) => n !== id && n !== model.centre && model.nodes[n] && [...(near.get(n) ?? [])].every((m) => m === id || brought.has(m)),
+    );
+    const next = removeNodes(model, out);
+    const groups = Object.fromEntries(Object.entries(next.groups).filter(([, g]) => g.anchor !== id));
+    const expanded = { ...next.expanded };
+    delete expanded[id];
+    for (const gone of out) this.brought.delete(gone);
+    this.set({ model: { ...next, groups, expanded }, lastAdded: null });
+    const { selection } = useGraphStore.getState();
+    if (selection !== null && out.includes(selection)) useGraphStore.getState().select(null);
+  }
+
+  private noteBrought(anchors: readonly NodeId[], before: GraphModel, after: GraphModel): void {
+    const added = Object.keys(after.nodes).filter((n) => !before.nodes[n]);
+    if (added.length === 0) return;
+    // The view's centre is the view itself: it cannot be taken back, only re-opened.
+    for (const anchor of anchors.filter((n) => n !== after.centre)) this.brought.set(anchor, new Set([...(this.brought.get(anchor) ?? []), ...added]));
+  }
+
   /** The next page of one group (its "more" row), by group key. */
   async showMore(key: string): Promise<void> {
     const group = this.snapshot.model.groups[key];
@@ -364,7 +420,8 @@ export class ExplorerController {
     const read: GroupRead = {
       side: group.side,
       family: group.family,
-      types: group.more.types ?? typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes)),
+      // The knowledge graph's reads carry no edge types, so neither does the page that continues one (code types find nothing there).
+      types: group.more.types ?? (useGraphStore.getState().graphSource === 'knowledge' ? [] : typesFor(group.family, effectiveTypes(useGraphStore.getState().edgeTypes))),
     };
     await this.readPage(group.more.anchors, read, group.more.cursor, group.more.includeTests);
   }
@@ -418,7 +475,24 @@ export class ExplorerController {
     this.generation += 1;
     this.revoked.clear();
     this.inFlight.clear();
+    this.brought.clear();
     this.set({ model: emptyModel(), lastAdded: null });
+  }
+
+  /** The picture on screen, for a tab to keep while the other one has the page. */
+  takeView(): { model: GraphModel; path: PathView | null } {
+    return { model: this.snapshot.model, path: this.snapshot.path };
+  }
+
+  /** Put back what `takeView` returned. The access re-check then confirms it, as it does for any view. */
+  restoreView(view: { model: GraphModel; path: PathView | null }): void {
+    this.generation += 1;
+    this.revoked.clear();
+    this.inFlight.clear();
+    this.unresolved.clear();
+    this.brought.clear();
+    this.onPath = Boolean(view.path?.found);
+    this.set({ model: view.model, path: view.path, failure: null, lastAdded: null, selectionGone: false });
   }
 
   /** Open the focus again (after a clear, or when the one on screen went). */
@@ -439,10 +513,11 @@ export class ExplorerController {
   private request(anchors: NodeId[], read: GroupRead, cursor?: string, tests?: boolean): ExpandRequest {
     const includeTests = tests ?? useGraphStore.getState().includeTests;
     return {
-      source: 'code',
+      source: useGraphStore.getState().graphSource,
       nodeIds: anchors,
       direction: directionOf(read.side),
-      edgeTypes: read.types,
+      // The knowledge graph has no link families: one read per side, with no type filter.
+      ...(read.types.length ? { edgeTypes: read.types } : {}),
       includeTests,
       limit: GROUP_PAGE,
       // A group's first page says how many it has, so its heading can say "Called by · 1,004", not "10+".
@@ -462,7 +537,7 @@ export class ExplorerController {
       this.set({ failure: 'full' });
       return false;
     }
-    const reads = only ?? groupReads(direction, edgeTypes);
+    const reads = only ?? (useGraphStore.getState().graphSource === 'knowledge' ? KNOWLEDGE_READS : groupReads(direction, edgeTypes));
     const requests = reads.map((read) => this.request(anchors, read));
     const startEpoch = this.epoch;
     const key = `${anchors.join(',')}|${only ? reads.map((r) => `${r.side}${r.family}`).join(',') : 'groups'}`;
@@ -496,6 +571,7 @@ export class ExplorerController {
         this.onPath = false;
       }
       if (fresh) this.unresolved.clear();
+      if (!fresh) this.noteBrought(anchors, base, merged);
       settled.forEach((result, i) => {
         const at = `${anchors.join(',')}|${reads[i].side}|${reads[i].family}`;
         if (result.status === 'fulfilled') this.unresolved.delete(at);
@@ -537,6 +613,7 @@ export class ExplorerController {
       if (stale()) return false;
       const base = this.snapshot.model;
       const merged = this.withoutRevoked(mergeExpand(base, request, response, read), startEpoch);
+      this.noteBrought(anchors, base, merged);
       this.set({ model: merged, failure: this.unresolved.size ? 'partial' : null, lastAdded: nodeTotal(merged) - nodeTotal(base), selectionGone: false });
       return true;
     } catch (error) {

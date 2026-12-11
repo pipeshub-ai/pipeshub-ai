@@ -149,7 +149,7 @@ class QueuedCopies:
     async def _release_one(self, record_id: str) -> None:
         record = await self._graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
         if record is None or not is_live_record(record):
-            # A record in the trash is losing its vectors: its copies are left QUEUED, and the stranded-record sweep
+            # A record in the trash is headed for the purge, which takes its vectors: its copies are left QUEUED, and the stranded-record sweep
             # sends them to be indexed themselves.
             if record is not None:
                 self._logger.info("Release of the copies of %s skipped: reference not live", record_id)

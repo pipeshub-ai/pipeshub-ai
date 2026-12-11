@@ -43,4 +43,12 @@ describe('oauth_provider/validators/service-token.validators', () => {
       expect(createServiceTokenSchema.safeParse(body(days)).success, String(days)).to.equal(false)
     }
   })
+
+  it('refuses a knowledge limit, so no caller gets a wider token than it asked for', () => {
+    const limited = body()
+    const withLimit = { body: { ...limited.body, knowledgeLimit: { apps: ['a'], recordGroups: [], records: [] } } }
+    const result = createServiceTokenSchema.safeParse(withLimit)
+    expect(result.success).to.equal(false)
+    expect(result.error?.issues[0]?.path).to.deep.equal(['body', 'knowledgeLimit'])
+  })
 })

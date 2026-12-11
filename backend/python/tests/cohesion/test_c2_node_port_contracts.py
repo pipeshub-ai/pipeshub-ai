@@ -75,6 +75,8 @@ NODE_PORTS: dict[str, str] = {
     "ErasureBackfillStore": "describeErasureBackfillStoreContract",
     "ExecutionStore": "describeExecutionStoreContract",
     "JournalStore": "describeJournalStoreContract",
+    # A deleted record's text leaves the journal: the record index and the rewrite it finds events for.
+    "JournalRecordIndex": "describeJournalRecordRedactionContract",
     "MemoryEraser": "describeMemoryStoreContract",
     "MemoryStore": "describeMemoryStoreContract",
     "PendingReaps": "describePendingReapsContract",

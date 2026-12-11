@@ -82,9 +82,6 @@ _DEFAULT_SINK_MAX_MB = 64.0
 _SINK_FLUSH_EVERY = 64
 _SINK_QUEUE_MAX = 10_000
 
-#: Frames that only forward a call: the statement is named after whoever called them.
-_PASSTHROUGH = frozenset({"execute_query", "_execute_hinted", "execute_aql", "_kh_query"})
-
 # Bucket upper edges (ms): 0.05 ms growing by 1.25x, up to about six minutes. A percentile is the upper edge of the bucket
 # it falls in, so it is at most 25 % above the true value.
 _EDGES: tuple[float, ...] = tuple(0.05 * 1.25**k for k in range(72))
@@ -450,10 +447,9 @@ _NAMES: dict[CodeType, str] = {}
 
 
 def _statement_name(skip: tuple[str, ...], op: str, name: str | None) -> str:
-    """``module.Class.method`` of the first caller outside the client, past plain forwarders; ``unattributed.<op>`` when there is none."""
+    """``module.Class.method`` of the first caller outside the client, past provider forwarders (``db_query_log.FORWARDERS``);
+    ``unattributed.<op>`` when there is none."""
     frame = db_query_log.caller_origin((*skip, __name__))
-    while frame is not None and frame.f_code.co_name in _PASSTHROUGH and frame.f_back is not None:
-        frame = frame.f_back
     if frame is None:
         base = f"unattributed.{op}"  # a client coroutine run as its own task (gather, create_task): no caller frame survives
     else:

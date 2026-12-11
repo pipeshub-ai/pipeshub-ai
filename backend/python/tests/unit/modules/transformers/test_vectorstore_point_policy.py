@@ -142,7 +142,7 @@ async def test_model_window_asks_the_server_only_for_texts_that_may_not_fit(monk
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_none_without_a_limit_and_known_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
     class NoLimit:
         async def max_input_tokens(self) -> None:
             return None
@@ -157,8 +157,9 @@ async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypat
     monkeypatch.setenv("EMBED_POINT_POLICY", "C")
     assert await vs._model_window(NoLimit()) is None
     assert await vs._model_window(object()) is None
+    # A repository's docs take B under any policy, so the window is known under A too.
     monkeypatch.setenv("EMBED_POINT_POLICY", "A")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_rows_group_five_to_a_point_per_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +700,7 @@ def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_known_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
     class Local:
         async def max_input_tokens(self) -> int:
             return 512
@@ -708,7 +709,7 @@ async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPat
             return [1 for _ in texts]
 
     monkeypatch.setenv("EMBED_POINT_POLICY", "W")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1111,3 +1112,80 @@ def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() ->
     store = object.__new__(VectorStore)
     store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
     assert store._is_local_cpu_embedding() is True
+
+
+def _repo_record(name: str, path: str, connector: str = "LOCAL REPOSITORY", record_type: str = "FILE") -> NS:
+    return NS(connector_name=NS(value=connector), record_type=NS(value=record_type), record_name=name,
+              external_record_id=path, semantic_metadata=None, block_containers=None)
+
+
+async def _index_text(store: "_Store", record: NS, *, is_reconciliation: bool = False) -> None:
+    container = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG)],
+                                block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=record, is_reconciliation=is_reconciliation)
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_one_point_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    assert [p.payload["page_content"] for p in store.points.values()] == [LONG]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_cut_to_the_local_models_window_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 64
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [len(t) // 4 for t in texts]
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    store.vs.model_window = await vs._model_window(Local())
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    pieces = [p.payload["page_content"] for p in store.points.values()]
+    assert len(pieces) > 1 and all(len(p) // 4 <= 64 for p in pieces)
+
+
+@pytest.mark.asyncio
+async def test_other_connectors_keep_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst", connector="DRIVE"))
+    assert len(store.points) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "path"), [
+    ("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"),
+    ("django.mo", "django.mo"),
+    ("Helvetica.afm", "fonts/Helvetica.afm"),
+    ("formats.py.txt", "django/conf/locale/de/formats.txt"),
+])
+async def test_repo_catalogs_and_font_metrics_get_no_points(name: str, path: str) -> None:
+    store = _Store()
+    await _index_text(store, _repo_record(name, path))
+    assert store.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_catalog_loses_the_points_an_earlier_index_wrote() -> None:
+    store = _Store()
+    old = _repo_record("django.po", "locale/django.po", connector="DRIVE")
+    await _index_text(store, old)
+    assert store.points
+    await _index_text(store, _repo_record("django.po", "locale/django.po"), is_reconciliation=True)
+    assert store.points == {}
+
+
+def test_only_repo_files_of_record_type_file_are_skipped() -> None:
+    from app.modules.code_graph.connectors import is_repo_file_without_points as skip
+
+    assert skip("GITHUB", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "CODE_FILE", "x.po", "")
+    assert not skip("DRIVE", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "FILE", "notes.txt", "docs/notes.txt")
+    assert skip("LOCAL REPOSITORY", "FILE", "x.txt", "locale\\de\\x.txt")

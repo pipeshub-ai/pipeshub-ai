@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
 from app.harness.classification import in_tool_call
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.utils.run_model_scope import RunModelScope, run_model_scope
 from harness_core.driver import RunRefused
 from harness_core.logs import HarnessLog
@@ -483,7 +484,8 @@ async def _turn_scope(
             bound=collections_allowed,
             licensed=not open_sources_only,
         )
-    requested = requested_filters(run.knowledge)
+    # The turn's people and types pass through, and narrow inside the agent's sources.
+    requested = {**requested_filters(run.knowledge), **run.turn_filters}
     try:
         filters = await _resolve_turn_filters(
             agent_id=agent_id,
@@ -699,6 +701,7 @@ async def _agent_environment(
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,

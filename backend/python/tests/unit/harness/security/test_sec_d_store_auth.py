@@ -259,7 +259,7 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
         "set -euo pipefail",
         f'ENV_FILE="{env_file}"',
         "info() { printf 'INFO %s\\n' \"$*\"; }",
-        _install_function("gen_secret", "get_existing_val", "persist_env_var", "heal_regenerable_credentials"),
+        _install_function("gen_secret", "env_assignments", "get_existing_val", "persist_env_var", "heal_regenerable_credentials"),
         _regenerable(),
         "heal_regenerable_credentials",
         "echo \"SHELL_KAFKA=${KAFKA_PASSWORD}\"",

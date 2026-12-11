@@ -849,6 +849,33 @@ Deleting a conversation, or reaching the org's retention period, enqueues an era
    their sealed payloads are deleted.
 4. The audit chain records the erasure with ids and counts only.
 
+### 5.8 A deleted record's text
+
+When a knowledge record is deleted, the journal keeps no text of it; the rest of the session stays:
+
+1. **Index at append.** Event data is sealed, so each append records, in its own transaction, which records its
+   events hold text of (`journalRecordIds`: citation-state entries, record names, an answer's citations) in the
+   journal's record index (`agentJournalRecordRefs` / `harness.journal_record_refs`: org, record, stream, run).
+   A stream begun before the index has no `refsIndexed` mark on its counter; the deleted-record sweep indexes it.
+2. **Rewrite, not erase.** The record delete's call (`/conversations/internal/records/redact`) opens each event
+   the index names and seals it again under the same envelope without the record's text: a citation-state entry
+   becomes a `trimmed` stub (ids and labels), an answer's citation keeps its place and ids, and every tool result of
+   a run that read the record becomes an inline placeholder that still decodes as a result ("no longer available").
+   A claim-checked event gets a new payload, hash and size; the payloads and sealed results no longer named are
+   deleted in the same transaction. Answer text, model messages, reasoning and compaction summaries stay.
+3. **Order and retry.** The index rows go last, and only the rows read before the scan, of runs that have ended (a run
+   still going may journal more of the record in a tool result, which names no record), that no event after the last
+   one read names (each row keeps the last seq that named its record). So a stopped call, an append that raced it, or a
+   run that went on is found again by a retry or by the `conversationRecordRedaction` sweep, which also lists the index's record ids and redacts those
+   the graph no longer holds. A rewrite is idempotent; one that finds the event changed rolls its transaction back and
+   reads it again, and a call that keeps losing fails, to be retried, with its rows kept. A rewrite stamps every event of its run
+   with a new `rev` from the stream's counter (unique per stamp, never lowering one); a run journal reader on any Node
+   that meets, on any page of a read, a `rev` above the highest it holds reads the run again (the redacting Node's lets
+   go of it at once). A session
+   backup leaves the index out and its streams unmarked, so a restored journal is indexed again.
+4. **Integrity.** The envelope (ids, seq, type, writer) and its seal context are unchanged, so the sealing store
+   opens the event and the claim-check verifies. The audit chain is left as it is: it holds digests, never content.
+
 ---
 
 ## 6. Run lifecycle of an engine child
