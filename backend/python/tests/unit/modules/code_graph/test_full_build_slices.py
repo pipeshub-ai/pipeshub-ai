@@ -151,10 +151,97 @@ async def test_an_incremental_build_past_a_slice_is_built_whole_in_slices(case, 
         assert len(records) <= 1, "an incremental build past a slice resolved its files' calls at once"
         return resolve(builder, index, records)
 
-    monkeypatch.setattr(edge_builder, "_resolve", one_slice_at_most)
-    result = await _build(graph, 1, monkeypatch, touched_record_ids={c_rid(p) for p in edited},
-                          deleted_names=deleted_names)
+    with monkeypatch.context() as patched:
+        patched.setattr(edge_builder, "_resolve", one_slice_at_most)
+        result = await _build(graph, 1, patched, touched_record_ids={c_rid(p) for p in edited},
+                              deleted_names=deleted_names)
     assert result.files_reresolved in (1, len(graph.blobs))
     after = {path: text for path, text in {**C_BASE, **C_EDITS[case]}.items() if text is not None}
-    monkeypatch.undo()
     assert code_edges(graph) == code_edges(await full_c_graph(parser, after))
+
+
+
+class _LeaseLost(Exception):
+    pass
+
+
+async def test_a_lost_lease_stops_a_sliced_build_before_it_deletes_anything(monkeypatch) -> None:
+    graph = await _c_repo()
+    await _build(graph, 1, monkeypatch)
+    before = _written(graph)
+    fences = 0
+
+    async def lost_after_two() -> None:
+        nonlocal fences
+        fences += 1
+        if fences > 2:
+            raise _LeaseLost
+
+    with pytest.raises(_LeaseLost):
+        await _build(graph, 1, monkeypatch, fence=lost_after_two)
+    assert _written(graph) >= before
+
+
+# make() returns a Svc by b.py's type table; another class has a ping too, so without it the call cannot resolve.
+_READS_A_TYPE_TABLE = {
+    "pkg/b.py": b"class Svc:\n    def ping(self):\n        return 1\n\n\ndef make() -> Svc:\n    return Svc()\n",
+    "pkg/c.py": b"class Other:\n    def ping(self):\n        return 2\n",
+    "pkg/a.py": b"from pkg.b import make\n\n\ndef run():\n    return make().ping()\n",
+    "pkg/d.py": b"def spare():\n    return 3\n",
+}
+
+
+async def test_a_file_reading_an_unreadable_file_keeps_its_edges(graph, index_file, monkeypatch) -> None:
+    for i, (path, src) in enumerate(_READS_A_TYPE_TABLE.items()):
+        await index_file(f"r{i}", path, src, "python")
+    await _build(graph, 1, monkeypatch)
+    ping = {e["_to"] for e in graph.code_edges(RecordRelations.CALLS.value)}
+    named = {graph.blocks[to.partition("/")[2]].get("qualifiedName") for to in ping}
+    assert "method:Svc.ping" in named, named
+    del graph.blobs["r0"]
+    result = await _build(graph, 1, monkeypatch)
+    assert result.facts_missing == 1
+    assert {e["_to"] for e in graph.code_edges(RecordRelations.CALLS.value)} >= ping
+
+
+async def test_an_edge_from_a_file_is_not_held_as_written_from_elsewhere(graph, index_file, monkeypatch) -> None:
+    """A TypeScript export starts at its file, not a block: in its own slice, it is not another file's."""
+    files = {"web/a.ts": b"export function a() { return 1; }\n",
+             "web/index.ts": b"export { a } from './a';\nexport * from './b';\n",
+             "web/b.ts": b"export const b = 2;\n"}
+    for i, (path, src) in enumerate(files.items()):
+        await index_file(f"r{i}", path, src, "typescript")
+    builders = []
+    resolve_calls = edge_builder._resolve_calls
+
+    def kept(builder, index, records) -> None:
+        builders.append(builder)
+        resolve_calls(builder, index, records)
+
+    monkeypatch.setattr(edge_builder, "_resolve_calls", kept)
+    await _build(graph, 1, monkeypatch)
+    assert graph.code_edges()
+    assert builders and not builders[0].written_from_elsewhere
+
+
+async def test_a_file_emptied_in_a_change_past_a_slice_loses_its_own_edges(graph, index_file, monkeypatch) -> None:
+    files = {"pkg/y.py": b"def g():\n    return 1\n",
+             "pkg/x.py": b"def f():\n    from pkg.y import g\n    return g()\n",
+             "pkg/z.py": b"from pkg.x import f\n\n\ndef h():\n    return f()\n",
+             "pkg/w.py": b"from pkg.x import f\n\n\ndef k():\n    return f()\n"}
+    for i, (path, src) in enumerate(files.items()):
+        await index_file(f"r{i}", path, src, "python")
+    await _build(graph, 1, monkeypatch)
+    from_x = [e for e in graph.code_edges() if e["_from"].endswith("/r1") or
+              graph.blocks.get(e["_from"].partition("/")[2], {}).get("recordId") == "r1"]
+    assert from_x
+    deleted = await defined_names(graph, ORG_ID, "r1")
+    # Its blocks go and the file stays, with the edges it starts itself (its imports).
+    doomed = {key for key, block in graph.blocks.items() if block.get("recordId") == "r1"}
+    graph.edges = [e for e in graph.edges if e["_from"].partition("/")[2] not in doomed
+                   and e["_to"].partition("/")[2] not in doomed]
+    for key in doomed:
+        graph.blocks.pop(key)
+    result = await _build(graph, 1, monkeypatch, touched_record_ids={"r1"}, deleted_names=deleted)
+    assert result.built_whole
+    assert not [e for e in graph.code_edges() if e["_from"].endswith("/r1")]

@@ -266,6 +266,21 @@ class TestLifecycle:
         assert is_due(state, 200 + 24 * 3600_000)
 
     @pytest.mark.asyncio
+    async def test_a_request_made_after_too_large_was_settled_waits_no_day(self) -> None:
+        """mark_requested keeps the daily deadline; the reconciler still serves the newer request."""
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.mark_requested(ORG, CONN, REPO, 100)
+        start = await store.begin(ORG, CONN, REPO, "l1")
+        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
+                                     started_at_ms=200, reason="400000 blocks")
+        await store.mark_requested(ORG, CONN, REPO, 5000)
+        state = await store.read_or_empty(ORG, REPO)
+        assert state.next_attempt_at == 200 + 24 * 3600_000
+        assert not is_due(state, 5000 + REQUEST_IN_FLIGHT_MS)
+        assert is_due(state, 5001 + REQUEST_IN_FLIGHT_MS)
+
+    @pytest.mark.asyncio
     async def test_a_request_made_while_too_large_was_counted_waits_no_day(self) -> None:
         """A deletion may have shrunk the repo under the limit after it was counted."""
         points = FakeSyncPoints()

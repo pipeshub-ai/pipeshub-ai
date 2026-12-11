@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
+from app.modules.code_graph import edge_builder
 from app.modules.code_graph.block_projection import RESIDENT_RELATIONS
 from app.modules.code_graph.edge_builder import build_code_graph_edges
 from app.modules.code_graph.facts_source import (
@@ -83,9 +84,11 @@ async def test_residue_plus_blob_matches_full_facts_on_nodes(graph, index_file) 
 
 
 @pytest.mark.asyncio
-async def test_legacy_nodes_are_selected_incrementally_without_a_name_list(graph, index_file) -> None:
+async def test_legacy_nodes_are_selected_incrementally_without_a_name_list(graph, index_file, monkeypatch) -> None:
     """A repo indexed before the residue change has full facts and no
     `referencedNames`; the touched-name scan must still find its dependents."""
+    # The selection, not a slice: past one, an incremental build re-resolves every file.
+    monkeypatch.setattr(edge_builder, "FULL_BUILD_CHUNK_FILES", 2000)
     await index_file("recA", "src/a.py", A, "python")
     await index_file("recC", "src/c.py", C, "python")
     _put_full_facts_on_nodes(graph)

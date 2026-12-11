@@ -228,6 +228,8 @@ class EdgeBuildResult:
     ts_configs_unread: int = 0
     # Blocks whose externalRefs this build rewrote: only those whose list changed.
     external_refs_written: int = 0
+    # An incremental build that re-resolved more than a slice of files and so built every file in slices.
+    built_whole: bool = False
     duration_s: float = 0.0
 
     def as_log_fields(self) -> dict[str, Any]:
@@ -235,6 +237,7 @@ class EdgeBuildResult:
             "files_total": self.files_total,
             "files_touched": self.files_touched,
             "files_reresolved": self.files_reresolved,
+            "built_whole": self.built_whole,
             "blocks": self.blocks,
             "pending_edges_seen": self.pending_edges_seen,
             "edges_by_type": self.edges_by_type,
@@ -3043,8 +3046,10 @@ async def build_code_graph_edges(
         # slice, every file is built in slices instead; a full build writes what it would.
         log.info("Incremental build re-resolves %d files, more than a slice; building every file in slices",
                  len(reresolve))
-        reresolve = await asyncio.to_thread(_select_reresolve_set, index, None)
+        # A union: a touched file emptied of blocks still has its own edges removed.
+        reresolve |= await asyncio.to_thread(_select_reresolve_set, index, None)
         builder.result.files_reresolved = len(reresolve)
+        builder.result.built_whole = True
         touched_record_ids = None
 
     if facts_source is not None and touched_record_ids is None:
@@ -3213,6 +3218,11 @@ async def _build_full_in_chunks(
             )
         reresolve = reresolve - unknown
         result.files_reresolved = len(reresolve)
+        if unknown:
+            # A file whose resolution reads an unreadable file's bindings or type table keeps the edges it
+            # has, as in an incremental build: resolved without them, it would lose calls a later build keeps.
+            builder.track_unloaded(reresolve, set(reresolve))
+        kept: set[str] = set()
 
         now = int(time.time() * 1000)
         written = 0
@@ -3221,8 +3231,14 @@ async def _build_full_in_chunks(
             nonlocal written
             if records:
                 builder.written_from_elsewhere.update(
-                    key for key in builder.edges
-                    if index.record_by_block.get(key[0].partition("/")[2]) not in records)
+                    key for key in builder.edges if _source_record(index, key) not in records)
+            if unknown:
+                stale = builder.readers_of(unknown) & reresolve
+                kept.update(stale)
+                for key in [key for key in builder.edges if _source_record(index, key) in stale]:
+                    del builder.edges[key]
+                    builder.edge_context.pop(key, None)
+                records = records - stale
             edges = await asyncio.to_thread(builder.prune_dangling)
             called_fields = builder.called_field_records(edges)
             known = (called_fields & reresolve) | \
@@ -3263,6 +3279,8 @@ async def _build_full_in_chunks(
             builder.forget_per_file_lookups()
             del calls
 
+    reresolve -= kept
+    result.files_reresolved = len(reresolve)
     if not dry_run:
         source_keys = _source_keys_for(index, reresolve)
         await fence()
@@ -3272,6 +3290,12 @@ async def _build_full_in_chunks(
     result.edges_written = written
     result.duration_s = time.monotonic() - started
     return result
+
+
+def _source_record(index: SymbolIndex, key: tuple[str, str, str]) -> str:
+    """The file an edge starts in: its source block's, or the file itself (a TypeScript export)."""
+    source = key[0].partition("/")[2]
+    return index.record_by_block.get(source, source)
 
 
 def _resolve_calls(builder: _Builder, index: SymbolIndex, records: set[str]) -> None:

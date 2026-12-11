@@ -212,6 +212,11 @@ def is_due(state: BuildState, now_ms: int) -> bool:
     """
     if not request_is_stale(state, now_ms) or state.outcome == BuildOutcome.FAILED.value:
         return False
+    if state.outcome == BuildOutcome.TOO_LARGE.value and state.requested_at is not None \
+            and state.next_attempt_at is not None \
+            and state.requested_at > state.next_attempt_at - _TOO_LARGE_RECHECK_MS:
+        # Asked again after it was counted (a deletion may have shrunk it): not held to the daily recheck.
+        return True
     return state.next_attempt_at is None or state.next_attempt_at <= now_ms
 
 
