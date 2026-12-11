@@ -298,10 +298,11 @@ async def test_a_resync_removes_what_an_earlier_fixture_called_by_another_id(wor
 
 
 async def _stored_ids(world: DemoWorld) -> tuple[set[str], set[str]]:
-    """The external ids of the connector's stored records and containers."""
+    """The external ids of the connector's live records and its containers. A record a delete sent to the trash (the default since
+    #7620: ``ENABLE_SOFT_DELETE``) is still a stored row, flagged ``isDeleted``, until the purge; it is not served or searched."""
     records = await world._nodes(CollectionNames.RECORDS.value, {"connectorId": world.connector_id})
     groups = await world._nodes(CollectionNames.RECORD_GROUPS.value, {"connectorId": world.connector_id})
-    return {r.get("externalRecordId") for r in records}, {g.get("externalGroupId") for g in groups}
+    return {r.get("externalRecordId") for r in records if not r.get("isDeleted")}, {g.get("externalGroupId") for g in groups}
 
 
 async def _group_key(world: DemoWorld, external_group_id: str) -> str:
