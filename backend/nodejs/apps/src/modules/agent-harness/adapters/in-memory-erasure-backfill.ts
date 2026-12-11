@@ -103,12 +103,13 @@ export class InMemoryErasureBackfillStore implements ErasureBackfillStore<unknow
 
   async setItemStates(
     digest: string,
+    orgId: string,
     states: ReadonlyArray<{ sessionId: string; state: BackfillItemState }>,
   ): Promise<void> {
     const byId = this.planItems.get(digest);
     for (const { sessionId, state } of states) {
       const item = byId?.get(sessionId);
-      if (item !== undefined) item.state = state;
+      if (item !== undefined && item.orgId === orgId) item.state = state;
     }
   }
 

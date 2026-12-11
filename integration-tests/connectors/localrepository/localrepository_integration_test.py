@@ -70,7 +70,7 @@ def _wait_ready(api: Api, repo_key: str) -> dict[str, Any]:
         resp = api.call("GET", f"/{repo_key}")
         assert resp.status_code == 200, resp.text
         last = resp.json()
-        if last["state"] in ("ready", "failed", "partial", "stuck"):
+        if last["state"] in ("ready", "failed", "stuck"):
             return last
         time.sleep(3)
     pytest.fail(f"the repository was still {last.get('state')} after {READY_TIMEOUT_S} s: {last}")

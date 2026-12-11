@@ -168,7 +168,8 @@ def test_the_response_shape() -> None:
     body = expand(World(personas()), "bob", ["main"], edgeTypes=["CALLS"], direction="outbound").json()
     assert set(body) == {"nodes", "edges", "anchors", "page", "graphStatus"}
     assert body["nodes"][0] == {"id": "block:main", "kind": "function", "label": "main", "recordId": "r_main",
-                                "file": "src/r_main.py", "line": 1, "qualifiedName": "function:main", "endLine": 5}
+                                "file": "src/r_main.py", "line": 1, "qualifiedName": "function:main", "endLine": 5,
+                                "properties": {"repo": "acme/shop"}}
     (edge,) = body["edges"]
     assert edge["from"] == "block:main" and edge["to"] == "block:lib" and edge["type"] == "CALLS"
     assert edge["id"].startswith("e:") and edge["line"] == 7 and edge["confidence"] == "EXTRACTED"

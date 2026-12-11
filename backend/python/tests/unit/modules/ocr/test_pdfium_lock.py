@@ -6,6 +6,7 @@ the interpreter when one opened a page while another closed its document.
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from typing import TYPE_CHECKING
 
@@ -82,6 +83,9 @@ JOBS: dict[str, Callable[[], object]] = {
     "classify_pages": lambda: classify_pages(mixed_pdf()),
     "page_images": lambda: list(page_images(_two_page_scan(), [1, 2], OcrLimits(), 60.0)),
     "tesseract_pages": lambda: tesseract.tesseract_pages(_two_page_scan(), [1, 2], OcrLimits(), 60.0),
+    "devanagari_found": lambda: tesseract.devanagari_found(
+        _two_page_scan(), [1, 2], OcrLimits(), 60.0, dict.fromkeys([1, 2], [(0.1, 0.1, 0.6, 0.14)]),
+    ),
     "count_pages": lambda: count_pages(_two_page_scan()),
     "text_layer_char_counts": lambda: text_layer_char_counts(mixed_pdf()),
     "extract_pages": lambda: extract_pages(_two_page_scan(), [2, 1]),
@@ -94,6 +98,8 @@ def test_every_pdfium_call_of_the_job_holds_the_shared_lock(
 ) -> None:
     monkeypatch.setattr(tesseract, "tesseract_version", lambda: "5.3.0")
     monkeypatch.setattr(tesseract, "_read_page", lambda *_args: None)
+    monkeypatch.setattr(tesseract, "_hindi_problem", lambda: None)
+    monkeypatch.setattr(tesseract.subprocess, "run", lambda *a, **_k: subprocess.CompletedProcess(a, 1, "", ""))
 
     JOBS[job]()
 

@@ -18,6 +18,7 @@ import { bareToolFullName } from '@/chat/tool-groups';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { MessageActionIndicator, QuotedExcerptChip } from '@/chat/components/chat-panel/expansion-panels/message-actions';
 import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted-selection';
+import { resendScope } from '@/chat/utils/restore-applied-filters';
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
@@ -43,9 +44,8 @@ import { ComposerFiltersButton } from '@/chat/components/composer-filters/compos
 import { ComposerFiltersPanel, ComposerFiltersPopover } from '@/chat/components/composer-filters/composer-filters-popover';
 import { ComposerFiltersRow } from '@/chat/components/composer-filters/composer-filters-row';
 import { COMPOSER_PANEL_WIDTH } from '@/chat/components/composer-filters/constants';
-import { useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
+import { useComposerFilterCount, useComposerFilters, useNewChatStartsEmpty } from '@/chat/components/composer-filters/use-composer-filters';
 import {
-  composerFilterCount,
   composerFiltersOffered,
   turnComposerScope,
   useComposerFiltersStore,
@@ -209,17 +209,14 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
 
-/** A past answer's scope in the form the stream request takes, with the question's Author. */
-const appliedFiltersToApi = (af: AppliedFilters | undefined) =>
+/**
+ * A past answer's scope in the form the stream request takes, with the question's Author. In an agent chat a list
+ * the question left out is the agent's own sources of that kind (`resendScope`).
+ */
+const appliedFiltersToApi = (af: AppliedFilters | undefined, forAgent: boolean) =>
   af
     ? {
-        ...buildAssistantApiFilters({
-          apps: (af.apps ?? []).map((a) => a.id),
-          kb: (af.kb ?? []).map((k) => k.id),
-          recordGroups: (af.recordGroups ?? []).map((g) => g.id),
-          records: (af.records ?? []).map((r) => r.id),
-          recordsExact: (af.recordsExact ?? []).map((r) => r.id),
-        }),
+        ...buildAssistantApiFilters(resendScope(af, forAgent)),
         ...turnComposerScope(af)?.filters,
       }
     : undefined;
@@ -925,9 +922,9 @@ export function ChatInput({
       .getState()
       .setNewChatContext({ agentId: composerContextAgentId, projectId: composerContextProjectId });
   }, [composerContextAgentId, composerContextProjectId]);
-  const { key: composerFiltersKey, filters: composerFilterState } = useComposerFilters();
+  const { key: composerFiltersKey } = useComposerFilters();
   useNewChatStartsEmpty(composerFiltersKey);
-  const composerFiltersSet = composerFilterCount(composerFilterState);
+  const composerFiltersSet = useComposerFilterCount();
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
@@ -1583,7 +1580,7 @@ export function ChatInput({
       if (targetSlot.isStreaming || targetSlot.stopping) return;
       dismissExpansionPanels();
       useChatStore.getState().setRegenAnswers(null);
-      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters));
+      streamRegenerateForSlot(targetSlotId, messageId, undefined, appliedFiltersToApi(appliedFilters, isAgentChat));
       return;
     }
     dismissExpansionPanels();
@@ -1594,7 +1591,7 @@ export function ChatInput({
     setActiveMessageAction({ type: 'regenerate', messageId, appliedFilters, ...(slotId ? { slotId } : {}) });
     // Pre-fill the field so the user can see what will be regenerated (shown dimmed/disabled)
     setMessage(applyQuotedPayload(text));
-  }, [applyQuotedPayload, dismissExpansionPanels, leaveEditFiles, stashDraftBeforeAction]);
+  }, [applyQuotedPayload, dismissExpansionPanels, isAgentChat, leaveEditFiles, stashDraftBeforeAction]);
 
   // Edit query: same as regenerate but the textarea is editable so the user can
   // amend the question before resending. Also focuses the textarea immediately.
@@ -1719,7 +1716,7 @@ export function ChatInput({
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
     // The question's Author goes with it again, as Ask again sends it (`appliedFiltersToApi`).
-    const originalFilters = appliedFiltersToApi(af);
+    const originalFilters = appliedFiltersToApi(af, isAgentChat);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
     const editedFiles = uploadedFiles
@@ -1749,7 +1746,7 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat]);
 
   // Submitting the reopened question card regenerates as the bar's button does, with the bar's model.
   useEffect(() => {
@@ -3635,7 +3632,7 @@ export function ChatInput({
                   style={{ margin: 0, cursor: 'pointer' }}
                   aria-label={t('common.moreOptions')}
                 >
-                  <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                  <MaterialIcon name="more_horiz" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
                 </IconButton>
               </Popover.Trigger>
               <Popover.Content
@@ -3667,7 +3664,7 @@ export function ChatInput({
                       <MaterialIcon name="chevron_left" size={16} color="currentColor" />
                       {t('common.back')}
                     </Button>
-                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} />
+                    <ComposerFiltersPanel agentKey={isAgentChat ? agentId : null} selection={composerFilters} />
                   </Flex>
                 ) : (
                 <Flex direction="column" gap="1">
@@ -3693,7 +3690,7 @@ export function ChatInput({
                         data-testid="compact-composer-filters"
                         onClick={() => setCompactMenuView('filters')}
                       >
-                        <MaterialIcon name="filter_list" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
+                        <MaterialIcon name="tune" size={ICON_SIZES.PRIMARY} color={activeIconColor} />
                         <Text size="2" style={{ color: 'var(--slate-12)' }}>
                           {composerFiltersSet > 0
                             ? t('chat.composerFilters.buttonWithCount', { count: composerFiltersSet })
@@ -4027,6 +4024,7 @@ export function ChatInput({
                     open={isComposerFiltersOpen}
                     onOpenChange={setIsComposerFiltersOpen}
                     agentKey={isAgentChat ? agentId : null}
+                    selection={composerFilters}
                   >
                     <ComposerFiltersButton
                       iconColor={toolbarIconColor}

@@ -120,7 +120,7 @@ async def test_a_summary_the_write_could_not_complete_fails_the_record() -> None
     store._write_and_verify = AsyncMock(return_value={"the-summary-point"})
     store._resync_membership_after_write = AsyncMock()
     store._check_for_leaks = AsyncMock()
-    with pytest.raises(IndexingError, match="summary of record rec-1 is missing"):
+    with pytest.raises(IndexingError, match="Summary point of record rec-1 was not stored"):
         await store.index_record_summary("rec-1", VRID, ORG, semantic_metadata=None)
     store._resync_membership_after_write.assert_awaited_once()
 

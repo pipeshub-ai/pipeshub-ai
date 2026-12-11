@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ocrmypdf import hookimpl
+from ocrmypdf.fpdf_renderer import renderer as _renderer
 from ocrmypdf.hocrtransform import BoundingBox, OcrClass, OcrElement
 from ocrmypdf.pluginspec import OcrEngine, OrientationConfidence
 from PIL import Image
@@ -25,6 +26,13 @@ if TYPE_CHECKING:
 
 RESULT_ENV = "PIPESHUB_OCR_RESULT_JSON"
 VERSION = "1"
+
+# OCRmyPDF shapes invisible Devanagari (and other Indic) words with HarfBuzz, and fpdf2 then maps a multi-glyph
+# cluster to its first glyph and leaves the others unmapped: the copied text reads "वि\tभाग" for "विभाग". The layer is
+# invisible, so the one-glyph-per-character encoding OCRmyPDF already uses for Latin and right-to-left words gives the
+# exact text for these scripts too.
+if hasattr(_renderer, "_needs_complex_shaping"):
+    _renderer._needs_complex_shaping = lambda text: False
 
 
 @lru_cache(maxsize=2)

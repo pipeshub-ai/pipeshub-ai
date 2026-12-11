@@ -14,6 +14,7 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/model-selector/model-sele
 // The filter panel footer from config (empty by default). The mobile sheet must draw it under the collections list, as the desktop panel does.
 vi.mock('@/config', () => ({
   FilterPanelFooterExtras: (p: { selection: unknown }) => <div data-testid="footer-extras" data-has-selection={String(Boolean(p.selection))} />,
+  useComposerFilterGroups: () => ({ groups: [], chosen: [], clearAll: () => () => undefined }),
 }));
 
 import { Theme } from '@radix-ui/themes';

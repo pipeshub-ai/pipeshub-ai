@@ -104,7 +104,7 @@ async def test_a_merge_request_streams_comments_file_changes_and_commits(harness
     groups = blocks["block_groups"]
     names = [g["name"] for g in groups]
     assert "Comment by bob on merge request 1" in names
-    assert "System Comment by alice on merge request 1" in names
+    assert not any("System" in n for n in names), "a system note is not a comment"
     change = next(g for g in groups if g["name"] == "block for file src/app.py")
     # The diff describes the change; the file itself is not indexed again.
     assert change["data"] == "Existing file\n\nDiff content\n\n```diff\n@@ -1 +1 @@\n```"
@@ -181,3 +181,134 @@ async def test_a_failure_that_only_mentions_401_does_not_trigger_a_token_refresh
     assert blocks["block_groups"][0]["data"].startswith("# Broken image")
     assert token_refresher.calls == []
 
+
+
+ISSUE = "11001"
+SYSTEM_NOTES = [
+    {"id": 10, "body": "mentioned in issue secret-group/vault-project#3", "system": True,
+     "author": {"username": "alice"}, **WHEN},
+    {"id": 11, "body": "created branch [`7-rotate-leaked-prod-key`](/acme/web/-/compare/main...7)",
+     "system": True, "author": {"username": "alice"}, **WHEN},
+    {"id": 12, "body": f"changed the description ![x]({SHOT})", "system": True,
+     "author": {"username": "alice"}, **WHEN},
+]
+
+
+async def test_an_issue_ticket_carries_no_system_note_and_a_guest_can_read_it(harness, gitlab, db) -> None:
+    """GitLab hides cross-references from readers who cannot see their target; the token's account
+    sees them all, so none may reach a ticket every Guest reads. The fake answers system notes
+    whatever filter is sent, as a GitLab that ignores it would."""
+    build_acme(gitlab)
+    gitlab.uploads[SHOT] = PNG
+    gitlab.add_issue(WEB, 1, "Login broken", "2026-09-01T10:00:00Z", author=ALICE, description="Steps",
+                     notes=[*SYSTEM_NOTES, {"id": 13, "body": "a real comment", "author": {"username": "alice"}, **WHEN}])
+    connector = await harness.sync()
+
+    text = (await body_of(await connector.stream_record(db.records[ISSUE]))).decode()
+
+    assert "bob@example.com" in db.access(ISSUE), "precondition: the Guest reads the ticket"
+    assert "a real comment" in text
+    for leaked in ("secret-group/vault-project#3", "7-rotate-leaked-prod-key", "changed the description"):
+        assert leaked not in text
+
+
+async def test_an_issue_with_only_system_notes_streams_its_description_alone(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    gitlab.add_issue(WEB, 1, "Quiet", "2026-09-01T10:00:00Z", author=ALICE, description="Only text",
+                     notes=SYSTEM_NOTES[:2])
+    connector = await harness.sync()
+
+    blocks = json.loads(await body_of(await connector.stream_record(db.records[ISSUE])))
+
+    assert len(blocks["block_groups"]) == 1
+    assert "Only text" in blocks["block_groups"][0]["data"]
+
+
+async def test_a_merge_request_keeps_comments_and_drops_system_notes(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    gitlab.add_merge_request(
+        WEB, 1, "Fix login", "2026-09-01T11:00:00Z", description="Fixes it",
+        notes=[*SYSTEM_NOTES[:2], {"id": 13, "body": "Please look", "author": {"username": "bob"}, **WHEN}],
+        changes=[], commits=[],
+    )
+    connector = await harness.sync()
+
+    mr = db.records[next(iter(web_mr_ids(1)))]
+    blocks = json.loads(await body_of(await connector.stream_record(mr)))
+
+    comments = [g for g in blocks["block_groups"] if g["name"].startswith(("Comment", "System"))]
+    assert [g["name"] for g in comments] == ["Comment by bob on merge request 1"]
+    assert "secret-group" not in json.dumps(blocks)
+
+
+async def test_the_notes_listings_ask_gitlab_for_comments_only(harness, gitlab, db) -> None:
+    build_acme(gitlab)
+    gitlab.add_issue(WEB, 1, "Login broken", "2026-09-01T10:00:00Z", author=ALICE, description="Steps")
+    gitlab.add_merge_request(WEB, 1, "Fix", "2026-09-01T11:00:00Z", description="x", notes=[], changes=[], commits=[])
+    connector = await harness.sync()
+    await connector.stream_record(db.records[ISSUE])
+    await connector.stream_record(db.records[next(iter(web_mr_ids(1)))])
+
+    for pattern in (r"/issues/1/notes$", r"/merge_requests/1/notes$"):
+        listed = gitlab.calls("GET", pattern)
+        assert listed, pattern
+        assert all(r.params.get("activity_filter") == "only_comments" for r in listed), pattern
+
+
+def _file_id(href: str) -> str:
+    return f"https://gitlab.example.com/api/v4/projects/{WEB}{href}"
+
+
+# A .pdf: images are inlined and never become FILE records, so only a document can show the scan's guard.
+@pytest.mark.parametrize("kind", ["issue", "merge_request"])
+async def test_an_upload_linked_only_from_a_system_note_makes_no_file_record(harness, gitlab, db, kind) -> None:
+    build_acme(gitlab)
+    gitlab.uploads[SPEC] = b"%PDF-1.4 plan"
+    note = {"id": 20, "body": f"changed the description [plan]({SPEC})", "system": True,
+            "author": {"username": "alice"}, **WHEN}
+    if kind == "issue":
+        gitlab.add_issue(WEB, 1, "Quiet", "2026-09-01T10:00:00Z", author=ALICE, description="Only text", notes=[note])
+    else:
+        gitlab.add_merge_request(WEB, 1, "Fix", "2026-09-01T11:00:00Z", description="x", changes=[], commits=[],
+                                 notes=[note])
+    await harness.sync()
+    assert _file_id(SPEC) not in db.records
+
+
+@pytest.mark.parametrize("kind", ["issue", "merge_request"])
+async def test_an_upload_linked_from_a_comment_makes_a_file_record(harness, gitlab, db, kind) -> None:
+    """Control for the test above: the same upload in an ordinary comment is filed."""
+    build_acme(gitlab)
+    gitlab.uploads[SPEC] = b"%PDF-1.4 plan"
+    note = {"id": 20, "body": f"see [plan]({SPEC})", "author": {"username": "bob"}, **WHEN}
+    if kind == "issue":
+        gitlab.add_issue(WEB, 1, "Loud", "2026-09-01T10:00:00Z", author=ALICE, description="Only text", notes=[note])
+    else:
+        gitlab.add_merge_request(WEB, 1, "Fix", "2026-09-01T11:00:00Z", description="x", changes=[], commits=[],
+                                 notes=[note])
+    await harness.sync()
+    assert _file_id(SPEC) in db.records
+
+
+async def test_internal_notes_are_dropped_on_issues_and_kept_on_merge_requests(harness, gitlab, db) -> None:
+    """Merge requests are read by Reporters and up, who may read internal notes; issues are read by Guests.
+    An internal system note is dropped on both."""
+    build_acme(gitlab)
+    notes = [
+        {"id": 40, "body": "INTERNAL comment 4471", "internal": True, "author": {"username": "alice"}, **WHEN},
+        {"id": 41, "body": "INTERNAL system mentioned in secret-group/vault#9", "internal": True, "system": True,
+         "author": {"username": "alice"}, **WHEN},
+        {"id": 42, "body": "public comment", "author": {"username": "alice"}, **WHEN},
+    ]
+    gitlab.add_issue(WEB, 1, "I", "2026-09-01T10:00:00Z", author=ALICE, description="d", notes=notes)
+    gitlab.add_merge_request(WEB, 1, "M", "2026-09-01T11:00:00Z", description="d", changes=[], commits=[], notes=notes)
+    connector = await harness.sync()
+
+    issue = (await body_of(await connector.stream_record(db.records[ISSUE]))).decode()
+    mr = (await body_of(await connector.stream_record(db.records[next(iter(web_mr_ids(1)))]))).decode()
+
+    assert "public comment" in issue
+    assert "INTERNAL" not in issue
+    assert "public comment" in mr
+    assert "INTERNAL comment 4471" in mr
+    assert "secret-group/vault#9" not in mr

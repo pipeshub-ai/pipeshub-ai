@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
 from .diff_parse import FileDiff, parse_unified_diff
@@ -56,7 +57,7 @@ async def impact_of_diff_impl(
     """
     files = parse_unified_diff(patch or "")
     if not files:
-        return {"error": "No file changes found: pass a unified diff (`git diff` output), with ---/+++ headers."}
+        return public_error("No file changes found: pass a unified diff (`git diff` output), with ---/+++ headers.")
     access = RecordAccess(graph_provider, org_id, user_id)
     changed: list[dict[str, Any]] = []
     blocks_seen: list[dict[str, Any]] = []

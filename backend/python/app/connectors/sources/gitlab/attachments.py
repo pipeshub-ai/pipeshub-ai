@@ -33,7 +33,7 @@ from app.models.blocks import ChildRecord, ChildType, CommentAttachment
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
-from .comments import is_internal_note
+from .comments import is_internal_note, is_system_note
 from .constants import IMAGE_EXTENSIONS, UPLOAD_PATTERN
 from .models import FileAttachment, GitlabLiterals, RecordUpdate
 
@@ -279,7 +279,7 @@ class AttachmentsHelper:
             return []
         record_updates_batch: list[RecordUpdate] = []
         for note in notes_res.data:
-            if is_internal_note(note):
+            if is_internal_note(note) or is_system_note(note):
                 continue
             note_content = getattr(note, "body", "") or ""
             attachments, _ = await self.parse_gitlab_uploads(note_content)
@@ -302,6 +302,8 @@ class AttachmentsHelper:
             return []
         record_updates_batch: list[RecordUpdate] = []
         for note in notes_res.data:
+            if is_system_note(note):
+                continue
             note_content = getattr(note, "body", "") or ""
             attachments, _ = await self.parse_gitlab_uploads(note_content)
             if attachments:

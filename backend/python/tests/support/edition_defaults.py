@@ -48,6 +48,56 @@ def parser_identity_writers_extra() -> dict[tuple[str, str], str]:
     return {}
 
 
+def shipped_compose_files_extra() -> tuple[str, ...]:
+    """Compose files in ``deployment/docker-compose/`` this build ships besides the shared ones, held to the shipped
+    baseline (``tests/unit/harness/security/test_container_baseline.py``). Here none."""
+    return ()
+
+
+def compose_overlays_extra() -> tuple[str, ...]:
+    """Compose files, by path from the repository root, this build ships as overlays on
+    ``deployment/docker-compose/docker-compose.yml``, read over it as Compose merges them
+    (``tests/unit/harness/security/test_sec_d_component_keys.py``). Here none."""
+    return ()
+
+
+def skill_candidates_are_their_learners_alone() -> bool:
+    """Whether a learning-loop skill candidate is reached only by the person whose run learned it: no one else, an
+    org admin included, lists or decides it, and a candidate with no recorded learner is no one's to decide. Here an
+    org admin may decide any candidate."""
+    return False
+
+
+async def create_skill_edges(
+    agent_key: str, skill_names: list[str], user_key: str, graph_provider: object, logger: object,
+) -> list[str]:
+    """``app.api.routes.agent._create_skill_edges`` in the bound org, as an agent create or update calls it."""
+    from app.api.routes.agent import _create_skill_edges
+
+    return await _create_skill_edges(agent_key, skill_names, user_key, graph_provider, logger)  # type: ignore[arg-type]
+
+
+def neo4j_audited_writers_extra() -> frozenset[str]:
+    """Cypher writers this build's Neo4j provider adds, each read for what it writes and checked against the schemas
+    (``_AUDITED_CYPHER_WRITERS`` in ``tests/unit/schema/test_writer_payload_audit.py``, whose checks still hold the set
+    closed: a writer of the provider missing from it, or a listed one the provider lacks, fails). A writer
+    :func:`neo4j_untouched_writers_extra` names is one of these. Here none."""
+    return frozenset()
+
+
+def neo4j_untouched_writers_extra() -> dict[str, str]:
+    """Cypher writers of this build's Neo4j provider that cannot change a hierarchy edge's children order stamps, and
+    why (``UNTOUCHED`` in ``tests/unit/services/graph_db/test_neo4j_children_order_writers.py``). Here none."""
+    return {}
+
+
+def builtin_pack_digests_extra() -> dict[str, dict[str, str]]:
+    """Released versions of the built-in skill packs this build ships besides the shared record
+    (``tests/unit/agents/agent_loop/skills/fixtures/builtin_pack_digests.json``), ``{pack: {version: digest}}``.
+    Here none."""
+    return {}
+
+
 def extension_routers() -> bool:
     """Whether the build mounts routes of its own beside the shared query and entity routers
     (``query_extension_router``, ``entity_extension_router`` in ``app.edition_config``). Here it does not."""
@@ -100,13 +150,20 @@ def agents_run_as_the_caller() -> bool:
 
 async def verify_loop_caller(user: dict[str, object]) -> None:
     """What an agent-loop route verifies of the person asking before the loop runs, for a driver that calls the
-    route handler or the loop below the route (``tests/contracts/golden_support.py``). Here nothing."""
+    route handler or the loop below the route (``tests/harness_replay/legacy_driver.py``,
+    ``tests/contracts/golden_support.py``). Here nothing."""
 
 
 def golden_contract_patches() -> tuple[tuple[str, object], ...]:
     """``(target, value)`` patches the contract recordings (``tests/contracts``) apply while they run a golden
     scenario, for a rule this build adds that the shared goldens do not record. Here none."""
     return ()
+
+
+def agent_context_extras(*, owner_key: str) -> dict[str, object]:
+    """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
+    whose owner is ``owner_key``. Here none."""
+    return {}
 
 
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
