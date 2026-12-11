@@ -33,7 +33,7 @@ from app.modules.code_graph.module_refs import (
     MODULE_PREFIX,
     module_refs_of_path,
 )
-from app.modules.code_graph.symbol_index import BlockRow, SymbolIndex
+from app.modules.code_graph.symbol_index import BlockRow, SymbolIndex, _source_order
 from app.modules.code_graph.ts_config import TsConfigs, is_ts_config
 from app.modules.parsers.code_parser.languages import c_family as c_family_parser
 from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUDE
@@ -375,6 +375,12 @@ def _split_mark(value: str) -> tuple[str, str]:
     return (value[0], value[1:]) if value[:1] in (HELD, POINTED) else ("", value)
 
 
+def _impl_order(row: BlockRow) -> tuple[bool, tuple[str, int, str, str]]:
+    """Inherent impls before trait impls (Rust calls the inherent method of a name both have), then source order."""
+    return any(fact.get("relation") == RecordRelations.IMPLEMENTS.value for fact in row.pending_edges), \
+        _source_order(row)
+
+
 @dataclass
 class _ImplNames:
     """Where impls name their type (`impl_blocks_name_their_type`): impl and type blocks by name, and the names a
@@ -403,6 +409,8 @@ class _ImplNames:
                 if fact.get("relation") == RecordRelations.IMPORTS.value and local and name and local != name:
                     out.links.setdefault(name, set()).add(local)
                     out.links.setdefault(local, set()).add(name)
+        for impls in out.impls.values():
+            impls.sort(key=lambda block_id: _impl_order(index.rows[block_id]))
         return out
 
     def group(self, name: str) -> set[str]:
@@ -552,7 +560,8 @@ class _Builder:
         # Nested, and a lone block held as itself: a (record, name) tuple and a
         # one-item list per block were a tenth of a large repo's build.
         self._by_record_name: dict[str, dict[str, str | list[str]]] = {}
-        for block_id, row in index.rows.items():
+        for block_id in (key for keys in index.blocks_by_record.values() for key in keys):  # each file in source order
+            row = index.rows[block_id]
             if row.name and block_id not in index.shadowed:
                 names = self._by_record_name.setdefault(row.record_id, {})
                 held = names.get(row.name)
@@ -2502,7 +2511,8 @@ class _Builder:
         # Last first: of two named imports of the name, the later is the package's binding.
         for block_id in reversed(self.index.blocks_by_record.get(record, ())):
             row = self.index.rows.get(block_id)
-            for fact in reversed(row.pending_edges) if row else ():
+            # A function's own import (`def _lazy(): from .b import helper`) never binds the package's name.
+            for fact in reversed(row.pending_edges) if row and row.kind not in CALLABLE_KINDS else ():
                 if fact.get("relation") != RecordRelations.IMPORTS.value:
                     continue
                 star = fact.get("toName") == _STAR
@@ -2825,8 +2835,9 @@ class _Builder:
             # looked up, so only their files' bindings are read.
             names = self._impl_name_index().group(row.name) if row is not None and row.name else set()
             self._impls_of_type[type_block] = sorted(
-                block_id for name in names for block_id in self._impl_name_index().impls.get(name, ())
-                if self._impl_owner(block_id) == type_block)
+                (block_id for name in names for block_id in self._impl_name_index().impls.get(name, ())
+                 if self._impl_owner(block_id) == type_block),
+                key=lambda block_id: _impl_order(self.index.rows[block_id]))
         return [type_block, *self._impls_of_type[type_block]]
 
     def _foreign_impls(self, name: str) -> list[str]:

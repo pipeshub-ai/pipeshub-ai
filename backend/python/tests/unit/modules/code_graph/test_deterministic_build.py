@@ -38,6 +38,9 @@ FILES = {
     # Python: a package re-exports `helper` twice; its last import is what `from py.reexp import helper` gets.
     "py/reexp/__init__.py": "from py.a import helper\n\n\ndef between():\n    return 0\n\n\nfrom py.b import helper\n",
     "py/use_reexp.py": "from py.reexp import helper\n\n\ndef go():\n    return helper()\n",
+    # Python: a function's own import of `helper` is no package binding.
+    "py/lazy/__init__.py": "from py.a import helper\n\n\ndef _lazy():\n    from py.b import helper\n    return helper()\n",
+    "py/use_lazy.py": "from py.lazy import helper\n\n\ndef go():\n    return helper()\n",
     # Python: a star re-export of two same-named definitions, overload stubs, a test-file twin.
     "py/pkg/__init__.py": "from py.pkg.x import *\nfrom py.pkg.y import *\n",
     "py/pkg/x.py": "def run():\n    return 1\n\n\nclass K:\n    def m(self):\n        return 1\n",
@@ -73,7 +76,11 @@ FILES = {
     "cc/util.hpp": "class Util {\n public:\n  int f(int a);\n  int f(const char* s);\n};\n",
     "cc/util.cpp": "#include \"util.hpp\"\nint Util::f(int a) { return a; }\nint Util::f(const char* s) { return 1; }\n",
     "cc/main.cpp": "#include \"util.hpp\"\nint go(Util& u) { return u.f(1); }\n",
-    "rs/src/lib.rs": "pub mod a;\npub mod b;\npub use a::helper;\n",
+    "rs/src/lib.rs": "pub mod a;\npub mod b;\npub mod foo;\npub mod t;\npub mod run;\npub use a::helper;\n",
+    # Rust: an inherent `run` and a trait's `run` on one type; the inherent method is the one called.
+    "rs/src/foo.rs": "pub struct Foo;\nimpl Foo { pub fn run(&self) -> i32 { 1 } }\n",
+    "rs/src/t.rs": "use crate::foo::Foo;\npub trait T { fn run(&self) -> i32; }\nimpl T for Foo { fn run(&self) -> i32 { 4 } }\n",
+    "rs/src/run.rs": "use crate::foo::Foo;\nfn go(f: Foo) -> i32 { f.run() }\n",
     "rs/src/a.rs": "pub fn helper() -> i32 { 1 }\npub struct S;\nimpl S { pub fn run(&self) -> i32 { 1 } }\n",
     "rs/src/b.rs": "pub fn helper() -> i32 { 2 }\npub struct S;\nimpl S { pub fn run(&self) -> i32 { 3 } }\n",
     "rs/src/main.rs": "use crate::a::S;\nuse crate::helper;\nfn main() { let s = S; s.run(); helper(); }\n",
@@ -129,6 +136,8 @@ async def test_the_ties_go_to_the_body_the_first_definition_and_the_last_import(
         "py/main.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "py/late.py::function:go2 -CALLS/import-binding-> py/b.py::function:helper",
         "py/use_reexp.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
+        "py/use_lazy.py::function:go -CALLS/import-binding-> py/a.py::function:helper",
+        "rs/src/run.rs::function:go -CALLS/receiver-type-> rs/src/foo.rs::method:Foo.run",
         "src/main/java/com/x/Main.java::method:Main.go -CALLS/receiver-type-> src/main/java/com/x/Util.java::method:Util.f",
         "cs/Main.cs::method:X.Main.Go -CALLS/receiver-type-> cs/Util.cs::method:X.Util.F",
         "web/main.ts::function:go -CALLS/receiver-type-> web/shape.ts::method:Shape.area#3",
