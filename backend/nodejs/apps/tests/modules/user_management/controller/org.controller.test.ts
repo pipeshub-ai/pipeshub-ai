@@ -1941,6 +1941,61 @@ describe('OrgController - additional coverage', () => {
       // No error thrown means validation passed
     })
 
+    const refusal = (svg: string): string => {
+      try {
+        ;(controller as any).validateSVG(Buffer.from(svg))
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        return error.message
+      }
+      return expect.fail(`accepted ${svg}`)
+    }
+
+    const nestedSvg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    ).toString('base64')
+
+    for (const [label, svg] of [
+      ['a hex character reference', '<svg><a href="java&#x73;cript:alert(1)"><text>x</text></a></svg>'],
+      ['a decimal character reference', '<svg><a href="&#106;avascript:alert(1)"/></svg>'],
+      ['a tab inside the scheme', '<svg><a href="java\tscript:alert(1)"/></svg>'],
+      ['an encoded newline inside the scheme', '<svg><a href="java&#10;script:alert(1)"/></svg>'],
+      ['a declared entity', '<!DOCTYPE svg [<!ENTITY js "javascript">]><svg><a href="&js;:alert(1)"/></svg>'],
+    ] as const) {
+      it(`refuses a javascript: link hidden behind ${label}`, () => {
+        expect(refusal(svg)).to.include('javascript:')
+      })
+    }
+
+    it('refuses an SVG embedded as a data: URL', () => {
+      const message = refusal(
+        `<svg><use href="data:image/svg+xml;base64,${nestedSvg}#x"/></svg>`,
+      )
+      expect(message).to.include('data:')
+    })
+
+    it('refuses a data: URL in a CSS url()', () => {
+      expect(
+        refusal('<svg><rect style="fill: url( \'data:image/svg+xml,x\')"/></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an entity declared from other entities', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('accepts a PNG embedded as a data: URL, an editor DOCTYPE and text that says data:', () => {
+      const svg =
+        '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><image href="data:image/png;base64,iVBORw0KGgo="/>' +
+        '<text>data: 5 &amp; javascript</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
     it('should throw BadRequestError for oversized SVG', () => {
       const largeBuffer = Buffer.alloc(11 * 1024 * 1024, 'x') // 11MB
       try {

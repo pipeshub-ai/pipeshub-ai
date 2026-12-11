@@ -128,6 +128,59 @@ const ONBOARDING_REASONS: Readonly<Record<string, string>> = {
   skipped: 'skipped',
 };
 
+// Internal DTD entities, e.g. `<!ENTITY js "javascript">`: a browser expands
+// `&js;` inside an attribute, so the scheme check reads the expanded text.
+const SVG_ENTITY_DECLARATION =
+  /<!ENTITY\s+(%\s+)?([\w.:-]{1,200})\s+(?:"([^"]{0,10000})"|'([^']{0,10000})')/gi;
+const SVG_REFERENCE = /&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
+const SVG_NAMED_CHARACTERS: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+};
+// A data: URL may carry only a raster picture: an SVG or HTML one is a document
+// with scripts of its own.
+const SVG_UNSAFE_DATA_URL =
+  /(?:=["']?|url\(["']?)data:(?!image\/(?:png|jpe?g|gif|webp)[;,])/;
+
+/**
+ * The text as a browser reads a URL in it: character and entity references
+ * expanded, and the ASCII whitespace and control characters it skips inside a
+ * scheme removed, so `java&#x73;cript:` and `java<TAB>script:` both read as
+ * `javascript:`.
+ */
+function svgTextAsUrls(svg: string): string {
+  const entities = new Map<string, string>();
+  for (const [, parameter, name, double, single] of svg.matchAll(
+    SVG_ENTITY_DECLARATION,
+  )) {
+    const value = double ?? single ?? '';
+    if (value.includes('&')) {
+      throw new BadRequestError(
+        'SVG file contains an entity declaration built from other entities, which is not allowed for security reasons',
+      );
+    }
+    if (!parameter && name) entities.set(name, value);
+  }
+  const expanded = svg.replace(SVG_REFERENCE, (whole, ref: string) => {
+    if (ref.startsWith('#')) {
+      const code =
+        ref[1] === 'x' || ref[1] === 'X'
+          ? parseInt(ref.slice(2), 16)
+          : parseInt(ref.slice(1), 10);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    }
+    return entities.get(ref) ?? SVG_NAMED_CHARACTERS[ref.toLowerCase()] ?? whole;
+  });
+  // eslint-disable-next-line no-control-regex
+  return expanded.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
+}
+
 @injectable()
 export class OrgController {
   constructor(
@@ -228,19 +281,20 @@ export class OrgController {
         );
       }
 
-      // Check for javascript: protocols
-      const javascriptProtocolPattern = /javascript:/gi;
-      if (javascriptProtocolPattern.test(checkString)) {
+      const asUrls = svgTextAsUrls(checkString);
+      if (asUrls.includes('javascript:')) {
         throw new BadRequestError(
           'SVG file contains javascript: protocols which are not allowed for security reasons',
         );
       }
-
-      // Check for data: protocols with HTML/text
-      const dataHtmlPattern = /data:\s*text\/html/gi;
-      if (dataHtmlPattern.test(checkString)) {
+      if (asUrls.includes('data:text/html')) {
         throw new BadRequestError(
           'SVG file contains data:text/html protocols which are not allowed for security reasons',
+        );
+      }
+      if (SVG_UNSAFE_DATA_URL.test(asUrls)) {
+        throw new BadRequestError(
+          'SVG file contains a data: URL other than a PNG, JPEG, GIF or WebP image, which is not allowed for security reasons',
         );
       }
 
