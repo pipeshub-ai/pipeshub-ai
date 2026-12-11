@@ -174,7 +174,7 @@ _shared_mailbox: ContextVar[str | None] = ContextVar("outlook_shared_mailbox", d
 SHARED_MAILBOX_PREFIX = "shared:"
 # Anything else would reach Graph as a mailbox name. No "/" in the local part: the address is a path segment.
 _MAILBOX_ADDRESS = re.compile(
-    r"[A-Za-z0-9!#$%&'*+=?^_`{|}~.-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
+    r"[A-Za-z0-9!#$%&'*+=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+=?^_`{|}~-]+)*@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+"
 )
 _USERS_METHODS = {
     "me_list_mail_folders": "users_list_mail_folders",
@@ -688,6 +688,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
     def sync_filter_problems(cls, sync_values: dict) -> list[str]:
         entry = sync_values.get(SyncFilterKey.SHARED_MAILBOXES.value)
         raw = entry.get("value") if isinstance(entry, dict) else None
+        if raw is not None and not isinstance(raw, (str, list)):
+            # The filter loader skips such a value, so the save would silently add no mailbox.
+            return ["Shared Mailboxes: the value is not a list of email addresses."]
         items = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
         # A picked option is saved as {id, label}; the sync reads its id, so the id is what is checked.
         saved = [value["id"] if isinstance(value, dict) and "id" in value else value for value in items]
