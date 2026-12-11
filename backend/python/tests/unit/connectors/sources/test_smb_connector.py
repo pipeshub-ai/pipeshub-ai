@@ -752,7 +752,7 @@ class TestSmbConnectorSync:
         smb_connector.data_source = _ds(tree={(SHARE, ""): [_entry("a.txt")]})
         smb_connector.configured_share = SHARE
         await smb_connector.run_sync()
-        tx.get_user_by_user_id.assert_awaited_once_with("user-1", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("user-1", raise_on_error=True, org_id="org-1")
         _group, group_perms = mock_processor.on_new_record_groups.await_args.args[0][0]
         assert group_perms is None
         assert smb_connector.creator_email is None
@@ -768,7 +768,7 @@ class TestSmbConnectorSync:
         smb_connector.configured_share = SHARE
         assert smb_connector.creator_email is None
         await smb_connector.run_sync()
-        tx.get_user_by_user_id.assert_awaited_once_with("user-1", raise_on_error=True)
+        tx.get_user_by_user_id.assert_awaited_once_with("user-1", raise_on_error=True, org_id="org-1")
         _group, group_perms = mock_processor.on_new_record_groups.await_args.args[0][0]
         assert [(p.type, p.entity_type, p.email) for p in group_perms] == [
             (PermissionType.OWNER, EntityType.USER, "user@test.com")

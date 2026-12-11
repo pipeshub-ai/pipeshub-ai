@@ -92,7 +92,7 @@ async def transfer_user_ownership(
     rights until the heir turns it back on. With ``dry_run`` it only counts. ``record`` gets what is about to move
     before anything does, so a restore can give it back.
     """
-    heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True)
+    heir = await graph.get_user_by_user_id(heir_user_id, raise_on_error=True, org_id=org_id)
     heir_key = _key(heir or {})
     if not heir_key:
         raise HeirNotFoundError(f"heir {heir_user_id} has no graph user")

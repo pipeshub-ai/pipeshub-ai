@@ -286,10 +286,16 @@ class PageOcrPlan:
         ocr_pages = sorted(replaced)
         unread_pages = sorted(causes)
         if ocr_pages or unread_pages:
+            # Counts only: a log field is a scalar, and the page lists grow with the document (every over-cap page is
+            # unread). The page numbers stay on the result, which the record keeps.
+            textless = len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable)
             logger.info(
                 "Page OCR: read %d of %d pages without a text layer; %d left as parsed",
-                len(ocr_pages), len(scan.selected) + len(scan.over_cap) + len(scan.uninspectable), len(unread_pages),
-                extra={"record_id": _record_id(), "ocr_pages": ocr_pages, "unread_pages": unread_pages},
+                len(ocr_pages), textless, len(unread_pages),
+                extra={
+                    "record_id": _record_id(), "ocr_page_count": len(ocr_pages),
+                    "textless_page_count": textless, "unread_page_count": len(unread_pages),
+                },
             )
         return PdfPagesParsed(
             pages=pages, ocr_pages=ocr_pages, unread_pages=unread_pages, detection_failed=self.detection_failed,

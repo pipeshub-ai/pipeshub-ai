@@ -489,6 +489,7 @@ fi
 check "compose wires PIPESHUB_ENABLE_DCR" "$compose" 'PIPESHUB_ENABLE_DCR=${PIPESHUB_ENABLE_DCR:-}'
 check "compose wires PIPESHUB_ENABLE_DEVICE_GRANT" "$compose" 'PIPESHUB_ENABLE_DEVICE_GRANT=${PIPESHUB_ENABLE_DEVICE_GRANT:-}'
 check "compose passes the published port to the app" "$compose" 'APP_PORT=${APP_PORT:-3000}'
+check "compose passes the OAuth issuer override to the app" "$compose" 'OAUTH_ISSUER=${OAUTH_ISSUER:-}'
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"
@@ -599,6 +600,7 @@ out="$(redis_aof_case "$damaged" false "")"
 check "accepting repairs the log" "$out" "rc=0"
 check "the log is copied before it is cut" "$(grep -n 'entrypoint tar\|--fix' <<<"$out" | head -1)" "--entrypoint tar"
 check "the copy mounts the volume read-only" "$out" "pipeshub-ai_redis_data:/data:ro"
+check "the copy's container keeps no log of the stream" "$(grep 'entrypoint tar' <<<"$out")" "--log-driver none"
 check "--fix is answered yes" "$out" "fix-stdin=y"
 backups=("$TMP_ROOT"/redis-backups/redis-aof-pipeshub-ai-*.tar)
 check "the copy is kept in the backups folder" "$(cat "${backups[0]}" 2>/dev/null)" "backup-bytes"
@@ -2094,9 +2096,13 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
       *"{{json .Config.Entrypoint}} {{json .Config.Cmd}}"*) echo "null ${CONTAINER_CMD:-$GUARDED}" ;;
       *"{{.Config.Image}}"*) echo "$CONTAINER_IMAGE" ;;
       *"{{range .Config.Env}}"*) [[ -z "${CONTAINER_ENV_FAILS:-}" ]] || return 1; printf '%s\n' PATH=/usr/bin ${CONTAINER_ENV:-} ;;
+      # VOLUME_KB: the volume's size, so the run copies it first; the copy is recorded in COPIES.
+      *" --entrypoint du "*) [[ -z "${VOLUME_KB:-}" ]] || printf '%s\t/qdrant/storage\n' "$VOLUME_KB" ;;
+      *" --entrypoint tar "*) echo "$*" >>"$COPIES"; echo qdrant-bytes ;;
     esac
     return 0
   }
+  COPIES="$TMP_ROOT/qdrant.copies"
   qdrant_volume_read() { echo "$(basename "$3")" >>"$READS.${RUN_TAG:-A}"; cat "$QVOL/$(basename "$3")" 2>/dev/null || true; }
   qdrant_volume_write() { [[ "$2" == x ]] || echo "write $(basename "$3") $4" >>"$ORDER"; printf '%s\n' "$4" >"$QVOL/$(basename "$3")"; }
   qdrant_volume_remove() { [[ -z "${FAIL_REMOVE:-}" ]] && rm -f "$QVOL/$(basename "$3")"; }
@@ -2164,6 +2170,15 @@ echo "== In-tree installer: upgrade_qdrant_storage (real function, stubbed Docke
   out="$(KEEP_BASELINE=true; run 1.20.2 "")"
   check "once the counts match the original ones the upgrade completes" "$out" "OK Qdrant storage opened by 1.20.2"
   check_exact "and the count record is cleared" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"
+
+  # Docker keeps what a container writes to stdout in its log as well, unless the log is off: a tar streamed out of
+  # one is stored twice, once JSON-encoded. Qdrant's files are sparse, so a tar without -S writes their holes out too.
+  : >"$COPIES"; out="$(VOLUME_KB=3200; run 1.17.1 "")"
+  check "a volume with room for its copy is copied before the walk" "$out" "OK Qdrant volume copied to"
+  check "the copy's container keeps no log of the stream" "$(cat "$COPIES")" "--log-driver none"
+  check "and its tar keeps sparse files sparse" "$(cat "$COPIES")" " -C /qdrant/storage -S -cf - ."
+  copies=("$TMP_ROOT"/qdrant-backups/qdrant-qa-1.17.1-*.tar)
+  check_exact "the copy holds the stream" "$(cat "${copies[0]}" 2>/dev/null)" "qdrant-bytes"
 
   out="$(run "" "")"
   check_exact "a finished walk leaves no count record behind" "$([[ -e "$BASELINE" ]] && echo kept || echo cleared)" "cleared"

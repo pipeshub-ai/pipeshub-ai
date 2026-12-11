@@ -321,7 +321,7 @@ class GitHubTeamsConnector(BaseConnector):
         """
         if self.created_by:
             try:
-                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                 if creator and getattr(creator, "email", None):
                     self.creator_email = creator.email
             except Exception as e:

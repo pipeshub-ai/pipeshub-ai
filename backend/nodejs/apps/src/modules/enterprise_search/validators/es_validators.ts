@@ -1623,7 +1623,7 @@ export const enterpriseSearchRecordsByPersonSchema = z.object({
   }),
 });
 
-/** `GET /search/people`: an empty `q` lists only the caller; otherwise 2 or more characters. */
+/** `GET /search/people`: an empty `q` lists the caller, then the people linked by `role` (author by default, last editor for `editor`) to the caller's most recent readable records; otherwise 2 or more characters. */
 export const enterpriseSearchPeopleSchema = z.object({
   query: z.object({
     q: z
