@@ -36,6 +36,7 @@ PLATFORM_FLAG_DEFAULTS: dict[str, bool] = {
     CONFIG.ENABLE_SOFT_DELETE: True,
     CONFIG.ENABLE_USER_CONTEXT: True,
     CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
     CONFIG.ENABLE_AGENT_HARNESS: False,
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
     CONFIG.ENABLE_MCP: True,
@@ -528,6 +529,11 @@ async def is_knowledge_publications_enabled(config_service: "ConfigurationServic
     """Org-level gate for knowledge publications (P2.13, D21). Defaults to DISABLED; an unreadable setting
     reads as off, which is today's retrieval: no publication is read or created."""
     return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_PUBLICATIONS)
+
+
+async def is_knowledge_graph_view_enabled(config_service: "ConfigurationService | None" = None) -> bool:
+    """Org-level gate for the knowledge graph page. Defaults to DISABLED, and an unreadable setting reads as off."""
+    return await _platform_flag(config_service, CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW)
 
 
 async def is_agent_harness_on(config_service: ConfigurationService | None) -> bool:

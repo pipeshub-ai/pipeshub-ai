@@ -123,6 +123,13 @@ const BRANDS: Record<string, string> = {
   SERVICENOW: 'ServiceNow', ZENDESK: 'Zendesk', SALESFORCE: 'Salesforce', LINEAR: 'Linear', DROPBOX: 'Dropbox', BOX: 'Box',
 };
 
+/** The knowledge graph's kinds in words; a person is one word whether or not they have an account. */
+const KNOWLEDGE_KIND_WORDS: Record<string, string> = {
+  record_group: 'group', topic: 'topic', category: 'category', subcategory: 'subcategory', department: 'department',
+  language: 'language', named_entity: 'named entity', user: 'person', person: 'person', team: 'team', group: 'group',
+  role: 'role',
+};
+
 const spoken = (raw: string): string => raw.trim().replace(/[_\s-]+/g, ' ').toLowerCase();
 
 /** One item's type in words: "Confluence space", "ticket", "web page"; a type not listed reads as its name in words, never as a key. */
@@ -154,6 +161,7 @@ export const kindWord = (t: TFunction, node: KindLike): string | undefined => {
   if (kind === 'folder') return t('graph.knowledge.folder');
   const sub = subTypeOf(node);
   if (sub) return typeWord(t, node.kind, sub);
-  if (kind === 'record_group') return t('graph.knowledge.kind.record_group', { defaultValue: 'group' });
+  const word = kind ? KNOWLEDGE_KIND_WORDS[kind] : undefined;
+  if (word) return t(`graph.knowledge.kind.${kind}`, { defaultValue: word });
   return kind === 'file' ? t('graph.knowledge.file') : kind;
 };

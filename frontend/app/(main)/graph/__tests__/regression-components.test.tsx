@@ -75,6 +75,7 @@ globalThis.ResizeObserver ??= class {
 } as unknown as typeof ResizeObserver;
 
 import { GraphExplorer } from '../components/graph-explorer';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { Notices } from '../components/notices';
 import { Toolbar } from '../components/toolbar';
 import { TableTwin } from '../components/table-twin';
@@ -89,6 +90,7 @@ type MergeArgs = Parameters<typeof mergeGroup>;
 const mergeExpand = (model: MergeArgs[0], request: MergeArgs[1], response: MergeArgs[2]) => mergeGroup(model, request, response, OUT_CALLS);
 
 beforeEach(() => {
+  useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } });
   engineCalls.length = 0;
   mountedInto = null;
   Object.values(fakeEngine).forEach((f) => 'mockClear' in f && f.mockClear());
@@ -437,6 +439,19 @@ describe('browser Back and Forward', () => {
     await go('node=block%3Ab&at=1'); // Forward
     expect([useGraphStore.getState().node, useGraphStore.getState().trailIndex]).toEqual(['block:b', 1]);
     expect(pushSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the knowledge tab while Labs has it off', () => {
+  it('is not offered, and a link that asks for it opens the code graph', async () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    search = 'tab=knowledge&node=record%3Ar1';
+    ui(<GraphExplorer />);
+    await act(async () => undefined);
+    await act(async () => undefined);
+    expect(screen.queryByText('graph.knowledge.tab')).toBeNull();
+    expect(useGraphStore.getState().graphSource).toBe('code');
+    expect(replaceSpy).toHaveBeenCalledWith('/graph', { scroll: false });
   });
 });
 

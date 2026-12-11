@@ -10,14 +10,26 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from app.config.constants.arangodb import EntityRelations, RecordRelations
+from app.config.constants.arangodb import (
+    CollectionNames,
+    EntityRelations,
+    RecordRelations,
+)
+from app.modules.retrieval.entity_permissions import (
+    get_entity_access_context,
+    list_accessible_person_records,
+    probe_permitted_entities,
+)
+
+from . import knowledge_reads
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
 
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-    from .models import Candidates, NodeId
+    from .models import Candidates, GraphEdge, NodeId
 
 RECORD_KINDS = frozenset({"record", "record_group", "app"})
 TAXONOMY_KINDS = frozenset({"topic", "category", "subcategory", "language", "department", "named_entity"})
@@ -34,8 +46,11 @@ KNOWLEDGE_EDGE_TYPES = _RECORD_EDGES | _PEOPLE_EDGES | _TOPIC_EDGES | frozenset(
     "mentionsEntity", "memberOf", "PARENT_CHILD", "userAppRelation",
 })
 
+# Kinds that exist for a caller only through a record they can read.
+_BY_RECORD_KINDS = TAXONOMY_KINDS
 _BATCH = 1000
 _TEAM_PAGE = 200
+_PROOF_RECORDS = 5
 
 
 async def all_teams(graph: IGraphDBProvider, user_key: str, org_id: str, *, is_org_admin: bool) -> list[dict]:
@@ -83,9 +98,11 @@ class KnowledgeVisibilityPolicy:
         self._groups_outside = groups_outside
         self._user_key: str | None = None
         self._teams: list[dict] | None = None
+        self._access_context: EntityAccessContext | None = None
+        self._memberships: dict[tuple[str, str], str] | None = None
 
     async def trim(self, c: Candidates) -> Candidates:
-        shown = await self.visible({n.id for n in c.nodes} | set(c.anchors))
+        shown = await self.visible({n.id for n in c.nodes} | set(c.anchors), linked=_linked_records(c.edges))
         anchors = [a for a in c.anchors if a in shown]
         start = set(anchors)
         edges = [e for e in c.edges
@@ -94,11 +111,14 @@ class KnowledgeVisibilityPolicy:
         keep = start | {end for e in edges for end in (e.from_, e.to)}
         return replace(c, anchors=anchors, edges=edges, nodes=[n for n in c.nodes if n.id in keep])
 
-    async def visible(self, ids: Iterable[NodeId]) -> set[NodeId]:
+    async def visible(
+        self, ids: Iterable[NodeId], *, linked: dict[NodeId, set[str]] | None = None,
+    ) -> set[NodeId]:
+        """The ids the caller may see. ``linked``: record ids a read found joined to a node, which saves looking again."""
         wanted = list(dict.fromkeys(ids))
         out: set[NodeId] = set()
         for i in range(0, len(wanted), _BATCH):
-            out |= await self._visible_batch(wanted[i:i + _BATCH])
+            out |= await self._visible_batch(wanted[i:i + _BATCH], linked or {})
         return out
 
     async def user_key(self) -> str:
@@ -132,23 +152,35 @@ class KnowledgeVisibilityPolicy:
                     ids.add(str(ident))
         return ids
 
-    async def _visible_batch(self, ids: list[NodeId]) -> set[NodeId]:
+    async def memberships(self) -> dict[tuple[str, str], str]:
+        if self._memberships is None:
+            self._memberships = await knowledge_reads.memberships(
+                self._graph, await self.user_key(), self._org_id, {t["id"] for t in await self.teams()},
+            )
+        return self._memberships
+
+    async def access_context(self) -> EntityAccessContext:
+        if self._access_context is None:
+            self._access_context = await get_entity_access_context(
+                None, self._graph, org_id=self._org_id, user_id=self._user_id,
+            )
+        return self._access_context
+
+    async def _within_limit(self, record_ids: set[str]) -> set[str]:
+        if record_ids and self._outside_limit:
+            record_ids -= await self._outside_limit(set(record_ids))
+        return record_ids
+
+    async def _visible_batch(self, ids: list[NodeId], linked: dict[NodeId, set[str]]) -> set[NodeId]:
         parsed = [(nid, p) for nid in ids if (p := parse_knowledge_id(nid))]
         key = await self.user_key()
         if not key:
             return set()
-        edges = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
-        mentioned_from: dict[str, set[str]] = {}
-        for edge in edges:
-            if edge["type"] in _PEOPLE_EDGES | {"mentionsEntity"} | _TOPIC_EDGES and edge["fromKind"] == "record":
-                mentioned_from.setdefault(f"{edge['toKind']}:{edge['toId']}", set()).add(edge["fromId"])
         record_ids = [pair[1] for _nid, pair in parsed if pair[0] in RECORD_KINDS]
-        # A lone entity is still visible when a record the caller can read mentions it.
-        asked = list(dict.fromkeys([*record_ids, *(rid for ids in mentioned_from.values() for rid in ids)]))
+        evidence = [rid for nid, _pair in parsed for rid in linked.get(nid, ())]
+        asked = list(dict.fromkeys([*record_ids, *evidence]))
         access = await self._graph.check_access(key, self._org_id, node_ids=asked) if asked else None
-        readable = set(access.node_ids) if access else set()
-        if readable and self._outside_limit:
-            readable -= await self._outside_limit(set(readable))
+        readable = await self._within_limit(set(access.node_ids) if access else set())
         if self._groups_outside:
             groups = {}
             for _nid, (kind, ident) in parsed:
@@ -160,34 +192,65 @@ class KnowledgeVisibilityPolicy:
 
         team_rows = await self.teams()
         team_ids = {t["id"] for t in team_rows}
-        own_apps = await self._own_app_ids()
-        if own_apps and self._outside_limit:
-            own_apps -= await self._outside_limit(set(own_apps))
+        own_apps = await self._within_limit(await self._own_app_ids())
         # Human members of a team the Teams page would list. Service accounts are already absent.
         co_members = {m["id"] for t in team_rows for m in t.get("members") or [] if m.get("id")}
-
-        own_groups = {e["toId"] for e in edges
-                      if e["type"] == "memberOf" and e["fromKind"] == "user" and e["fromId"] == key
-                      and e["toKind"] in {"group", "role"}}
+        own_groups = set(await self.memberships()) if any(p[0] in {"group", "role"} for _nid, p in parsed) else set()
 
         out: set[NodeId] = set()
+        unproven: list[tuple[NodeId, str, str]] = []
         for nid, (kind, ident) in parsed:
-            if kind == "app" and ident in own_apps:
-                out.add(nid)
-            elif kind in RECORD_KINDS and ident in readable:
-                out.add(nid)
-            elif kind == "team" and ident in team_ids:
-                out.add(nid)
+            if kind == "app":
+                if ident in own_apps or ident in readable:
+                    out.add(nid)
+            elif kind in RECORD_KINDS:
+                if ident in readable:
+                    out.add(nid)
+            elif kind == "team":
+                if ident in team_ids:
+                    out.add(nid)
+            elif kind in {"group", "role"}:
+                if (kind, ident) in own_groups:
+                    out.add(nid)
             elif kind == "user" and ident in {key, self._user_id, "me"}:
                 out.add(nid)
-            elif kind in {"user", "person"} and (ident == key or ident in co_members or _supported(nid, mentioned_from, readable)):
+            elif kind in {"user", "person"} and (ident == key or ident in co_members):
                 out.add(nid)
-            elif kind in {"group", "role"} and ident in own_groups:
+            elif linked.get(nid, set()) & readable:
                 out.add(nid)
-            elif kind in TAXONOMY_KINDS and _supported(nid, mentioned_from, readable):
+            elif kind in _BY_RECORD_KINDS or (kind in {"user", "person"} and ident != "me"):
+                unproven.append((nid, kind, ident))
+        return out | await self._proven(unproven)
+
+    async def _proven(self, wanted: list[tuple[NodeId, str, str]]) -> set[NodeId]:
+        """Of the topics, entities and people no read tied to a record, those with a record the caller can read."""
+        if not wanted:
+            return set()
+        context = await self.access_context()
+        entities = [(ident, kind) for _nid, kind, ident in wanted if kind in _BY_RECORD_KINDS]
+        found = (await probe_permitted_entities(self._graph, context, entities)).permitted if entities else {}
+        out: set[NodeId] = set()
+        for nid, kind, ident in wanted:
+            if kind in _BY_RECORD_KINDS:
+                records = found[ident].records if ident in found else []
+            else:
+                coll = CollectionNames.USERS if kind == "user" else CollectionNames.PEOPLE
+                page = await list_accessible_person_records(
+                    self._graph, context, nodes=[(coll.value, ident)], edge_types=_PEOPLE_EDGES, limit=_PROOF_RECORDS,
+                )
+                records = page.records
+            # shortcut: a connected app's limit is applied to the newest few records only; read more if that hides nodes.
+            if await self._within_limit({str(r["_key"]) for r in records if r.get("_key")}):
                 out.add(nid)
         return out
 
 
-def _supported(nid: str, mentioned_from: dict[str, set[str]], readable: set[str]) -> bool:
-    return bool(mentioned_from.get(nid, set()) & readable)
+def _linked_records(edges: Iterable[GraphEdge]) -> dict[NodeId, set[str]]:
+    """The records each other node is joined to by these edges."""
+    linked: dict[NodeId, set[str]] = {}
+    for edge in edges:
+        for end, other in ((edge.from_, edge.to), (edge.to, edge.from_)):
+            kind, _, ident = end.partition(":")
+            if kind == "record":
+                linked.setdefault(other, set()).add(ident)
+    return linked

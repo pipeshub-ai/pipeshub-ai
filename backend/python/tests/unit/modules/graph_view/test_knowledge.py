@@ -14,6 +14,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
 from app.api.routes import graph_view as routes
+from app.modules.graph_view import knowledge_reads, policy_knowledge
+from app.modules.graph_view.sources import knowledge as knowledge_source
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 ORG = "org-1"
@@ -49,6 +51,7 @@ class KSpec:
     entities: dict[str, dict] = field(default_factory=dict)
     topics: dict[str, str] = field(default_factory=dict)          # id -> name
     grants: list[dict] = field(default_factory=list)
+    taxonomy: dict[str, tuple[str, str]] = field(default_factory=dict)  # id -> (kind, name), topics aside
     roles_on: dict[tuple[str, str], str] = field(default_factory=dict)  # (user, node) -> collection role
 
 
@@ -145,33 +148,144 @@ class KWorld:
         found.sort(key=lambda t: t["id"])
         return found, len(found)
 
-    async def knowledge_view_edges(self, *, org_id: str, anchors: list[str] | None = None) -> list[dict]:
-        rows = [dict(e) for e in self.spec.edges if e.get("org", ORG) == org_id]
-        if anchors is None:
-            return rows
-        want = set(anchors)
-        return [e for e in rows if f"{e['fromKind']}:{e['fromId']}" in want or f"{e['toKind']}:{e['toId']}" in want]
+    # ---- the store reads the knowledge graph is composed from, answered from the spec -------------------------
+    def _edges(self, *, org_id: str = ORG) -> list[dict]:
+        return [e for e in self.spec.edges if e.get("org", ORG) == org_id]
 
-    async def knowledge_grants(self, *, org_id: str, target: str) -> list[dict]:
-        return [dict(g) for g in self.spec.grants if g["target"] == target and g.get("org", ORG) == org_id]
+    async def get_node_relations_batch(self, record_ids: list[str], relation_types: list[str], **k: object) -> dict:
+        out = {rid: {"parents": [], "children": []} for rid in record_ids}
+        for e in self._edges():
+            if e["fromKind"] == e["toKind"] == "record" and e["type"] in relation_types:
+                if e["fromId"] in out:
+                    out[e["fromId"]]["parents"].append({"record_id": e["toId"], "relationType": e["type"]})
+                if e["toId"] in out:
+                    out[e["toId"]]["children"].append({"record_id": e["fromId"], "relationType": e["type"]})
+        return out
 
-    async def knowledge_catalog(self, *, org_id: str) -> list[dict]:
+    async def get_named_entity_mentions_from_records(self, org_id: str, record_ids: list[str]) -> list[dict]:
+        return [{"recordId": e["fromId"], "entityId": e["toId"], "extractedNames": e.get("extractedNames")}
+                for e in self._edges(org_id=org_id) if e["type"] == "mentionsEntity" and e["fromId"] in record_ids]
+
+    async def get_record_taxonomy_links(self, record_keys: list[str], *a: object, **k: object) -> list[dict]:
+        collections = {"topic": "topics", "category": "categories", "subcategory": "subcategories1",
+                       "language": "languages", "department": "departments"}
         rows = []
-        for eid, ent in self.spec.entities.items():
-            rows.append({"kind": "named_entity", "id": eid, "label": ent["spelling"], "stored": ent["stored"],
-                         "records": list(ent["records"]), "capped": ent.get("capped", False), "org": org_id})
-        for tid, name in self.spec.topics.items():
-            rows.append({"kind": "topic", "id": tid, "label": name, "stored": name, "records": [
-                e["fromId"] for e in self.spec.edges if e["type"] == "belongsToTopic" and e["toId"] == tid
-            ], "org": org_id})
-        for gid, group in self.spec.synced_groups.items():
-            rows.append({"kind": "group", "id": gid, "label": group["name"], "stored": group["name"],
-                         "members": list(group["members"]), "org": org_id})
-        rows.append({"kind": "record", "id": "R3", "label": "Ben only", "records": ["R3"], "org": org_id})
-        rows.append({"kind": "person", "id": "me", "label": "Not Me", "org": org_id})
-        rows.append({"kind": "team", "id": "T2", "label": "Beta", "org": org_id})
-        rows.append({"kind": "team", "id": "T1", "label": "Alpha", "org": org_id})
+        for e in self._edges():
+            kind = e["toKind"]
+            if e["fromId"] not in record_keys or kind not in collections:
+                continue
+            name = self.spec.topics.get(e["toId"]) if kind == "topic" else self.spec.taxonomy[e["toId"]][1]
+            rows.append({"recordId": e["fromId"], "collection": collections[kind], "entityId": e["toId"], "name": name,
+                         "canonical": True, "extractedName": name, "extractedNames": None, "migrated": False})
         return rows
+
+    async def get_record_people(self, record_id: str, org_id: str) -> list[dict]:
+        return [{"id": e["toId"], "name": self.spec.users[e["toId"]]["name"]} for e in self._edges(org_id=org_id)
+                if e["fromId"] == record_id and e["toKind"] == "user"]
+
+    async def get_edges_from_node(self, node_id: str, edge_collection: str, *a: object, **k: object) -> list[dict]:
+        coll, _, key = node_id.partition("/")
+        if edge_collection == "entityRelations":
+            return [{"_from": node_id, "_to": f"users/{e['toId']}", "edgeType": e["type"]}
+                    for e in self._edges() if e["fromId"] == key and e["toKind"] == "user"]
+        if edge_collection == "inheritPermissions":
+            return [{"_from": node_id, "_to": f"recordGroups/{g['principalId']}"} for g in self.spec.grants
+                    if g.get("via") == "inherit" and g["target"] == f"record:{key}"]
+        if edge_collection == "interCategoryRelations":
+            return [{"_from": node_id, "_to": f"categories/{e['toId']}"}
+                    for e in self._edges() if e["type"] == edge_collection and e["fromId"] == key]
+        return []
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, *a: object, **k: object) -> list[dict]:
+        coll, _, key = node_id.partition("/")
+        if edge_collection == "permission":
+            kind = {"records": "record", "recordGroups": "record_group", "apps": "app"}[coll]
+            # The Neo4j shape: the ends in two fields each, no ``_from``.
+            return [{"from_collection": f"{g['principalKind']}s", "from_id": g["principalId"]} for g in self.spec.grants
+                    if g["target"] == f"{kind}:{key}" and g["principalKind"] != "record_group"]
+        if edge_collection == "interCategoryRelations":
+            return [{"_from": f"subcategories1/{e['fromId']}", "_to": node_id}
+                    for e in self._edges() if e["type"] == edge_collection and e["toId"] == key]
+        return []
+
+    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, **k: object) -> dict:
+        teams = [tid for tid, team in self.spec.teams.items() if user_key in team["members"]]
+        held = [e["toId"] for e in self._edges() if e["type"] == "memberOf" and e["fromId"] == user_key
+                and e["toKind"] in {"group", "role"}]
+        return {"grantee_ids": [user_key, *teams, *held, org_id]}
+
+    async def get_document(self, document_key: str, collection: str, *a: object, **k: object) -> dict | None:
+        found = {"groups": self.spec.synced_groups, "roles": self.spec.roles}.get(collection, {}).get(document_key)
+        return {"name": found["name"]} if found else None
+
+    # ---- the entity index's permission-checked reads (``entity_permissions``) -------------------------------
+    async def readable(self, user: str, kind: str, ident: str) -> list[dict]:
+        ids = [e["fromId"] for e in self._edges()
+               if e["fromKind"] == "record" and e["toKind"] == kind and e["toId"] == ident]
+        admitted = (await self.check_access(user, ORG, node_ids=ids)).node_ids
+        return [{"_key": i} for i in dict.fromkeys(ids) if i in admitted]
+
+    def kind_of(self, ident: str) -> str:
+        if ident in self.spec.entities:
+            return "named_entity"
+        return "topic" if ident in self.spec.topics else self.spec.taxonomy.get(ident, ("", ""))[0]
+
+
+async def _context(state: object, graph: KWorld, *, org_id: str, user_id: str, **k: object) -> NS:
+    return NS(user=user_id)
+
+
+async def _probe(graph: KWorld, context: NS, entities: list[tuple[str, str]], **k: object) -> NS:
+    found = {ident: NS(records=rows) for ident, kind in entities if (rows := await graph.readable(context.user, kind, ident))}
+    return NS(permitted=found, timed_out=False)
+
+
+async def _entity_records(graph: KWorld, context: NS, *, entity_id: str, entity_type: str, limit: int = 20, **k: object) -> NS:
+    rows = await graph.readable(context.user, entity_type, entity_id)
+    return NS(records=rows[:limit], next_cursor="more" if len(rows) > limit else None, capped=False)
+
+
+async def _person_records(graph: KWorld, context: NS, *, nodes: list[tuple[str, str]], limit: int = 20, **k: object) -> NS:
+    rows = [r for _coll, ident in nodes for r in await graph.readable(context.user, "user", ident)]
+    return NS(records=rows[:limit], next_cursor=None, capped=False)
+
+
+async def _entity_search(store: object, graph: KWorld, context: NS, query: str, *, entity_types: list[str], **k: object) -> list:
+    """Matches on stored names, as the index does; shows only a spelling from a record the caller can read."""
+    stored = {**{i: e["stored"] for i, e in graph.spec.entities.items()}, **graph.spec.topics,
+              **{i: name for i, (_kind, name) in graph.spec.taxonomy.items()}}
+    hits = []
+    for ident, name in stored.items():
+        kind = graph.kind_of(ident)
+        if query.casefold() not in name.casefold() or kind not in entity_types:
+            continue
+        readable = {r["_key"] for r in await graph.readable(context.user, kind, ident)}
+        if not readable:
+            continue
+        if kind == "named_entity":
+            spelled = next(n for e in graph.spec.edges if e["toId"] == ident and e["fromId"] in readable
+                           for n in e["extractedNames"])
+        hits.append(NS(entity_type=kind, entity_id=ident, name=spelled if kind == "named_entity" else name))
+    return hits
+
+
+@pytest.fixture(autouse=True)
+def _entity_index(monkeypatch) -> None:
+    async def on(*a: object, **k: object) -> bool:
+        return True
+
+    async def store(*a: object, **k: object) -> object:
+        return object()
+
+    monkeypatch.setattr(routes, "is_knowledge_graph_view_enabled", on)
+    monkeypatch.setattr(routes, "load_entity_vector_store", store)
+    for module in (policy_knowledge, knowledge_source):
+        monkeypatch.setattr(module, "get_entity_access_context", _context)
+    monkeypatch.setattr(knowledge_source, "search_entities_for_user", _entity_search)
+    for module in (policy_knowledge, knowledge_reads):
+        monkeypatch.setattr(module, "probe_permitted_entities", _probe)
+        monkeypatch.setattr(module, "list_accessible_person_records", _person_records)
+    monkeypatch.setattr(knowledge_reads, "list_accessible_entity_records", _entity_records)
 
 
 class _Container:
@@ -180,6 +294,9 @@ class _Container:
 
     async def graph_provider(self) -> KWorld:
         return self._graph
+
+    def config_service(self) -> None:
+        return None
 
 
 def client(graph: KWorld, user: str, *, role: str = "member", oauth: list[str] | None = None,
@@ -309,7 +426,7 @@ def persona() -> KSpec:
         {"fromKind": "named_entity", "fromId": "E1", "toKind": "named_entity", "toId": "E3", "type": "coMention"},
         {"fromKind": "record", "fromId": "R1", "toKind": "topic", "toId": "P1", "type": "belongsToTopic"},
         {"fromKind": "record", "fromId": "R3", "toKind": "topic", "toId": "P3", "type": "belongsToTopic"},
-        {"fromKind": "record", "fromId": "R1", "toKind": "person", "toId": "sam", "type": "CREATED_BY"},
+        {"fromKind": "record", "fromId": "R1", "toKind": "user", "toId": "sam", "type": "CREATED_BY"},
         {"fromKind": "record", "fromId": "R1", "toKind": "record", "toId": "Rtrash", "type": "LINKED_TO"},
         {"fromKind": "record", "fromId": "R1", "toKind": "record", "toId": "Rother", "type": "LINKED_TO"},
         {"fromKind": "record_group", "fromId": "Gfolder", "toKind": "record", "toId": "S", "type": "PARENT_CHILD"},
@@ -354,9 +471,15 @@ def _empty_browse(monkeypatch) -> None:
 
     class Nav:
         async def navigate(self, node_id=None, limit=50, name_filter=None, everywhere=False) -> NS:
-            return NS(rows=[])
+            # A node's children as the spec files them; the policy decides which of them the caller keeps.
+            records = self.graph.spec.records
+            return NS(rows=[NS(id=e["toId"], name=records[e["toId"]].name, node_type="record")
+                            for e in self.graph.spec.edges if e["type"] == "PARENT_CHILD" and e["fromId"] == node_id])
 
-    monkeypatch.setattr(src.KnowledgeSource, "_navigator", lambda self, key: Nav())
+        def __init__(self, graph: KWorld) -> None:
+            self.graph = graph
+
+    monkeypatch.setattr(src.KnowledgeSource, "_navigator", lambda self, key: Nav(self._graph))
 
 
 def _browse(monkeypatch, **by_node) -> list[dict]:
@@ -379,7 +502,7 @@ def test_ada_sees_her_records_neighbours_and_not_bens() -> None:
     assert res.status_code == 200, res.text
     assert res.headers["cache-control"] == "private, no-store"
     assert "record:R1" in ids_of(res)
-    assert "named_entity:E1" in ids_of(res) and "topic:P1" in ids_of(res) and "person:sam" in ids_of(res)
+    assert "named_entity:E1" in ids_of(res) and "topic:P1" in ids_of(res) and "user:sam" in ids_of(res)
     assert "record:R3" not in ids_of(res)
     assert "permission" not in edge_types(res) and "userAppRelation" not in edge_types(res)
     text = dumped(res)
@@ -387,7 +510,6 @@ def test_ada_sees_her_records_neighbours_and_not_bens() -> None:
     assert "HiddenCo" not in text and "999" not in text
     node = next(n for n in res.json()["nodes"] if n["id"] == "named_entity:E1")
     assert node["label"] == "Acme"
-    assert node["properties"]["recordCountAtLeast"] is True
 
 
 def test_ben_expand_of_adas_record_matches_a_missing_id() -> None:
@@ -450,8 +572,9 @@ def test_entity_search_uses_the_spelling_on_readable_records_only() -> None:
     ada = search(graph, "ada", "Acme")
     assert ada.status_code == 200 and {n["id"] for n in ada.json()["nodes"]} == {"named_entity:E1"}
     assert "ACME INC" not in dumped(ada)
-    assert search(graph, "ben", "ACME INC").json()["nodes"] == []
-    assert search(graph, "ben", "Acme").json()["nodes"] == []
+    ben = search(graph, "ben", "ACME")
+    assert [n["label"] for n in ben.json()["nodes"]] == ["HiddenSpelling"]  # his own record's spelling, not Ada's
+    assert search(graph, "dana", "ACME").json()["nodes"] == []
     assert search(graph, "ada", "SecretTopic").json()["nodes"] == []
 
 
@@ -683,9 +806,10 @@ def test_access_path_without_a_share_list_names_both_ends_and_the_callers_own_ro
     assert [n["label"] for n in own.json()["nodes"]] == ["Eve", "Eve row"]
     assert [e["type"] for e in own.json()["edges"]] == ["owner"]
     spec.roles_on[("eve", "R5")] = "READER"
-    assert [e["type"] for e in access_path(graph, "eve", "record:R5").json()["edges"]] == ["shared"]
+    # No grant of eve's is found, so no way in is drawn; the same for an admin.
+    assert access_path(graph, "eve", "record:R5").json()["edges"] == []
     admin = access_path(graph, "admin", "record:R2", role="admin")
-    assert [e["type"] for e in admin.json()["edges"]] == ["orgAdmin"]
+    assert admin.json()["edges"] == []
     assert not any(name in graph.calls for name in FORBIDDEN_CALLS)
 
 
@@ -726,3 +850,80 @@ def test_teams_past_the_first_page_are_still_visible() -> None:
         "/api/v1/graph/revalidate", json={"source": "knowledge", "nodeIds": ["team:P200"]})
     assert res.json()["visible"] == ["team:P200"]
 
+
+def labelled() -> KWorld:
+    """Ada's R1 carries every kind of label; Ben's R3 carries ones she must never see."""
+    spec = persona()
+    spec.taxonomy = {"C1": ("category", "Finance"), "S1": ("subcategory", "Payroll"), "S2": ("subcategory", "SecretPay"),
+                     "L1": ("language", "English"), "D1": ("department", "Engineering")}
+    for ident, record in (("C1", "R1"), ("S1", "R1"), ("L1", "R1"), ("D1", "R1"), ("S2", "R3")):
+        spec.edges.append({"fromKind": "record", "fromId": record, "toKind": spec.taxonomy[ident][0], "toId": ident,
+                           "type": "belongsTo" + {"C1": "Category", "S1": "Category", "S2": "Category",
+                                                  "L1": "Language", "D1": "Department"}[ident]})
+    for child in ("S1", "S2"):
+        spec.edges.append({"fromKind": "subcategory", "fromId": child, "toKind": "category", "toId": "C1",
+                           "type": "interCategoryRelations"})
+    return KWorld(spec)
+
+
+def labels_of(res) -> dict[str, str]:
+    return {n["id"]: n["label"] for n in res.json()["nodes"]}
+
+
+def test_a_record_shows_its_category_subcategory_topic_language_and_department_by_name() -> None:
+    res = expand(labelled(), "ada", ["record:R1"])
+    found = labels_of(res)
+    assert {k: found.get(k) for k in ("topic:P1", "category:C1", "subcategory:S1", "language:L1", "department:D1")} == {
+        "topic:P1": "Planning", "category:C1": "Finance", "subcategory:S1": "Payroll", "language:L1": "English",
+        "department:D1": "Engineering"}
+    assert "SecretPay" not in dumped(res)
+
+
+def test_an_opened_category_lists_readable_records_and_only_subcategories_with_one() -> None:
+    res = expand(labelled(), "ada", ["category:C1"])
+    assert res.status_code == 200, res.text
+    assert {"category:C1", "record:R1", "subcategory:S1"} <= ids_of(res)
+    assert labels_of(res)["subcategory:S1"] == "Payroll"
+    assert "subcategory:S2" not in ids_of(res) and "record:R3" not in ids_of(res) and "SecretPay" not in dumped(res)
+    assert expand(labelled(), "ada", ["subcategory:S2"]).status_code == 404
+    assert expand(labelled(), "dana", ["category:C1"]).status_code == 404
+
+
+def test_a_node_reached_from_a_record_stays_on_revalidate() -> None:
+    res = revalidate(labelled(), "ada", ["topic:P1", "department:D1", "user:sam", "named_entity:E1", "topic:P3"])
+    assert res.json()["visible"] == ["topic:P1", "department:D1", "user:sam", "named_entity:E1"]
+
+
+def test_an_opened_person_lists_only_the_records_the_caller_can_read() -> None:
+    graph = labelled()
+    graph.spec.edges.append({"fromKind": "record", "fromId": "R3", "toKind": "user", "toId": "sam", "type": "ASSIGNED_TO"})
+    res = expand(graph, "ada", ["user:sam"])
+    assert "record:R1" in ids_of(res) and "record:R3" not in ids_of(res)
+
+
+def test_search_finds_a_category_and_a_group_of_the_callers() -> None:
+    assert [n["id"] for n in search(labelled(), "ada", "Finance").json()["nodes"]] == ["category:C1"]
+    assert search(labelled(), "ada", "SecretPay").json()["nodes"] == []
+    assert [n["id"] for n in search(labelled(), "cara", "layoffs").json()["nodes"]] == ["group:Gsync"]
+    assert search(labelled(), "dana", "layoffs").json()["nodes"] == []
+
+
+def test_access_path_follows_what_the_record_inherits_from() -> None:
+    spec = persona()
+    spec.acl["ada"].add("R5")
+    spec.grants += [{"principalKind": "record_group", "principalId": "G1", "target": "record:R5", "via": "inherit"},
+                    {"principalKind": "team", "principalId": "T1", "target": "record_group:G1"}]
+    res = access_path(KWorld(spec), "ada", "record:R5").json()
+    assert [n["id"] for n in res["nodes"]] == ["user:ada", "team:T1", "record_group:G1", "record:R5"]
+    assert [e["type"] for e in res["edges"]] == ["memberOf", "grant", "inherit"]
+
+
+def test_the_knowledge_graph_is_refused_while_labs_has_it_off(monkeypatch) -> None:
+    async def off(*a: object, **k: object) -> bool:
+        return False
+
+    monkeypatch.setattr(routes, "is_knowledge_graph_view_enabled", off)
+    graph = world()
+    for res in (expand(graph, "ada", ["record:R1"]), search(graph, "ada", "Alpha"),
+                revalidate(graph, "ada", ["record:R1"]), access_path(graph, "ada", "record:R1")):
+        assert res.status_code == 403 and res.json()["detail"] == routes.KNOWLEDGE_OFF

@@ -41,7 +41,9 @@ from app.modules.graph_view.policy_knowledge import KnowledgeVisibilityPolicy
 from app.modules.graph_view.service import NOT_FOUND, GraphViewError, GraphViewService
 from app.modules.graph_view.sources.code import CodeSource
 from app.modules.graph_view.sources.knowledge import KnowledgeSource, bind_admin
+from app.services.featureflag.platform_settings import is_knowledge_graph_view_enabled
 from app.telemetry.modules import graph_view_metrics
+from app.utils.entity_vector_store import load_entity_vector_store
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -50,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 NO_STORE = {"Cache-Control": "private, no-store"}
 UNAVAILABLE = "Graph unavailable."
+KNOWLEDGE_OFF = "The knowledge graph is turned off. An administrator can turn it on in Labs."
 
 
 class _NoStoreRoute(APIRoute):
@@ -84,11 +87,17 @@ async def _service(
     graph_provider = await request.app.container.graph_provider()
     org_id, user_id = _caller(request)
     admin = is_request_admin(request)
+    entity_store = None
+    if isinstance(body, KnowledgeSearchRequest):
+        entity_store = await load_entity_vector_store(request.app.container, logger, org_id)
     service = GraphViewService({
         "code": CodeSource(graph_provider, org_id, user_id),
-        "knowledge": bind_admin(KnowledgeSource(graph_provider, org_id, user_id), is_admin=admin),
+        "knowledge": bind_admin(
+            KnowledgeSource(graph_provider, org_id, user_id, entity_store=entity_store), is_admin=admin),
     })
     await require_scopes(service.scope_for(body.source))(request)
+    if body.source == "knowledge" and not await is_knowledge_graph_view_enabled(request.app.container.config_service()):
+        raise HTTPException(403, KNOWLEDGE_OFF)
     access = RecordAccess(graph_provider, org_id, user_id)
     if body.source == "knowledge":
         # Without a connected app's limit there is nothing to narrow, so no group is read for it.

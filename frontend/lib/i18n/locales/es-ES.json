@@ -8499,7 +8499,8 @@
       "revoked": "El elemento que estabas viendo ya no está disponible.",
       "partial": "Algunos grupos de enlaces no se pudieron cargar. Inténtalo de nuevo."
     },
-    "title": "Grafo de conocimiento",
+    "title": "Grafo de código",
+    "knowledgeTitle": "Grafo de conocimiento",
     "ui": {
       "back": "Atrás",
       "forward": "Adelante",
@@ -8529,7 +8530,7 @@
       "emptyPrompt": "Busca arriba una función, método o clase para ver qué la llama y a qué llama.",
       "disclosure": "Solo muestra lo que puedes consultar.",
       "legendInferred": "Discontinua: enlace inferido",
-      "disabled": "El grafo de conocimiento no está habilitado.",
+      "disabled": "El grafo de código no está habilitado.",
       "search": {
         "repo": "Repositorio",
         "repoPlaceholder": "Elige un repositorio",
@@ -8782,7 +8783,18 @@
         "KB": "colección"
       },
       "kind": {
-        "record_group": "grupo"
+        "record_group": "grupo",
+        "topic": "tema",
+        "category": "categoría",
+        "subcategory": "subcategoría",
+        "department": "departamento",
+        "language": "idioma",
+        "named_entity": "entidad con nombre",
+        "user": "persona",
+        "person": "persona",
+        "team": "equipo",
+        "group": "grupo",
+        "role": "rol"
       },
       "retry": "Reintentar"
     }

@@ -8466,7 +8466,8 @@
       "revoked": "The item you were looking at is no longer available.",
       "partial": "Some link groups couldn't load. Try again."
     },
-    "title": "Knowledge graph",
+    "title": "Code graph",
+    "knowledgeTitle": "Knowledge graph",
     "ui": {
       "back": "Back",
       "forward": "Forward",
@@ -8496,7 +8497,7 @@
       "emptyPrompt": "Search for a function, method or class above to see what calls it and what it calls.",
       "disclosure": "Shows only what you can access.",
       "legendInferred": "Dashed: inferred link",
-      "disabled": "The knowledge graph isn't enabled.",
+      "disabled": "The code graph isn't enabled.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Choose a repository",
@@ -8749,7 +8750,18 @@
         "KB": "collection"
       },
       "kind": {
-        "record_group": "group"
+        "record_group": "group",
+        "topic": "topic",
+        "category": "category",
+        "subcategory": "subcategory",
+        "department": "department",
+        "language": "language",
+        "named_entity": "named entity",
+        "user": "person",
+        "person": "person",
+        "team": "team",
+        "group": "group",
+        "role": "role"
       },
       "retry": "Try again"
     }

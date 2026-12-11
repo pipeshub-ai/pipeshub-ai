@@ -10,6 +10,7 @@ import { useThemeAppearance } from '@/app/components/theme-provider';
 import { FindBar, type Match } from '@/app/(main)/data-explorer/components/find-bar';
 import { FoldButton } from '@/app/(main)/data-explorer/components/fold-button';
 import type { ExplorerGraph } from '@/app/(main)/data-explorer/engine/model';
+import { selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { GraphApi } from '../api';
 import { ExplorerController } from '../controller';
 import { probeCapabilities } from '../engine/capabilities';
@@ -76,6 +77,9 @@ export function GraphExplorer() {
   const pathname = usePathname();
   const params = useSearchParams();
   const store = useGraphStore();
+  const knowledgeEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
+  /** The tab an address asks for; code only while the knowledge graph is off. */
+  const tabOf = (search: URLSearchParams) => (knowledgeEnabled ? parseGraphTab(search) : 'code');
   const controller = useMemo(() => new ExplorerController(GraphApi), []);
   const { model, failure, failureDetail, loading, lastAdded, selectionGone, moving, path } = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
@@ -184,7 +188,7 @@ export function GraphExplorer() {
   useEffect(() => {
     started.current = true;
     const url = parseGraphUrl(params);
-    const source = parseGraphTab(params);
+    const source = tabOf(params);
     useGraphStore.getState().setGraphSource(source);
     // The knowledge graph has no filters: a link that carries code ones must not apply them.
     if (source === 'code') store.setFilters({ direction: url.direction, edgeTypes: url.edgeTypes, includeTests: url.includeTests });
@@ -239,7 +243,7 @@ export function GraphExplorer() {
       return;
     }
     if (pendingWrites().includes(search)) return;
-    const nextSource = parseGraphTab(params);
+    const nextSource = tabOf(params);
     if (nextSource === useGraphStore.getState().graphSource) return;
     useGraphStore.getState().setGraphSource(nextSource);
     if (nextSource === 'knowledge') useGraphStore.getState().setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
@@ -661,31 +665,33 @@ export function GraphExplorer() {
         <Flex align="center" gap="3" wrap="wrap" style={narrow ? { display: 'contents' } : { minWidth: 0 }}>
           <Flex align="center" gap="2" style={narrow ? { flex: '1 1 0', minWidth: 0, order: 0 } : undefined}>
             {narrow ? null : <MaterialIcon name="hub" size={20} color="var(--accent-11)" />}
-            <SegmentedControl.Root
-              size="2"
-              style={{ flexShrink: 0, ...(narrow ? { flex: 1 } : {}) }}
-              value={store.graphSource}
-              onValueChange={(value) => {
-                const nextSource = value === 'knowledge' ? 'knowledge' : 'code';
-                const now = useGraphStore.getState();
-                if (nextSource === now.graphSource) return;
-                tabs.current[now.graphSource] = { view: controller.takeView(), store: keepOf(now) };
-                now.setGraphSource(nextSource);
-                const kept = tabs.current[nextSource];
-                // While access cannot be checked nothing kept is drawn back.
-                if (kept && now.verify !== 'blank') {
-                  useGraphStore.setState(kept.store);
-                  controller.restoreView(kept.view);
-                  return;
-                }
-                if (nextSource === 'knowledge') now.setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
-                if (!nodeFitsSource(nextSource, now.node)) now.clearFocus();
-                controller.clear();
-              }}
-            >
-              <SegmentedControl.Item value="knowledge">{t('graph.knowledge.tab', { defaultValue: 'Knowledge' })}</SegmentedControl.Item>
-              <SegmentedControl.Item value="code">{t('graph.knowledge.codeTab', { defaultValue: 'Code' })}</SegmentedControl.Item>
-            </SegmentedControl.Root>
+            {knowledgeEnabled ? (
+              <SegmentedControl.Root
+                size="2"
+                style={{ flexShrink: 0, ...(narrow ? { flex: 1 } : {}) }}
+                value={store.graphSource}
+                onValueChange={(value) => {
+                  const nextSource = value === 'knowledge' ? 'knowledge' : 'code';
+                  const now = useGraphStore.getState();
+                  if (nextSource === now.graphSource) return;
+                  tabs.current[now.graphSource] = { view: controller.takeView(), store: keepOf(now) };
+                  now.setGraphSource(nextSource);
+                  const kept = tabs.current[nextSource];
+                  // While access cannot be checked nothing kept is drawn back.
+                  if (kept && now.verify !== 'blank') {
+                    useGraphStore.setState(kept.store);
+                    controller.restoreView(kept.view);
+                    return;
+                  }
+                  if (nextSource === 'knowledge') now.setFilters({ direction: 'any', edgeTypes: [], includeTests: false });
+                  if (!nodeFitsSource(nextSource, now.node)) now.clearFocus();
+                  controller.clear();
+                }}
+              >
+                <SegmentedControl.Item value="knowledge">{t('graph.knowledge.tab', { defaultValue: 'Knowledge' })}</SegmentedControl.Item>
+                <SegmentedControl.Item value="code">{t('graph.knowledge.codeTab', { defaultValue: 'Code' })}</SegmentedControl.Item>
+              </SegmentedControl.Root>
+            ) : null}
           </Flex>
           <Toolbar
             direction={store.direction}

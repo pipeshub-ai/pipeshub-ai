@@ -13,7 +13,7 @@ import { Link } from '@/lib/navigation';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { useNotificationStore } from '@/app/(main)/notifications/store';
-import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
+import { useFeatureFlagsStore, selectKnowledgeGraphEnabled, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { usePathname, useRouter } from 'next/navigation';
 import { readRailMemory, writeRailMemory } from './rail-memory';
 import { JobsNavEntries } from './jobs-nav-entries';
@@ -30,7 +30,9 @@ interface NavItem {
   beta?: boolean;
 }
 
-const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/?tab=knowledge', beta: true };
+const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/', beta: true };
+/** The same row once Labs turns the knowledge graph on. */
+const KNOWLEDGE_NAV_ITEM: NavItem = { ...GRAPH_NAV_ITEM, labelKey: 'graph.knowledgeTitle', route: '/graph/?tab=knowledge' };
 
 /** Primary navigation items — labels resolved via i18n */
 const MAIN_NAV_ITEMS: NavItem[] = [
@@ -197,6 +199,7 @@ export function StaticNavSection() {
   useEffect(() => {
     if (projectsFlag !== null) writeRailMemory('projects', projectsFlag ? 1 : 0);
   }, [projectsFlag]);
+  const knowledgeGraphEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
   const pathname = usePathname();
   const router = useRouter();
 
@@ -234,7 +237,7 @@ export function StaticNavSection() {
           onClick={closeOnMobile}
         />
       )}
-      {MAIN_NAV_ITEMS.map((item) => (
+      {MAIN_NAV_ITEMS.map((entry) => (knowledgeGraphEnabled && entry === GRAPH_NAV_ITEM ? KNOWLEDGE_NAV_ITEM : entry)).map((item) => (
         <NavRow
           key={item.route}
           icon={item.icon}

@@ -8596,7 +8596,8 @@
       "revoked": "Položka, kterou jste si prohlíželi, již není dostupná.",
       "partial": "Některé skupiny vazeb se nepodařilo načíst. Zkuste to znovu."
     },
-    "title": "Znalostní graf",
+    "title": "Graf kódu",
+    "knowledgeTitle": "Znalostní graf",
     "ui": {
       "back": "Zpět",
       "forward": "Vpřed",
@@ -8626,7 +8627,7 @@
       "emptyPrompt": "Vyhledejte nahoře funkci, metodu nebo třídu a uvidíte, co ji volá a co volá ona.",
       "disclosure": "Zobrazuje jen to, k čemu máte přístup.",
       "legendInferred": "Přerušovaná čára: odvozená vazba",
-      "disabled": "Znalostní graf není povolen.",
+      "disabled": "Graf kódu není povolen.",
       "search": {
         "repo": "Repozitář",
         "repoPlaceholder": "Vyberte repozitář",
@@ -8879,7 +8880,18 @@
         "KB": "kolekce"
       },
       "kind": {
-        "record_group": "skupina"
+        "record_group": "skupina",
+        "topic": "téma",
+        "category": "kategorie",
+        "subcategory": "podkategorie",
+        "department": "oddělení",
+        "language": "jazyk",
+        "named_entity": "pojmenovaná entita",
+        "user": "osoba",
+        "person": "osoba",
+        "team": "tým",
+        "group": "skupina",
+        "role": "role"
       },
       "retry": "Zkusit znovu"
     }

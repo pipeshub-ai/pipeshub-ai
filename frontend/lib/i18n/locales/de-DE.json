@@ -8402,7 +8402,8 @@
       "revoked": "Das Element, das Sie angesehen haben, ist nicht mehr verfügbar.",
       "partial": "Einige Verknüpfungsgruppen konnten nicht geladen werden. Versuchen Sie es erneut."
     },
-    "title": "Wissensgraph",
+    "title": "Code-Graph",
+    "knowledgeTitle": "Wissensgraph",
     "ui": {
       "back": "Zurück",
       "forward": "Vor",
@@ -8432,7 +8433,7 @@
       "emptyPrompt": "Suchen Sie oben nach einer Funktion, Methode oder Klasse, um zu sehen, was sie aufruft und von wem sie aufgerufen wird.",
       "disclosure": "Zeigt nur, worauf Sie Zugriff haben.",
       "legendInferred": "Gestrichelt: abgeleitete Verknüpfung",
-      "disabled": "Der Wissensgraph ist nicht aktiviert.",
+      "disabled": "Der Code-Graph ist nicht aktiviert.",
       "search": {
         "repo": "Repository",
         "repoPlaceholder": "Repository wählen",
@@ -8685,7 +8686,18 @@
         "KB": "Sammlung"
       },
       "kind": {
-        "record_group": "Gruppe"
+        "record_group": "Gruppe",
+        "topic": "Thema",
+        "category": "Kategorie",
+        "subcategory": "Unterkategorie",
+        "department": "Abteilung",
+        "language": "Sprache",
+        "named_entity": "benannte Entität",
+        "user": "Person",
+        "person": "Person",
+        "team": "Team",
+        "group": "Gruppe",
+        "role": "Rolle"
       },
       "retry": "Erneut versuchen"
     }

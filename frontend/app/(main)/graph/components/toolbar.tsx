@@ -63,7 +63,7 @@ export function Toolbar(props: ToolbarProps) {
       gap={compact ? '2' : '3'}
       wrap="wrap"
       role="toolbar"
-      aria-label={t('graph.title')}
+      aria-label={t(code ? 'graph.title' : 'graph.knowledgeTitle')}
       // With the code controls a phone gives the toolbar a row of its own; without them it is two buttons and shares the tabs' row.
       style={compact ? (code ? { flexBasis: '100%', order: 2, minWidth: 0 } : { order: 1, minWidth: 0 }) : { maxWidth: '100%', minWidth: 0 }}
     >

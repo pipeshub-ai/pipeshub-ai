@@ -3,6 +3,9 @@
 import { useEffect, useState } from 'react';
 import { Button, Flex, Link, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { withCurrentOrgId } from '@/lib/navigation';
+import { GRAPH_EXPLORER_ACTIVE } from '../active';
 import { GraphApi } from '../api';
 
 interface Neighbour {
@@ -10,8 +13,21 @@ interface Neighbour {
   label: string;
 }
 
-/** One hop of a record the caller can already open, inside the file preview. */
+/** A record opens its own page, with its preview; anything else opens at its place in the graph. */
+function neighbourHref(id: string): string {
+  return id.startsWith('record:')
+    ? withCurrentOrgId(`/record/${encodeURIComponent(id.slice('record:'.length))}/`)
+    : `/graph/?tab=knowledge&node=${encodeURIComponent(id)}`;
+}
+
+/** The knowledge graph's neighbours of a previewed record. Nothing while the knowledge graph is off. */
 export function RelatedRecords({ recordId }: { recordId: string }) {
+  const enabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
+  return enabled && GRAPH_EXPLORER_ACTIVE ? <Neighbours recordId={recordId} /> : null;
+}
+
+/** One hop of a record the caller can already open, inside the file preview. */
+function Neighbours({ recordId }: { recordId: string }) {
   const { t } = useTranslation();
   const [state, setState] = useState<'wait' | 'ready' | 'error'>('wait');
   const [neighbours, setNeighbours] = useState<Neighbour[]>([]);
@@ -47,7 +63,7 @@ export function RelatedRecords({ recordId }: { recordId: string }) {
         <Text size="1" color="gray">{t('graph.knowledge.relatedEmpty', { defaultValue: 'Nothing else you can read is one step away.' })}</Text>
       ) : null}
       {neighbours.map((neighbour) => (
-        <Link key={neighbour.id} href={`/graph/?tab=knowledge&node=${encodeURIComponent(neighbour.id)}`} size="1">
+        <Link key={neighbour.id} href={neighbourHref(neighbour.id)} size="1">
           {neighbour.label}
         </Link>
       ))}

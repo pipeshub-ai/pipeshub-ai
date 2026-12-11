@@ -20,7 +20,6 @@ READS = frozenset("""
     kh_pages_read_grants kh_refresh_plans kh_warm_classes
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
-    knowledge_catalog knowledge_grants knowledge_view_edges
     kh_refresh_plans
     count_org_nodes
     sample_record_ids_in_group

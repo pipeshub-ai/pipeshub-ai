@@ -1,7 +1,7 @@
 """One hop of the knowledge graph, for nodes the policy has already admitted.
 
-Labels of a named entity are spellings on records the caller can read. Stored
-names and aliases are not copied onto the node. Team members come from
+Labels of a topic or named entity are spellings on records the caller can read.
+Stored names and aliases are not copied onto the node. Team members come from
 ``get_user_teams``, never from an unscoped member list.
 """
 from __future__ import annotations
@@ -13,21 +13,34 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES
 from app.config.constants.service import OAuthScopes
+from app.modules.retrieval.entity_permissions import (
+    get_entity_access_context,
+    search_entities_for_user,
+)
 
+from .. import knowledge_reads
+from ..knowledge_reads import RELATION_CAP
 from ..models import Candidates, GraphEdge, GraphNode
-from ..policy_knowledge import KNOWLEDGE_EDGE_TYPES, all_teams, parse_knowledge_id
+from ..policy_knowledge import (
+    KNOWLEDGE_EDGE_TYPES,
+    TAXONOMY_KINDS,
+    all_teams,
+    parse_knowledge_id,
+)
 
 if TYPE_CHECKING:
     from app.agents.actions.code_graph.ops import RecordAccess
     from app.agents.actions.knowledge_graph.navigator import GraphNavigator
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.transformers.entity_vectorstore import EntityVectorStore
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
     from ..models import ExpandQuery, ResolveRequest
 
 _MEMBERSHIP = "memberOf"
 _DEFAULT_SKIP = frozenset({_MEMBERSHIP})
-# The most record relations a store read keeps per record and direction.
-_RELATION_CAP = 200
+# Records listed under an opened topic, entity or person when the caller asked for no page size.
+_DEFAULT_ROWS = 50
 
 
 def _edge_id(src: str, dst: str, kind: str) -> str:
@@ -46,10 +59,15 @@ def _kind_of(node_type: str) -> str:
 class KnowledgeSource:
     scope = OAuthScopes.KB_READ.value
 
-    def __init__(self, graph_provider: IGraphDBProvider, org_id: str, user_id: str) -> None:
+    def __init__(
+        self, graph_provider: IGraphDBProvider, org_id: str, user_id: str, *,
+        entity_store: EntityVectorStore | None = None,
+    ) -> None:
         self._graph = graph_provider
         self._org_id = org_id
         self._user_id = user_id
+        self._entity_store = entity_store
+        self._access_context: EntityAccessContext | None = None
         self._names: dict[str, str] = {}
         self._listing_cut = False
         self._teams: list[dict] | None = None
@@ -64,7 +82,7 @@ class KnowledgeSource:
 
         key = await self._user_key()
         caller_anchor = self._caller_anchor(q.anchors, key)
-        raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=q.anchors)
+        raw = await self._anchor_rows(q.anchors, key, q.rows or _DEFAULT_ROWS)
         teams = await self._team_rows(key)
         # The store returns relations in no set order; pages need one. Listing rows keep the listing's order.
         rows = sorted(raw, key=lambda r: (r["type"], r["fromKind"], str(r["fromId"]), r["toKind"], str(r["toId"])))
@@ -72,8 +90,9 @@ class KnowledgeSource:
             (r[f"{side}Id"], side) for r in raw if r["toKind"] == "record" for side in ("from", "to")
             if _nid("record", r[f"{side}Id"]) in q.anchors
         )
-        capped = any(n >= _RELATION_CAP for n in relations.values())
+        capped = any(n >= RELATION_CAP for n in relations.values())
         rows.extend(self._membership_rows(q.anchors, key, teams))
+        rows.extend(await self._group_rows(q.anchors, key, teams))
         rows.extend(await self._app_rows(q.anchors, key))
         rows.extend(await self._container_rows(q.anchors, key, q.rows or 50))
 
@@ -128,6 +147,49 @@ class KnowledgeSource:
             nodes=nodes, edges=page, anchors=list(q.anchors), truncated=truncated,
             incomplete=capped or self._listing_cut, graph_status="ready",
         )
+
+    async def _anchor_rows(self, anchors: list[str], key: str, limit: int) -> list[dict]:
+        """The hops each opened record, topic, entity or person has in the store."""
+        parsed = [p for a in anchors if (p := parse_knowledge_id(a))]
+        record_ids = [ident for kind, ident in parsed if kind == "record"]
+        rows = await knowledge_reads.record_rows(self._graph, self._org_id, record_ids) if record_ids else []
+        for kind, ident in parsed:
+            if kind in TAXONOMY_KINDS:
+                context = await self._context()
+                found, more = await knowledge_reads.entity_rows(self._graph, context, self._org_id, kind, ident, limit)
+                rows.extend(found)
+                rows.extend(await knowledge_reads.hierarchy_rows(self._graph, context, kind, ident))
+            elif kind == "user" and ident not in {key, self._user_id, "me"}:
+                found, more = await knowledge_reads.person_rows(
+                    self._graph, await self._context(), self._org_id, ident, limit,
+                )
+                rows.extend(found)
+            else:
+                continue
+            self._listing_cut = self._listing_cut or more
+        return rows
+
+    async def _context(self) -> EntityAccessContext:
+        if self._access_context is None:
+            self._access_context = await get_entity_access_context(
+                None, self._graph, org_id=self._org_id, user_id=self._user_id,
+            )
+        return self._access_context
+
+    async def _memberships(self, key: str, teams: list[dict]) -> dict[tuple[str, str], str]:
+        return await knowledge_reads.memberships(self._graph, key, self._org_id, {t["id"] for t in teams})
+
+    async def _group_rows(self, anchors: list[str], key: str, teams: list[dict]) -> list[dict]:
+        """The caller's own synced groups and roles, when they or one of those is opened."""
+        caller = self._caller_anchor(anchors, key)
+        opened = {a for a in anchors if (p := parse_knowledge_id(a)) and p[0] in {"group", "role"}}
+        if not caller and not opened:
+            return []
+        return [
+            {"fromKind": "user", "fromId": key, "toKind": kind, "toId": ident, "type": _MEMBERSHIP, "label": name}
+            for (kind, ident), name in (await self._memberships(key, teams)).items()
+            if caller or _nid(kind, ident) in opened
+        ]
 
     def _caller_anchor(self, anchors: list[str], key: str) -> str | None:
         """The anchor that is this caller, including ``user:me`` and the account id."""
@@ -257,23 +319,21 @@ class KnowledgeSource:
         props: dict[str, Any] = {}
         label = ident
         if kind == "named_entity":
-            spellings: Counter[str] = Counter()
-            readable = await self._readable_records()
-            for row in rows:
-                if row.get("toKind") == "named_entity" and row.get("toId") == ident and row.get("fromId") in readable:
-                    for name in row.get("extractedNames") or []:
-                        if isinstance(name, str) and name.strip():
-                            spellings[name.strip()] += 1
+            spellings: Counter[str] = Counter(
+                name.strip()
+                for row in rows if row.get("toKind") == kind and row.get("toId") == ident
+                for name in row.get("extractedNames") or [] if isinstance(name, str) and name.strip()
+            )
             if spellings:
                 label = spellings.most_common(1)[0][0]
-            count = len({row.get("fromId") for row in rows
-                         if row.get("toId") == ident and row.get("type") == "mentionsEntity" and row.get("fromId") in readable})
-            ent = await self._entity(ident)
-            props["recordCount"] = count
-            props["recordCountAtLeast"] = bool(ent.get("capped"))
+        elif kind in TAXONOMY_KINDS or kind in {"group", "role"}:
+            label = str(next((row[field] for field, side in (("label", "to"), ("fromLabel", "from"))
+                              for row in rows if row.get(field) and row.get(f"{side}Kind") == kind
+                              and row.get(f"{side}Id") == ident), ident))
         elif kind in {"user", "person"}:
-            carried = next((row.get("userName") for row in rows
-                            if row.get("fromKind") == "user" and row.get("fromId") == ident and row.get("userName")), None)
+            carried = next((row["userName"] for side in ("from", "to") for row in rows
+                            if row.get(f"{side}Kind") in {"user", "person"} and row.get(f"{side}Id") == ident
+                            and row.get("userName")), None)
             who = self._user_id if kind == "user" and ident in {key, self._user_id, "me"} else ident
             user = await self._graph.get_user_by_user_id(user_id=who, org_id=self._org_id)
             if user is None and who != ident:
@@ -314,23 +374,6 @@ class KnowledgeSource:
         return GraphNode(id=_nid(kind, ident), kind=kind, label=label, recordId=ident if kind == "record" else None,
                          properties=props or None)
 
-    async def _readable_records(self) -> set[str]:
-        key = await self._user_key()
-        # The records this caller can read, asked as the ids the edges name.
-        rows = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
-        ids = sorted({row["fromId"] for row in rows if row.get("fromKind") == "record"})
-        if not ids:
-            return set()
-        access = await self._graph.check_access(key, self._org_id, node_ids=ids)
-        return set(access.node_ids)
-
-    async def _entity(self, ident: str) -> dict:
-        catalog = await self._graph.knowledge_catalog(org_id=self._org_id)
-        for row in catalog:
-            if row.get("kind") == "named_entity" and row.get("id") == ident:
-                return row
-        return {}
-
     async def resolve(self, req: ResolveRequest, connector_id: str, group_id: str, access: RecordAccess) -> str | None:
         del connector_id, group_id, access
         if req.virtualRecordId:
@@ -347,63 +390,50 @@ class KnowledgeSource:
         return None, False, False
 
     async def access_path(self, node_id: str) -> dict:
+        """Why the caller can see a node: their own grant on it, or on what it takes permissions from."""
         key = await self._user_key()
-        grants = await self._graph.knowledge_grants(org_id=self._org_id, target=node_id)
+        parsed = parse_knowledge_id(node_id)
         # The chain is the caller's own membership, never every team an admin can list.
         teams = await all_teams(self._graph, key, self._org_id, is_org_admin=False)
-        mine = {t["id"] for t in teams}
-        edges_raw = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
-        my_groups = {e["toId"] for e in edges_raw
-                     if e["type"] == _MEMBERSHIP and e["fromId"] == key and e["toKind"] in {"group", "role"}}
-        chosen = None
-        for grant in grants:
-            kind, ident = grant["principalKind"], grant["principalId"]
-            if (kind == "user" and ident == key) or (kind == "team" and ident in mine) or (
-                kind in {"group", "role"} and ident in my_groups
-            ) or (kind == "record_group" and ident):
-                # A record group step is kept only when the caller reaches that group.
-                if kind == "record_group":
-                    group_id = f"record_group:{ident}"
-                    if not any(g["target"] == group_id and (
-                        (g["principalKind"] == "user" and g["principalId"] == key)
-                        or (g["principalKind"] == "team" and g["principalId"] in mine)
-                    ) for g in await self._graph.knowledge_grants(org_id=self._org_id, target=group_id)):
-                        continue
-                chosen = grant
-                break
+        own = await knowledge_reads.grantees(self._graph, key, self._org_id)
+        chain = await knowledge_reads.grant_chain(self._graph, parsed[0], parsed[1], own) if parsed else None
         me = await self._graph.get_user_by_user_id(user_id=self._user_id, org_id=self._org_id)
-        nodes = [GraphNode(id=_nid("user", key), kind="user", label=str((me or {}).get("fullName") or key))]
-        edges: list[GraphEdge] = []
-        if chosen and not (chosen["principalKind"] == "user" and chosen["principalId"] == key):
-            principal = _nid(chosen["principalKind"], chosen["principalId"])
-            names = {t["id"]: t.get("name") for t in teams}
-            nodes.append(GraphNode(id=principal, kind=chosen["principalKind"],
-                                   label=str(names.get(chosen["principalId"]) or chosen["principalId"])))
-            edges.append(GraphEdge(id=_edge_id(nodes[0].id, principal, _MEMBERSHIP), from_=nodes[0].id, to=principal,
-                                   type=_MEMBERSHIP if chosen["principalKind"] != "record_group" else "grant"))
-            if chosen["principalKind"] == "record_group":
-                # The team that reaches the group, when that is why the group is on the chain.
-                via = next((g for g in await self._graph.knowledge_grants(org_id=self._org_id, target=principal)
-                            if g["principalKind"] == "team" and g["principalId"] in mine), None)
-                if via:
-                    team = _nid("team", via["principalId"])
-                    nodes.insert(1, GraphNode(id=team, kind="team", label=str(names.get(via["principalId"]) or via["principalId"])))
-                    edges = [GraphEdge(id=_edge_id(nodes[0].id, team, _MEMBERSHIP), from_=nodes[0].id, to=team,
-                                       type=_MEMBERSHIP),
-                             GraphEdge(id=_edge_id(team, principal, "grant"), from_=team, to=principal, type="grant")]
-        parsed = parse_knowledge_id(node_id)
-        # No share list is read, so the reason is the caller's own role on the node.
         info = await self._graph.get_knowledge_hub_node_access(
             node_id=parsed[1], user_key=key, org_id=self._org_id, folder_mime_types=FOLDER_MIME_TYPES,
         ) if parsed and parsed[0] in {"record", "record_group", "app"} else None
-        nodes.append(GraphNode(id=node_id, kind=parsed[0] if parsed else "record",
-                               label=str((info or {}).get("name") or node_id.split(":", 1)[-1])))
-        if len(nodes) >= 2:
-            prev = nodes[-2].id
-            role = (info or {}).get("userRole")
-            via_type = ("inherit" if chosen.get("via") == "inherit" else "grant") if chosen else (
-                "owner" if role == "OWNER" else "shared" if role else "orgAdmin" if self._is_admin else "grant")
-            edges.append(GraphEdge(id=_edge_id(prev, node_id, via_type), from_=prev, to=node_id, type=via_type))
+
+        nodes = [GraphNode(id=_nid("user", key), kind="user", label=str((me or {}).get("fullName") or key))]
+        edges: list[GraphEdge] = []
+
+        def link(end: str, edge_type: str) -> None:
+            start = nodes[-1].id
+            edges.append(GraphEdge(id=_edge_id(start, end, edge_type), from_=start, to=end, type=edge_type))
+
+        target = GraphNode(id=node_id, kind=parsed[0] if parsed else "record",
+                           label=str((info or {}).get("name") or node_id.split(":", 1)[-1]))
+        if chain:
+            grantee_kind, grantee, holder = chain
+            if grantee_kind in {"team", "group", "role"}:
+                names = {("team", t["id"]): t.get("name") for t in teams}
+                if grantee_kind != "team":
+                    names = await self._memberships(key, teams)
+                principal = GraphNode(id=_nid(grantee_kind, grantee), kind=grantee_kind,
+                                      label=str(names.get((grantee_kind, grantee)) or grantee))
+                link(principal.id, _MEMBERSHIP)
+                nodes.append(principal)
+            if holder != node_id:
+                holder_kind, _, holder_id = holder.partition(":")
+                found = await self._graph.check_access(key, self._org_id, node_ids=[holder_id])
+                link(holder, "grant")
+                nodes.append(GraphNode(id=holder, kind=holder_kind, label=str(found.names.get(holder_id) or holder_id)))
+                link(node_id, "inherit")
+            else:
+                owns = grantee_kind == "user" and (info or {}).get("userRole") == "OWNER"
+                link(node_id, "owner" if owns else "grant")
+        elif (info or {}).get("userRole") == "OWNER":
+            link(node_id, "owner")
+        # With no grant found there is no link: a guess would name a way in the caller does not have.
+        nodes.append(target)
         return {
             "nodes": [n.model_dump(exclude_none=True) for n in nodes],
             "edges": [e.model_dump(by_alias=True, exclude_none=True) for e in edges],
@@ -411,41 +441,27 @@ class KnowledgeSource:
 
     async def search(self, query: str, limit: int) -> dict:
         key = await self._user_key()
-        catalog = await self._graph.knowledge_catalog(org_id=self._org_id)
         needle = query.casefold()
-        readable = await self._readable_records()
         teams = await self._team_rows(key)
-        own_groups = set()
-        edges = await self._graph.knowledge_view_edges(org_id=self._org_id, anchors=None)
-        for edge in edges:
-            if edge["type"] == _MEMBERSHIP and edge["fromId"] == key and edge["toKind"] in {"group", "role"}:
-                own_groups.add(edge["toId"])
-        team_ids = {t["id"] for t in teams}
-        member_ids = {m["id"] for t in teams for m in t.get("members") or [] if m.get("id")}
         nodes = [
             GraphNode(id=_nid("team", team["id"]), kind="team", label=str(team["name"])).model_dump(exclude_none=True)
             for team in teams if needle in str(team.get("name") or "").casefold()
         ]
-        for row in catalog:
-            kind, ident = row.get("kind"), row.get("id")
-            label = str(row.get("label") or "")
-            if not kind or not ident or needle not in label.casefold():
-                continue
-            if kind in {"named_entity", "topic"} and not (set(row.get("records") or []) & readable):
-                continue
-            elif kind in {"group", "role"} and ident not in own_groups:
-                continue
-            elif kind == "team" and ident not in team_ids:
-                continue
-            elif kind in {"record", "record_group", "app"} and ident not in readable:
-                continue
-            elif kind == "person" and ident not in member_ids:
-                continue
-            elif kind == "user" and ident not in member_ids and ident not in {key, self._user_id, "me"}:
-                continue
-            elif kind not in {"named_entity", "topic", "group", "role", "team", "record", "record_group", "app", "user", "person"}:
-                continue
-            nodes.append(GraphNode(id=_nid(kind, ident), kind=kind, label=label).model_dump(exclude_none=True))
+        nodes.extend(
+            GraphNode(id=_nid(kind, ident), kind=kind, label=name).model_dump(exclude_none=True)
+            for (kind, ident), name in (await self._memberships(key, teams)).items() if needle in name.casefold()
+        )
+        # Topics, categories and named entities, from the entity index, confirmed against what the caller can read.
+        if self._entity_store is not None:
+            hits = await search_entities_for_user(
+                self._entity_store, self._graph, await self._context(), query,
+                entity_types=sorted(TAXONOMY_KINDS), top_k=limit,
+            )
+            nodes.extend(
+                GraphNode(id=_nid(hit.entity_type, hit.entity_id), kind=hit.entity_type, label=hit.name)
+                .model_dump(exclude_none=True)
+                for hit in hits
+            )
         # What the caller may open in the browse listing, found by name.
         # shortcut: five times the page, so hits a connected app's limit drops do not empty it; page on if one app can hide more.
         view = await self._navigator(key).navigate(name_filter=query, limit=limit * 5, everywhere=True)

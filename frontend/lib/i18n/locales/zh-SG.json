@@ -8343,7 +8343,8 @@
       "revoked": "你正在查看的项目已不可用。",
       "partial": "部分链接组无法加载。请重试。"
     },
-    "title": "知识图谱",
+    "title": "代码图谱",
+    "knowledgeTitle": "知识图谱",
     "ui": {
       "back": "后退",
       "forward": "前进",
@@ -8373,7 +8374,7 @@
       "emptyPrompt": "在上方搜索函数、方法或类，查看谁调用了它以及它调用了谁。",
       "disclosure": "仅显示你有权访问的内容。",
       "legendInferred": "虚线：推断的链接",
-      "disabled": "知识图谱未启用。",
+      "disabled": "代码图谱未启用。",
       "search": {
         "repo": "仓库",
         "repoPlaceholder": "选择仓库",
@@ -8626,7 +8627,18 @@
         "KB": "集合"
       },
       "kind": {
-        "record_group": "组"
+        "record_group": "群组",
+        "topic": "主题",
+        "category": "类别",
+        "subcategory": "子类别",
+        "department": "部门",
+        "language": "语言",
+        "named_entity": "命名实体",
+        "user": "人员",
+        "person": "人员",
+        "team": "团队",
+        "group": "群组",
+        "role": "角色"
       },
       "retry": "重试"
     }

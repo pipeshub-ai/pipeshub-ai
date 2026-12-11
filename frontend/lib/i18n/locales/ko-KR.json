@@ -8343,7 +8343,8 @@
       "revoked": "보고 있던 항목을 더 이상 사용할 수 없습니다.",
       "partial": "일부 연결 그룹을 불러오지 못했습니다. 다시 시도하세요."
     },
-    "title": "지식 그래프",
+    "title": "코드 그래프",
+    "knowledgeTitle": "지식 그래프",
     "ui": {
       "back": "뒤로",
       "forward": "앞으로",
@@ -8373,7 +8374,7 @@
       "emptyPrompt": "위에서 함수, 메서드 또는 클래스를 검색하여 무엇이 호출하고 무엇을 호출하는지 확인하세요.",
       "disclosure": "접근할 수 있는 항목만 표시합니다.",
       "legendInferred": "점선: 추론된 연결",
-      "disabled": "지식 그래프가 사용 설정되어 있지 않습니다.",
+      "disabled": "코드 그래프가 사용 설정되어 있지 않습니다.",
       "search": {
         "repo": "저장소",
         "repoPlaceholder": "저장소를 선택하세요",
@@ -8626,7 +8627,18 @@
         "KB": "컬렉션"
       },
       "kind": {
-        "record_group": "그룹"
+        "record_group": "그룹",
+        "topic": "주제",
+        "category": "카테고리",
+        "subcategory": "하위 카테고리",
+        "department": "부서",
+        "language": "언어",
+        "named_entity": "개체명",
+        "user": "사람",
+        "person": "사람",
+        "team": "팀",
+        "group": "그룹",
+        "role": "역할"
       },
       "retry": "다시 시도"
     }
