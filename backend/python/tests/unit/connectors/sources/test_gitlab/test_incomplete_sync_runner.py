@@ -163,3 +163,18 @@ async def test_a_failed_full_sync_unlinks_nothing_and_a_clean_one_between_two_re
 async def test_many_problems_send_one_notice_and_unlink_nothing(cls) -> None:
     r = await _run(cls, FULL, problems=[f"p{i}" for i in range(500)])
     assert (r["unlinked"], r["incomplete"], r["failed"], r["owed"], r["coverage_complete"]) == (0, 1, 0, True, False)
+
+
+@pytest.mark.parametrize("cls", [GitLabConnector, GitLabPersonalConnector])
+async def test_the_owed_flag_picks_full_then_full_then_incremental_and_each_failure_sends_one_notice(cls) -> None:
+    """The next run is full only while the last one left a full sync owed, as the finalizer re-issues it."""
+    c = _connector(cls, [])
+    status, runs = FULL, []
+    for _ in range(3):
+        r = await _run(cls, status, connector=c, problems=["listing issues of g/p: boom"])
+        runs.append((status, r))
+        status = FULL if r["owed"] else AppStatus.SYNCING.value
+    assert [s for s, _ in runs] == [FULL, FULL, AppStatus.SYNCING.value]
+    assert [r["owed"] for _, r in runs] == [True, False, False]
+    assert all(r["unlinked"] == 0 for _, r in runs)
+    assert all(r["incomplete"] == 1 and r["failed"] == 0 for _, r in runs), "one incomplete notice per run, incremental too"
