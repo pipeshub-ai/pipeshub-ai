@@ -15,7 +15,7 @@ from app.agents.actions.jira.attachments import JiraIssueAttachments
 from app.agents.actions.response_transformer import ResponseTransformer
 from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
-from app.agents.actions.util.error_log import error_log_line
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.sign_in_rejected import note_sign_in_rejected
 from app.agents.actions.util.tool_summaries import (
     args_template,
@@ -652,7 +652,7 @@ class Jira:
             if guidance:
                 error_response["guidance"] = guidance
 
-            logger.error(error_log_line(response.status, error_text, getattr(response, "headers", None)))
+            log_upstream_error(logger, "jira", response.status, error_text, getattr(response, "headers", None))
             return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:

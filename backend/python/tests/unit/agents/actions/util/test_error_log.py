@@ -1,9 +1,9 @@
-"""An upstream error body is never logged, in every Atlassian toolset (``error_log_line``).
+"""An upstream error body is never logged, in every Atlassian toolset (``log_upstream_error``).
 
 On 10 Dec a Jira 401 answered with Atlassian's whole HTML sign-in page, and ``Jira._handle_response`` logged all of
 it at ERROR level (hundreds of lines). The logging contract never logs a response body (docs/logging.md): a short
-body can name a person and pass redaction. The log line now carries the status, the content type and the body's
-length; the body goes only to the agent, in the returned ``details``.
+body can name a person and pass redaction. The log line is now the static ``atlassian.http_error`` event with the status, the media type and the
+body's length; the body goes only to the agent, in the returned ``details``.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from app.agents.actions.confluence_data_center.confluence_data_center import (
 )
 from app.agents.actions.jira.jira import Jira
 from app.agents.actions.jira_data_center.jira_data_center import JiraDataCenter
-from app.agents.actions.util.error_log import error_log_line
+from app.agents.actions.util.error_log import UPSTREAM_ERROR_EVENT, media_type
 from tests.support.log_capture import assert_not_logged, logged_line
 
 # An Atlassian-style HTML error page: many lines, far longer than any log line should be.
@@ -32,23 +32,25 @@ _PERSONAL_BODY = '{"errorMessages":["User dana.reyes@acme.example does not have 
 _ATLASSIAN_TOOLSETS = [Jira, JiraDataCenter, Confluence, ConfluenceDataCenter]
 
 
-class TestErrorLogLine:
-    def test_it_names_the_status_the_content_type_and_the_length(self) -> None:
-        line = error_log_line(401, "x" * 1200, {"Content-Type": "text/html; charset=UTF-8"})
-        assert line == "HTTP error 401 (text/html; charset=UTF-8, 1200 characters)"
-
-    def test_without_a_content_type_it_gives_the_length_alone(self) -> None:
-        assert error_log_line(500, "boom") == "HTTP error 500 (4 characters)"
+class TestMediaType:
+    def test_it_keeps_the_type_and_subtype_alone(self) -> None:
+        assert media_type({"Content-Type": "Text/HTML; charset=UTF-8"}) == "text/html"
 
     def test_the_header_name_is_read_in_any_case(self) -> None:
-        assert error_log_line(403, "", {"content-type": "application/json"}) == "HTTP error 403 (application/json, 0 characters)"
+        assert media_type({"content-type": "application/json"}) == "application/json"
 
-    @pytest.mark.parametrize("headers", [MagicMock(), {"Content-Type": 7}, {"Content-Type": "x" * 500}, "text/html"])
-    def test_a_header_that_is_not_a_short_text_is_left_out(self, headers: object) -> None:
-        assert error_log_line(401, "ab", headers) == "HTTP error 401 (2 characters)"
+    def test_a_parameter_that_holds_an_address_is_dropped(self) -> None:
+        assert media_type({"Content-Type": 'text/html; name="dana.reyes@acme.example"'}) == "text/html"
 
-    def test_no_body_text_is_in_the_line(self) -> None:
-        assert "dana.reyes" not in error_log_line(403, _PERSONAL_BODY, {"Content-Type": "application/json"})
+    @pytest.mark.parametrize("value", [
+        "dana.reyes@acme.example", "text/html dana@acme.example", "not a type", "x" * 70 + "/html", "", 7,
+    ])
+    def test_a_value_that_is_not_a_media_type_is_left_out(self, value: object) -> None:
+        assert media_type({"Content-Type": value}) is None
+
+    @pytest.mark.parametrize("headers", [None, MagicMock(), "text/html"])
+    def test_headers_that_are_not_a_mapping_name_none(self, headers: object) -> None:
+        assert media_type(headers) is None
 
 
 def _response(status: int, body: str, content_type: str) -> MagicMock:
@@ -74,8 +76,9 @@ def test_an_html_error_page_is_not_logged(cls: type, caplog: pytest.LogCaptureFi
     ok, _payload = _toolset(cls)._handle_response(_response(401, _HTML_PAGE, "text/html"), "ignored")
 
     assert ok is False
-    logged = logged_line(caplog.records, logging.ERROR, "HTTP error 401").getMessage()
-    assert logged == f"HTTP error 401 (text/html, {len(_HTML_PAGE)} characters)"
+    record = logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT)
+    assert record.getMessage() == UPSTREAM_ERROR_EVENT
+    assert (record.status, record.content_type, record.body_chars) == (401, "text/html", len(_HTML_PAGE))
     assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")
 
 
@@ -86,8 +89,21 @@ def test_a_short_body_that_names_a_person_is_not_logged(cls: type, caplog: pytes
     ok, _payload = _toolset(cls)._handle_response(_response(403, _PERSONAL_BODY, "text/plain"), "ignored")
 
     assert ok is False
-    logged_line(caplog.records, logging.ERROR, "HTTP error 403 (text/plain")
+    record = logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT)
+    assert (record.status, record.content_type) == (403, "text/plain")
     assert_not_logged(caplog.records, "dana.reyes@acme.example", "does not have permission")
+
+
+@pytest.mark.parametrize("cls", _ATLASSIAN_TOOLSETS)
+def test_an_address_in_a_content_type_parameter_is_not_logged(cls: type, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.ERROR)
+    response = _response(401, "denied", 'text/html; name="dana.reyes@acme.example"')
+
+    ok, _payload = _toolset(cls)._handle_response(response, "ignored")
+
+    assert ok is False
+    assert logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT).content_type == "text/html"
+    assert_not_logged(caplog.records, "dana.reyes@acme.example")
 
 
 def test_jira_still_returns_the_same_cut_details(caplog: pytest.LogCaptureFixture) -> None:
@@ -110,5 +126,5 @@ async def test_a_failed_jira_search_logs_no_page(caplog: pytest.LogCaptureFixtur
 
     assert ok is False
     logged_line(caplog.records, logging.ERROR, "JIRA search_issues failed - Status: 401")
-    logged_line(caplog.records, logging.ERROR, "HTTP error 401 (text/html")
+    assert logged_line(caplog.records, logging.ERROR, UPSTREAM_ERROR_EVENT).status == 401
     assert_not_logged(caplog.records, "<!DOCTYPE html>", "aui-page-panel", "sign-in page")
