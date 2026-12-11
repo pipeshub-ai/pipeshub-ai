@@ -1325,6 +1325,14 @@ class _Builder:
             return self._qualified_path_target(f"{qualified_prefix}{rules.qualified_path_separator}{name}",
                                                name, call_file, family, relation)
 
+        if qualified_prefix and relation in _TYPE_RELATIONS:
+            # `class C(pkg.B)` with `from .x import A as B` in pkg: the re-export names A, and nothing is called B.
+            # Read as `_resolve_type_name` reads the base chain, so INHERITS and inherited calls agree.
+            module = self._module_binding(call_file, qualified_prefix, caller)
+            hit = self._defined_or_reexported(module, name) if module else None
+            if hit in self.index.type_blocks:
+                return hit, CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
+
         if not self.index.candidates(name):
             # Nothing in the repo defines this name at all: a third-party or
             # stdlib reference, not a resolution failure.
