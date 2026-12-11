@@ -143,8 +143,7 @@ class ParsingDrain(unittest.TestCase):
                 self.assertEqual(env["PARSING_DRAIN_DELAY_SECONDS"], str(delay))
         text = notes(*sets("parsing.drain.inflightSeconds=80"))
         self.assertIn("the delay was shortened to 10 s", text)
-        self.assertIn("inflightSeconds or answerSeconds (or its PARSING_DRAIN_* extraEnv entry) sets", text)
-        self.assertIn(f"{WINDOW + 30 + 80} s or more", text)
+        self.assertIn(f"{WINDOW + 30 + 80} s with the values set now", text)
 
     def test_a_drain_value_the_chart_cannot_read_keeps_the_earlier_delay(self) -> None:
         # An extraEnv entry with valueFrom hides its value from the chart, which then computes the other two from the
@@ -277,8 +276,7 @@ class ParsingDrain(unittest.TestCase):
         text = notes(*sets("parsing.terminationGracePeriodSeconds=60"))
         self.assertIn("the delay was shortened", text)
         self.assertIn(f"shortened to {not_set_delay(60)} s", text)
-        self.assertNotIn("inflightSeconds or answerSeconds (or its PARSING_DRAIN_* extraEnv entry) sets", text)
-        self.assertIn(f"{WINDOW + 45} s or more", text)
+        self.assertIn(f"{WINDOW + 45} s with the values set now", text)
         self.assertNotIn("the delay was shortened", notes())
         self.assertNotIn(
             "the delay was shortened",
@@ -336,9 +334,9 @@ class ParsingDrain(unittest.TestCase):
                 text = notes(*args)
                 self.assertIn("are refused", text)
                 self.assertIn(f"{WINDOW} s", text)
-                # The correction names where the delay comes from: an extraEnv entry wins over parsing.drain.
-                via_extra_env = "parsing.extraEnv[0].name=PARSING_DRAIN_DELAY_SECONDS" in args
-                self.assertEqual("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text, via_extra_env)
+                # The correction covers both places the delay can come from: an extraEnv entry wins over parsing.drain.
+                self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv", text)
+                self.assertIn("leave\n  parsing.drain.delaySeconds empty", text)
         # 0 stops at once: the widest gap, so it is named too.
         self.assertIn("are refused", notes(*sets("parsing.drain.delaySeconds=0")))
         for args in (
@@ -362,17 +360,29 @@ class ParsingDrain(unittest.TestCase):
             return parsing_pod("-f", handle.name)[1], notes("-f", handle.name)
 
         def follow(parsing: dict[str, Any], text: str, pod_reads: dict[str, str]) -> None:
-            if "remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv" in text:
-                parsing["extraEnv"] = [e for e in parsing["extraEnv"] if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
-            if "leave parsing.drain.delaySeconds empty" in text:
-                parsing["drain"]["delaySeconds"] = ""
-            if "replace each PARSING_DRAIN_* entry of parsing.extraEnv that uses valueFrom" in text:
-                parsing["extraEnv"] = [
-                    {"name": e["name"], "value": pod_reads[e["name"]]} if "valueFrom" in e else e for e in parsing["extraEnv"]
-                ]
-            grace = re.search(r"raise parsing.terminationGracePeriodSeconds to (\d+) s", text)
-            if grace:
-                parsing["terminationGracePeriodSeconds"] = int(grace.group(1))
+            """Do what the fix sentence says, with the numbers the operator has: the ones the pod reads."""
+            self.assertIn("remove the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv if there is one", text)
+            self.assertIn("give any other PARSING_DRAIN_* entry of parsing.extraEnv a plain value instead of valueFrom", text)
+            rule = re.search(r"terminationGracePeriodSeconds to at least (\d+) s \+ 30 s \+ the in-flight bound", text)
+            self.assertIsNotNone(rule, text)
+            extra = [e for e in parsing.get("extraEnv", []) if e["name"] != "PARSING_DRAIN_DELAY_SECONDS"]
+            parsing["extraEnv"] = [{"name": e["name"], "value": pod_reads[e["name"]]} if "valueFrom" in e else e for e in extra]
+            parsing["drain"]["delaySeconds"] = ""
+            values = {**{k: str(v) for k, v in parsing["drain"].items()}, **{
+                {"PARSING_DRAIN_INFLIGHT_SECONDS": "inflightSeconds", "PARSING_DRAIN_ANSWER_SECONDS": "answerSeconds"}[e["name"]]: e["value"]
+                for e in parsing["extraEnv"]
+            }}
+            if values.get("inflightSeconds", "") != "":
+                bound = int(values["inflightSeconds"])
+            elif values.get("answerSeconds", "") != "":
+                bound = int(values["answerSeconds"]) + 10
+            else:
+                bound = 15
+            needed = int(rule.group(1)) + 30 + max(15, bound)
+            figure = re.search(r"(\d+) s with the values set now", text)
+            if figure:
+                self.assertEqual(int(figure.group(1)), needed, "the figure must match the rule")
+            parsing["terminationGracePeriodSeconds"] = max(parsing.get("terminationGracePeriodSeconds", 120), needed)
 
         def delay_entry(value: str) -> dict[str, Any]:
             return {"name": "PARSING_DRAIN_DELAY_SECONDS", "value": value}
@@ -394,25 +404,26 @@ class ParsingDrain(unittest.TestCase):
             ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
             ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(inflight)]}, {inflight: "80"}),
             ({"drain": {"delaySeconds": ""}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
+            # A value larger than the current grace holds: the grace has to grow in the same change.
+            ({"terminationGracePeriodSeconds": 70, "drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "70"}),
+            ({"drain": {"delaySeconds": 10}, "extraEnv": [hidden(answer)]}, {answer: "90"}),
+            ({"drain": {"delaySeconds": 5}, "extraEnv": [hidden(answer)]}, {answer: "75"}),
         )
         for case, pod_reads in cases:
             with self.subTest(case=case):
                 parsing = {"enabled": True, **json.loads(json.dumps(case))}
                 env, text = render(parsing)
-                for _ in range(3):
-                    if "NOTE: parsing pods stop accepting too early" not in text and "are refused" not in text \
-                            and "takes its value from valueFrom" not in text:
-                        break
-                    follow(parsing, text, pod_reads)
-                    env, text = render(parsing)
+                # One change, then one render: the advice must not depend on a render that could be refused.
+                follow(parsing, text, pod_reads)
+                env, text = render(parsing)
                 self.assertEqual(int(env["PARSING_DRAIN_DELAY_SECONDS"]), WINDOW, text)
                 self.assertNotIn("NOTE: parsing pods stop accepting too early", text)
                 self.assertNotIn("are refused", text)
                 self.assertNotIn("takes its value from valueFrom", text)
 
-    def test_a_note_names_no_grace_period_while_a_drain_value_is_unread(self) -> None:
-        # The grace the window needs depends on the in-flight bound, which a valueFrom entry hides: a figure named then
-        # could be too short once the value is known.
+    def test_a_note_names_no_grace_figure_while_a_drain_value_is_unread(self) -> None:
+        # The grace the window needs depends on the in-flight bound, which a valueFrom entry hides: the note gives the
+        # rule, which the operator applies to the value they write in, and no figure that could be too short.
         args = (
             "--set", "parsing.drain.delaySeconds=10", "--set", "parsing.terminationGracePeriodSeconds=70",
             "--set", "parsing.extraEnv[0].name=PARSING_DRAIN_ANSWER_SECONDS",
@@ -421,8 +432,8 @@ class ParsingDrain(unittest.TestCase):
         )
         text = notes(*args)
         self.assertIn("are refused", text)
-        self.assertIn("render again", text)
-        self.assertNotIn("terminationGracePeriodSeconds to", text)
+        self.assertIn(f"at least {WINDOW} s + 30 s + the in-flight bound", text)
+        self.assertNotIn("with the values set now", text)
 
     def test_values_you_set_that_do_not_fit_are_refused_not_shortened(self) -> None:
         for pairs in (
