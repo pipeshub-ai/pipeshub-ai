@@ -3221,6 +3221,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     [[ "$out" != *"$key"* ]] && pass "$label never prints the key" || fail "$label never prints the key"
   done
   check_exact "a re-run writes a lost key file again, with the same key" "$(cat "$work/local-ai/api-key" 2>/dev/null)" "$key"
+  # A setting the admin saved as an export line is kept too, even when the shell holds the same name.
+  printf 'export LOCAL_LLM_THREADS=6\n' >>"$work/.env"
+  (cd "$work" && LOCAL_LLM_THREADS=2 bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "--reconfigure keeps a Private AI mode setting saved as an export line" \
+    "$(grep -E '^(export )?LOCAL_LLM_THREADS=' "$work/.env" | tail -1)" "LOCAL_LLM_THREADS=6"
 )
 (
   work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
@@ -3664,7 +3669,8 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
     [[ -n "${S_LIMIT+x}" ]] && echo "LOCAL_LLM_MEMORY_LIMIT=$S_LIMIT" >> "$ENV_FILE"
     [[ -n "${S_MODEL+x}" ]] && echo "LOCAL_LLM_MODEL_FILE=$S_MODEL" >> "$ENV_FILE"
     [[ -n "${S_URL+x}" ]] && echo "PIPESHUB_LOCAL_LLM_URL=$S_URL" >> "$ENV_FILE"
-    eval "$(grep -E '^_saved_env_val\(\) \{' "$INNER_INSTALLER")"
+    [[ -n "${S_RAW+x}" ]] && printf '%s\n' "$S_RAW" >> "$ENV_FILE"
+    eval "$(grep -E '^_saved_env_(val|has)\(\) \{' "$INNER_INSTALLER")"
   }
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=20G; saved; rec)"
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
@@ -3685,6 +3691,10 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   check_exact "a limit after a value with an escaped quote in PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
   check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW='export LOCAL_LLM_MEMORY_LIMIT=20G'; saved; rec)"
+  check_exact "a saved export LOCAL_LLM_MEMORY_LIMIT line is the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW="NOTE='first"$'\n'"LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"last'"; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT line inside a saved multi-line value is not a setting" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=; saved; rec)"
   check_exact "a LOCAL_LLM_MEMORY_LIMIT saved as empty is the default 12G, not an exported one" "$out" "16384"
   out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"

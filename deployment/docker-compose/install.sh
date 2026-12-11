@@ -124,9 +124,24 @@ INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
+env_assignments() {
+  awk '
+    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
+    q != "" { if (closes($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+# Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+# Whether the saved .env assigns KEY, even to an empty value.
+_saved_env_has() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -qE "^$1="; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -684,18 +699,6 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
-# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
-env_assignments() {
-  awk '
-    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
-    q != "" { if (closes($0, q)) q = ""; next }
-    { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
-}
-
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -779,7 +782,7 @@ _APP_SWAP_HEADROOM_MB=6144
 # A key written with no value (KEY=) is set to empty there and wins as such: the caller applies its own default.
 launch_env_val() {
   local line
-  if [[ -f "${ENV_FILE:-}" ]] && grep -qE "^$1=" "$ENV_FILE"; then
+  if [[ -n "${ENV_FILE:-}" ]] && _saved_env_has "$1"; then
     _unquote "$(_saved_env_val "$1")"
     return 0
   fi
@@ -3936,7 +3939,7 @@ if ! ${SKIP_WIZARD:-false}; then
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
             LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
             EMBEDDING_SERVER_THREADS; do
-    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+    if _saved_env_has "$_k"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
   done
