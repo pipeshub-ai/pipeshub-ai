@@ -9,6 +9,7 @@ The scans are drawn in DejaVu Sans (Latin, Greek and Cyrillic glyphs), which the
 
 from __future__ import annotations
 
+import logging
 import os
 import random
 
@@ -16,8 +17,14 @@ import pytest
 
 from app.modules.ocr.cpu_chain import CpuOcrProvider
 from app.modules.ocr.limits import OcrLimits
-from tests.unit.modules.ocr.real_tools.scoring import recall
-from tests.unit.modules.ocr.samples import degraded_scan_pdf, font_file
+from app.modules.ocr.pipeline import add_text_layer
+from tests.unit.modules.ocr.real_tools.scoring import cer, recall
+from tests.unit.modules.ocr.samples import (
+    degraded_scan_pdf,
+    font_file,
+    indic_fonts,
+    indic_scan_pdf,
+)
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -162,3 +169,58 @@ async def test_a_poor_latin_scan_keeps_every_confident_onnxtr_line_and_reads_no_
             assert line.text in text.split("\n"), (line.text, text)
     assert recall(_truth(lines), text) >= recall(_truth(lines), first.text), text
     assert unread == {1: "low_confidence"}, text
+
+
+# Hindi, routed by its Unicode block to Tesseract's Hindi reader; Tamil and Bengali, which no engine reads.
+LOG = logging.getLogger("test.ocr.scripts")
+HINDI = [
+    "भारत सरकार के गृह मंत्रालय द्वारा जारी अधिसूचना",
+    "आवेदन पत्र के साथ पहचान पत्र की स्वप्रमाणित प्रति संलग्न करना अनिवार्य है",
+    "कार्यालय का समय सुबह दस बजे से शाम पाँच बजे तक रहेगा",
+]
+ENGLISH = ["Ministry of Home Affairs, Government of India", "Subject: Revised office timings for all departments"]
+
+
+@pytest.fixture(scope="module")
+def fonts() -> dict[str, str]:
+    found = indic_fonts()
+    if found is None:
+        if os.environ.get("PIPESHUB_REQUIRE_OCR_TOOLS") == "1":
+            pytest.fail("The Indic cases need Noto Sans Devanagari, Tamil, Bengali and Pillow's raqm layout")
+        pytest.skip("Noto Indic fonts or raqm missing")
+    return found
+
+
+async def test_a_hindi_page_is_read_by_the_hindi_reader(fonts: dict[str, str]) -> None:
+    text, unread = await _read(indic_scan_pdf(HINDI, fonts))
+
+    assert unread == {}, text
+    assert cer("\n".join(HINDI), text) <= 0.05, text
+
+
+async def test_a_bilingual_page_keeps_onnxtr_s_english_lines_and_reads_every_hindi_line(fonts: dict[str, str]) -> None:
+    lines = [ENGLISH[0], HINDI[0], "नाम / Name: रमेश कुमार शर्मा", ENGLISH[1], HINDI[2]]
+
+    text, unread = await _read(indic_scan_pdf(lines, fonts))
+
+    assert unread == {}, text
+    read = text.splitlines()
+    assert all(line in read for line in ENGLISH), text
+    assert all(min(cer(line, got) for got in read) <= 0.08 for line in lines), text
+
+
+@pytest.mark.parametrize(
+    ("lines", "font"),
+    [
+        (["தமிழ்நாடு அரசு அறிவிப்பு", "அனைத்து துறைகளுக்கும் புதிய விதிமுறைகள் பொருந்தும்"], "NotoSansTamil"),
+        (["পশ্চিমবঙ্গ সরকারের বিজ্ঞপ্তি", "সমস্ত বিভাগকে জানানো হচ্ছে যে নতুন নিয়ম চালু হবে"], "NotoSansBengali"),
+    ],
+    ids=["tamil", "bengali"],
+)
+async def test_an_indic_page_no_engine_reads_is_not_done(fonts: dict[str, str], lines: list[str], font: str) -> None:
+    """OnnxTR reads these scripts as confident runs of zeros. Nothing is dropped, but the record is not done: base
+    indexed "000000000 0000" as a page read in full."""
+    outcome = await add_text_layer(indic_scan_pdf(lines, fonts, script=font), CpuOcrProvider(OcrLimits()), OcrLimits(), LOG)
+
+    assert outcome.status in ("partial", "skipped"), outcome
+    assert set(outcome.skipped.values()) <= {"unsupported_script", "low_confidence"} and outcome.skipped

@@ -39,7 +39,7 @@ from collections.abc import (
 )
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, ClassVar, Final, List, Optional, Tuple
 
 import numpy as np
 import openai
@@ -911,7 +911,7 @@ def _exceeds_token_ceiling(text: str, ceiling: int) -> bool:
     return _token_len(text) > ceiling
 
 
-def _slice_on_character_boundaries(text: str, step: int) -> List[str]:
+def _slice_on_character_boundaries(text: str, step: int, *, whole: bool = True) -> List[str]:
     """Cut *text* into pieces of at most *step* tokens (or bytes) each.
 
     Slices on tokens when an encoder is available and on UTF-8 bytes otherwise,
@@ -943,7 +943,72 @@ def _slice_on_character_boundaries(text: str, step: int) -> List[str]:
     tail = decoder.decode(b"", True)
     if tail:
         pieces.append(tail)
-    return pieces
+    if text.isascii() or not whole or not _keeps_syllables_whole():
+        return pieces  # ASCII has no marks to keep whole; cloud and gpu_large cut as they always did
+    return _whole_clusters(pieces)
+
+
+# The AI modes whose last-resort cut keeps written syllables whole: the CPU and small-GPU Private modes, where Hindi
+# documents are read. Cloud and gpu_large keep their cuts byte for byte, so the chunks of indexes built with them stay
+# as they are.
+_SYLLABLE_CUT_MODES: Final = frozenset({"cpu", "gpu_small"})
+
+
+def _keeps_syllables_whole() -> bool:
+    from app.ai_mode.contract import AI_MODE_ENV
+
+    return (os.getenv(AI_MODE_ENV) or "").strip() in _SYLLABLE_CUT_MODES
+
+
+def _whole_clusters(pieces: list[str]) -> list[str]:
+    """*pieces* with every cut moved forward past the marks that belong to the character before it.
+
+    A cut between a consonant and its vowel sign, nukta or joiner, or right after a virama, splits one written
+    syllable (Devanagari and the other Indic scripts, Thai, combining accents): each chunk then holds half of it, and
+    neither matches the word when searched. A run longer than ``_MAX_CLUSTER`` code points is no syllable (hundreds
+    of stacked marks, a virama chain) and is cut at code points, so halving the step still shrinks every piece.
+    """
+    # The distinct characters that start or end a piece decide whether any cut needs moving: one pass in C for the
+    # pieces of normal text, which then come back as they are.
+    starts = {piece[0] for piece in pieces[1:]}
+    ends = {piece[-1] for piece in pieces[:-1]}
+    if not any(_continues(" ", char) for char in starts) and not any(unicodedata.combining(c) == 9 for c in ends):
+        return pieces
+    out: list[str] = []
+    for piece in pieces:
+        if not out or (piece[0] < "\u0300" and out[-1][-1] < "\u0900") or not _continues(out[-1][-1], piece[0]):
+            out.append(piece)  # no mark starts before U+0300 and no virama before U+0900: normal text costs one check
+            continue
+        start = 0
+        while start < len(piece) and _continues(out[-1][-1], piece[start]) and _cluster_tail(out[-1]) < _MAX_CLUSTER:
+            out[-1] += piece[start]
+            start += 1
+        if start < len(piece):
+            out.append(piece[start:])
+    return out
+
+
+# The longest written syllable is about a dozen code points (र्त्स्न्य with a vowel sign and a nasal); combining
+# accents stack two or three.
+_MAX_CLUSTER = 32
+
+
+def _continues(before: str, char: str) -> bool:
+    """Whether *char*, right after the character *before*, belongs to its syllable: a mark, a joiner, or any letter
+    after a virama."""
+    return (
+        unicodedata.category(char).startswith("M")
+        or char in "\u200c\u200d"
+        or unicodedata.combining(before) == 9
+    )
+
+
+def _cluster_tail(text: str) -> int:
+    """How many code points at the end of *text* continue the syllable before them (up to ``_MAX_CLUSTER``)."""
+    n = 0
+    while n < _MAX_CLUSTER and n + 1 < len(text) and _continues(text[-n - 2], text[-n - 1]):
+        n += 1
+    return n
 
 
 def _split_to_token_ceiling(
@@ -971,13 +1036,18 @@ def _split_to_token_ceiling(
     if fits([text]):
         return [text]
 
-    step = ceiling
     pieces = [text]
-    for _ in range(_MAX_SPLIT_ATTEMPTS):
-        pieces = _slice_on_character_boundaries(text, step)
-        if fits(pieces):
-            return pieces
-        step = max(1, step // 2)
+    # A syllable kept whole may alone be over the ceiling: then the cut falls inside it, as in cloud, rather than a
+    # piece the model cannot take.
+    for whole in (True, False):
+        step = ceiling
+        for _ in range(_MAX_SPLIT_ATTEMPTS):
+            pieces = _slice_on_character_boundaries(text, step, whole=whole)
+            if fits(pieces):
+                return pieces
+            step = max(1, step // 2)
+        if text.isascii() or not _keeps_syllables_whole():
+            break  # nothing was kept whole: the second pass would cut the same way
 
     if count is not None:
         # The model's own count says these pieces would be cut off by the model:

@@ -310,3 +310,64 @@ def degraded_scan_pdf(
     out = io.BytesIO()
     Image.open(io.BytesIO(jpeg.getvalue())).save(out, "PDF", resolution=dpi)
     return out.getvalue()
+
+
+def indic_fonts() -> dict[str, str] | None:
+    """Noto Sans Devanagari, Tamil and Bengali with Noto Sans for Latin (``fonts-noto-core``), when they and Pillow's
+    complex-script layout (raqm, which loads FriBiDi) are there; None otherwise. Without raqm the vowel signs land in
+    the wrong place and a page is not Hindi."""
+    import glob
+
+    from PIL import features
+
+    def found(name: str) -> str | None:
+        paths = sorted(glob.glob(f"/usr/share/fonts/**/{name}-Regular.ttf", recursive=True))
+        return paths[0] if paths else None
+
+    names = ("NotoSansDevanagari", "NotoSansTamil", "NotoSansBengali", "NotoSans")
+    fonts = {name: found(name) for name in names}
+    if not features.check("raqm") or None in fonts.values():
+        return None
+    return fonts  # type: ignore[return-value]
+
+
+def indic_scan_image(
+    lines: list[str], fonts: dict[str, str], script: str = "NotoSansDevanagari", dpi: int = 200
+) -> Image.Image:
+    """A page image of ``lines``, 12 pt: Indic runs (U+0900-U+0DFF) in ``script``'s font, the rest in Noto Sans."""
+    import re
+
+    image = Image.new("L", (int(A4[0] / 72 * dpi), int(A4[1] / 72 * dpi)), 255)
+    draw = ImageDraw.Draw(image)
+    size = int(12 / 72 * dpi)
+    indic = ImageFont.truetype(fonts[script], size, layout_engine=ImageFont.Layout.RAQM)
+    latin = ImageFont.truetype(fonts["NotoSans"], size, layout_engine=ImageFont.Layout.RAQM)
+    y = int(dpi * 0.9)
+    for line in lines:
+        x = int(dpi * 0.8)
+        for run in re.findall(r"[\u0900-\u0dff][\u0900-\u0dff\s]*|[^\u0900-\u0dff]+", line):
+            font = indic if re.match(r"[\u0900-\u0dff]", run) else latin
+            draw.text((x, y), run, fill=0, font=font)
+            x += int(draw.textlength(run, font=font))
+        y += size * 2
+    return image
+
+
+def indic_scan_pdf(
+    lines: list[str], fonts: dict[str, str], script: str = "NotoSansDevanagari", layer: list[str] | None = None
+) -> bytes:
+    """``indic_scan_image`` as a scanned page; with ``layer``, also a visible text layer (white, in the margin) that is
+    not what the page shows, as a legacy-font PDF has."""
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf, pagesize=A4)
+    pdf.drawImage(ImageReader(io.BytesIO(_jpeg(indic_scan_image(lines, fonts, script)))), 0, 0, *A4)
+    if layer:
+        text = pdf.beginText(50, 40)
+        text.setFont("Helvetica", 4)
+        text.setFillColorRGB(1, 1, 1)
+        for line in layer:
+            text.textLine(line)
+        pdf.drawText(text)
+    pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
