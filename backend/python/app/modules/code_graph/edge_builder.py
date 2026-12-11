@@ -42,9 +42,11 @@ from app.modules.parsers.code_parser.models import (
     DECLARATION,
     FIXTURE_MARK,
     INITIALIZER,
+    READ,
     RETURNS,
     STAR_EXPORTS_MARK,
     STATIC,
+    WRITE,
 )
 from app.utils.env_config import env_int
 
@@ -978,6 +980,20 @@ class _Builder:
                     self.result.unresolved += 1
                 continue
 
+            if fact.get("context") in (READ, WRITE):
+                # `obj.name` / `obj.name = v` runs a property's getter / setter; a plain attribute runs nothing, and
+                # a property found only by its name is no evidence.
+                target, confidence, resolution = self._resolve_member_call(block_id, fact, record_id)
+                for one in (target if isinstance(target, list) else [target] if target else []):
+                    if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
+                        continue
+                    accessor = self._setter_of(one) if fact["context"] == WRITE else one
+                    if accessor:
+                        self._add_edge(self._source_key(block_id, fact), self._block_key(accessor), relation,
+                                       confidence=confidence, line=fact.get("line"), resolution=resolution,
+                                       context=fact["context"])
+                continue
+
             if fact.get("isMemberCall"):
                 target, confidence, resolution = self._resolve_member_call(block_id, fact, record_id)
                 if not target and not _is_external(resolution) and relation == RecordRelations.CALLS.value:
@@ -1200,6 +1216,17 @@ class _Builder:
                 self._add_edge(self._block_key(block_id), self._block_key(target), RecordRelations.OVERRIDES.value,
                                confidence=CONFIDENCE_EXTRACTED, line=None, resolution=RESOLUTION_TYPE)
         self.resolving = None
+
+    def _setter_of(self, getter: str) -> str | None:
+        """A property's setter: the getter's next same-named definition, `Box.name#2` of `Box.name`.
+        shortcut: a property with a deleter and no setter takes its deleter; project decorators to tell them apart
+        if that shows up."""
+        prefix = f"{self.index.rows[getter].qualified_name}#"
+        return min(((row.start_line or 0, block_id)
+                    for block_id in self.index.blocks_by_record.get(self.index.record_by_block.get(getter, ""), ())
+                    if (row := self.index.rows.get(block_id)) and row.is_accessor
+                    and (row.qualified_name or "").startswith(prefix)
+                    and row.qualified_name[len(prefix):].isdigit()), default=(0, None))[1]
 
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):

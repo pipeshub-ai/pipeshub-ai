@@ -30,7 +30,9 @@ from app.modules.parsers.code_parser.lang_config import (
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
     FIXTURE_MARK,
+    READ,
     STAR_EXPORTS_MARK,
+    WRITE,
     ParsedFile,
     ParsedSymbol,
     PendingEdgeFact,
@@ -2707,6 +2709,8 @@ class _Walker:
                 # Lower-case tags are DOM elements; a component is capitalised.
                 if tag is not None and _text(tag, self.src)[:1].isupper():
                     self._emit_reference(tag, enclosing)
+            elif ntype == "attribute" and cfg.type_table_handler_name == "python":
+                self._emit_attribute_access(child, enclosing)
             stack.extend(reversed(child.named_children))
 
     def _emit_call(self, node: Node, enclosing: int) -> None:
@@ -3061,6 +3065,28 @@ class _Walker:
             receiver_type=self._receiver_type(target, receiver, qualifier),
             qualified_prefix=qualifier, context=context,
         ))
+
+    def _emit_attribute_access(self, node: Node, enclosing: int) -> None:
+        """`obj.name` that is not called runs a `@property` getter, `obj.name = v` its setter: CALLS facts READ /
+        WRITE, only on `self` or a typed receiver (an untyped `x.name` would be a guess by name)."""
+        parent = node.parent
+        if parent is None or (parent.type in self.cfg.call_types
+                              and _field(parent, self.cfg.call_function_field) == node):
+            return
+        name, _, receiver, qualifier = _reference_info(node, self.src, self.cfg)
+        if not name or not receiver:
+            return
+        receiver_type = self._receiver_type(node, receiver, qualifier)
+        if qualifier != "self" and not receiver_type:
+            return
+        assigned = parent.type in ("assignment", "augmented_assignment") and _field(parent, "left") == node
+        contexts = (WRITE,) if parent.type == "assignment" and assigned else (READ, WRITE) if assigned else (READ,)
+        for context in contexts:
+            self.out.pending.append(PendingEdgeFact(
+                relation=Relation.CALLS, to_name=name, line=self._line_at(node.start_byte),
+                byte_offset=node.start_byte, from_symbol=enclosing, to_kind="block", is_member_call=True,
+                receiver=receiver, receiver_type=receiver_type, qualified_prefix=qualifier, context=context,
+            ))
 
     def _emit_value_refs(self, holder: Node, enclosing: int) -> None:
         """INDIRECT_CALL facts for the functions *holder* holds as values: arguments, table

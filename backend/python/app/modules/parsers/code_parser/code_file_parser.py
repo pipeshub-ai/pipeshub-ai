@@ -33,7 +33,7 @@ from app.modules.parsers.code_parser.lang_config import (
     config_for_language,
     detect_language,
 )
-from app.modules.parsers.code_parser.models import DECLARATION, Relation
+from app.modules.parsers.code_parser.models import DECLARATION, READ, WRITE, Relation
 from app.services.parsing.interface import ParseResult, ParserProvider
 from app.services.resource_governor.kinds import ParseKind
 from app.utils.env_config import env_int
@@ -472,12 +472,13 @@ class CodeFileParser:
         """Bucket pending facts by owning block; return the file-level ones."""
         buckets: dict[tuple[bool, int] | None, list[dict]] = {}
         seen: dict[tuple[bool, int] | None, set[tuple]] = {}
-        # Functions passed as values get a budget of their own, so they never crowd out a block's calls.
-        kept: dict[tuple[tuple[bool, int] | None, bool], int] = {}
+        # Functions passed as values, and attribute reads/writes, get budgets of their own, so they never crowd out
+        # a block's calls.
+        kept: dict[tuple[tuple[bool, int] | None, bool, bool], int] = {}
         for fact in parsed.pending:
             key = placement.get(fact.from_symbol) if fact.from_symbol is not None else None
             facts = buckets.setdefault(key, [])
-            budget = (key, fact.relation == Relation.INDIRECT_CALL)
+            budget = (key, fact.relation == Relation.INDIRECT_CALL, fact.context in (READ, WRITE))
             if kept.get(budget, 0) >= MAX_FACTS_PER_BLOCK:
                 continue
             fact_dict = fact.to_dict()
