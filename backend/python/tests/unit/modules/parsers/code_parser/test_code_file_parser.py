@@ -441,6 +441,13 @@ def test_cython_masking_keeps_every_offset() -> None:
                      "a.py", id="python-methods"),
         pytest.param(b"class A {\n  m() {\n    return 1;\n  }\n  n() {\n    return 2;\n  }\n}\n", "a.js", id="js-methods"),
         pytest.param(b"# c\n  # indented comment\ndef f():\n    pass\n", "a.py", id="indented-gap"),
+        pytest.param(b"class Demand:\n    cpu: int  # tokens\n    mem_bytes: int\n    # spare\n    gpu: int\n",
+                     "a.py", id="trailing-comment"),
+        pytest.param(b"from a import *  # noqa: F403\n\nx = 1\n", "a.py", id="trailing-comment-import"),
+        pytest.param(b"export interface Row {\n  toolName: string;\n  label: string; // shown\n  done: boolean;\n}\n",
+                     "a.ts", id="ts-semicolons"),
+        pytest.param(b"  export enum C {\n    A = 1,\n    B = 2,\n  }\n  \n  export enum D {\n    X = 1,\n  }\n",
+                     "a.ts", id="ts-trailing-comma"),
     ],
 )
 def test_a_block_ends_on_its_own_last_line_not_the_next_definitions_first(source: bytes, name: str) -> None:

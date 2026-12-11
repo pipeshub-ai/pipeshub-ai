@@ -2463,6 +2463,14 @@ class _Walker:
             return 0
         return self.src[end:start].decode("utf-8", errors="replace").count("\n") - 1
 
+    def _past_trailer(self, cursor: int, end: int) -> int:
+        """Past the rest of the line a span ended on at *cursor* when it holds only a `;`, `,` or a comment: that
+        belongs to the span before, not to a gap of its own."""
+        newline = self.src.find(b"\n", cursor, end)
+        if newline >= 0 and self.src[cursor - 1:cursor] != b"\n" and _trailer_only(self.src[cursor:newline]):
+            return newline + 1
+        return cursor
+
     def _tile(self, spans: list[_Span], scope_start: int, scope_end: int,
               *, is_container: bool) -> list[_Span]:
         """Make the spans cover the scope exactly, with no gaps or overlaps."""
@@ -2473,7 +2481,8 @@ class _Walker:
         cursor = scope_start
         for span in spans:
             if span.start > cursor:
-                gap = self.src[cursor:span.start]
+                gap_start = self._past_trailer(cursor, span.start) if tiled else cursor
+                gap = self.src[gap_start:span.start]
                 # UTF-8 BOM is invisible and tree-sitter skips it; treat as ws.
                 if cursor == 0:
                     gap = gap.lstrip(b"\xef\xbb\xbf")
@@ -2481,9 +2490,9 @@ class _Walker:
                     # A container's leading gap is its decorators, signature and
                     # docstring -- the one part of a class that no member covers.
                     kind = "header" if (is_container and not tiled) else _classify_gap(
-                        self.src[cursor:span.start].decode("utf-8", errors="replace")
+                        self.src[gap_start:span.start].decode("utf-8", errors="replace")
                     )
-                    tiled.append(_Span(cursor, span.start, kind))
+                    tiled.append(_Span(gap_start, span.start, kind))
             if span.start < cursor:
                 span.start = cursor
                 if span.end <= span.start:
@@ -2491,6 +2500,8 @@ class _Walker:
             tiled.append(span)
             cursor = span.end
 
+        if tiled:
+            cursor = self._past_trailer(cursor, scope_end)
         if cursor < scope_end and self.src[cursor:scope_end].strip():
             kind = "header" if (is_container and not tiled) else _classify_gap(
                 self.src[cursor:scope_end].decode("utf-8", errors="replace")
@@ -2503,6 +2514,19 @@ class _Walker:
                                    "header" if is_container else "statements"))
             return tiled
 
+        # A trailing comment or `;` on the line a span ends on is that span's (`cpu: int  # tokens`): a span made
+        # of nothing else joins the one before.
+        kept = [tiled[0]]
+        for span in tiled[1:]:
+            line_end = self.src.find(b"\n", span.start)
+            line_end = len(self.src) if line_end < 0 else line_end
+            if (span.kind != "definition" and span.end <= line_end + 1
+                    and self.src[self.src.rfind(b"\n", 0, span.start) + 1:span.start].strip()
+                    and _trailer_only(self.src[span.start:line_end])):
+                continue
+            kept.append(span)
+        tiled = kept
+
         # Whitespace attaches backward: each span runs to the start of the next,
         # so blank lines never become blocks of their own.
         for i in range(len(tiled) - 1):
@@ -2513,8 +2537,8 @@ class _Walker:
             line_end = self.src.find(b"\n", start)
             if line_start > tiled[i].start and not self.src[line_start:start].strip():
                 tiled[i + 1].start = start = line_start
-            elif 0 <= line_end < tiled[i + 1].end - 1 and not self.src[start:line_end].strip():
-                # A gap span opens on the rest of the line the span before ends on.
+            elif 0 <= line_end < tiled[i + 1].end - 1 and _trailer_only(self.src[start:line_end]):
+                # A span opens on the rest of the line the span before ends on: blank, a comment, `;` or `,`.
                 tiled[i + 1].start = start = line_end + 1
             tiled[i].end = start
         tiled[0].start = scope_start
@@ -3192,6 +3216,12 @@ class _Walker:
 
     def _line_at(self, offset: int) -> int:
         return bisect.bisect_right(self._line_starts, offset)
+
+
+def _trailer_only(rest: bytes) -> bool:
+    """Whether the rest of a line holds nothing but a `;` or `,` and a comment that ends on it."""
+    rest = rest.strip().lstrip(b";,").strip()
+    return not rest or rest.startswith((b"#", b"//")) or (rest.startswith(b"/*") and rest.endswith(b"*/"))
 
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:
