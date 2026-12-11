@@ -688,7 +688,11 @@ pg_password_ok() {
 get_existing_val() {
   local key="$1" default="$2" val=""
   if [[ -f "$ENV_FILE" ]]; then
-    val="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d'=' -f2-)"
+    # Read the assignments as the carry-over below reads them (env_assignments): an `export KEY=`
+    # line counts, and a line inside a multi-line quoted value does not. Reading `^KEY=` alone
+    # missed an exported setting, so a reconfigure wrote a "# KEY=" hint in its place, and the
+    # carry-over, seeing that hint, dropped the operator's value.
+    val="$(env_assignments "$ENV_FILE" | grep -E "^${key}=" | tail -n 1 | cut -d'=' -f2-)"
   fi
   printf '%s' "${val:-$default}"
 }
