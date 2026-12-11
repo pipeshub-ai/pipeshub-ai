@@ -356,6 +356,8 @@ export interface PersonOption {
   id: string;
   name: string;
   isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */

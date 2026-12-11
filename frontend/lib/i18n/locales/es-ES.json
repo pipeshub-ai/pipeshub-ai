@@ -580,7 +580,9 @@
     "applyFilters": "Aplicar filtros",
     "sort": "Ordenar",
     "sortAscending": "Ascendente",
-    "sortDescending": "Descendente"
+    "sortDescending": "Descendente",
+    "otherMembers": "Otros miembros",
+    "otherMembersNote": "No hay nada suyo en lo que puedes ver aquí."
   },
   "form": {
     "leaveBlankToKeep": "Déjalo vacío para conservar el valor existente.",
@@ -956,7 +958,8 @@
     "selectionActionsNoticeEnterprise": "Elegir qué elementos seleccionados se indexan primero forma parte de la Enterprise Edition.",
     "uploadExtrasNotice": "Indexar estos archivos primero",
     "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
-    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este."
+    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este.",
+    "authorFilterEmptyHint": "No hay nada de los autores elegidos en lo que puedes ver. Elige otros autores o quita los filtros."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2343,7 +2346,9 @@
       "removeChip": "Quitar {{name}}",
       "selectedCount_one": "{{count}} seleccionado",
       "selectedCount_many": "{{count}} seleccionados",
-      "selectedCount_other": "{{count}} seleccionados"
+      "selectedCount_other": "{{count}} seleccionados",
+      "groupOtherMembers": "Otros miembros",
+      "otherMembersNote": "No hay nada suyo en lo que puedes ver aquí."
     },
     "quickFilters": {
       "tab": "Filtros rápidos",

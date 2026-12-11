@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
+import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType, type FilterOption } from '@/app/components/ui';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -316,7 +316,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
       person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
     const chosen = [...new Set([...(draftAuthorIds ?? []), ...(appliedAuthorIds ?? [])])];
     const seen = new Set<string>();
-    const options: { value: string; label: string; customIcon?: React.ReactNode }[] = [];
+    const options: FilterOption[] = [];
     // Chosen people stay listed (and named) whatever the current lookup returns.
     for (const id of chosen) {
       seen.add(id);
@@ -325,10 +325,18 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         ? { value: id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> }
         : { value: id, label: t('filter.authorUnlisted') });
     }
-    for (const person of authorPeople) {
-      if (seen.has(person.id) || !person.name?.trim()) continue;
+    // Members with nothing you can read here come after the authors, under their own heading.
+    const listed = authorPeople.filter((person) => !seen.has(person.id) && person.name?.trim());
+    for (const person of [...listed.filter((p) => p.linked !== false), ...listed.filter((p) => p.linked === false)]) {
       seen.add(person.id);
-      options.push({ value: person.id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> });
+      options.push({
+        value: person.id,
+        label: label(person),
+        customIcon: <PersonMark name={person.name as string} size={16} />,
+        ...(person.linked === false
+          ? { group: t('filter.otherMembers'), groupNote: t('filter.otherMembersNote') }
+          : {}),
+      });
     }
     return options;
   }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);

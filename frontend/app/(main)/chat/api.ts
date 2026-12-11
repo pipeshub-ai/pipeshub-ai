@@ -1382,8 +1382,8 @@ export const ChatApi = {
    * Endpoint: POST /api/v1/search
    */
   /**
-   * People the composer's Author picker offers: only authors of records the caller can read (inside
-   * the agent's knowledge when `agentKey` is set), never the org directory. An empty `q` returns the
+   * People the composer's Author picker offers: authors of records the caller can read (inside the
+   * agent's knowledge when `agentKey` is set), then the org's other members, marked `linked: false`. An empty `q` returns the
    * caller, then people linked by `role` (author by default, last editor for `editor`) to the caller's most recent readable records. Errors reach the picker, which says so.
    */
   async searchPeople(
@@ -1408,7 +1408,7 @@ export const ChatApi = {
     return rows.flatMap((row) => {
       const r = row as Partial<PersonOption> | null;
       if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string') return [];
-      return [{ id: r.id, name: r.name, isCurrentUser: r.isCurrentUser === true }];
+      return [{ id: r.id, name: r.name, isCurrentUser: r.isCurrentUser === true, linked: r.linked !== false }];
     });
   },
 

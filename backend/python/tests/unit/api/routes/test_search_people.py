@@ -512,8 +512,10 @@ async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
         # An empty q lists the caller first, then recent readable authors (test_search_people_recent.py); it never
         # reads the directory by name.
         me = await route.call(q="")
-        assert me[0].model_dump() == {"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True}
-        assert [p.id for p in me] == [ME_KEY, "u-priya"]
+        assert me[0].model_dump() == {"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True, "linked": True}
+        assert [p.id for p in me if p.linked] == [ME_KEY, "u-priya"]
+        # Then the org's other members (test_search_people_members.py).
+        assert [(p.id, p.linked) for p in me[2:]] == [("u-pradeep", False)]
         route.graph.find_named_nodes.assert_not_awaited()
     # the declared bound: FastAPI answers 422 above 20
     api = next(r for r in et.router.routes if getattr(r, "path", "") == "/search/people")
@@ -522,11 +524,18 @@ async def test_short_q_400_empty_q_self_only_limit_capped() -> None:
 
 
 async def test_route_lists_readable_people_only() -> None:
-    """TS-ISO-02: no match, an unreadable-only person and another org's name all answer [] the same way."""
+    """TS-ISO-02: no match and another org's name answer [] the same way. A member linked only to unreadable records is
+    listed as any member with nothing readable is (``linked`` false), so the answer tells nothing of those records."""
     with _Route(_priya_world()) as route:
         assert [p.id for p in await route.call(q="priya")] == ["u-priya"]
-        for q in ("pradeep", "nobody here", "sam@globex.test"):
+        for q in ("nobody here", "sam@globex.test"):
             assert await route.call(q=q) == []
+        unreadable = [p.model_dump() for p in await route.call(q="pradeep")]
+    no_records = _priya_world()
+    no_records.links.pop("u-pradeep")
+    with _Route(no_records) as route:
+        assert [p.model_dump() for p in await route.call(q="pradeep")] == unreadable == [
+            {"id": "u-pradeep", "name": "Pradeep Rao", "isCurrentUser": False, "linked": False}]
         args, _ = route.graph.get_entity_access_context.await_args
         assert args[:2] == (USER, ORG)
 
@@ -651,7 +660,10 @@ async def test_agent_scope_narrows_the_recent_authors() -> None:
     agents = _Agents(agent={"_key": "ag-1", "orgId": ORG, "knowledge": [{"connectorId": "app-2"}]}, can_use=True)
     agents.resolved = AsyncMock(return_value={"apps": ["app-2"], "kb": []})
     with _Route(world) as route, agents.patches(route.graph):
-        assert [p.id for p in await route.call(q="", agentKey="ag-1")] == [ME_KEY, "u-pradeep"]
+        got = await route.call(q="", agentKey="ag-1")
+        assert [p.id for p in got if p.linked] == [ME_KEY, "u-pradeep"]
+        # Priya authored only outside the agent's knowledge: a member with nothing readable there.
+        assert [(p.id, p.linked) for p in got[2:]] == [("u-priya", False)]
 
 
 async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
@@ -659,9 +671,9 @@ async def test_route_keeps_to_connector_ids_and_bounds_them() -> None:
     world = World(users=[node(ME_KEY, "Ada Lovelace", "ada@acme.test"), PRIYA], links={"u-priya": authored("b0")},
                   readable={"b0"}, apps=(APP, "app-2"), record_apps={"b0": "app-2"})
     with _Route(world) as route:
-        assert [p.id for p in await route.call(q="priya", connectorIds="app-2")] == ["u-priya"]
-        assert await route.call(q="priya", connectorIds=APP) == []
-        assert await route.call(q="priya", connectorIds="app-9,") == []
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds="app-2")] == [("u-priya", True)]
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds=APP)] == [("u-priya", False)]
+        assert [(p.id, p.linked) for p in await route.call(q="priya", connectorIds="app-9,")] == [("u-priya", False)]
         with pytest.raises(HTTPException) as raised:
             await route.call(q="priya", connectorIds=",".join(f"app-{i}" for i in range(101)))
         assert raised.value.status_code == 400 and "app-" not in str(raised.value.detail)

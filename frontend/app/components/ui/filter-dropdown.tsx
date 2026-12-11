@@ -23,6 +23,10 @@ export interface FilterOption {
   iconColor?: string;
   /** Optional custom icon element (takes priority over icon string) */
   customIcon?: React.ReactNode;
+  /** A section heading shown above the first option of a run with this group (multi-select only). */
+  group?: string;
+  /** One line under that heading. */
+  groupNote?: string;
 }
 
 /**
@@ -674,9 +678,21 @@ export function FilterDropdown({
               ))}
             </RadioGroup.Root>
           ) : (
-            filteredOptions.map((option) => (
+            filteredOptions.map((option, i) => (
+              <React.Fragment key={option.value}>
+              {option.group && option.group !== filteredOptions[i - 1]?.group && (
+                <Box role="presentation" style={{ padding: 'var(--space-2) var(--space-2) var(--space-1)' }}>
+                  <Text as="p" size="1" weight="medium" color="gray">
+                    {option.group}
+                  </Text>
+                  {option.groupNote && (
+                    <Text as="p" size="1" color="gray">
+                      {option.groupNote}
+                    </Text>
+                  )}
+                </Box>
+              )}
               <Flex
-                key={option.value}
                 align="center"
                 gap="2"
                 onClick={() => selectOption(option.value)}
@@ -711,6 +727,7 @@ export function FilterDropdown({
                   {option.label}
                 </Text>
               </Flex>
+              </React.Fragment>
             ))
           )}
           {isLoadingMore && (

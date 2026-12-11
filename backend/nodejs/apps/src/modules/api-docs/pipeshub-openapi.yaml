@@ -31713,6 +31713,11 @@ components:
         isCurrentUser:
           type: boolean
           description: True for the caller.
+        linked:
+          type: boolean
+          description: |
+            False for a member of the caller's organization listed after the people linked to readable records: no
+            record they can read in this scope names this person, so a filter on them matches nothing.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -101994,10 +101999,14 @@ paths:
         People to pick in an Author filter (or, with `role=editor`, a Last modified by
         filter): those whose name starts with `q`, or whose email is `q`, and who are
         linked by that role to a record the caller can read. With `agentKey`, only
-        records in that agent's knowledge count. The organisation directory is never
-        listed: a name that matches no one and a person linked only to records the
-        caller cannot read both give an empty list. With `connectorIds`, only records
-        in those apps or collections count.
+        records in that agent's knowledge count. With `connectorIds`, only records
+        in those apps or collections count. Active members of the caller's
+        organization that the same name rules match (every member for an empty `q`)
+        follow, by name, marked `linked: false`, until `limit` (for an OAuth app or
+        token, only when it also holds `user:read`). Service accounts are never
+        listed. A person who is not a member is listed only through a record
+        the caller can read: a name that matches no member and a non-member linked
+        only to records the caller cannot read both give no row.
 
         An empty `q` lists the caller first, marked `isCurrentUser`, then other people
         linked by that role to the searchable (indexed) records the caller can read,
@@ -102013,6 +102022,7 @@ paths:
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
+        The members after them are read from the organization's member list.
       operationId: searchPeople
       security:
         - bearerAuth: []

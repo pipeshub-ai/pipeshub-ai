@@ -2166,6 +2166,18 @@ describe('Knowledge base page — All Records', () => {
     release(hubResponse([CONNECTOR_FILE]));
   });
 
+  it('an Author filter that finds nothing says nothing by those authors is in what you can access', async () => {
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(emptyPage(null));
+    openAt('/knowledge-base?view=all-records&authorIds=u-bo');
+    expect(await screen.findByText(
+      'Nothing by the chosen authors is in what you can access. Choose other authors or clear the filters.')).toBeTruthy();
+    cleanup();
+    openAt('/knowledge-base?view=all-records&recordTypes=FILE');
+    expect(await screen.findByText('Select a different source or adjust your filters')).toBeTruthy();
+    expect(screen.queryByText(/Nothing by the chosen authors/)).toBeNull();
+  });
+
   it('offers Next on the empty state once it stops going on from empty pages, and Next goes on', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });

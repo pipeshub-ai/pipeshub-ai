@@ -587,7 +587,9 @@
     "applyFilters": "Apply filters",
     "sort": "Sort",
     "sortAscending": "Ascending",
-    "sortDescending": "Descending"
+    "sortDescending": "Descending",
+    "otherMembers": "Other members",
+    "otherMembersNote": "Nothing by them is in what you can access here."
   },
   "form": {
     "leaveBlankToKeep": "Leave blank to keep the existing value.",
@@ -961,7 +963,8 @@
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
     "uploadExtrasNotice": "Index these files first",
     "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
-    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one."
+    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
+    "authorFilterEmptyHint": "Nothing by the chosen authors is in what you can access. Choose other authors or clear the filters."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2319,7 +2322,9 @@
       "clearedDescription": "Your next question is no longer limited by author.",
       "removeChip": "Remove {{name}}",
       "selectedCount_one": "{{count}} selected",
-      "selectedCount_other": "{{count}} selected"
+      "selectedCount_other": "{{count}} selected",
+      "groupOtherMembers": "Other members",
+      "otherMembersNote": "Nothing by them is in what you can access here."
     },
     "quickFilters": {
       "tab": "Quick filters",

@@ -103,7 +103,7 @@ describe('ChatApi.searchPeople', () => {
     const out = await ChatApi.searchPeople({ q: 'ar', agentKey: 'agent-1' });
     expect(vi.mocked(apiClient.get).mock.calls[0][0]).toBe('/api/v1/search/people');
     expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: 'ar', agentKey: 'agent-1', limit: 20 } });
-    expect(out).toEqual([{ id: 'p1', name: 'Arjun Rao', isCurrentUser: false }]);
+    expect(out).toEqual([{ id: 'p1', name: 'Arjun Rao', isCurrentUser: false, linked: true }]);
   });
 
   it('leaves agentKey out in the assistant and drops malformed rows', async () => {
@@ -111,12 +111,17 @@ describe('ChatApi.searchPeople', () => {
     const out = await ChatApi.searchPeople({ q: '' });
     expect(vi.mocked(apiClient.get).mock.calls[0][1]).toMatchObject({ params: { q: '', limit: 20 } });
     expect((vi.mocked(apiClient.get).mock.calls[0][1] as { params: object }).params).not.toHaveProperty('agentKey');
-    expect(out).toEqual([{ id: 'p1', name: 'A', isCurrentUser: false }]);
+    expect(out).toEqual([{ id: 'p1', name: 'A', isCurrentUser: false, linked: true }]);
   });
 
   it('reads a { people: [...] } envelope too', async () => {
     vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { people: [{ id: 'p1', name: 'A', isCurrentUser: true }] } });
-    expect(await ChatApi.searchPeople({ q: 'a1' })).toEqual([{ id: 'p1', name: 'A', isCurrentUser: true }]);
+    expect(await ChatApi.searchPeople({ q: 'a1' })).toEqual([{ id: 'p1', name: 'A', isCurrentUser: true, linked: true }]);
+  });
+
+  it('keeps linked false for a member listed with nothing readable', async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: [{ id: 'u1', name: 'Bo', isCurrentUser: false, linked: false }] });
+    expect(await ChatApi.searchPeople({ q: 'bo' })).toEqual([{ id: 'u1', name: 'Bo', isCurrentUser: false, linked: false }]);
   });
 
   it('lets an error reach the picker, which shows it', async () => {

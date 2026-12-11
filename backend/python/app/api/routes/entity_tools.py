@@ -83,6 +83,7 @@ from app.api.routes.search import (
     _retrieve_fetch_limit,
 )
 from app.config.constants.arangodb import CollectionNames
+from app.config.constants.service import OAuthScopes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.mentions import MAX_MENTIONS, parse_mentions
@@ -98,6 +99,7 @@ from app.modules.retrieval.people_lookup import (
     MIN_QUERY_CHARS as PEOPLE_MIN_QUERY_CHARS,
 )
 from app.modules.retrieval.people_lookup import (
+    add_org_members,
     lookup_readable_people,
     lookup_recent_people,
     narrowed,
@@ -295,6 +297,15 @@ class PersonOption(BaseModel):
     id: str
     name: str
     isCurrentUser: bool
+    # False for an org member listed without a readable record by them in this scope: picking them matches nothing.
+    linked: bool = True
+
+
+def _may_list_members(request: Request) -> bool:
+    """Whether the org's member list may be added: always for a sign-in, and for an OAuth app or token only with the
+    scope ``GET /users`` asks for, so a search-only token lists no one it could not list before."""
+    user = getattr(request.state, "user", None) or {}
+    return not user.get("isOAuth", False) or OAuthScopes.USER_READ.value in (user.get("oauthScopes") or [])
 
 
 async def _agent_filters(
@@ -414,10 +425,12 @@ async def search_people(
                 graph_provider, context, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
                 caller={"id": me_key, "name": name, "isCurrentUser": True} if name else None,
             )
-            return [PersonOption(**p) for p in people]
-        people = await lookup_readable_people(
-            graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
-        )
+        else:
+            people = await lookup_readable_people(
+                graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+            )
+        if _may_list_members(request):
+            people = await add_org_members(graph_provider, org_id, people, q=asked, limit=limit, caller_nodes=mine)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
         raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
