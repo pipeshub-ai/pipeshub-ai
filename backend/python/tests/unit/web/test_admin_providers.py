@@ -1,4 +1,4 @@
-"""Providers an admin adds: SearXNG, Brave, Firecrawl (search and pages) and a Crawl4AI server."""
+"""Providers an admin adds: SearXNG, Brave, Keenable, Autom, Firecrawl (search and pages) and a Crawl4AI server."""
 
 import json
 from collections.abc import Callable
@@ -24,6 +24,7 @@ from app.web.fetch.crawl4ai_server import Crawl4AIServerFetcher
 from app.web.fetch.firecrawl import FirecrawlFetcher
 from app.web.fetch.remote import MAX_BLOCK_CHARS, markdown_blocks, markdown_page
 from app.web.health import check_provider
+from app.web.search.autom import AutomSearch
 from app.web.search.brave import BraveSearch
 from app.web.search.firecrawl import FirecrawlSearch
 from app.web.search.keenable import KeenableSearch
@@ -154,6 +155,54 @@ class TestKeenable:
         await KeenableSearch({"apiKey": "k"}, httpx.AsyncClient(transport=httpx.MockTransport(handler))).search("q", deadline())
         assert str(seen[0].url) == "https://api.keenable.ai/v1/search"
         assert seen[0].headers["X-API-Key"] == "k"
+
+
+class TestAutom:
+    async def test_google_by_default(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"organic_results": [
+                {"link": "https://a.example/", "title": "A", "snippet": "d", "date": "2 days ago"},
+                {"link": "https://b.example/", "title": "B", "snippet": "e"},
+            ]})
+
+        results = await AutomSearch({"apiKey": "k"}, httpx.AsyncClient(transport=httpx.MockTransport(handler))).search("q", deadline())
+        assert [(r.url, r.title, r.snippet, r.published, r.source) for r in results] == [
+            ("https://a.example/", "A", "d", "2 days ago", "autom"),
+            ("https://b.example/", "B", "e", None, "autom"),
+        ]
+        assert seen[0].method == "GET"
+        assert seen[0].url.copy_with(query=None) == "https://api.autom.dev/v1/google/search"
+        assert dict(seen[0].url.params) == {"query": "q", "num": "10"}
+        assert seen[0].headers["x-api-key"] == "k"
+
+    async def test_bing_is_never_sent_a_page_or_count(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"organic_results": []})
+
+        await AutomSearch({"apiKey": "k", "engine": "bing"}, httpx.AsyncClient(transport=httpx.MockTransport(handler))).search("q", deadline())
+        assert seen[0].url.copy_with(query=None) == "https://api.autom.dev/v1/bing/search"
+        assert dict(seen[0].url.params) == {"query": "q"}
+
+    async def test_an_unknown_engine_falls_back_to_google(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"organic_results": []})
+
+        await AutomSearch({"apiKey": "k", "engine": "other"}, httpx.AsyncClient(transport=httpx.MockTransport(handler))).search("q", deadline())
+        assert seen[0].url.path == "/v1/google/search"
+
+    async def test_bad_key(self) -> None:
+        http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"error": "Invalid API key"})))
+        with pytest.raises(AuthFailed):
+            await AutomSearch({"apiKey": "k"}, http).search("q", deadline())
 
 
 class TestFirecrawlSearch:

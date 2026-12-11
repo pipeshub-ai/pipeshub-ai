@@ -127,11 +127,20 @@ export function ConfigurePanel({
     setErrorMessage(null);
 
     try {
-      const configuration = Object.fromEntries(
-        fields
-          .map((field) => [field.key, (values[field.key] ?? '').trim()] as const)
-          .filter(([, value]) => value),
-      );
+      // The server replaces the stored configuration with this one, so a stored key the form has no
+      // field for (Autom's engine, set through the API) goes back as it was; an emptied field is
+      // left out, which clears it.
+      const fieldKeys = new Set<string>(fields.map((field) => field.key));
+      const configuration = {
+        ...Object.fromEntries(
+          Object.entries(existingProvider?.configuration ?? {}).filter(([key]) => !fieldKeys.has(key)),
+        ),
+        ...Object.fromEntries(
+          fields
+            .map((field) => [field.key, (values[field.key] ?? '').trim()] as const)
+            .filter(([, value]) => value),
+        ),
+      };
       const providerData = {
         provider,
         configuration,

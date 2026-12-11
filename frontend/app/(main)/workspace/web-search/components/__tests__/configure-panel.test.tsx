@@ -114,6 +114,48 @@ describe('ConfigurePanel — each provider asks for what it needs', () => {
   });
 });
 
+function edit(provider: ConfigurableProvider, configuration: Record<string, string>) {
+  const meta = WEB_SEARCH_PROVIDER_META.find((m) => m.type === provider) ?? null;
+  return render(
+    <Theme>
+      <ConfigurePanel
+        open
+        provider={provider}
+        providerMeta={meta}
+        existingProvider={{ providerKey: `${provider}-1`, provider, configuration, isDefault: true }}
+        onClose={vi.fn()}
+        onSaveSuccess={vi.fn()}
+        onDeleteSuccess={vi.fn()}
+      />
+    </Theme>,
+  );
+}
+
+describe('ConfigurePanel — an edit', () => {
+  it('keeps a stored key the form has no field for', async () => {
+    edit('autom', { apiKey: '****************', engine: 'bing' });
+
+    fireEvent.change(screen.getByPlaceholderText('Enter your Autom API key'), { target: { value: 'new-key' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+
+    await waitFor(() => expect(api.updateProvider).toHaveBeenCalled());
+    expect(api.updateProvider.mock.calls[0]).toEqual([
+      'autom-1',
+      { provider: 'autom', configuration: { apiKey: 'new-key', engine: 'bing' }, isDefault: true },
+    ]);
+  });
+
+  it('still clears a field that was emptied', async () => {
+    edit('firecrawl', { apiKey: '****************', baseUrl: 'http://firecrawl:3002' });
+
+    fireEvent.change(screen.getByPlaceholderText('https://api.firecrawl.dev'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save' }));
+
+    await waitFor(() => expect(api.updateProvider).toHaveBeenCalled());
+    expect(api.updateProvider.mock.calls[0][1].configuration).toEqual({ apiKey: '****************' });
+  });
+});
+
 describe('ConfigurePanel — a refused save', () => {
   const CONFLICT =
     'Someone else changed the web search settings at the same time, so your change was not saved. Reload the page and save again.';
