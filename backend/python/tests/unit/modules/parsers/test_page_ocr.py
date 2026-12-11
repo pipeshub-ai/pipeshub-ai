@@ -639,3 +639,24 @@ async def test_a_private_parse_after_the_ocr_route_names_no_page_unread(pdf: byt
 
     assert (parsed.ocr_pages, parsed.unread_pages) == ([], [])
 
+
+
+async def test_a_page_with_two_causes_is_counted_once_under_the_first_in_the_priority_order() -> None:
+    """``_UNREAD_CAUSES`` is the order of precedence: over_cap, unreadable, refused, no_model, error, uninspectable. Page 1 is over the cap and also
+    refused, page 2 unreadable and refused, page 3 refused alone: each page is counted once, under its highest cause."""
+    from app.modules.parsers.pdf.pdf_inspection import TextlessScan
+
+    pages = [SimpleNamespace(page_number=n, regions=[]) for n in (1, 2, 3)]
+    handler = SimpleNamespace(process_document=AsyncMock(return_value={"pages": [], "unreadable_pages": [2], "refused_pages": [1, 2, 3]}))
+    plan = page_ocr.PageOcrPlan(
+        scan=TextlessScan(selected=[1, 2, 3], over_cap=[1], uninspectable=[]), handler=handler, logger=logging.getLogger("t"),  # type: ignore[arg-type]
+    )
+    counted: list[str] = []
+    with (
+        patch.object(page_ocr.parse_pool, "submit", AsyncMock(return_value=b"subset")),
+        patch.object(page_ocr, "PAGES_UNREAD", SimpleNamespace(inc=counted.append)),
+    ):
+        parsed = await plan.apply(b"%PDF", pages)  # type: ignore[arg-type]
+
+    assert sorted(counted) == ["over_cap", "refused", "unreadable"]
+    assert parsed.unread_pages == [1, 2, 3]
