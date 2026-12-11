@@ -15,7 +15,7 @@ import app.edition_config  # noqa: F401  (the route modules load cleanly only af
 from app.api.routes import entity_tools as et
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.modules.retrieval.people_lookup import add_org_members
+from app.modules.retrieval.people_lookup import RECENT_NODE_READ, add_org_members
 from tests.unit.api.routes.people_lookup_fakes import (
     ME_KEY,
     ORG,
@@ -219,3 +219,21 @@ async def test_a_listed_members_other_account_is_not_listed_when_only_it_matches
     listed = [{"id": "u-r1", "name": "Robert Stone", "isCurrentUser": False}]
     got = await add_org_members(graph, ORG, listed, q="Bob", limit=20, caller_nodes=[])
     assert got == [{**listed[0], "linked": True}]
+
+
+async def test_a_member_whose_id_sorts_before_the_listed_person_node_is_still_not_listed_again() -> None:
+    """The person-node read returns email-mates sorted by id; the member's row sorting first must not hide the node."""
+    z_bob = node("z-bob", "Bob Stone", "bob@acme.test")
+    world = World(users=[ADA, BOB], people=[z_bob], links={"z-bob": authored("r1")}, readable={"r1"})
+    for q in ("", "Bob"):
+        got = await _call(world, q=q)
+        assert [p["id"] for p in got if p["id"] != ME_KEY] == ["z-bob"], q
+
+
+async def test_a_full_page_of_person_nodes_is_a_failed_read() -> None:
+    graph = MagicMock()
+    graph.get_users = AsyncMock(return_value=[{"_key": "u-x", "orgId": ORG, "fullName": "X Y", "email": "x@acme.test"}])
+    graph.get_person_nodes = AsyncMock(return_value=[{"id": f"p{i}", "collection": "person"} for i in range(RECENT_NODE_READ)])
+    listed = [{"id": "p-out", "name": "Out Side", "isCurrentUser": False}]
+    with pytest.raises(PermissionVerificationUnavailableError):
+        await add_org_members(graph, ORG, listed, q="", limit=20, caller_nodes=[])
