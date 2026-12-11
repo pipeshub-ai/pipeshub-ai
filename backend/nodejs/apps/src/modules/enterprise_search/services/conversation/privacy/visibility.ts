@@ -2822,7 +2822,7 @@ class Judge {
    */
   private lostInFold(fold: Fold): Outcome {
     const reader = this.reader;
-    const outcomes: Outcome[] = [];
+    const outcomes: Outcome[] = fold.unread ? ['sources'] : [];
     for (const [key, part] of fold.askers) {
       if (this.askerOfKey(key) !== reader.userId) continue;
       // A version of their own whose label cannot be read, or that the cap dropped: what it read cannot be told.
@@ -3492,6 +3492,8 @@ class Judge {
       cut.broken = true;
       // Whose answers it dropped is kept: their own models read them as lost (`lostInFold`), as what they read is unknown.
       for (const key of rest.askers.keys()) cut.part(key).unread = true;
+      // A file or a version shared then it dropped names no asker here: every asker's own model counts it as lost.
+      cut.unread = rest.unread || rest.files.size > 0 || rest.alts.size > 0;
       closure.rest = cut;
       closure.spans = cut.spans;
     }

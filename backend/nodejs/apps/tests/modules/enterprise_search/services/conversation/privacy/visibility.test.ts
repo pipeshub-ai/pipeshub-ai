@@ -3715,6 +3715,49 @@ describe("the asker's own model where what her earlier answer read cannot be tol
     expect(of(given, t)).to.include({ content: '' }).and.not.have.property('_ref')
   })
 
+  describe('past what a closure keeps, a file or a shared answer it dropped still counts against her own model', () => {
+    const many = Array.from({ length: 50_000 }, (_, i) => `rec-many-${String(i)}`)
+    /** Carol's answer over `records`, given `parents`; Dana's follow-up on it, as text. */
+    const chain = (records: string[], parents: unknown[]) => {
+      const b = answer('Carol: everything says revenue grew.', {}, { direct: { records }, parents }, CAROL)
+      const t = answer('So revenue grew.', {}, onText(b))
+      return { b, t }
+    }
+    const readsAll = (w: World): World => {
+      w.deps.readable = async (_who, ids) => ({
+        readable: new Set(ids.filter((id) => id !== R)),
+        asked: new Set(ids),
+        deleted: new Set(ids.filter((id) => id === R)),
+        failed: false,
+        validUntil: Date.now() + 30_000,
+      })
+      return w
+    }
+    const cases: Array<[string, () => { first: ReaderRow & Row; parent: unknown }]> = [
+      ['a file her run wrote from R', () => {
+        const runId = nextId()
+        const first = answer('R says revenue grew.', { runId }, { direct: { records: [R] } })
+        return { first, parent: { id: '', ver: '', mode: 'full', artifactId: 'art-r', runId } }
+      }],
+      ['her answer over R, shared then (with others, not her) and given as text', () => {
+        const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+        const first = { ...a, consent: { by: DANA, at: T1, ver: a.labelVer, scope: 'people' } }
+        return { first, parent: { id: first._id, ver: first.labelVer, mode: 'text' } }
+      }],
+    ]
+    for (const [what, make] of cases) {
+      for (const capped of [false, true]) {
+        it(`${what}, R deleted, ${capped ? 'past the cap' : 'under it'}: her follow-up reaches no model when she replies to it`, async () => {
+          const { first, parent } = make()
+          const { b, t } = chain(capped ? [R2, ...many] : [R2], [parent])
+          const rows = [first, b, t]
+          const given = await modelOf(rows, readsAll(world(rows)), { replyTargetId: String(t._id) })
+          expect(of(given, t)).to.include({ content: '' }).and.not.have.property('_ref')
+        })
+      }
+    }
+  })
+
   it('a call waiting on her card: one clock decides both its answer and the card, however the approval runs out mid-read', async () => {
     const EXPIRES = 1_900_000_000_000
     const runId = nextId()
@@ -3742,6 +3785,13 @@ describe("the asker's own model where what her earlier answer read cannot be tol
       const answerGoes = of(given, held)?._ref !== undefined
       const cardGoes = (of(given, card) as Row | undefined)?.content === card.content
       expect(answerGoes, `flip ${String(flip)}`).to.equal(cardGoes)
+    }
+    // And each side of the end on its own: still waiting, both are withheld; at the end (expired), both go.
+    for (const [now, goes] of [[EXPIRES - 1, false], [EXPIRES, true]] as const) {
+      const w = world(rows)
+      const given = await modelOf(rows, w, { deps: { ...w.deps, now: () => now } })
+      expect(of(given, held), `answer at ${String(now)}`).to.include(goes ? { content: held.content, _ref: String(held._id) } : { content: '' })
+      expect(of(given, card)?.content, `card at ${String(now)}`).to.equal(goes ? card.content : '')
     }
   })
 })

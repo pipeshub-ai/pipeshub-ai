@@ -82,6 +82,11 @@ export class Fold {
   /** A label in it was searched for as a service identity: never shared. */
   service = false;
   /**
+   * Past the size cap, it dropped a file or a version shared then, which name no asker: whoever's own model reads it
+   * counts it as lost (`AskerPart.unread`).
+   */
+  unread = false;
+  /**
    * The agents that wrote answers in it (`respondingAgentKey`), whatever their labels say. No read asks about them: a
    * share's check does, and asks each agent's own record.
    */
@@ -144,6 +149,7 @@ export class Fold {
     for (const u of other.uploads) this.uploads.add(u);
     this.broken = this.broken || other.broken;
     this.service = this.service || other.service;
+    this.unread = this.unread || other.unread;
     for (const [key, ref] of other.alts) this.alts.set(key, ref);
     for (const [key, ref] of other.held) this.held.set(key, ref);
     for (const key of other.responders) this.responders.add(key);
@@ -212,6 +218,7 @@ export class Fold {
       if (!inAny((f) => f.uploads, u)) out.uploads.add(u);
     out.broken = this.broken && !bases.some((b) => b.broken);
     out.service = this.service && !bases.some((b) => b.service);
+    out.unread = this.unread && !bases.some((b) => b.unread);
     for (const [key, ref] of this.alts)
       if (!inAny((f) => f.alts, key)) out.alts.set(key, ref);
     for (const [key, ref] of this.held)
@@ -257,6 +264,7 @@ export class Fold {
     if (this.uploads.size > 0) out.uploads = [...this.uploads];
     if (this.broken) out.broken = true;
     if (this.service) out.service = true;
+    if (this.unread) out.unread = true;
     if (this.responders.size > 0) out.responders = [...this.responders];
     if (this.alts.size > 0)
       out.alts = [...this.alts.values()].map((r) => [r.id, r.ver]);
@@ -339,6 +347,7 @@ export class Fold {
     }
     out.broken = value.broken === true;
     out.service = value.service === true;
+    out.unread = value.unread === true;
     return out;
   }
 }
@@ -363,6 +372,7 @@ export interface StoredFold {
   uploads?: string[];
   broken?: true;
   service?: true;
+  unread?: true;
   responders?: string[];
   alts?: Array<[string, string]>;
   held?: Array<[string, string]>;
@@ -419,7 +429,7 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 // ---- stored closures ------------------------------------------------------------------------------------------
 
 /** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 9;
+export const CLOSURE_REV = 10;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;
