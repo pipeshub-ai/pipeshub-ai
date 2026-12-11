@@ -570,9 +570,10 @@ async def check_generated_worlds(store: Store) -> None:
     outsiders, an unreadable exact hit), each answer equals the answer on the same world with every record that user
     cannot read deleted (same org and other orgs), and lists only nodes the reference model says hold the role on a
     readable record, the caller included."""
-    listed = 0
+    listed = worlds = 0
     queries = ("ann", "ann heavy", "ann orphan")
     for seed in world_seeds(FIRST_SEED, WORLD_COUNT):
+        worlds += 1
         print(f"people lookup generated world seed={seed}")
         world = _named(generated_world(seed), seed)
         await store.load(world)
@@ -601,6 +602,8 @@ async def check_generated_worlds(store: Store) -> None:
                         assert again == answers[(org, user, roles, q)], (seed, user, roles, q, again)
             finally:
                 await store.clear(pruned)
+    print(f"people lookup generated worlds run: {worlds} of {WORLD_COUNT}")
+    assert worlds >= min(WORLD_COUNT, MIN_WORLDS), worlds      # a budget ends the sweep early, never before its minimum
     # the worlds list people at all: an answer that is always empty would pass the comparison
     assert listed > 0
 
