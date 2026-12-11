@@ -178,4 +178,10 @@ export interface SemanticSearchRepository {
 
   /** Hit documents of the org by id (ids of other orgs or deleted hits are left out). */
   findCitations(orgId: string, ids: string[]): Promise<CitationDto[]>;
+
+  /**
+   * Deleted records leave the org's saved searches: their entries in `records` go (their hits are citations,
+   * redacted with the conversations'). How many searches changed; a second call changes none.
+   */
+  dropRecords(orgId: string, recordIds: readonly string[]): Promise<number>;
 }

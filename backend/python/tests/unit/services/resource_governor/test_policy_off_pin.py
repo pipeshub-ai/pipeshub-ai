@@ -127,6 +127,10 @@ EDITED = {
         # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
         "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
         "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
+        # A wait for capacity wrapped by a reader's own error is found again at the handler boundary and handed back,
+        # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
+        # permit or memory charge.
+        "admission_wait_in", "assign:NOT_ADMITTED", "ParseAdmissionTimeout.waits_for_capacity",
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",

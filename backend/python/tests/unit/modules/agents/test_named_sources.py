@@ -18,6 +18,7 @@ from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.modules.agents.chat_extension import ChatExtension
 from app.modules.agents.context.named_sources import (
+    ANOTHER_SOURCE,
     NAMED_SOURCES_KEY,
     NamedSources,
     nameable_source_ids,
@@ -238,6 +239,26 @@ class TestToolResults:
         assert "My Private Notes" not in first.text and "kb-private" not in first.text
         assert "kb-private" not in second
         assert third is other
+
+    async def test_a_marked_failure_naming_a_source_it_may_not_name_shows_another_source(self) -> None:
+        """``public_reason`` reaches the person's card, so it is rewritten as the detail is."""
+        context = _context(
+            _OthersRead(), agent_knowledge=[dict(PRIVATE), dict(TRACKER)], tool_state={"picked_source_ids": ["app-tracker"]},
+        )
+        middleware = keep_unnamed_sources_out(context)
+        assert middleware is not None
+        reason = "No code in Connector ID: kb-private | try Connector ID: app-tracker"
+        ctx = ToolResultContext(
+            tool_path="/tools/code_graph/search_code", tool_use_id=uuid4(),
+            tool_response=ToolOutput(success=False, error=reason, error_code="invalid_call", public_reason=reason),
+        )
+
+        await middleware(ctx, AsyncMock())
+
+        shown = ctx.tool_response.public_reason
+        assert shown == f"No code in Connector ID: {ANOTHER_SOURCE} | try Connector ID: app-tracker"
+        assert "kb-private" not in ctx.tool_response.error
+        assert ctx.tool_response.error_code == "invalid_call"
 
     def test_a_run_nobody_else_reads_gets_no_rewrite(self) -> None:
         assert keep_unnamed_sources_out(_context(agent_knowledge=[dict(PRIVATE)])) is None

@@ -49,13 +49,14 @@ async def test_lists_every_record_in_pages_trashed_included(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-async def test_writes_off_keeps_no_id_but_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
+async def test_writes_off_still_lists_every_id_and_every_page_forgets_its_replay_set(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:  # noqa: ANN401
+    # The ids also name the records whose conversation text goes, whatever the paid-result switch.
     monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
     monkeypatch.setattr(mod, "PAGE_SIZE", 2)
     await _indexed(redis, "a", "b", "c", "other-connector")
     graph = _Graph(["a", "b", "c"])
 
-    assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
+    assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == ["a", "b", "c"]
 
     assert len(graph.calls) == 2
     assert sorted(await redis.keys("messaging:indexed:*")) == [
@@ -92,8 +93,19 @@ async def test_a_failed_listing_does_not_raise(monkeypatch: pytest.MonkeyPatch) 
     assert await mod.connector_record_ids(graph, MagicMock(), MagicMock(), "o1", "kb1") == []
 
 
-@pytest.mark.asyncio
+async def test_with_writes_off_nothing_is_purged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+    cache = MagicMock(purge_records=AsyncMock())
+    monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
+    graph = MagicMock(get_existing_keys=AsyncMock(return_value=set()))
+    await mod.purge_paid_results(MagicMock(), MagicMock(), "o1", ["a"])
+    await mod.purge_paid_results_of_gone(graph, MagicMock(), MagicMock(), "o1", ["a"])
+    cache.purge_records.assert_not_awaited()
+    graph.get_existing_keys.assert_not_awaited()
+
+
 async def test_purge_hands_the_ids_to_the_cache_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
     cache = MagicMock(purge_records=AsyncMock(return_value={"a": None, "b": OSError("x")}))
     monkeypatch.setattr(mod.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
     logger = MagicMock()
@@ -111,6 +123,7 @@ async def test_purge_hands_the_ids_to_the_cache_and_never_raises(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_after_a_partial_delete_the_results_of_the_records_already_gone_are_purged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
     purge = AsyncMock()
     monkeypatch.setattr(mod, "purge_paid_results", purge)
     graph = MagicMock(get_existing_keys=AsyncMock(return_value={"b"}))
@@ -143,4 +156,58 @@ async def test_a_knowledge_base_delete_lists_with_its_config_service_before_the_
     with pytest.raises(RuntimeError, match="stop here"):
         await svc._run_delete("kb1", "o1", restore_status=kb_module._KEEP_STATUS)
 
-    listed.assert_awaited_once_with(svc.graph_provider, svc.config_service, svc.logger, "o1", "kb1")
+    listed.assert_awaited_once_with(svc.graph_provider, svc.config_service, svc.logger, "o1", "kb1", raise_on_error=True)
+
+
+async def test_a_knowledge_base_delete_records_its_listed_records_before_the_graph_delete_and_settles_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from app.connectors.sources.localKB.handlers import kb_service as kb_module
+
+    order: list[str] = []
+    svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
+    svc.logger, svc.config_service = MagicMock(), MagicMock()
+    svc.graph_provider = MagicMock(
+        delete_connector_instance=AsyncMock(side_effect=lambda **k: order.append("graph") or {"success": False, "error": "x"}),
+        get_document=AsyncMock(return_value={"_key": "kb1"}),
+        get_existing_keys=AsyncMock(return_value={"r2"}),
+    )
+    svc._schedule_upload_removal = AsyncMock(return_value=None)
+    monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1", "r2"]))
+    record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
+    settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
+    monkeypatch.setattr(kb_module, "record_redaction_intent", record)
+    monkeypatch.setattr(kb_module, "settle_after_delete", settle)
+    monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(kb_module, "notify_principals_changed", AsyncMock())
+    monkeypatch.setattr(kb_module, "notify_kb_records_changed", AsyncMock())
+
+    result = await svc._run_delete("kb1", "o1", restore_status=kb_module._KEEP_STATUS)
+
+    assert result["success"] is False
+    assert order == ["record", "graph", "settle"]
+    assert record.await_args.kwargs == {"org_id": "o1", "connector_id": "kb1", "record_ids": ["r1", "r2"]}
+
+
+async def test_a_knowledge_base_delete_whose_records_cannot_be_recorded_does_not_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from app.connectors.services.conversation_redaction_intents import (
+        RedactionIntentError,
+    )
+    from app.connectors.sources.localKB.handlers import kb_service as kb_module
+
+    svc = kb_module.KnowledgeBaseService.__new__(kb_module.KnowledgeBaseService)
+    svc.logger, svc.config_service = MagicMock(), MagicMock()
+    svc.graph_provider = MagicMock(delete_connector_instance=AsyncMock())
+    svc._schedule_upload_removal = AsyncMock(return_value=None)
+    svc._restore_status = AsyncMock()
+    monkeypatch.setattr(kb_module, "connector_record_ids", AsyncMock(return_value=["r1"]))
+    monkeypatch.setattr(kb_module, "record_redaction_intent", AsyncMock(side_effect=RedactionIntentError("kv down")))
+    monkeypatch.setattr(kb_module, "hold_delete_lease", lambda *_a, **_k: contextlib.nullcontext())
+
+    with pytest.raises(RedactionIntentError):
+        await svc._run_delete("kb1", "o1", restore_status="ACTIVE")
+
+    svc.graph_provider.delete_connector_instance.assert_not_awaited()
+    svc._restore_status.assert_awaited_once_with("kb1", "ACTIVE")

@@ -317,4 +317,110 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
     expect(carried.sort()).to.deep.equal(['agent-1', 'chat-1']);
   });
+
+  it("a deleted record's text is in no stored citation or message document, read raw, and its sweeps use their indexes", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org, recordId: 'gone', mimeType: 'm', recordName: `${SECRET}.pdf`, origin: 'UPLOAD', blockText: SECRET, sheetName: SECRET },
+    }]);
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    await repo.appendMessages(s._id, org, [{
+      messageType: 'bot_response', content: 'the answer', createdAt: new Date(), updatedAt: new Date(),
+      citations: [{ citationId: cit!._id }],
+      parts: [{ type: 'tool_call', toolCallId: 't', toolName: 'search', status: 'completed', resultPreview: SECRET, resultSummary: SECRET, resultView: { rows: [[SECRET]] } }],
+      sourcesRead: { recordIds: ['gone'], complete: true },
+    } as never]);
+
+    await repo.redactRecordText(org, ['gone']);
+
+    const rawCitation = await mongoose.connection.collection('citations').findOne({ _id: new mongoose.Types.ObjectId(cit!._id) });
+    expect(JSON.stringify(rawCitation)).to.not.include('185000');
+    expect(rawCitation!.metadata).to.include({ recordId: 'gone', recordDeleted: true });
+    const rawRows = await mongoose.connection.collection('chatSessionMessages').find({ sessionId: new mongoose.Types.ObjectId(s._id) }).toArray();
+    expect(JSON.stringify(rawRows)).to.not.include('185000');
+    expect(rawRows.map((r) => r.content)).to.include('the answer');
+
+    const reading = await ChatSessionMessage.find({ orgId: new mongoose.Types.ObjectId(org), 'sourcesRead.recordIds': { $in: ['gone'] } }).explain('queryPlanner');
+    expect(JSON.stringify(reading)).to.not.include('COLLSCAN');
+    const cited = await mongoose.connection.collection('citations').find({ 'metadata.orgId': org, 'metadata.recordId': { $gt: 'a' } }).sort({ 'metadata.recordId': 1 }).explain('queryPlanner');
+    expect(JSON.stringify(cited)).to.not.include('COLLSCAN');
+  });
+
+  it("a legacy chat not dropped yet that cites a deleted record loses every tool result it holds; one that does not is left", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const SECRET = 'Carol earns 185000';
+    const [cit] = await repo.createCitations([{
+      content: SECRET, chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org.toHexString(), recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+    }]);
+    const tool = (text: string) => ({ type: 'tool_call', toolName: 'search', resultPreview: text, resultView: { rows: [[text]] } });
+    const legacyChat = (citing: boolean) => ({
+      orgId: org,
+      messages: [
+        { messageType: 'user_query', content: 'q' },
+        { messageType: 'bot_response', content: 'the answer', parts: [tool(SECRET), { type: 'text', content: 'the answer' }], ...(citing ? { citations: [{ citationId: new mongoose.Types.ObjectId(cit!._id) }] } : {}) },
+        { messageType: 'bot_response', content: 'older', parts: [tool(SECRET)] },
+      ],
+    });
+    const chat = await Conversation.collection.insertOne(legacyChat(true));
+    const agentChat = await AgentConversation.collection.insertOne({ ...legacyChat(true), isMigrated: true });
+    const other = await Conversation.collection.insertOne(legacyChat(false));
+
+    expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 1, messages: 4 });
+
+    for (const [model, id] of [[Conversation, chat.insertedId], [AgentConversation, agentChat.insertedId]] as const) {
+      const raw = await (model as typeof Conversation).collection.findOne({ _id: id });
+      expect(JSON.stringify(raw)).to.not.include('185000');
+      expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'the answer' }]);
+    }
+    expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
+    expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
+  });
+
+  it("a regenerate that replaced an answer's parts while a deleted record was being redacted is kept, not overwritten with the old parts", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [row] = await repo.appendMessages(s._id, org, [{
+      messageType: 'bot_response', content: 'old answer', createdAt: new Date(), updatedAt: new Date(),
+      parts: [{ type: 'tool_call', toolName: 'search', resultPreview: 'old text' }, { type: 'text', content: 'old answer' }],
+      sourcesRead: { recordIds: ['gone'], complete: true },
+    } as never]);
+    const regenerated = [{ type: 'tool_call', toolName: 'search', resultPreview: 'new text' }, { type: 'text', content: 'new answer' }];
+    const realFind = ChatSessionMessage.find.bind(ChatSessionMessage);
+    // The page read that carries `parts`: the regenerate lands between it and the write.
+    const find = sinon.stub(ChatSessionMessage, 'find').callsFake(((...args: Parameters<typeof ChatSessionMessage.find>) => {
+      const query = realFind(...args);
+      const projection = args[1] as Record<string, unknown> | undefined;
+      if (projection?.['parts'] !== 1) return query;
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const rows = await exec();
+        // row-writer-exempt: the test plays a regenerate landing mid-redaction
+        await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!._id) }, { $set: { parts: regenerated } });
+        return rows;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      expect(await repo.redactRecordText(org, ['gone'])).to.deep.equal({ citations: 0, messages: 1 });
+    } finally {
+      find.restore();
+    }
+    const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(row!._id) });
+    expect(raw!.parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'new answer' }]);
+  });
 });
+

@@ -38,7 +38,9 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # 2026.11.21: Python star imports, a literal `__all__`, scoped receiver types and chains, pytest fixtures.
 # 2026.11.24: JS default imports are marked; a built-in-named JS call on an imported module is kept.
 # 2026.11.25: Python and JS/TS INDIRECT_CALL facts for functions passed as values; accessors carry isAccessor.
-PARSER_VERSION = "2026.11.25"
+# 2026.12.9: a Python name's plain qualified name is the definition it is bound to (not an @overload stub
+# or a property setter).
+PARSER_VERSION = "2026.12.9"
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.
@@ -50,7 +52,9 @@ PARSER_VERSION = "2026.11.25"
 # 2026.11.21: Python import scoping, star re-exports, function-local imports as the file's, scoped receivers.
 # 2026.11.24: blocks carry externalRefs, the library calls they make (`requests:get`).
 # 2026.11.25: INDIRECT_CALL edges to functions and methods passed as values (never to an accessor).
-EDGE_RULES_VERSION = "2026.11.25"
+# 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
+# are no targets.
+EDGE_RULES_VERSION = "2026.12.9"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.

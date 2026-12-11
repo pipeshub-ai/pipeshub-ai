@@ -51,7 +51,7 @@ export type CheckoutPoll =
 export interface SubscriptionView {
   /** Stripe's status: `active`, `past_due`, `canceled`, ... */
   status: string;
-  plan: 'enterprise_monthly' | 'enterprise_annual' | string;
+  plan: 'business_monthly' | 'business_annual' | string;
   seats: number;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -66,4 +66,10 @@ export interface SubscriptionAnswer {
   keyUpdated: boolean;
 }
 
-export type Plan = 'enterprise_monthly' | 'enterprise_annual';
+export type Plan = 'business_monthly' | 'business_annual';
+
+/** Prices per seat in the currency's smallest unit, and the launch offer while it runs. */
+export interface PlansView {
+  plans: { id: Plan; unitAmount: number; currency: string }[];
+  launchOffer: { percentOff: number; endsAt: string } | null;
+}

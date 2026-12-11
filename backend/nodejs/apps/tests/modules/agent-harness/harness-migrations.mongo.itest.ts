@@ -33,6 +33,7 @@ import * as memoryTombstoneModels from '../../../src/libs/repositories/agent-har
 import * as backfillModels from '../../../src/libs/repositories/agent-harness/erasure-backfill/schema/erasure-backfill.schema';
 import * as sandboxSnapshotModels from '../../../src/libs/repositories/agent-harness/sandbox-snapshots/schema/sandbox-snapshots.schema';
 import * as inboxModels from '../../../src/libs/repositories/agent-harness/inbox/schema/inbox.schema';
+import * as recordIndexModels from '../../../src/libs/repositories/agent-harness/journal-record-index/schema/journal-record-index.schema';
 import { harnessMongoUri } from './support/harness-mongo';
 import { AUDIT_PENDING } from '../../../src/libs/repositories/agent-harness/audit-linking/mongo';
 
@@ -56,6 +57,7 @@ const harnessModels = (): Array<Model<unknown>> =>
     backfillModels,
     sandboxSnapshotModels,
     inboxModels,
+    recordIndexModels,
   ].flatMap((module) =>
     Object.values(module).filter(
       (value): value is Model<unknown> =>

@@ -272,7 +272,13 @@ metadata:
     {{- include "pipeshub-ai.parsingLabels" . | nindent 4 }}
     pipeshub.ai/workload: parsing
 spec:
-  maxUnavailable: {{ .Values.parsing.podDisruptionBudget.maxUnavailable }}
+  {{- include "pipeshub-ai.pdbSpec" (dict
+        "pdb" .Values.parsing.podDisruptionBudget
+        "floor" .Values.parsing.replicas
+        "path" "parsing.podDisruptionBudget"
+        "floorText" "parsing.replicas"
+        "maxOnly" true
+        "advice" "Set parsing.podDisruptionBudget.maxUnavailable to 1, raise parsing.replicas, or set parsing.podDisruptionBudget.enabled=false.") | nindent 2 }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}

@@ -742,7 +742,9 @@
     "docs": "문서",
     "enterprise": {
       "label": "Enterprise에서 제공",
+      "labelBusiness": "Business 및 Enterprise에서 제공",
       "tooltip": "PipesHub Enterprise Edition에 포함",
+      "tooltipBusiness": "Business 플랜과 PipesHub Enterprise Edition에 포함",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2230,6 +2232,7 @@
       "sources_one": "출처 {{count}}개를 읽었습니다.",
       "sources_other": "출처 {{count}}개를 읽었습니다.",
       "nothingGathered": "아무것도 모으기 전에 멈췄습니다.",
+      "answeredAbove": "답변은 위에 있습니다. 파일은 작성되지 않았습니다. 파일이 필요하면 다시 요청하세요.",
       "kept": "모은 내용은 이 대화의 파일에 저장되어 있습니다.",
       "lost": "모은 내용을 저장하지 못해 다시 시도하면 처음부터 시작합니다.",
       "writtenByEngine": "{{name}}에는 작업이 멈출 때까지 쓴 내용이 들어 있습니다. 마지막 부분이 빠졌을 수 있습니다.",
@@ -2288,7 +2291,13 @@
       "peopleError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
       "unnamedPerson": "이름 없는 사용자",
       "otherPeople": "사용자",
-      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다."
+      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다.",
+      "searchPeople": "사람 검색",
+      "groupPeople": "사람",
+      "cleared": "필터를 지웠습니다",
+      "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
+      "removeChip": "{{name}} 제거",
+      "selectedCount_other": "{{count}}개 선택됨"
     },
     "quickFilters": {
       "tab": "빠른 필터",
@@ -2704,12 +2713,13 @@
           "included": "포함",
           "notIncluded": "포함되지 않음",
           "communityHas": {
-            "permissionSync": "라이선스 키가 필요해지면 각 커넥터를 만든 사람으로 제한",
+            "permissionSync": "라이선스 키가 필요해지면 21일의 유예 기간 후 각 커넥터를 만든 사람으로 제한",
             "samlSso": "비밀번호, 이메일 일회용 코드, Google, Microsoft",
             "scim": "수동 사용자 관리",
             "collaborativeChat": "읽기용 채팅 공유",
             "groups": "팀",
-            "oidc": "Google, Microsoft"
+            "oidc": "Google, Microsoft",
+            "personalConnectors": "라이선스 키가 필요해지면 21일의 유예 기간 후 앱당 최대 5명"
           }
         },
         "faq": {
@@ -2720,7 +2730,7 @@
           },
           "proVsEnterprise": {
             "question": "Business와 Enterprise Edition의 차이는 무엇인가요?",
-            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켭니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
+            "answer": "Business는 온라인으로 구매하는 이 설치용 라이선스 키로, 권한 동기화와 SAML 로그인을 켜고 개인 커넥터 제한을 없앱니다. Enterprise Edition은 저희 팀이 함께 설정하는 별도 빌드로, Business의 모든 기능에 이 페이지의 나머지 기능이 더해집니다."
           },
           "getPro": {
             "question": "Business는 어떻게 받나요?",
@@ -2797,6 +2807,22 @@
           "oidc": {
             "name": "OpenID Connect(OIDC) 로그인",
             "description": "모든 OpenID Connect 공급자로 로그인합니다."
+          },
+          "personalConnectors": {
+            "name": "모두를 위한 개인 커넥터",
+            "description": "다른 사람이 공유한 항목까지 가져오는 커넥터의 앱(예: 메일함, 드라이브)에 누구나 자신의 계정을 연결할 수 있습니다."
+          },
+          "quickFilters": {
+            "name": "빠른 필터",
+            "description": "소스, 작업, MCP 도구 묶음을 이름으로 저장해 어떤 채팅에서든 사용하고, 사용자 및 팀과 공유하세요."
+          },
+          "serviceAccountScopes": {
+            "name": "서비스 계정의 세부 권한",
+            "description": "client credentials를 사용하는 애플리케이션을 선택한 소스, 공간, 폴더, 파일로 제한합니다."
+          },
+          "semanticCache": {
+            "name": "시맨틱 캐싱",
+            "description": "이전의 유사한 검색 결과를 재사용해 일관된 답변과 더 빠른 반복 검색을 제공합니다. 재사용할 때마다 해당 사용자가 볼 수 있는 항목인지 확인합니다."
           }
         }
       },
@@ -4267,9 +4293,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 싱글 사인온 및 OpenID Connect",
-        "description": "Okta, OneLogin 또는 기타 SAML 2.0·OpenID Connect ID 공급자로 로그인하도록 합니다."
+      "lockedSaml": {
+        "title": "SAML 싱글 사인온",
+        "description": "Okta, OneLogin 또는 기타 SAML 2.0 ID 공급자로 로그인하도록 합니다."
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 로그인",
+        "description": "모든 OpenID Connect ID 공급자로 로그인하도록 합니다."
       }
     },
     "connectors": {
@@ -6824,7 +6854,7 @@
       },
       "on": "켜짐",
       "off": "꺼짐",
-      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 모든 기능이 계속 켜져 있습니다.",
+      "notEnforced": "이 버전은 아직 라이선스 키가 필요하지 않으므로 권한 동기화가 계속 켜져 있습니다. SAML 로그인에는 이를 포함하는 키가 필요합니다.",
       "installTitle": "라이선스 키 설치",
       "installDescription": "라이선스 키 파일의 내용을 붙여넣거나 파일을 업로드하세요. 현재 사용 중인 키는 이 페이지의 상태에 표시됩니다.",
       "keyLabel": "라이선스 키",
@@ -6863,6 +6893,11 @@
         "buyDescription": "Business는 권한 동기화와 SAML 로그인을 켭니다. Stripe를 통해 카드로 월간 또는 연간 결제합니다. 먼저 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 결제 후 돌아오면 키가 여기에 설치되고, 구독이 유지되는 동안 자동으로 갱신됩니다.",
         "buy": "구매",
         "seatsLabel": "사용자 수",
+        "totalYearly": "사용자당 연 {{price}} × {{users}} = 연 {{total}}",
+        "totalMonthly": "사용자당 월 {{price}} × {{users}} = 월 {{total}}",
+        "launchOffer": "출시 기념 혜택: {{date}}까지 첫 구매의 처음 12개월 {{percent}}% 할인.",
+        "launchOfferYearly": "첫해: {{total}}.",
+        "launchOfferMonthly": "처음 12개월 동안 매월: {{total}}.",
         "billingEmailLabel": "영수증과 키를 받을 이메일",
         "continueToPayment": "결제 계속하기",
         "claiming": "구매한 키를 설치하는 중…",
@@ -6873,7 +6908,6 @@
         "planLabel": "결제 주기",
         "planAnnual": "연간",
         "planMonthly": "월간",
-        "continue": "계속",
         "devTitle": "무료 Business 개발 키",
         "devDescription": "개발 및 테스트용: 6개월 동안 최대 10명, 운영 환경에서는 사용할 수 없습니다. 주소를 확인하기 위해 코드를 이메일로 보내 드립니다. 한 번만 발급되며 갱신되지 않습니다. 만료 후에도 Business를 계속 사용하려면 라이선스를 구매하세요.",
         "getDevKey": "무료 개발 키 받기",
@@ -6887,7 +6921,7 @@
         "renewsOn": "{{date}}에 갱신",
         "cancelledEndsOn": "취소됨, {{date}}에 종료",
         "pastDue": "마지막 결제가 실패했습니다. 라이선스를 유지하려면 구독 관리에서 카드를 업데이트하세요.",
-        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 14일의 유예 기간 동안 작동합니다.",
+        "revoked": "이 구독은 취소되었습니다. 여기 있는 키는 종료일까지, 그 후 유예 기간 동안 작동합니다.",
         "changeSeats": "좌석 변경",
         "seatsChanged": "좌석이 변경되었습니다. 새 키가 설치되었습니다.",
         "manageSubscription": "구독 관리",

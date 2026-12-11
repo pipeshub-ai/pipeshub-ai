@@ -65,6 +65,26 @@ function citationData(stored: unknown): ForkCitationData | null {
   };
 }
 
+type StoredId = { toString(): string } | null | undefined;
+
+/**
+ * Who sent a stored message. A harness row names its sender (`senderId`). A row the chat loop wrote names its asker
+ * instead: a question or note its author (`authorUserId`), an answer whoever asked for it (`requestedBy`). Only a row
+ * with none of these is the owner's (null), as every other reader of the chat counts it; reading `senderId` alone
+ * would copy another member's turn into the owner's fork as the owner's own.
+ */
+function senderOf(message: Json): StoredId {
+  // An ObjectId or a string: either prints as the id.
+  const senderId = message['senderId'] as StoredId;
+  if (senderId != null) return senderId;
+  const type = message['messageType'];
+  return (
+    type === 'user_query' || type === 'note'
+      ? message['authorUserId']
+      : message['requestedBy']
+  ) as StoredId;
+}
+
 export function sourceMessage(message: Json): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
@@ -93,9 +113,7 @@ export function sourceMessage(message: Json): ForkSourceMessage {
         : {}),
     });
   }
-  // An ObjectId or a string: either prints as the id.
-  const sender = message['senderId'] as
-    { toString(): string } | null | undefined;
+  const sender = senderOf(message);
   return {
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),

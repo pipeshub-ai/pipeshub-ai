@@ -8,6 +8,7 @@ import { Conversation } from '../../../../../src/modules/enterprise_search/schem
 import { AgentConversation } from '../../../../../src/modules/enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import Citation from '../../../../../src/modules/enterprise_search/schema/citation.schema';
 
 const makeLogger = () => ({
   info: sinon.stub(),
@@ -285,6 +286,77 @@ describe('ChatSessionsMigration', () => {
     const written = JSON.parse(kv.set.firstCall.args[1]);
     expect(written.conversationsMigrated).to.equal(true);
     expect(written.agentConversationsMigrated).to.equal(true);
+  });
+
+  describe("a deleted record's redaction reaching a chat while it is copied", () => {
+    const tool = { type: 'tool_call', toolName: 'search', resultPreview: 'Carol earns 185k' };
+    const stripped = [{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'a' }];
+    const setup = (legacyParts: unknown[], { citationMarked = false } = {}) => {
+      const kv = makeKvStore({
+        [configPaths.chatKbFiltersMigration]: 'true',
+        [configPaths.chatSessionsMigration]: JSON.stringify({ agentConversationsMigrated: true }),
+      });
+      const citationId = new mongoose.Types.ObjectId();
+      const withTool = makeMessage({ messageType: 'bot_response', parts: legacyParts, citations: [{ citationId }] });
+      const legacyDoc = makeLegacyDoc({ messages: [withTool] });
+      stubLegacyModel(Conversation, { batches: [[legacyDoc]] });
+      sinon.stub(AgentConversation, 'find');
+      stubChatSession();
+      sinon.stub(Citation, 'exists').resolves(citationMarked ? ({ _id: citationId } as never) : null);
+      // What the legacy chat holds when it is read again, after the copy was written.
+      const reread = sinon.stub(Conversation.collection, 'findOne');
+      return { kv, withTool, legacyDoc, reread };
+    };
+    const storedRow = (id: unknown, parts: unknown[]) =>
+      sinon.stub(ChatSessionMessage, 'find').returns({ lean: sinon.stub().resolves([{ _id: id, parts }]) } as never);
+
+    it('a copy whose chat the redaction cleared after the read loses its tool results, written over what it holds now', async () => {
+      const { kv, withTool, legacyDoc, reread } = setup([tool, { type: 'text', content: 'a' }]);
+      reread.resolves({ _id: legacyDoc._id, messages: [{ _id: withTool._id, parts: stripped }] } as never);
+      const messageStubs = stubChatSessionMessage({ perDocCount: () => 1 });
+      storedRow(withTool._id, [tool, { type: 'text', content: 'a' }]);
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne').resolves({ modifiedCount: 1 } as never);
+
+      await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
+
+      expect(messageStubs.bulkWrite.calledBefore(reread)).to.equal(true);
+      expect(cleared.calledOnce).to.equal(true);
+      const [filter, update] = cleared.firstCall.args as any[];
+      expect(filter).to.deep.include({ _id: withTool._id, orgId: legacyDoc.orgId, parts: [tool, { type: 'text', content: 'a' }] });
+      expect(update.$set.parts).to.deep.equal(stripped);
+    });
+
+    it('a copy whose chat the redaction did not reach keeps its tool results', async () => {
+      const { kv, withTool, legacyDoc, reread } = setup([tool, { type: 'text', content: 'a' }]);
+      reread.resolves({ _id: legacyDoc._id, messages: [{ _id: withTool._id, parts: withTool.parts }] } as never);
+      stubChatSessionMessage({ perDocCount: () => 1 });
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne');
+
+      await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
+
+      expect(cleared.called).to.equal(false);
+    });
+
+    it('a retry after a check that failed repairs the copy it left, though the chat it reads is already clean', async () => {
+      const first = setup([tool, { type: 'text', content: 'a' }]);
+      first.reread.rejects(new Error('read failed'));
+      stubChatSessionMessage({ perDocCount: () => 1 });
+      const firstRun = await new ChatSessionsMigration(makeLogger() as any, first.kv as any).run();
+      expect(firstRun.errored).to.equal(1);
+      sinon.restore();
+
+      // Next boot: the redaction finished meanwhile, so the chat is clean and its citation marked.
+      const retry = setup(stripped, { citationMarked: true });
+      stubChatSessionMessage({ perDocCount: () => 1 });
+      storedRow(retry.withTool._id, [tool, { type: 'text', content: 'a' }]);
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne').resolves({ modifiedCount: 1 } as never);
+
+      await new ChatSessionsMigration(makeLogger() as any, retry.kv as any).run();
+
+      expect(retry.reread.called).to.equal(false);
+      expect(cleared.calledOnce).to.equal(true);
+      expect((cleared.firstCall.args[1] as any).$set.parts).to.deep.equal(stripped);
+    });
   });
 
   it('migrates a zero-message conversation with nextSeq: 0 and skips the empty bulkWrite', async () => {

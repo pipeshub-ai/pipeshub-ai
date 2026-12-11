@@ -29,15 +29,15 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 }
 
 /** The newest revisions of each schema branch this code needs. */
-const CONVERSATION_EPOCH = 12;
+const CONVERSATION_EPOCH = 13;
 const CONTENT_EPOCH = 4;
-// conversation_0005-0012 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats) and platform_data_0012 (notification dedupe key) are read by this code
+// conversation_0005-0013 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
 const OAUTH_EPOCH = 6;
 const INTEGRATIONS_EPOCH = 3;
 /** The harness branch (`backend/db/versions/harness`): every harness and control-plane store's tables. */
-const HARNESS_EPOCH = 11;
+const HARNESS_EPOCH = 14;
 const IDENTITY_REPOSITORIES = [
   'identity',
   'credential',

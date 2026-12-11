@@ -37,6 +37,7 @@ from app.agents.actions.code_graph.results import with_repo_commit
 from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
 )
+from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
@@ -280,6 +281,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
     except Exception:
         container.logger().exception("code-graph tool call failed")
         return _response({"error": "graph unavailable"}, 503)
+    if isinstance(result, dict):
+        result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
     if isinstance(result, dict) and "error" not in result:
         result.setdefault("repo", repo.name)
         with_repo_commit(result, repo.synced_commit)

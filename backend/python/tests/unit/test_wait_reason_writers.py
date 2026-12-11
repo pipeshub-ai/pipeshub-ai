@@ -101,6 +101,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('events/events.py', 'keyword', 'exc.reason'): 1,
     ('events/events.py', 'keyword', 'refusal'): 1,
     ('events/events.py', 'subscript', 'reason'): 1,
+    ('events/processor.py', 'dict', 'reason'): 1,  # a picture read with the local OCR: EMPTY with why, a final state
     ('events/processor.py', 'keyword', "'code_file_skipped'"): 1,
     ('events/processor.py', 'keyword', 'reason'): 1,
     ('events/processor.py', 'subscript', "''"): 1,
@@ -128,6 +129,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'dict', 'None'): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
+    ('modules/ocr/cpu_chain.py', 'dict', 'check.reason'): 1,  # a log field: why the Hindi check left pages unchecked
     ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
     ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,

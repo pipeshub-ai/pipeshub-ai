@@ -137,7 +137,7 @@ export function McpToolsApprovalsTab({
 
           {editor === null ? (
             <Flex direction="column" gap="3">
-              <EnterpriseFeatureNotice
+              <EnterpriseFeatureNotice availableIn="enterprise"
                 title={t('workspace.mcpServers.enterprise.orgRulesTitle')}
                 description={t('workspace.mcpServers.enterprise.orgRulesDescription')}
               />

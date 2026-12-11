@@ -1593,7 +1593,7 @@ class TestPostIndexResyncFailure:
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         app_doc = {"_key": "c1", "vectorMembershipBackfilled": True} if app is None else app
 
-        async def get_document(key: str, collection: str) -> dict | None:
+        async def get_document(key: str, collection: str, **_kwargs: object) -> dict | None:
             return app_doc if collection == "apps" else {"connectorId": "c1"}
 
         gp.get_document = AsyncMock(side_effect=get_document)

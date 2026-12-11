@@ -205,6 +205,14 @@ class FakeGraph:
     async def get_record_group_by_id(self, record_group_id, **_kw):
         return None
 
+    async def get_records_by_status(self, org_id, connector_id, status, *, limit, after_key=None, visibility=None) -> list:
+        """The connector's records by key, as the delete lists them before its cascade (their conversation text goes)."""
+        keys = sorted(k for k, r in self.records.items() if r["connectorId"] == connector_id and r["orgId"] == org_id)
+        return [SimpleNamespace(id=k) for k in keys if after_key is None or k > after_key][:limit]
+
+    async def get_existing_keys(self, collection, keys, transaction=None) -> set:
+        return {k for k in keys if k in self.records}
+
     async def get_record_path_segments(self, record_id, **_kw):
         return [self.records[record_id]["recordName"]]
 

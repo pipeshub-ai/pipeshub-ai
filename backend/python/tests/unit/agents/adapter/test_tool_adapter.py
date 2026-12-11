@@ -5,11 +5,13 @@ logic."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel
 
+from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY, public_error
 from app.agents.agent_loop.tool_adapter import (
     PipesHubStructuredToolAdapter,
     _to_tool_output,
@@ -117,3 +119,20 @@ class TestSplitOriginalToolName:
         app_name, tool_name = split_original_tool_name(tool)
         assert app_name == "dynamic"
         assert tool_name == "web_search"
+
+
+class TestToToolOutputPublicReason:
+    """Only an error the tool marked with ``public_error`` is the person's to read; any other stays the model's."""
+
+    def test_a_marked_error_is_public_and_an_invalid_call(self) -> None:
+        output = _to_tool_output((False, json.dumps(public_error("lines must look like '40-80'"))))
+        assert (output.success, output.error_code, output.public_reason) == (False, "invalid_call", "lines must look like '40-80'")
+        assert PUBLIC_ERROR_KEY not in output.error, "the marker never reaches the model"
+        assert "lines must look like" in output.error
+
+    def test_an_unmarked_error_has_no_public_reason(self) -> None:
+        output = _to_tool_output((False, json.dumps({"error": "query failed: Connection refused (10.0.0.7)"})))
+        assert (output.success, output.error_code, output.public_reason) == (False, None, None)
+
+    def test_a_marked_dict_is_read_unwrapped_too(self) -> None:
+        assert _to_tool_output(public_error("pattern is required")).public_reason == "pattern is required"

@@ -4,6 +4,8 @@ deployment configured serves the run; a refusal is never retried; each sandbox g
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,7 +16,7 @@ from harness_core.sandbox.failover import (
     FailoverSandboxBroker,
     SandboxProvider,
 )
-from harness_core.sandbox.types import BrokerHealth, LeaseRef
+from harness_core.sandbox.types import BrokerHealth, LeaseRef, RuntimeMode
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox import (
     FakeContractEnv,
@@ -126,6 +128,52 @@ async def test_ch16_a_retried_create_is_one_sandbox_and_health_reports_the_provi
     primary.healthy = False
     health = await broker.health()
     assert health.ok and health.modes == fallback.modes()
+
+
+class _Late(FakeSandboxBroker):
+    """A provider whose health answers a few loop turns after the others'."""
+
+    async def health(self) -> BrokerHealth:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return await super().health()
+
+
+async def test_ch16_health_for_a_mode_waits_past_an_ok_provider_without_it(clock: ManualClock) -> None:
+    """A docker-only provider answering ok first does not end a gvisor probe: the later gvisor provider is heard."""
+    broker = _failover(FakeSandboxBroker(clock=clock), _Late(clock=clock, modes=frozenset({RuntimeMode.GVISOR})), slept=[])
+    assert RuntimeMode.GVISOR in (await broker.health(required_mode=RuntimeMode.GVISOR)).modes
+
+
+async def test_ch16_health_without_a_mode_hears_every_provider_so_a_new_runtime_is_found(clock: ManualClock) -> None:
+    """The controller's turn check asks no mode: a fast docker-only provider does not cut off the later gvisor one."""
+    broker = _failover(FakeSandboxBroker(clock=clock), _Late(clock=clock, modes=frozenset({RuntimeMode.GVISOR})), slept=[])
+    assert RuntimeMode.GVISOR in (await broker.health()).modes
+
+
+class _Tagged(FakeSandboxBroker):
+    """A provider whose health detail names it, answering after ``turns`` loop turns."""
+
+    def __init__(self, clock: ManualClock, tag: str, *, turns: int = 0) -> None:
+        super().__init__(clock=clock)
+        self.tag, self.turns = tag, turns
+
+    async def health(self) -> BrokerHealth:
+        for _ in range(self.turns):
+            await asyncio.sleep(0)
+        return dataclasses.replace(await super().health(), detail={"provider": self.tag})
+
+
+async def test_ch16_health_detail_is_the_primarys_even_when_the_fallback_answers_first(clock: ManualClock) -> None:
+    """Image digests in the detail are the primary's (the provider acquire tries first), not the quickest answer's."""
+    broker = _failover(_Tagged(clock, "primary", turns=5), _Tagged(clock, "fallback"), slept=[])
+    assert (await broker.health()).detail == {"provider": "primary"}
+
+
+async def test_ch16_health_detail_skips_a_primary_that_is_down(clock: ManualClock) -> None:
+    primary, fallback = _Flaky(clock), _Tagged(clock, "fallback", turns=5)
+    primary.healthy = False
+    assert (await _failover(primary, fallback, slept=[]).health()).detail == {"provider": "fallback"}
 
 
 class TestFailoverSandboxBroker(SandboxBrokerContract):

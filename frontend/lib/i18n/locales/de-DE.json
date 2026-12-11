@@ -728,7 +728,9 @@
     "docs": "Dokumentation",
     "enterprise": {
       "label": "In Enterprise verfügbar",
+      "labelBusiness": "In Business und Enterprise verfügbar",
       "tooltip": "In der PipesHub Enterprise Edition enthalten",
+      "tooltipBusiness": "Im Business-Plan und in der PipesHub Enterprise Edition enthalten",
       "short": "EE"
     },
     "errorBoundary": {
@@ -2220,6 +2222,7 @@
       "sources_one": "Es wurde {{count}} Quelle gelesen.",
       "sources_other": "Es wurden {{count}} Quellen gelesen.",
       "nothingGathered": "Sie wurde beendet, bevor etwas gesammelt war.",
+      "answeredAbove": "Die Antwort steht oben; die Datei wurde nicht geschrieben. Fordere die Datei erneut an, um sie zu erhalten.",
       "kept": "Was gesammelt wurde, ist in den Dateien dieser Unterhaltung gespeichert.",
       "lost": "Was gesammelt wurde, konnte nicht gespeichert werden; ein neuer Versuch beginnt von vorn.",
       "writtenByEngine": "{{name}} enthält, was die Aufgabe bis zum Abbruch geschrieben hatte; der letzte Teil kann fehlen.",
@@ -2286,7 +2289,14 @@
       "unnamedPerson": "Person ohne Namen",
       "otherPeople": "Personen",
       "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
-      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen."
+      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
+      "searchPeople": "Personen suchen",
+      "groupPeople": "Personen",
+      "cleared": "Filter gelöscht",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "removeChip": "{{name}} entfernen",
+      "selectedCount_one": "{{count}} ausgewählt",
+      "selectedCount_other": "{{count}} ausgewählt"
     },
     "quickFilters": {
       "tab": "Schnellfilter",
@@ -2715,12 +2725,13 @@
           "included": "Enthalten",
           "notIncluded": "Nicht enthalten",
           "communityHas": {
-            "permissionSync": "Auf den Ersteller des Connectors beschränkt, sobald Lizenzschlüssel erforderlich sind",
+            "permissionSync": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, auf den Ersteller des Connectors beschränkt",
             "samlSso": "Passwort, Einmalcode per E-Mail, Google und Microsoft",
             "scim": "Manuelle Benutzerverwaltung",
             "collaborativeChat": "Einen Chat zum Lesen teilen",
             "groups": "Teams",
-            "oidc": "Google und Microsoft"
+            "oidc": "Google und Microsoft",
+            "personalConnectors": "Nach einer Übergangsfrist von 21 Tagen, sobald Lizenzschlüssel erforderlich sind, bis zu 5 Personen pro App"
           }
         },
         "faq": {
@@ -2731,7 +2742,7 @@
           },
           "proVsEnterprise": {
             "question": "Was ist der Unterschied zwischen Business und der Enterprise Edition?",
-            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
+            "answer": "Business ist ein Lizenzschlüssel für diese Installation, den Sie online kaufen. Er aktiviert Berechtigungssynchronisierung und SAML-Anmeldung und hebt die Begrenzung persönlicher Connectors auf. Die Enterprise Edition ist ein eigener Build, den unser Team mit Ihnen einrichtet: alles aus Business und dazu alles Weitere auf dieser Seite."
           },
           "getPro": {
             "question": "Wie erhalte ich Business?",
@@ -2808,6 +2819,22 @@
           "oidc": {
             "name": "Anmeldung mit OpenID Connect (OIDC)",
             "description": "Anmeldung über einen beliebigen OpenID-Connect-Anbieter."
+          },
+          "personalConnectors": {
+            "name": "Persönliche Connectors für alle",
+            "description": "Alle können ihr eigenes Konto einer App verbinden, deren Connector auch das einbezieht, was andere mit ihnen geteilt haben, etwa ein Postfach oder ein Laufwerk."
+          },
+          "quickFilters": {
+            "name": "Schnellfilter",
+            "description": "Speichern Sie eine Auswahl an Quellen, Aktionen und MCP-Tools unter einem Namen, nutzen Sie sie in jedem Chat und teilen Sie sie mit Personen und Teams."
+          },
+          "serviceAccountScopes": {
+            "name": "Detaillierte Berechtigungen für Dienstkonten",
+            "description": "Beschränken Sie eine Anwendung, die Client Credentials nutzt, auf die Quellen, Bereiche, Ordner und Dateien, die Sie auswählen."
+          },
+          "semanticCache": {
+            "name": "Semantisches Caching",
+            "description": "Ergebnisse einer früheren, ähnlichen Suche wiederverwenden, für einheitliche Antworten und schnellere Wiederholungssuchen. Jede Wiederverwendung wird gegen das geprüft, was die Person sehen darf."
           }
         }
       },
@@ -4190,9 +4217,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML-Single-Sign-on und OpenID Connect",
-        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0- oder OpenID-Connect-Identitätsanbieter an."
+      "lockedSaml": {
+        "title": "SAML-Single-Sign-on",
+        "description": "Melden Sie Personen über Okta, OneLogin oder einen anderen SAML-2.0-Identitätsanbieter an."
+      },
+      "lockedOidc": {
+        "title": "Anmeldung mit OpenID Connect",
+        "description": "Melden Sie Personen über einen beliebigen OpenID-Connect-Identitätsanbieter an."
       }
     },
     "connectors": {
@@ -6853,7 +6884,7 @@
       },
       "on": "Ein",
       "off": "Aus",
-      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleiben alle Funktionen aktiv.",
+      "notEnforced": "Diese Version verlangt noch keinen Lizenzschlüssel, daher bleibt die Berechtigungssynchronisierung aktiv. Die SAML-Anmeldung braucht einen Schlüssel, der sie enthält.",
       "installTitle": "Lizenzschlüssel installieren",
       "installDescription": "Fügen Sie den Inhalt Ihrer Lizenzschlüsseldatei ein oder laden Sie die Datei hoch. Welcher Schlüssel gerade verwendet wird, zeigt der Status auf dieser Seite.",
       "keyLabel": "Lizenzschlüssel",
@@ -6892,6 +6923,11 @@
         "buyDescription": "Business aktiviert Berechtigungssynchronisierung und SAML-Anmeldung. Monatlich oder jährlich per Karte über Stripe abgerechnet. Zuerst senden wir Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel wird hier installiert, wenn Sie vom Bezahlen zurückkommen, und automatisch erneuert, solange das Abonnement läuft.",
         "buy": "Kaufen",
         "seatsLabel": "Anzahl der Benutzer",
+        "totalYearly": "{{price}} pro Benutzer und Jahr × {{users}} = {{total}} pro Jahr",
+        "totalMonthly": "{{price}} pro Benutzer und Monat × {{users}} = {{total}} pro Monat",
+        "launchOffer": "Einführungsangebot: {{percent}} % Rabatt auf die ersten 12 Monate eines Erstkaufs, bis {{date}}.",
+        "launchOfferYearly": "Ihr erstes Jahr: {{total}}.",
+        "launchOfferMonthly": "Jeder Ihrer ersten 12 Monate: {{total}}.",
         "billingEmailLabel": "E-Mail-Adresse für Beleg und Schlüssel",
         "continueToPayment": "Weiter zur Zahlung",
         "claiming": "Der gekaufte Schlüssel wird installiert…",
@@ -6902,7 +6938,6 @@
         "planLabel": "Abrechnung",
         "planAnnual": "Jährlich",
         "planMonthly": "Monatlich",
-        "continue": "Weiter",
         "devTitle": "Kostenloser Business-Entwicklungsschlüssel",
         "devDescription": "Für Entwicklung und Tests: bis zu 10 Benutzer für sechs Monate, nicht für den Produktivbetrieb. Wir senden Ihnen einen Code per E-Mail, um Ihre Adresse zu bestätigen. Der Schlüssel gilt einmalig und wird nicht verlängert: Um Business danach weiter zu nutzen, kaufen Sie eine Lizenz.",
         "getDevKey": "Kostenlosen Entwicklungsschlüssel holen",
@@ -6916,7 +6951,7 @@
         "renewsOn": "Verlängert sich am {{date}}",
         "cancelledEndsOn": "Gekündigt, endet am {{date}}",
         "pastDue": "Die letzte Zahlung ist fehlgeschlagen. Aktualisieren Sie Ihre Karte unter Abonnement verwalten, um Ihre Lizenz zu behalten.",
-        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch 14 Tage Kulanzzeit.",
+        "revoked": "Dieses Abonnement wurde widerrufen. Der Schlüssel hier funktioniert bis zu seinem Ende und danach noch während seiner Kulanzzeit.",
         "changeSeats": "Plätze ändern",
         "seatsChanged": "Plätze geändert. Der neue Schlüssel ist installiert.",
         "manageSubscription": "Abonnement verwalten",

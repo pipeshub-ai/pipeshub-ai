@@ -1294,7 +1294,8 @@ export const ChatApi = {
       chatMode: AgentStrategyApiSegment;
       /** Explicit tool subset for this agent context (all tools when omitted). */
       tools?: string[];
-      filters: ChatKnowledgeFilters;
+      /** Omitted: the server runs the agent's own sources (a question stored with no scope). */
+      filters?: ChatKnowledgeFilters;
       agentCapabilities?: AgentCapabilities;
       reasoningEffort?: StreamChatRequest['reasoningEffort'];
       harness?: StreamChatRequest['harness'];
@@ -1314,7 +1315,7 @@ export const ChatApi = {
       chatMode: model.chatMode,
       timezone: getClientTimezone(),
       currentTime: getClientCurrentTime(),
-      ...buildAgentFiltersPayload(model.filters),
+      ...(model.filters !== undefined ? buildAgentFiltersPayload(model.filters) : {}),
     };
     if (model.tools !== undefined) {
       agentRegenBody.tools = model.tools;
