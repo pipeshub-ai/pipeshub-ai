@@ -34,7 +34,7 @@ import {
   pointMessageAtCopies,
 } from './fork-artifacts';
 import { detachCopiedRuns } from './copied-runs';
-import { messageActor } from './viewer-redaction';
+import { messageActor, withoutOthersSteps } from './viewer-redaction';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   harnessVersionOf,
@@ -832,14 +832,20 @@ async function forkerMaySee<R extends object>(
       rowAuthorOf(r, idOfValue(r.senderId) ?? ownerId) === idOfValue(userId)
     )
       return [{ stored: r, view: row }];
-    // Another person's answer to a card goes as the forker read it: that it was answered, never with what.
+    // Another person's answer to a card goes as the forker read it: that it was answered, never with what. Their
+    // run's steps are theirs: the fork is the forker's own chat, so no later read would cut them.
     return [
       {
         stored: r,
-        view:
-          judged.cardWithheld === true || answersACard(r)
-            ? withheldCardAnswer(withoutQuote(row))
-            : withoutQuote(row),
+        view: withoutOthersSteps(
+          {
+            ...(judged.cardWithheld === true || answersACard(r)
+              ? withheldCardAnswer(withoutQuote(row))
+              : withoutQuote(row)),
+          } as Record<string, unknown>,
+          r.messageType as string | undefined,
+          r,
+        ) as unknown as R,
       },
     ];
   });
@@ -938,10 +944,19 @@ const compareCopyOf =
     // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
     const asker = rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
     const theirs = asker !== userId;
-    const shown =
-      theirs && answersACard(dto)
-        ? { ...row, dto: withheldCardAnswer(row.dto) }
-        : row;
+    // Their run's steps are theirs too: the branch is the caller's own, and its model reads the copy as history.
+    const shown = theirs
+      ? {
+          ...row,
+          dto: withoutOthersSteps(
+            {
+              ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
+            } as Record<string, unknown>,
+            dto.messageType as string | undefined,
+            dto,
+          ) as unknown as typeof row.dto,
+        }
+      : row;
     // The people another person filtered by are theirs: the copy would read as the caller's own filter.
     return copyOf({
       ...shown,

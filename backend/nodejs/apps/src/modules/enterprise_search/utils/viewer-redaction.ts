@@ -747,6 +747,16 @@ interface PartEntry {
  */
 const isJobCard = (part: PartEntry | null): boolean =>
   part?.type === 'sub_agent' && !!part.runId && part.parentRunId !== undefined;
+/** A job card as anyone but its asker reads it: that it ran and how it ended, never the task its run gave it. */
+const jobCardOf = (part: PartEntry): PartEntry => {
+  const {
+    goal: _goal,
+    codeTaskGoal: _codeTaskGoal,
+    codeTaskHandoff: _handoff,
+    ...card
+  } = part as PartEntry & Record<string, unknown>;
+  return { ...card, parts: [] } as PartEntry;
+};
 export interface ViewerMessage {
   _id?: unknown;
   messageType?: string;
@@ -1391,9 +1401,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
  * Of an answer, it says that steps were left out (`activityWithheld`) when the stored row had any, before they are
  * cut. A call that waited on its asker's approval card is the card's line (`cardStubsOf`), never the line its run closed
  * with for the asker alone (`withoutWaitingLine`), and its text names no run of the asker's. The tools the asker could
- * not use, with the offer to connect them, are the asker's (`unavailableTools`).
+ * not use, with the offer to connect them, are the asker's (`unavailableTools`). A copy of the row for anyone else (a
+ * fork, a Compare branch) is cut by it too: the copy is its reader's own chat, which no later read cuts. It changes `view`.
  */
-const withoutOthersSteps = (
+export const withoutOthersSteps = (
   view: Record<string, unknown>,
   messageType: string | undefined,
   stored: object = view,
@@ -1418,7 +1429,7 @@ const withoutOthersSteps = (
         )
         .flatMap((part) =>
           isJobCard(part)
-            ? [{ ...part, parts: [] }]
+            ? [jobCardOf(part as PartEntry)]
             : (othersTextPart(stored, part) as Array<PartEntry | null>).map(
                 (text) =>
                   text && 'notFound' in text
