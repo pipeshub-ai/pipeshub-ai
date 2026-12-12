@@ -2099,14 +2099,15 @@ class RetrievalService:
             self.logger.debug(f"Search results count: {len(search_results) if search_results else 0}")
 
             self.logger.debug("Extracting virtualRecordIds from search results")
-            returned_virtual_record_ids = list({
+            # In ranking order (a set would follow the hash seed), as the map built from these ids is the response's.
+            returned_virtual_record_ids = list(dict.fromkeys(
                 result["metadata"]["virtualRecordId"]
                 for result in search_results
                 if result
                 and isinstance(result, dict)
                 and result.get("metadata")
                 and result["metadata"].get("virtualRecordId") is not None
-            })
+            ))
 
             self.logger.debug(f"Vector DB returned {len(returned_virtual_record_ids)} unique virtualRecordIds")
 
@@ -2175,7 +2176,8 @@ class RetrievalService:
                         **entry, "publicationId": publication.id, "publicationMode": publication.mode,
                     }
 
-            unique_record_ids = {r.get("_key") for r in virtual_to_record_map.values() if r}
+            # Id order: it fixes the order the records are fetched in, which must not depend on the process's hash seed (replicas differ).
+            unique_record_ids = sorted({r.get("_key") for r in virtual_to_record_map.values() if r}, key=str)
 
             if not unique_record_ids:
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
@@ -2477,10 +2479,21 @@ class RetrievalService:
                     else:
                         final_search_results.append(result)
 
+            # Equal scores keep the search's order. A hit whose file or mail was fetched is appended after the others,
+            # and a section's passages are new objects, so each is placed by its own position in the search, or by
+            # the first hit on its record.
+            hit_rank = {id(hit): i for i, hit in enumerate(search_results)}
+            record_first_hit: dict[Any, int] = {}
+            for i, hit in enumerate(search_results):
+                if isinstance(hit, dict):
+                    record_first_hit.setdefault((hit.get("metadata") or {}).get("virtualRecordId"), i)
+            unranked = len(search_results)
             final_search_results = sorted(
                 final_search_results,
-                key=lambda x: x.get("score") or 0,
-                reverse=True,
+                key=lambda x: (
+                    -(x.get("score") or 0),
+                    hit_rank.get(id(x), record_first_hit.get((x.get("metadata") or {}).get("virtualRecordId"), unranked)),
+                ),
             )
             if record_rank:
                 # The varied first page, then the records it demoted; each
@@ -2541,6 +2554,11 @@ class RetrievalService:
                     org_id=org_id, viewer_user_key=user_key, logger=self.logger, trails=display_trails,
                     failed=display_failed,
                 )
+            # Records in the order of their best passage, then the rest by id: the same list on every replica for the same ranking.
+            first_seen: dict[Any, int] = {}
+            for result in search_results:
+                first_seen.setdefault((result.get("metadata") or {}).get("recordId"), len(first_seen))
+            records.sort(key=lambda rec: (first_seen.get(rec.get("_key"), len(first_seen)), str(rec.get("_key"))))
             if search_results or records:
                 response_data = {
                     "searchResults": search_results,

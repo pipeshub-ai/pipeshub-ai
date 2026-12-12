@@ -33,6 +33,7 @@ How a query reaches each store:
 | `postgres/base.py` | `PgBase`: `_q`, `_system_read`, explicit transactions (`_Txn`), `NotImplementedInPostgres` |
 | `postgres/kg/registry.py` | Every PostgreSQL method that writes `graph.nodes` or `graph.edges`, and whether it changes `kg` |
 | `common/` | Helpers shared by the providers (record visibility, name matching, cascade retry) |
+| `record_choice.py` | The one rule for which record to cite when several accessible records share a `virtualRecordId`: the smallest record id. `check_access`, the Neo4j and ArangoDB maps and `dated_scope` call it; PostgreSQL sorts its candidates by id and keeps the first of each |
 | `conditions.py`, `push_claim.py`, `edge_effects.py` | Shared types for conditional writes, push claims and edge-write results |
 | `graph_db_factory.py`, `arango/arango.py`, `interface/graph_db.py` | The old `GraphDBFactory` / `ArangoService` / `IGraphService`. Only example scripts and `sources/client/asana` use them. Don't use them in new code |
 | `../../exceptions/graph_db_exceptions.py` | `GraphQueryError`, `PermissionVerificationUnavailableError` and the other graph errors. `GraphUnavailableError` (a `GraphQueryError`, raised only by `ArangoHTTPClient.get_document(raise_on_error=True)` for 502/503/504) and `Neo4jUnavailableError` (a `RuntimeError`, raised by `Neo4jClient` when it has no driver or cannot rebuild one) mean the server could not serve; the message classifier retries a record they stopped |

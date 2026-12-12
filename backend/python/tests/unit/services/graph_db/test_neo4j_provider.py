@@ -3775,7 +3775,7 @@ class TestVirtualAccessAndRecordLookup:
 
         neo4j_provider._get_kb_virtual_ids.assert_not_called()
         queried = [c.args[2] for c in neo4j_provider._get_virtual_ids_for_connector.await_args_list]
-        assert queried == ["conn-2", "conn-1"], "scope order decides which copy wins"
+        assert queried == ["conn-2", "conn-1"], "each named app is read, in the scope's order (which copy a shared file maps to is the smallest record id, not this order)"
 
     @pytest.mark.asyncio
     async def test_get_accessible_virtual_record_ids_bare_string_scope_is_not_iterated(

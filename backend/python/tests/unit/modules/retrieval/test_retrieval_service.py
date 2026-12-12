@@ -1716,6 +1716,33 @@ class TestSearchWithFilters:
         assert sr["metadata"]["webUrl"] == "https://example.com/file"
 
     @pytest.mark.asyncio
+    async def test_a_hit_whose_file_is_looked_up_keeps_its_rank_among_equal_scores(
+        self, retrieval_service, mock_graph_provider
+    ) -> None:
+        """Equal scores keep the search's order even when the first hit's file is fetched after the others: the
+        passages and the records both list it first."""
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr-a": "rec-a", "vr-b": "rec-b"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [
+            {"_key": "rec-a", "virtualRecordId": "vr-a", "origin": "google_drive", "recordName": "A.bin",
+             "webUrl": "https://example.com/a", "recordType": "FILE"},          # no mimeType: its file is fetched
+            {"_key": "rec-b", "virtualRecordId": "vr-b", "origin": "google_drive", "recordName": "B.pdf",
+             "webUrl": "https://example.com/b", "recordType": "FILE", "mimeType": "application/pdf"},
+        ]
+        mock_graph_provider.get_nodes_by_field_in.return_value = [
+            {"id": "rec-a", "webUrl": "https://example.com/a-file", "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[
+            {"score": 0.9, "content": "first", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr-a", "orgId": "o1"}},
+            {"score": 0.9, "content": "second", "citationType": "vectordb|document",
+             "metadata": {"virtualRecordId": "vr-b", "orgId": "o1"}},
+        ])
+        result = await retrieval_service.search_with_filters(queries=["test"], user_id="u1", org_id="o1")
+        assert [r["content"] for r in result["searchResults"]] == ["first", "second"]
+        assert [r["_key"] for r in result["records"]] == ["rec-a", "rec-b"]
+
+    @pytest.mark.asyncio
     async def test_missing_mimetype_mail_record_fetches_mail(
         self, retrieval_service, mock_graph_provider
     ):

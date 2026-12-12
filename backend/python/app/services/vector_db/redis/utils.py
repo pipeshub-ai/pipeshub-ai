@@ -624,7 +624,7 @@ def parse_ft_hybrid_reply(reply: Any) -> List[Tuple[str, float]]:
     return pairs
 
 
-def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
+def parse_ft_search_reply(reply: Any, *, with_scores: bool = False) -> List[SearchResult]:
     """Parse a plain ``FT.SEARCH`` reply (ON HASH, no RETURN clause) into SearchResult objects.
 
     With ON HASH and no RETURN/NOCONTENT, Redis returns all hash fields::
@@ -633,7 +633,8 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
          b"prefix:id1", [b"page_content", b"...", b"metadata_orgId", b"..."],
          b"prefix:id2", [...], ...]
 
-    No score is available; we assign 0.0.
+    Without ``WITHSCORES`` no score is available and every hit gets 0.0. With ``with_scores`` (the command ran with ``WITHSCORES``) each
+    key is followed by its score, then its fields.
     The ``dense_embedding`` binary blob is present in the field list but is
     decoded and discarded by ``decode_hash_doc``.
     """
@@ -642,11 +643,19 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
         return results
 
     items = list(reply[1:])
+    step = 3 if with_scores else 2
+    if with_scores and len(items) % step:
+        raise ValueError(f"FT.SEARCH WITHSCORES reply has {len(items)} items after the count, not a multiple of 3 (key, score, fields)")
     i = 0
-    while i < len(items) - 1:
+    while i < len(items) - (step - 1):
         raw_key = items[i]
-        fields_list = items[i + 1]
-        i += 2
+        fields_list = items[i + step - 1]
+        score = 0.0
+        if with_scores:
+            # The command and this parser are one contract: a reply that is not "key, score, fields" means WITHSCORES was dropped or the shape
+            # changed, and reading on would return a short, wrong answer. float() raises (ValueError, or TypeError for a field list).
+            score = float(_decode(items[i + 1]))
+        i += step
 
         if not isinstance(fields_list, (list, tuple)):
             continue
@@ -656,6 +665,6 @@ def parse_ft_search_reply(reply: Any) -> List[SearchResult]:
 
         key_str = _decode(raw_key)
         point_id = key_str.rsplit(":", 1)[-1] if ":" in key_str else key_str
-        results.append(SearchResult(id=point_id, score=0.0, payload=payload))
+        results.append(SearchResult(id=point_id, score=score, payload=payload))
 
     return results

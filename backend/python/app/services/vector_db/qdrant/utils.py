@@ -27,7 +27,7 @@ from app.services.vector_db.filters import (
     build_generic_conditions,
     canonical_filter_key,
 )
-from app.services.vector_db.fusion import rrf
+from app.services.vector_db.fusion import rrf, stable_ties
 from app.services.vector_db.models import (
     DenseQuantization,
     FilterExpression,
@@ -468,21 +468,12 @@ class QdrantUtils:
 
     @staticmethod
     def stable_ties(points: list[Any]) -> list[Any]:
-        """Qdrant's order, with each run of equal scores put in id order.
+        """Qdrant's order, with each run of equal scores put in id order (:func:`app.services.vector_db.fusion.stable_ties`).
 
-        Qdrant answers best first in the collection's own sense (higher for cosine
-        and dot, lower for Euclid), so no direction is imposed here: only equal
-        scores, whose order Qdrant does not fix, are reordered.
+        Qdrant answers best first in the collection's own sense (higher for cosine and dot, lower for Euclid), so no direction is
+        imposed: only equal scores, whose order Qdrant does not fix, are reordered.
         """
-        out: list[Any] = []
-        start = 0
-        while start < len(points):
-            end = start
-            while end < len(points) and points[end].score == points[start].score:
-                end += 1
-            out.extend(sorted(points[start:end], key=lambda p: str(p.id)))
-            start = end
-        return out
+        return stable_ties(points)
 
     @staticmethod
     def tie_at_cut(points: list[Any], depth: int, asked: int) -> bool:

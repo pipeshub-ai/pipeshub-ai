@@ -105,3 +105,68 @@ class TestRetrievalServiceUsesIt:
         service._cached_embedding_config_hash = "cfg-2"
         await service._execute_parallel_searches(["q"], None, 5, "org-1", "user-1")
         assert [c.args[5] for c in service._run_searches.await_args_list] == [[[0.1]], [[0.9]]]
+
+
+class TestSearchVectorIsTheSameColdAndWarm:
+    """A remote model that answers each call with a slightly different vector must not make a repeated search differ."""
+
+    async def test_the_second_search_uses_the_vector_of_the_first_bit_for_bit(self) -> None:
+        from tests.support import cross_user_world as world
+        from tests.support.in_memory_vector_db import InMemoryVectorDBService
+
+        store = InMemoryVectorDBService()
+        seen: list[list[float]] = []
+        real = store.query_nearest_points
+
+        async def spy(collection_name: str, requests: list) -> list:
+            seen.extend(list(r.dense_query) for r in requests)
+            return await real(collection_name, requests)
+
+        store.query_nearest_points = spy  # type: ignore[method-assign]
+        service = world.service(store, "records")
+        service._cached_embedding_config_hash = "cfg"
+        calls = []
+
+        async def drifting(text: str) -> list[float]:
+            calls.append(text)
+            return [0.1 + len(calls) * 1e-7, 0.2 - len(calls) * 3e-8, 0.3]
+
+        service.get_embedding_model_instance.return_value.aembed_query = drifting
+        filter_ = await store.filter_collection(must={"orgId": world.ORG})
+        await store.create_collection("records")
+
+        await service._execute_parallel_searches(["q"], filter_, 5, world.ORG, "u1")      # cold
+        await service._execute_parallel_searches(["q"], filter_, 5, world.ORG, "u2")      # warm: another reader, same org and text
+
+        assert len(calls) == 1
+        assert len(seen) == 2 and seen[0] == seen[1]
+
+    async def test_without_the_cache_the_vectors_drift(self) -> None:
+        """Negative control: the same drifting model, cache off, gives two different vectors."""
+        from tests.support import cross_user_world as world
+        from tests.support.in_memory_vector_db import InMemoryVectorDBService
+
+        store = InMemoryVectorDBService()
+        await store.create_collection("records")
+        seen: list[list[float]] = []
+        real = store.query_nearest_points
+
+        async def spy(collection_name: str, requests: list) -> list:
+            seen.extend(list(r.dense_query) for r in requests)
+            return await real(collection_name, requests)
+
+        store.query_nearest_points = spy  # type: ignore[method-assign]
+        service = world.service(store, "records")
+        service._query_embeddings = None
+        counter = iter(range(1, 100))
+
+        async def drifting(text: str) -> list[float]:
+            return [0.1 + next(counter) * 1e-7, 0.2, 0.3]
+
+        service.get_embedding_model_instance.return_value.aembed_query = drifting
+        filter_ = await store.filter_collection(must={"orgId": world.ORG})
+
+        await service._execute_parallel_searches(["q"], filter_, 5, world.ORG, "u1")
+        await service._execute_parallel_searches(["q"], filter_, 5, world.ORG, "u2")
+
+        assert seen[0] != seen[1]

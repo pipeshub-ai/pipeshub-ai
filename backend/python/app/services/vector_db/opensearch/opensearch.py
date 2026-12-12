@@ -79,6 +79,7 @@ from app.services.vector_db.filters import (
     keep_org_in_overwrite,
     require_filter_org,
 )
+from app.services.vector_db.fusion import stable_ties
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -1148,7 +1149,8 @@ class OpenSearchService(IVectorDBService):
 
             result = await self.client.search(**search_kwargs)  # type: ignore
             hits = result.get("hits", {}).get("hits", [])
-            return [OpenSearchUtils.hit_to_search_result(h) for h in hits]
+            # Equal scores come back in the order the index holds the points; id order is the same on every copy.
+            return stable_ties([OpenSearchUtils.hit_to_search_result(h) for h in hits])
 
         # Agent retrieval issues one request per source, so this fan-out is
         # caller-controlled and unbounded. Cap it so a wide query cannot open an

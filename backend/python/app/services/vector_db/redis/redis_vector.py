@@ -79,6 +79,7 @@ from app.services.vector_db.filters import (
     require_filter_org,
     split_values_count_conditions,
 )
+from app.services.vector_db.fusion import stable_ties
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     CollectionConfig,
@@ -1622,6 +1623,8 @@ class RedisVectorService(IVectorDBService):
 
         if not key_score_pairs:
             return []
+        # Equal scores come back in the order the index holds the points; id order is the same on every copy.
+        key_score_pairs = stable_ties(key_score_pairs, score=lambda pair: pair[1], ident=lambda pair: pair[0])
 
         if not req.with_payload and req.scope_filter is None:
             return [
@@ -1716,9 +1719,10 @@ class RedisVectorService(IVectorDBService):
         """
         raw = await self._ft_query(
             "FT.SEARCH", idx, query or "*",
-            "LIMIT", "0", str(limit),
+            "WITHSCORES", "LIMIT", "0", str(limit),
         )
-        return parse_ft_search_reply(raw)
+        # Real scores, so only points that really tie are put in id order; the rest keep their relevance order.
+        return stable_ties(parse_ft_search_reply(raw, with_scores=True))
 
     async def _keys_matching_filter(
         self, collection_name: str, filter_expr: FilterExpression

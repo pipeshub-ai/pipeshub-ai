@@ -194,7 +194,7 @@ class TestPermissionMap:
         assert paths == 1
         assert query.count(f"FILTER {aql_searchable_record('record')}") == paths
         assert query.count(f"FILTER {aql_live_record('record')}") == paths
-        assert query.index(aql_live_record("record")) < query.index("COLLECT virtualRecordId")
+        assert query.index(aql_live_record("record")) < query.index("RETURN DISTINCT {virtualRecordId: pair.virtualRecordId")
 
     async def test_arango_kb_map_filters_every_path(self) -> None:
         provider = _arango()

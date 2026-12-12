@@ -3334,12 +3334,14 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     sorted_new_type_results = sorted(new_type_results, key=lambda x: not x.get("metadata", {}).get("isBlockGroup", False))
     rows_to_be_included = defaultdict[Any, list](list)
 
-    records_to_fetch = set()
-    for result in sorted_new_type_results:
+    # Insertion-ordered, and in the order of the hits (not the group-first order above, which is only how they are expanded): the records
+    # come back in retrieval's order, the same on every run, not in the process's hash order or the group-first one.
+    records_to_fetch: dict[str, None] = {}
+    for result in new_type_results:
         virtual_record_id = result["metadata"].get("virtualRecordId")
 
         if virtual_record_id and virtual_record_id not in virtual_record_id_to_result:
-            records_to_fetch.add(virtual_record_id)
+            records_to_fetch[virtual_record_id] = None
 
     # Fetch frontend URL once for all records
     #!!!
@@ -3394,6 +3396,10 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
+    # The fetches finish in any order; keep the records in the order they were requested in, which is the same on every replica.
+    for virtual_record_id in records_to_fetch:
+        if virtual_record_id in virtual_record_id_to_result:
+            virtual_record_id_to_result[virtual_record_id] = virtual_record_id_to_result.pop(virtual_record_id)
     # Prefetch reconciliation metadata in parallel (records were fully fetched above).
     vrids_needing_recon: set = set[Any]()
 

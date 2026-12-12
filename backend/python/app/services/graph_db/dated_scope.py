@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.models.source_dates import DATED_ONLY_TIME_RANGE_KEY, upload_times_undated
+from app.services.graph_db.record_choice import keep_smallest
 
 if TYPE_CHECKING:
     import logging
@@ -83,12 +84,12 @@ def row_in_time_range(row: DatedRow, time_range: Mapping[str, Any]) -> bool:
 
 
 def virtual_ids_in_range(rows: list[DatedRow], time_range: Mapping[str, Any]) -> dict[str, str]:
-    """``virtualRecordId -> recordId`` for the rows in ``time_range``, the first
-    admitted row winning for a virtual id, as each provider's live read does."""
+    """``virtualRecordId -> recordId`` for the rows in ``time_range``, the smallest admitted record id winning for a virtual id,
+    as each provider's live read does."""
     mapping: dict[str, str] = {}
     for row in rows:
-        if row.virtual_id and row.record_id and row.virtual_id not in mapping and row_in_time_range(row, time_range):
-            mapping[row.virtual_id] = row.record_id
+        if row.virtual_id and row.record_id and row_in_time_range(row, time_range):
+            keep_smallest(mapping, row.virtual_id, row.record_id)
     return mapping
 
 

@@ -336,3 +336,55 @@ async def test_a_selective_condition_finds_its_matches_behind_many_better_scored
     none = FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.blockId", value="nope")])
     [hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7, 8], [1.0, 1.0]), filter=none, limit=1)])
     assert hits == []                                                                  # the function ran out of rows: nothing matches, and nothing is flagged
+
+
+def tied_point(org: str, n: int, terms: tuple[int, ...] = ()) -> VectorPoint:
+    """Every tied point has the same vector and terms; its id (not its write order) puts ``n`` in rank, and the id differs per org."""
+    p = dataclasses.replace(point(org, n), id=f"{n:08x}-0000-4000-8000-{org[:1] * 12}", dense_vector=list(Q))
+    return dataclasses.replace(p, sparse_vector=SparseVector(list(terms), [1.0] * len(terms))) if terms else p
+
+
+async def test_tied_points_come_back_in_id_order_whatever_order_they_were_written_in(store) -> None:
+    """Two orgs hold the same ten tied points, written in opposite orders (the surrogate key follows the write order, the id does not):
+    both answer the same ranks, and a cut inside the tie keeps the lowest ids."""
+    await store.upsert_points("records", [tied_point(A, n) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n)])
+    for org in (A, B):
+        for limit in (3, 5, 10):
+            [hits] = await store.query_nearest_points("records", [req(org, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
+
+
+async def test_tied_lexical_hits_come_back_in_id_order_whatever_order_they_were_written_in(store) -> None:
+    """As the dense leg: the rows the lexical function returns are put in id order, not surrogate-key order."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n, (7,))])
+    for org in (A, B):
+        for limit in (5, 10):  # the leg reads 2 * limit rows, all ten here; a cut inside the tie is the next test's
+            [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)
+
+
+async def test_a_lexical_tie_cut_by_the_leg_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
+    """Ten tied points, a leg of four rows (2 * limit): the four kept are the lowest ids in both orgs, though org B wrote them in the
+    opposite order (the function ranks a tie by point id at its own cut, not by the write order)."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 11)])
+    for n in range(10, 0, -1):
+        await store.upsert_points("records", [tied_point(B, n, (7,))])
+    for org in (A, B):
+        [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=2)])
+        assert [h.id for h in hits] == [tied_point(org, n).id for n in (1, 2)], org
+
+
+async def test_a_lexical_tie_wider_than_the_functions_first_pass_keeps_the_lowest_ids_whatever_order_they_were_written_in(store) -> None:
+    """600 tied points and a leg of four rows: the function's first pass holds 4 * 128 = 512 rows, fewer than the tie, so it reads the
+    tie in full; the lowest ids come back in both orgs, though org B wrote them in the opposite order."""
+    await store.upsert_points("records", [tied_point(A, n, (7,)) for n in range(1, 601)])
+    for start in range(600, 0, -50):
+        await store.upsert_points("records", [tied_point(B, n, (7,)) for n in range(start, start - 50, -1)])
+    for org in (A, B):
+        for limit in (2, 5):
+            [hits] = await store.query_nearest_points("records", [lex(org, 7, limit=limit)])
+            assert [h.id for h in hits] == [tied_point(org, n).id for n in range(1, limit + 1)], (org, limit)

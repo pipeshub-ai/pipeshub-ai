@@ -175,7 +175,7 @@ class TestMetadataFilterBypass:
             USER, ORG, "conn-app", {"departments": ["eng"]}, time_range=None, raise_on_error=False
         )
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, {"departments": ["eng"]}, time_range=None, raise_on_error=False
+            USER, ORG, None, {"departments": ["eng"]}, time_range=None, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_time_range_takes_the_live_path(self) -> None:
@@ -192,7 +192,7 @@ class TestMetadataFilterBypass:
             USER, ORG, "conn-app", {}, time_range=window, raise_on_error=False
         )
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, {}, time_range=window, raise_on_error=False
+            USER, ORG, None, {}, time_range=window, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_time_range_bypasses_even_with_kb_and_apps_filters(self) -> None:
@@ -272,46 +272,47 @@ class TestScenarioBranching:
 
 
 class TestMergeOrder:
-    async def test_connector_wins_over_kb_for_a_shared_vid(self) -> None:
-        """Connector tasks are appended before the KB task, and first seen wins."""
+    """A virtual id reached by several routes resolves to its smallest record id (``record_choice``), not to the route read first.
+
+    The record reached first always has the larger id here, so a first-seen merge fails these tests."""
+
+    async def test_a_kb_record_with_the_smaller_id_wins_over_the_connector_read_first(self) -> None:
         cache = RecordingCache()
         provider = _provider(cache, apps=[APP_LEVEL_CONNECTOR, KB_APP])
-        provider._get_all_virtual_ids_for_connector = AsyncMock(return_value={"vr-1": "from-connector"})
+        provider._get_all_virtual_ids_for_connector = AsyncMock(return_value={"vr-1": "rec-z-connector"})
         provider._get_accessible_kb_ids = AsyncMock(return_value=["kb-1"])
-        provider._get_kb_virtual_ids_for_kb = AsyncMock(return_value={"vr-1": "from-kb"})
+        provider._get_kb_virtual_ids_for_kb = AsyncMock(return_value={"vr-1": "rec-a-kb"})
 
         out = await provider.get_accessible_virtual_record_ids(USER, ORG)
 
-        assert out == {"vr-1": "from-connector"}
+        assert out == {"vr-1": "rec-a-kb"}
 
-    async def test_earlier_filtered_connector_wins(self) -> None:
+    async def test_the_later_filtered_connector_wins_with_the_smaller_id(self) -> None:
         cache = RecordingCache()
         apps = [
             _app("conn-a", "S3", PermissionModel.APP_LEVEL.value),
             _app("conn-b", "S3", PermissionModel.APP_LEVEL.value),
         ]
         provider = _provider(cache, apps=apps)
-        provider._get_all_virtual_ids_for_connector = AsyncMock(
-            side_effect=lambda cid: {"vr-1": f"rec-from-{cid}"}
-        )
+        ids = {"conn-a": "rec-9", "conn-b": "rec-1"}
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid: {"vr-1": ids[cid]})
 
         out = await provider.get_accessible_virtual_record_ids(
             USER, ORG, filters={"apps": ["conn-a", "conn-b"]}
         )
 
-        assert out == {"vr-1": "rec-from-conn-a"}
+        assert out == {"vr-1": "rec-1"}
 
-    async def test_kb_union_is_first_seen_wins_in_target_order(self) -> None:
+    async def test_the_kb_union_keeps_the_smallest_id_whatever_the_kb_order(self) -> None:
         cache = RecordingCache()
         provider = _provider(cache, apps=[KB_APP])
         provider._get_accessible_kb_ids = AsyncMock(return_value=["kb-1", "kb-2"])
-        provider._get_kb_virtual_ids_for_kb = AsyncMock(
-            side_effect=lambda kb_id: {"vr-1": f"rec-{kb_id}"}
-        )
+        ids = {"kb-1": "rec-9", "kb-2": "rec-1"}
+        provider._get_kb_virtual_ids_for_kb = AsyncMock(side_effect=lambda kb_id: {"vr-1": ids[kb_id]})
 
         out = await provider.get_accessible_virtual_record_ids(USER, ORG)
 
-        assert out == {"vr-1": "rec-kb-1"}
+        assert out == {"vr-1": "rec-1"}
 
 
 class TestKbAccessResolution:
@@ -347,7 +348,7 @@ class TestKbAccessResolution:
 
         assert out == {"vr-1": "rec-1"}
         provider._get_kb_virtual_ids.assert_awaited_once_with(
-            USER, ORG, None, None, raise_on_error=False
+            USER, ORG, None, None, raise_on_error=False, exclude_app_ids=frozenset()
         )
 
     async def test_per_kb_failure_falls_back_to_the_live_path(self) -> None:
