@@ -35,7 +35,7 @@ GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost")
 
 # Test time per shard in run 48955238205 (Neo4j / ArangoDB, minutes): 19 / 18, 31 / 12, 24 / 13, 15 / 21. The 31 was test_unplaced[3] at 886 s: the statement behind it planned a walk
-# down from the App and expanded 154 million edges (`_kh_v3_row_from_app`); with that fixed shard 2 is about 17, and moving the oracle file there makes it 19 / 21 / 20 / 15 on Neo4j.
+# down from the App and expanded 154 million edges (`_kh_v3_row_from_app`, fixed by #7904); with that fix shard 2 is about 17 min, and the oracle file can then move there.
 # A job adds about 8 min of set-up to its tests and is cancelled at 45 min, so keep a shard's tests below about 30 min on the slowest runner.
 NAMED: dict[int, tuple[str, ...]] = {
     1: (
@@ -72,7 +72,6 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py",  # 92 / - s
         "tests/integration/graph_db/test_record_filter_review_real_backends.py",  # 68 / 168 s
         "tests/integration/test_demo_people_graph_e2e.py",  # 82 / 199 s
-        "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 234 / 47 s in run 48955238205 (shard 3 ran 24 min there)
     ),
     3: (
         "tests/integration/test_tool_bounds_neo4j_e2e.py",  # 5.1 / 0
@@ -89,6 +88,7 @@ NAMED: dict[int, tuple[str, ...]] = {
         # Balanced from run 48950648844 (see shard 2).
         "tests/integration/graph_db/test_knowledge_read_matrix.py",  # 50 / 140 s
         "tests/integration/graph_db/test_waiting_record_pages_real_backends.py",  # 30 / 66 s
+        "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 234 / 47 s in run 48955238205; stays here until #7904 is on main (shard 2 ran 31 min there, 886 s of it test_unplaced[3])
     ),
 }
 
