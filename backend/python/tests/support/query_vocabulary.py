@@ -519,45 +519,54 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
         is_method = bool(positional) and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute)
-        # ``obj.f(x)`` binds the receiver; ``C.f(obj, x)`` passes it as the first argument. Which it is cannot be told from the call, so the
-        # call binds if either reading fits the signature, and the one that fits picks the argument.
-        # The second reading is for a call through a class (``C.f(obj, x)``, a name in CamelCase): an instance's ``obj.f(a, b, ...)`` with
-        # more arguments than the method takes is another function's call, not this one with its receiver passed twice.
+        # ``obj.f(x)`` binds the receiver; ``C.f(obj, x)`` passes it as the first argument. A call through a class (a CamelCase name, ``cls``,
+        # ``type(x)``, ``x.__class__``) is read both ways; an instance's ``obj.f(a, b, ...)`` with more arguments than the method takes is
+        # another function's call, not this one with its receiver passed twice. Every reading that fits is checked: the parameter is closed only if
+        # each of them passes it closed.
         receiver = call.func.value if is_method else None  # type: ignore[attr-defined]
-        through_a_class = (isinstance(receiver, ast.Name) and receiver.id[:1].isupper()) or (
-            isinstance(receiver, ast.Attribute) and (receiver.attr[:1].isupper() or receiver.attr == "__class__"))
+        through_a_class = (isinstance(receiver, ast.Name) and (receiver.id[:1].isupper() or receiver.id == "cls")) or (
+            isinstance(receiver, ast.Attribute) and (receiver.attr[:1].isupper() or receiver.attr == "__class__")) or (
+            isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name) and receiver.func.id == "type")
         readings = (1, 0) if through_a_class else (1,) if is_method else (0,)
-        offset = next((o for o in readings if _binds(call, fn, o)), None)
-        if offset is None and _signature_is_the_defs(fn):
+        fits = [o for o in readings if _binds(call, fn, o)]
+        if not fits and _signature_is_the_defs(fn):
             continue  # a call by the same name of another function: it could not be a call of this one
-        if offset is None:
-            offset = readings[0]  # a decorator may change what a call passes: the call counts, read as the usual one
+        if not fits:
+            fits = [readings[0]]  # a decorator may change what a call passes: the call counts, read as the usual one
         bound += 1
-        passed: ast.AST | None = None
-        if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
-            passed = call.args[positional.index(name) - offset]
-        else:
-            passed = next((k.value for k in call.keywords if k.arg == name), None)
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
-        if passed is not None:
-            if not _closed(passed, scope, seen, depth + 1):
+        for offset in fits:
+            passed: ast.AST | None = None
+            if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
+                passed = call.args[positional.index(name) - offset]
+            else:
+                passed = next((k.value for k in call.keywords if k.arg == name), None)
+            if passed is not None:
+                if not _closed(passed, scope, seen, depth + 1):
+                    return False
+            elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
                 return False
-        elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
-            return False
     return bound > 0  # nothing that could bind to it calls it: unknown, as when nothing calls it at all
 
 
 # Decorators that leave a function's signature as written. Any other (a wrapper that adds, removes or renames a parameter) means a call
-# may pass what the ``def`` does not take, so no call of it is set aside.
-SIGNATURE_PRESERVING = {"override", "staticmethod", "classmethod", "abstractmethod", "final", "cache", "lru_cache", "cached_property"}
+# may pass what the ``def`` does not take, so no call of it is set aside. A name counts only if nothing in the application defines a function
+# of that name (a local ``cache`` that wraps is not ``functools.cache``); the ones that are not builtins must be written ``functools.<name>``.
+SIGNATURE_PRESERVING = {"override", "staticmethod", "classmethod", "abstractmethod", "final"}
+SIGNATURE_PRESERVING_FUNCTOOLS = {"cache", "lru_cache", "cached_property"}
 
 
 def _signature_is_the_defs(fn: ast.AST) -> bool:
     assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
     for decorator in fn.decorator_list:
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
-        name = target.attr if isinstance(target, ast.Attribute) else target.id if isinstance(target, ast.Name) else ""
-        if name not in SIGNATURE_PRESERVING:
+        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "functools":
+            ok = target.attr in SIGNATURE_PRESERVING_FUNCTOOLS
+        elif isinstance(target, ast.Name):
+            ok = target.id in SIGNATURE_PRESERVING and not _defs_of(target.id)
+        else:
+            ok = False
+        if not ok:
             return False
     return True
 
@@ -572,7 +581,10 @@ def _binds(call: ast.Call, fn: ast.AST, offset: int) -> bool:
     if len(call.args) > len(positional) and not args.vararg:
         return False
     names = {*positional, *(a.arg for a in args.kwonlyargs)}
-    given = set(positional[: len(call.args)]) | {k.arg for k in call.keywords if k.arg}
+    by_position = set(positional[: len(call.args)])
+    if by_position & {k.arg for k in call.keywords if k.arg} or len({k.arg for k in call.keywords if k.arg}) != len([k for k in call.keywords if k.arg]):
+        return False  # one parameter given twice: not a call of this function
+    given = by_position | {k.arg for k in call.keywords if k.arg}
     if not args.kwarg and any(k.arg and k.arg not in names for k in call.keywords):
         return False
     required = {a for a, d in zip(reversed(positional), [*reversed(args.defaults), *[None] * len(positional)], strict=False) if d is None}
