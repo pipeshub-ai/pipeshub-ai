@@ -281,13 +281,17 @@ async def _path_scope_ready(graph_provider: IGraphDBProvider, org_id: str) -> bo
 async def _repo_groups(graph_provider: IGraphDBProvider, org_id: str, repo: str, connector_id: str) -> list[str]:
     """Every record group ``_repo_matches`` can accept for ``repo``, and maybe more: the group ``repo`` names by id, the groups whose ``repoKey`` is the
     wanted name's (a name matches only if the keys do), and their child groups (named after their parent). The caller still applies ``_repo_matches``."""
-    key = repo_key(repo.casefold().strip("/"))
+    # A group id stands for its repo (``_repo_matches``): the repo's key is the key of the name that group has, not of the id.
+    named = (await repo_names(graph_provider, org_id, {repo})).get(repo)
+    key = repo_key((named or repo).casefold().strip("/"))
     found = {repo}
     tops = await graph_provider.get_nodes_by_filters(
         collection=_RECORD_GROUPS, filters={"orgId": org_id, "repoKey": key},
-        return_fields=["_key", "connectorId", "externalGroupId"], raise_on_error=True,
+        return_fields=["_key", "connectorId", "externalGroupId", "groupName"], raise_on_error=True,
     ) or []
     for top in map(_unwrap, tops):
+        if named and (top.get("groupName") or "").casefold() != named.casefold() and (top.get("_key") or top.get("id")) != repo:
+            continue          # a group id names one repo: another repo that ends in the same segment is not a candidate, and its children are not read
         if top.get("connectorId") not in (None, "", connector_id):       # another connector's repo holds none of this connector's files
             continue
         found.add(top.get("_key") or top.get("id"))
