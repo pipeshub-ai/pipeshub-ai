@@ -75,7 +75,9 @@ class Source:
     def __init__(
         self, n: int, *, empty_when: Callable[[int, int], bool] | None = None, crumbs: bool = False,
         preparing: bool | set[int] = False, not_ready: list[str] | dict[int, list[str]] | None = None,
+        expires_with_ext: bool = False,
     ) -> None:
+        self.expires_with_ext = expires_with_ext
         self.n = n
         self.calls: list[dict[str, Any]] = []
         self.empty_when = empty_when
@@ -92,6 +94,8 @@ class Source:
     async def get_nodes(self, **kw: Any) -> KnowledgeHubNodesResponse:  # noqa: ANN401
         self.calls.append(kw)
         cursor = kw.get("cursor")
+        if self.expires_with_ext and cursor and (kw.get("ext") is not None or kw.get("outer_ext") is not None):
+            raise HTTPException(status_code=400, detail="Invalid cursor: expired")      # a service cursor that carries an ext ages out
         # a cursor that is not one of ours (the raw token of a bounded cursor) reads from the start
         offset = int(cursor[1:]) if cursor and cursor[:1] == "c" and cursor[1:].isdigit() else 0
         limit = kw["limit"]
@@ -165,7 +169,7 @@ def _token(payload: dict[str, Any]) -> str:
 
 def _lim1(**over: object) -> dict[str, Any]:
     base: dict[str, Any] = {"m": "search", "n": 0, "c": "c200", "p": 2, "s": 0, "f": {"listing_ext": "1"},
-                            "b": bound_key(None), "t": int(time.time())}
+                            "b": bound_key(None), "t": int(time.time()), "o": [None, None]}
     return {**base, **over}
 
 
@@ -433,6 +437,20 @@ class TestRefill:
         assert source.calls[0]["include"] == ["breadcrumbs"]
         assert all(call["include"] is None for call in source.calls[1:])
 
+    async def test_the_internal_read_forwards_no_ext_and_a_service_cursor_that_would_age_out_is_never_made(self) -> None:
+        source = Source(1000, expires_with_ext=True)
+        ids, pages = await self._walk(source, Listing(lambda item: int(item.id[1:]) % 100 == 0))
+        assert ids == [f"r{i}" for i in range(0, 1000, 100)]
+        assert all(call.get("ext") is None and call.get("outer_ext") is None and "listing" in call for call in source.calls)
+
+    async def test_the_bounded_cursors_own_age_still_applies(self) -> None:
+        source = Source(1000, expires_with_ext=True)
+        with _with_listing(Listing()):
+            aged = _token(_lim1(t=int(time.time()) - EXT_CURSOR_MAX_AGE - 5))
+            with pytest.raises(HTTPException) as refused:
+                await _call(source, request=_request({"k": "1"}), cursor=aged)
+        assert refused.value.status_code == 400 and source.calls == []
+
     async def test_preparing_from_any_batch_reaches_the_page(self) -> None:
         source = Source(1000, preparing={3})
         with _with_listing(Listing(lambda item: item.id == "r5")):
@@ -530,12 +548,62 @@ class TestCursorRefusals:
 
 # ---------------------------------------------------------------- page 2 below a parent by cursor alone
 
+class TestCursorIsBoundToItsParent:
+    OTHER = "22222222-2222-4222-8222-222222222222"
+
+    async def _first_page(self, **over: Any) -> str:  # noqa: ANN401
+        with _with_listing(Listing(lambda item: int(item.id[1:]) % 400 == 399)):
+            page = await _call(Source(5000), request=_request({"k": "1"}), **over)
+        return page.pagination.nextCursor
+
+    async def test_the_cursor_carries_the_parent_only_with_an_extension(self) -> None:
+        under = decode_bounded_cursor(await self._first_page(parent_id=PARENT, parent_type="recordGroup"))
+        assert under.parent == (PARENT, "recordGroup")
+        assert decode_bounded_cursor(await self._first_page()).parent == (None, None)
+        plain = decode_bounded_cursor(encode_bounded_cursor("search", 1, Position("c"), {"q": "ab"}, parent=(PARENT, None)))
+        assert plain.parent is None and "o" not in json.loads(
+            base64.urlsafe_b64decode(encode_bounded_cursor("search", 1, Position("c"), {"q": "ab"})[5:] + "=="))
+
+    async def test_the_same_parent_resumes(self) -> None:
+        token = await self._first_page(parent_id=PARENT)
+        with _with_listing(Listing(lambda item: True)):
+            page = await _call(Source(5000), request=_request({"k": "1"}), parent_id=PARENT, cursor=token)
+        assert page.items
+
+    @pytest.mark.parametrize("replay", [
+        {"parent_id": OTHER},
+        {},
+        {"parent_id": PARENT, "parent_type": "folder"},
+    ])
+    async def test_another_parent_or_the_root_is_a_400_before_any_read(self, replay: dict) -> None:
+        token = await self._first_page(parent_id=PARENT)
+        source = Source(5000)
+        with _with_listing(Listing(lambda item: True)), pytest.raises(HTTPException) as refused:
+            await _call(source, request=_request({"k": "1"}), cursor=token, **replay)
+        assert refused.value.status_code == 400 and source.calls == []
+
+    async def test_a_root_cursor_replayed_under_a_parent_is_a_400(self) -> None:
+        token = await self._first_page()
+        source = Source(5000)
+        with _with_listing(Listing(lambda item: True)), pytest.raises(HTTPException) as refused:
+            await _call(source, request=_request({"k": "1"}), cursor=token, parent_id=PARENT)
+        assert refused.value.status_code == 400 and source.calls == []
+
+    async def test_a_cursor_with_an_extension_and_no_parent_is_refused(self) -> None:
+        payload = _lim1()
+        payload.pop("o")
+        source = Source(500)
+        with _with_listing(Listing(lambda item: True)), pytest.raises(HTTPException) as refused:
+            await _call(source, request=_request({"k": "1"}), cursor=_token(payload))
+        assert refused.value.status_code == 400 and source.calls == []
+
+
 class TestPage2BelowAParent:
     async def test_the_cursor_alone_resumes_below_a_parent_when_the_hook_is_installed(self) -> None:
         source, listing = Source(500), Listing(lambda item: int(item.id[1:]) % 100 == 0)
         factory = AsyncMock(return_value=listing)
         with patch.object(edition_services, "knowledge_hub_listing", factory):
-            page = await _call(source, request=_request(), parent_id=PARENT, cursor=_token(_lim1()))
+            page = await _call(source, request=_request(), parent_id=PARENT, cursor=_token(_lim1(o=[PARENT, None])))
         assert [i.id for i in page.items] == ["r200", "r300", "r400"]
         assert factory.await_args_list[0].kwargs["cursor_ext"] == "1"
         assert source.calls[0]["parent_id"] == PARENT and source.calls[0]["cursor"] == "c200"
@@ -544,7 +612,7 @@ class TestPage2BelowAParent:
         factory = AsyncMock(side_effect=listing_unavailable())
         source = Source(500)
         with patch.object(edition_services, "knowledge_hub_listing", factory), pytest.raises(HTTPException) as refused:
-            await _call(source, request=_request(), parent_id=PARENT, cursor=_token(_lim1()))
+            await _call(source, request=_request(), parent_id=PARENT, cursor=_token(_lim1(o=[PARENT, None])))
         assert refused.value.status_code == 503 and refused.value.detail == LISTING_UNAVAILABLE_DETAIL
         assert source.calls == []
 
@@ -633,7 +701,9 @@ class _Keyset:
         )
 
 
-async def _walk_keyset(rows: list[str], match: set[str], seed: int, *, anchored: bool) -> tuple[list[str], set[str]]:
+async def _walk_keyset(
+    rows: list[str], match: set[str], seed: int, *, anchored: bool, remove: str = "before skip",
+) -> tuple[list[str], set[str]]:
     """Walk the pages through the cursor; between two requests, half the time, remove a row inside the batch the next
     request resumes in, before its skip point."""
     source, rng, gone = _Keyset(list(rows)), random.Random(seed), set()
@@ -650,7 +720,11 @@ async def _walk_keyset(rows: list[str], match: set[str], seed: int, *, anchored:
         if position is None:
             break
         position = decode_bounded_cursor(encode_bounded_cursor("search", 0, position, {"listing_ext": "1"})).position
-        if position.skip and rng.random() < 0.5:
+        if remove == "the anchor row":
+            if position.anchor in source.rows and rng.random() < 0.7:
+                source.rows.remove(position.anchor)
+                gone.add(position.anchor)
+        elif position.skip and rng.random() < 0.5:
             base = 0 if not position.cursor else source.rows.index(position.cursor) + 1
             gone.add(source.rows.pop(base + rng.randrange(0, position.skip)))
     return got, gone
@@ -765,6 +839,62 @@ class TestAnchor:
                     lost_without += lost
         assert lost_with == 0
         assert lost_without > 0          # control: without the anchor the same walks lose rows
+
+    async def test_the_anchor_row_itself_removed_loses_no_row(self) -> None:
+        lost = 0
+        for trial in range(60):
+            rng = random.Random(77100 + trial)
+            rows = ["n%05d" % i for i in range(rng.randint(200, 3000))]
+            match = {r for r in rows if rng.random() < 0.3}
+            got, gone = await _walk_keyset(rows, match, trial, anchored=True, remove="the anchor row")
+            lost += bool(match - set(got) - gone)
+        assert lost == 0
+
+    @staticmethod
+    async def _resume(items: list[str], position: Position) -> list[str]:
+        async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
+            return KnowledgeHubNodesResponse(
+                success=True,
+                items=[NodeItem(id=i, name=i, nodeType=NodeType.RECORD, origin=OriginType.COLLECTION, createdAt=1, updatedAt=1,
+                                hasChildren=False) for i in items],
+                pagination=PaginationInfo(limit=BATCH, totalItems=len(items), hasNext=False, hasPrev=False),
+            )
+
+        async def inside(ids: list[str]) -> set[str]:
+            return set(ids)
+
+        return [i.id for i in (await read_inside(fetch, inside, start=position, want=50, anchored=True)).kept]
+
+    async def test_a_batch_without_the_anchor_is_kept_whole_from_its_first_row(self) -> None:
+        # [A..F] read up to skip 3, the first unread row D; A and D are removed before the next read: E must come back.
+        assert await self._resume(["B", "C", "E", "F"], Position(skip=3, anchor="D")) == ["B", "C", "E", "F"]
+
+    async def test_a_batch_shorter_than_the_skip_point_is_kept_whole(self) -> None:
+        assert await self._resume(["B", "C"], Position(skip=5, anchor="D")) == ["B", "C"]
+
+    async def test_a_page_of_two_loses_no_row_when_the_first_and_the_anchor_row_are_removed(self) -> None:
+        rows = ["a", "b", "c", "d"]
+        source_rows = list(rows)
+
+        async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
+            return KnowledgeHubNodesResponse(
+                success=True,
+                items=[NodeItem(id=i, name=i, nodeType=NodeType.RECORD, origin=OriginType.COLLECTION, createdAt=1, updatedAt=1,
+                                hasChildren=False) for i in source_rows],
+                pagination=PaginationInfo(limit=BATCH, totalItems=4, hasNext=False, hasPrev=False),
+            )
+
+        async def inside(ids: list[str]) -> set[str]:
+            return set(ids)
+
+        first = await read_inside(fetch, inside, start=Position(), want=3, anchored=True)
+        assert [i.id for i in first.kept[:2]] == ["a", "b"]
+        position = first.after[1]
+        assert position.anchor == "c"
+        source_rows.remove("a")
+        source_rows.remove("c")
+        second = await read_inside(fetch, inside, start=position, want=3, anchored=True)
+        assert "d" in [i.id for i in second.kept]
 
     def test_an_anchor_is_written_and_read_only_with_an_extension(self) -> None:
         with_ext = encode_bounded_cursor("search", 1, Position("c", 2, 3, anchor="n9"), {"listing_ext": "1"})

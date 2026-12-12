@@ -540,7 +540,7 @@ async def _handle_get_nodes(
         }
 
         if listing.active:
-            _refuse_unrefillable(cursor, bounded, page)
+            _refuse_unrefillable(cursor, bounded, page, (parent_id, parent_type))
         query: dict[str, Any] = {
             "user_id": user_id,
             "org_id": org_id,
@@ -666,11 +666,13 @@ async def _hook_installed(
     return listing is not NO_LISTING
 
 
-def _refuse_unrefillable(cursor: str | None, bounded: BoundedCursor | None, page: int) -> None:
-    """An active listing is read only through ``_listing_refill``, which resumes only its own cursor and reads at most one
-    page's rows per request: any other way in is a 400."""
+def _refuse_unrefillable(
+    cursor: str | None, bounded: BoundedCursor | None, page: int, place: tuple[str | None, str | None],
+) -> None:
+    """An active listing is read only through ``_listing_refill``, which resumes only its own cursor, under the node it
+    was issued for, and reads at most one page's rows per request: any other way in is a 400."""
     if cursor:
-        if bounded is None or bounded.mode != "search":
+        if bounded is None or bounded.mode != "search" or bounded.parent != place:
             raise _bad_cursor()
     elif page > 1:
         raise _page_walk_refused(1)
@@ -1095,8 +1097,10 @@ async def _listing_refill(
     async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
         nonlocal scanned, preparing
         response = await service.get_nodes(
+            # No ext: it only stamps the service's own cursor, which would then age out (900 s) before the bounded cursor
+            # that carries it does; the request's listing is what the bounded cursor, its age and the admits enforce.
             **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
-               "flattened": True, "include": extras if first else None},
+               "flattened": True, "include": extras if first else None, "ext": None, "outer_ext": None},
             **({"within_app_ids": within} if within is not None else {}),
         )
         if response.success:
@@ -1143,6 +1147,7 @@ async def _listing_refill(
                 encode_bounded_cursor(
                     "search", seen + len(items), following, params,
                     bound=bound_key(connection_limit(request.state.user)),
+                    parent=(query["parent_id"], query["parent_type"]),
                 )
                 if following is not None else None
             ),
