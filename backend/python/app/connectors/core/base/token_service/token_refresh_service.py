@@ -11,11 +11,13 @@ import time
 import weakref
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 from app.config.configuration_service import (
+    NO_CHANGE,
     ConfigurationService,
     delete_config_confirmed,
+    update_config_changed,
 )
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.token_service.oauth_service import (
@@ -63,6 +65,7 @@ from app.utils.credential_refresh_log import (
     refresh_attempt,
     refresh_scope,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 from app.utils.oauth_config import (
     carry_oauth_url_settings,
@@ -272,6 +275,8 @@ class TokenRefreshService:
 
             return bool(credentials.get('refresh_token'))
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Could not check credentials for connector {connector_id}: {e}")
             return False
@@ -314,8 +319,13 @@ class TokenRefreshService:
             if not connector_id:
                 continue
 
-            # Check if connector has credentials
-            if await self._is_connector_authenticated(connector_id):
+            # Check if connector has credentials. One unreadable config skips that connector, not the whole scan.
+            try:
+                authenticated = await self._is_connector_authenticated(connector_id)
+            except SecretUnavailable as e:
+                self.logger.warning(f"Skipping token refresh for connector {connector_id}: its config cannot be read ({e.reason})")
+                continue
+            if authenticated:
                 authenticated_connectors.append(conn)
                 self.logger.debug(f"Found authenticated OAuth connector: {connector_id}")
 
@@ -416,6 +426,8 @@ class TokenRefreshService:
             self.logger.warning("Referenced OAuth config not found in the list for connector type %s", connector_type)
             return {}
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(
                 "Error fetching shared OAuth config for connector type %s: %s",
@@ -480,6 +492,8 @@ class TokenRefreshService:
 
             self.logger.debug(f"Enriched OAuth config from registry for {connector_type}")
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Could not enrich OAuth config from registry: {e}")
 
@@ -758,6 +772,8 @@ class TokenRefreshService:
                 f"/services/connectors/{connector_id}/config"
             )
             return ((config or {}).get('credentials') or {}).get('refresh_token')
+        except SecretUnavailable:
+            raise
         except Exception:
             # Unknown beats wrong here: returning None makes the caller count the
             # rejection, which is the existing behaviour.
@@ -1047,56 +1063,66 @@ class TokenRefreshService:
         Writes only while the stored access and refresh token are still the pair this refresh read (``read_credentials``):
         a sign-in that stored newer credentials meanwhile wins, even one with no refresh token, and its token is returned. A connector removed meanwhile is not written back
         (``CredentialRemovedError``). Never recreates the config: a deleted or DELETING connector raises ``ConnectorGoneError``, and so
-        does a delete that ran while the write was in flight, after the written key is removed again. Raises ``CredentialSaveError``
-        when nothing was stored.
+        does a delete that ran while the write was in flight, after the written key is removed again. The write is a compare-and-set
+        (``update_config``) on the record as stored, so its other fields are never an earlier read's. A stored value that cannot be
+        read raises ``SecretUnavailable``. Raises ``CredentialSaveError`` when nothing was stored.
         """
-        for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
-            try:
-                latest = await self.configuration_service.get_config(config_key, use_cache=False, raise_on_error=True)
-                writable = not isinstance(latest, dict) or await self._connector_writable(connector_id)
-            except Exception as e:
-                # Not read is not removed: try again, and fail as a save that never landed.
-                self.logger.warning("Reading the connector before saving its refreshed credentials failed",
-                                    extra={"attempt": attempt, "error_type": type(e).__name__})
-                latest = None
-                if attempt < CREDENTIAL_SAVE_ATTEMPTS:
-                    await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
-                continue
-            if not isinstance(latest, dict):
+        newer: dict[str, Any] = {}
+
+        async def store(current: Any) -> Any:  # noqa: ANN401
+            newer.clear()
+            if not isinstance(current, dict):
                 raise CredentialRemovedError(f"Connector {connector_id} was removed while its token was being refreshed")
-            if not writable:
+            if not await self._connector_writable(connector_id):
                 self.logger.warning("Refresh not saved: connector deleted or being deleted")
                 raise ConnectorGoneError(f"Connector {connector_id} was deleted; the refreshed token is not stored")
-            stored = latest.get('credentials')
+            stored = current.get('credentials')
             if self._credentials_match(stored, new_token):
-                self.logger.debug("Refreshed credentials already stored")
-                return new_token
+                newer["settled"] = True
+                return NO_CHANGE  # an earlier write of this refresh holds them
             if token_pair(stored) != token_pair(read_credentials):
                 # Written since this refresh read them: a sign-in (with or without a refresh token) or a sign-out.
                 if not isinstance(stored, dict) or not stored.get('access_token'):
                     raise CredentialRemovedError(f"Connector {connector_id} was signed out while its token was being refreshed")
+                newer["credentials"] = stored
+                newer["settled"] = True
+                return NO_CHANGE
+            return {**current, 'credentials': new_token.to_dict()}
+
+        for attempt in range(1, CREDENTIAL_SAVE_ATTEMPTS + 1):
+            try:
+                # The connector is checked against the record as stored, in the same compare-and-set as the write.
+                wrote = await update_config_changed(self.configuration_service, config_key, store)
+            except (CredentialRemovedError, ConnectorGoneError, SecretUnavailable):
+                raise
+            except Exception as e:
+                wrote, error_type = False, type(e).__name__
+            else:
+                error_type = None
+            if not wrote and not newer.get("settled"):
+                # Not stored (a store outage or races lost): try again, and fail as a save that never landed.
+                self.logger.warning("Saving the refreshed credentials failed",
+                                    extra={"attempt": attempt, **({"error_type": error_type} if error_type else {})})
+                if attempt < CREDENTIAL_SAVE_ATTEMPTS:
+                    await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
+                continue
+            if "credentials" in newer:
                 self.logger.info("Newer credentials were stored while refreshing; keeping them")
-                return OAuthToken.from_dict(stored)
-            # A copy: get_config hands back the cached dict, and a failed write must not change it.
-            updated = {**latest, 'credentials': new_token.to_dict()}
-            if await self.configuration_service.set_config(config_key, updated) is not False:
-                # The delete marks the app DELETING before it removes the config, so a delete
-                # that slipped between the check and the write is seen here.
-                if not await self._connector_writable(connector_id):
-                    # The config goes only once the app is gone, so only then did this write recreate it. While
-                    # DELETING the config is still the connector's: a delete that reverts needs it, and the new
-                    # token with it, since the old refresh token may be spent.
-                    if await self.graph_provider.get_document(
-                        connector_id, CollectionNames.APPS.value, raise_on_error=True,
-                    ) is None:
-                        await delete_config_confirmed(self.configuration_service, config_key)
-                    self.logger.warning("Refresh not saved: connector deleted while the token was stored")
-                    raise ConnectorGoneError(f"Connector {connector_id} is deleted or being deleted")
-                self.logger.debug("Stored the refreshed credentials")
-                return new_token
-            self.logger.warning("Saving the refreshed credentials failed", extra={"attempt": attempt})
-            if attempt < CREDENTIAL_SAVE_ATTEMPTS:
-                await asyncio.sleep(CREDENTIAL_SAVE_RETRY_DELAY_SECONDS * attempt)
+                return OAuthToken.from_dict(newer["credentials"])
+            # The delete marks the app DELETING before it removes the config, so a delete
+            # that slipped between the check and the write is seen here.
+            if wrote and not await self._connector_writable(connector_id):
+                # The config goes only once the app is gone, so only then did this write recreate it. While
+                # DELETING the config is still the connector's: a delete that reverts needs it, and the new
+                # token with it, since the old refresh token may be spent.
+                if await self.graph_provider.get_document(
+                    connector_id, CollectionNames.APPS.value, raise_on_error=True,
+                ) is None:
+                    await delete_config_confirmed(self.configuration_service, config_key)
+                self.logger.warning("Refresh not saved: connector deleted while the token was stored")
+                raise ConnectorGoneError(f"Connector {connector_id} is deleted or being deleted")
+            self.logger.debug("Stored the refreshed credentials")
+            return new_token
         raise CredentialSaveError(
             f"Could not save refreshed credentials for connector {connector_id} after "
             f"{CREDENTIAL_SAVE_ATTEMPTS} attempts. The old refresh token may already be spent, "

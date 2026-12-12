@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../../helpers/mock-kv-store';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -25,6 +26,7 @@ const makeKvStore = (existingFlag: string | null = null, kbAppsMigrationFlag: st
     return Promise.resolve(null);
   }),
   set: sinon.stub().resolves(),
+  compareAndSet: casViaSet(),
 });
 
 const noBackoff = { maxAttempts: 1, initialDelayMs: 0 };
@@ -99,8 +101,29 @@ describe('ChatKbFiltersMigration', () => {
       expect((Conversation.find as sinon.SinonStub).called).to.equal(false);
     });
 
+    it('still reads a KB-apps flag an earlier release stored encrypted (JSON-quoted ciphertext)', async () => {
+      const kv = makeKvStore(null, JSON.stringify('aa:bb:cc'));
+      setupKbAppsReady(); // decrypt() answers {"done": true}
+
+      const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
+      await m.run();
+
+      expect(mockEncService.decrypt.calledWith('aa:bb:cc')).to.equal(true);
+      expect((Conversation.find as sinon.SinonStub).calledOnce).to.equal(true);
+    });
+
+    it('reads the plain KB-apps flag without the cipher', async () => {
+      const kv = makeKvStore(null, JSON.stringify(JSON.stringify({ done: true })));
+
+      const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
+      await m.run();
+
+      expect(mockEncService.decrypt.called).to.equal(false);
+      expect((Conversation.find as sinon.SinonStub).calledOnce).to.equal(true);
+    });
+
     it('proceeds when flag is null', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const m = new ChatKbFiltersMigration(makeLogger() as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
@@ -110,7 +133,7 @@ describe('ChatKbFiltersMigration', () => {
       expect((AgentConversation.find as sinon.SinonStub).calledOnce).to.equal(true);
     });
 
-    it('proceeds even when KV get throws (idempotency safety net)', async () => {
+    it('skips and alerts, without running, when the flag cannot be read', async () => {
       const logger = makeLogger();
       const kv = {
         get: sinon.stub().callsFake((path: string) => {
@@ -118,26 +141,28 @@ describe('ChatKbFiltersMigration', () => {
             return Promise.reject(new Error('redis down'));
           }
           if (path === configPaths.kbAppsMigrationDone) {
-            return Promise.resolve(JSON.stringify('encrypted-value'));
+            return Promise.resolve(JSON.stringify({ done: true }));
           }
           return Promise.resolve(null);
         }),
         set: sinon.stub().resolves(),
+        compareAndSet: casViaSet(),
       };
       setupKbAppsReady();
 
       const m = new ChatKbFiltersMigration(logger as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       await m.run();
 
-      expect(logger.warn.called).to.equal(true);
-      expect((Conversation.find as sinon.SinonStub).calledOnce).to.equal(true);
+      expect(logger.error.calledOnce).to.equal(true);
+      expect((Conversation.find as sinon.SinonStub).called).to.equal(false);
+      expect(kv.set.called).to.equal(false);
     });
   });
 
   describe('KB-apps migration dependency', () => {
     it('waits for KB-apps migration and proceeds when done:true', async () => {
       const logger = makeLogger();
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const m = new ChatKbFiltersMigration(logger as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
@@ -148,13 +173,13 @@ describe('ChatKbFiltersMigration', () => {
 
     it('reads the KB-apps flag as the bare ciphertext the store hands back now', async () => {
       const logger = makeLogger();
-      const kv = makeKvStore(null, 'encrypted-value');
+      const kv = makeKvStore(null, 'dd:ee:ff');
       setupKbAppsReady();
 
       const m = new ChatKbFiltersMigration(logger as any, kv as any, 'aes-256-gcm', 'a'.repeat(64));
       await m.run();
 
-      expect(mockEncService.decrypt.calledWith('encrypted-value')).to.equal(true);
+      expect(mockEncService.decrypt.calledWith('dd:ee:ff')).to.equal(true);
       expect(logger.info.calledWith(sinon.match(/KB-apps migration confirmed complete/))).to.equal(true);
     });
 
@@ -195,7 +220,7 @@ describe('ChatKbFiltersMigration', () => {
 
   describe('successful migration', () => {
     it('migrates conversations with stale KB filters', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {
@@ -229,7 +254,7 @@ describe('ChatKbFiltersMigration', () => {
     });
 
     it('moves multiple stale entries from kb to apps', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {
@@ -258,7 +283,7 @@ describe('ChatKbFiltersMigration', () => {
     });
 
     it('skips conversations with no stale KB filters', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {
@@ -283,7 +308,7 @@ describe('ChatKbFiltersMigration', () => {
     });
 
     it('processes both Conversation and AgentConversation models', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const makeDoc = (id: string) => ({
@@ -313,7 +338,7 @@ describe('ChatKbFiltersMigration', () => {
   describe('error handling', () => {
     it('logs error and does not set flag when save fails', async () => {
       const logger = makeLogger();
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {
@@ -340,7 +365,7 @@ describe('ChatKbFiltersMigration', () => {
 
     it('logs error but continues when flag persistence fails', async () => {
       const logger = makeLogger();
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       kv.set.rejects(new Error('etcd unavailable'));
       setupKbAppsReady();
 
@@ -354,7 +379,7 @@ describe('ChatKbFiltersMigration', () => {
 
   describe('edge cases', () => {
     it('handles messages with no appliedFilters', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {
@@ -372,7 +397,7 @@ describe('ChatKbFiltersMigration', () => {
     });
 
     it('initializes apps array when undefined', async () => {
-      const kv = makeKvStore(null, JSON.stringify('encrypted-value'));
+      const kv = makeKvStore(null, JSON.stringify({ done: true }));
       setupKbAppsReady();
 
       const mockDoc = {

@@ -3,6 +3,7 @@ from typing import Any
 from app.config.configuration_service import ConfigurationService
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions.structure_generation import note_org_structure_change
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -28,6 +29,8 @@ class HierarchyBackfillMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
@@ -48,10 +51,7 @@ class HierarchyBackfillMigrationService:
             self.logger.error("structure change not recorded for every connector; the migration stays pending and runs again at the next start")
             return {"success": False, "added": added, "error": "structure change not recorded"}
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {"done": True, "added": added, "timestamp": get_epoch_timestamp_in_ms()},
-            )
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "added": added, "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
             self.logger.warning(f"⚠️ Failed to set the hierarchy backfill flag: {e}; it will re-run (harmlessly)")
         return {"success": True, "added": added}

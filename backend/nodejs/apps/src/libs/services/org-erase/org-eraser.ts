@@ -201,6 +201,7 @@ export class OrgEraser {
     retry: boolean,
   ): Promise<void> {
     // Files go in finish(), after the connectors service has confirmed the organisation is inactive.
+    // secret-writes: not a configuration key (an org purge request time, plain text by the key registry, never a secret)
     await this.deps.kv.set<string>(
       orgPurgeRequestedKey(orgId),
       JSON.stringify({ at: now.getTime() }),

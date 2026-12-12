@@ -5440,6 +5440,7 @@
         "other": "{{name}} wurde hinzugefügt, funktioniert aber noch nicht. Den Grund finden Sie unten.",
         "dismiss": "Fertig"
       },
+      "unavailable": "Die MCP-Server sind vorübergehend nicht verfügbar, weil der Einstellungsspeicher nicht erreichbar ist. Es wurde nichts geändert. Bitte versuche es gleich noch einmal.",
       "searchYourServers": "Ihre Server durchsuchen",
       "categories": {
         "communication": "Kommunikation",
@@ -8217,6 +8218,7 @@
     "somethingWentWrong": "Etwas ist schiefgelaufen",
     "serverBusy": "Der Server ist ausgelastet",
     "connectedServiceProblem": "Problem mit einem verbundenen Dienst",
+    "settingsUnreadable": "Gespeicherte Einstellungen können nicht gelesen werden",
     "accessDeniedDescription": "Sie haben keine Berechtigung dafür. Bitten Sie Ihren Workspace-Admin um Zugriff.",
     "invalidRequestDescription": "Einige Angaben sind ungültig. Prüfen Sie sie und versuchen Sie es erneut.",
     "notFoundDescription": "Es wurde möglicherweise verschoben oder gelöscht. Laden Sie die Seite neu und versuchen Sie es erneut.",
@@ -8909,6 +8911,28 @@
     "fileTooLarge": "Jede Datei darf höchstens 5 MB groß sein.",
     "tooManyFiles": "Sie können höchstens 5 Dateien anhängen.",
     "filesTotalTooLarge": "Dateien dürfen zusammen höchstens 8 MB groß sein."
+  },
+  "storedSettings": {
+    "unreadable": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Der SECRET_KEY des Servers ist wahrscheinlich nicht der, mit dem sie gespeichert wurden: Stellen Sie diesen Schlüssel wieder her, um sie zurückzubekommen.",
+    "unreadableMember": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Bitten Sie Ihren Administrator, den SECRET_KEY des Servers zu prüfen.",
+    "conflict": "Jemand anderes hat dies geändert. Laden Sie neu und versuchen Sie es erneut.",
+    "badge": "Nicht lesbar",
+    "replace": "Gespeicherte Einstellungen ersetzen",
+    "replaceHint": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie geben jeden geheimen Wert neu ein, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacing": "Sie ersetzen die gespeicherten Einstellungen. Geben Sie alle erforderlichen geheimen Werte erneut ein, da die alten Werte nicht gelesen werden können.",
+    "replaceHintNoSecrets": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie legen jede Einstellung neu fest, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacingNoSecrets": "Sie ersetzen die gespeicherten Einstellungen. Prüfen Sie vor dem Speichern jede Einstellung, da die alten Werte nicht gelesen werden können.",
+    "replaceRequired": "Zum Ersetzen der gespeicherten Einstellungen erforderlich",
+    "replacePickType": "Wählen Sie die Aktion, die neu eingerichtet werden soll.",
+    "replacePickTypePlaceholder": "Aktion auswählen",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Sie können den Schlüssel nicht wiederherstellen? Löschen Sie die Server, die nicht gelesen werden können, und fügen Sie sie dann erneut hinzu. Ihre Anmeldedaten werden ebenfalls gelöscht, und das Audit-Protokoll hält jede Löschung fest.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "{{count}} Server, der nicht gelesen werden konnte, wurde gelöscht. Fügen Sie ihn erneut hinzu, um ihn zu verwenden.",
+    "deletedUnreadable_other": "{{count}} Server, die nicht gelesen werden konnten, wurden gelöscht. Fügen Sie sie erneut hinzu, um sie zu verwenden.",
+    "deletedUnreadableAgents_one": "{{count}} Agent hat einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesem Agenten:",
+    "deletedUnreadableAgents_other": "{{count}} Agenten haben einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesen Agenten:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

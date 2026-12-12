@@ -6,12 +6,14 @@ import pytest
 
 import app.utils.llm_api_mode_store as store_module
 from app.config.constants.service import config_node_constants
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.llm_api_mode_store import (
     REASONING_MANDATORY_FALLBACK_EFFORT,
     LLMApiMode,
     LLMApiModeStore,
     get_llm_api_mode_store,
 )
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +27,9 @@ def _reset_singleton():
 def _fake_config_service(stored: dict | None = None) -> AsyncMock:
     service = AsyncMock()
     service.get_config = AsyncMock(return_value=stored)
+    bridge_cas(service)
     service.set_config = AsyncMock(return_value=True)
+    bridge_cas(service)
     return service
 
 
@@ -49,6 +53,19 @@ class TestLoad:
         store = LLMApiModeStore(config_service)
         await store.load()
         assert store.get("model-key-1", "gpt-5.6-luna") is None
+
+    async def test_an_unreadable_cache_keeps_the_previous_snapshot_and_does_not_raise(self) -> None:
+        """A learned cache: an unreadable value must not stop query from starting (query_main loads it at start)."""
+        config_service = _fake_config_service(
+            {"model-key-1": {"gpt-5.6-luna": {"mode": "responses", "learnedAt": store_module.time.time()}}},
+        )
+        store = LLMApiModeStore(config_service)
+        await store.load()
+        config_service.get_config.side_effect = SecretUnavailable(
+            config_node_constants.AI_MODEL_API_MODES.value, "tag_failure",
+        )
+        await store.load()
+        assert store.get("model-key-1", "gpt-5.6-luna") == "responses"
 
     async def test_load_failure_keeps_previous_snapshot(self):
         config_service = _fake_config_service()

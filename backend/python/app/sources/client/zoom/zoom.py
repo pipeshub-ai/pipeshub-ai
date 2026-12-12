@@ -22,6 +22,7 @@ from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -661,6 +662,8 @@ class ZoomClient(IClient):
                 wrapper = ZoomSharedOAuthWrapper.model_validate(entry)
                 if wrapper.entry_id == oauth_config_id:
                     return wrapper.config
+        except SecretUnavailable:
+            raise
         except Exception as e:
             logger.warning(f"Failed to fetch shared OAuth config: {e}")
         return None

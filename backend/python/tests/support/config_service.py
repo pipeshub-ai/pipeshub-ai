@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
@@ -135,8 +136,9 @@ class FakeConfigurationService:
         self._nodes[key] = copy.deepcopy(value)
         return True
 
-    async def update_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-        return await self.set_config(key, value)
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **_: Any) -> bool:  # noqa: ANN401
+        changed = mutate(await self.get_config(key, default))
+        return True if changed is NO_CHANGE else await self.set_config(key, changed)
 
     async def create_config_if_absent(self, key: str, value: Any) -> bool:  # noqa: ANN401
         if key in self._nodes:

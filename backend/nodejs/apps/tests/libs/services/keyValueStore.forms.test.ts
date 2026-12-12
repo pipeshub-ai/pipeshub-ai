@@ -52,6 +52,15 @@ describe('KeyValueStoreService stored forms', () => {
       .returns(createMockLogger());
   });
 
+  // About the stored forms, not the key fence, which a SECRET_KEY left by another suite would turn on.
+  let savedSecret: string | undefined;
+  beforeEach(() => {
+    savedSecret = process.env.SECRET_KEY;
+    delete process.env.SECRET_KEY;
+  });
+  afterEach(() => {
+    if (savedSecret !== undefined) process.env.SECRET_KEY = savedSecret;
+  });
   afterEach(() => sinon.restore());
 
   it('reads a JSON-encoded ciphertext as its text, and everything else as kept', async () => {

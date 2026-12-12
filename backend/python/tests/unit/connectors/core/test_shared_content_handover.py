@@ -28,6 +28,7 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageHandoverError,
 )
 from app.connectors.services.event_service import EventService
+from tests.support.config_double import bridge_cas_class
 from tests.unit.connectors.services.coordinator_stub import installed_stub
 
 
@@ -276,6 +277,10 @@ class FakeConfig:
     async def list_keys_in_directory(self, directory):
         return [k for k in self.kv if k.startswith(directory)]
 
+bridge_cas_class(FakeConfig)
+
+bridge_cas_class(FakeConfig)
+
 
 @pytest.fixture
 async def node():
@@ -450,11 +455,15 @@ class TestConnectorDelete:
         assert set(docs.values()) <= set(node.docs)
         assert CREDENTIALS in config.kv, "a live connector lost its credentials"
 
-    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node):
+    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node, monkeypatch):
         from app.connectors.services.storage_release import (
             GRACE_MS,
             list_pending_storage_releases,
         )
+
+        # Each delete request records an entry of its own (an entry is created, never replaced).
+        ids = iter(f"r{n}" for n in range(100))
+        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
 
         graph, docs = _world(node)
         config = FakeConfig(node.endpoint)

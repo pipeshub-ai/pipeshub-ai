@@ -87,6 +87,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_caller_user
@@ -3183,6 +3184,8 @@ class KnowledgeBaseService:
         try:
             endpoints = await self.config_service.get_config(config_node_constants.ENDPOINTS.value)
             return (endpoints or {}).get("storage", {}).get("endpoint", DefaultEndpoints.STORAGE_ENDPOINT.value)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(f"Failed to resolve storage endpoint, using default: {e}")
             return DefaultEndpoints.STORAGE_ENDPOINT.value

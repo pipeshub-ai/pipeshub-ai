@@ -13,6 +13,7 @@ admin-shared credentials are masked); the underlying `ConfigurationService` stor
 values at rest exactly like the toolsets/connectors credential paths.
 """
 import asyncio
+import copy
 import logging
 import unicodedata
 import uuid
@@ -36,6 +37,7 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_unhashed_oauth_state_claim_path,
     get_mcp_unhashed_oauth_state_path,
 )
+from app.agents.credential_target import FINGERPRINT_FIELD
 from app.agents.mcp import cimd, stdio_policy, step_up
 from app.agents.mcp import dcr as dcr_module
 from app.agents.mcp import lifecycle as mcp_lifecycle
@@ -98,12 +100,17 @@ from app.api.middlewares.request_log import (
     path_log_fields,
 )
 from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigConflict,
+    ConfigStoreUnavailable,
     ConfigurationService,
     delete_config_confirmed,
     delete_config_or_raise,
+    update_config_changed,
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import DefaultEndpoints, OAuthScopes
+from app.config.replace_unreadable import current_grant
 from app.core.org_context import current_org_id, org_of
 from app.edition_config import (
     build_schedule_refresh_kwargs,
@@ -124,6 +131,7 @@ from app.utils.desktop_state import (
     mark_desktop_state,
     strip_desktop_state,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_utils import env_int
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -253,7 +261,17 @@ async def _require_mcp_enabled(request: Request) -> None:
     endpoint so that visibility, auth, and runtime are gated consistently."""
     from app.agents.mcp.service import is_mcp_enabled
 
-    if not await await_or_503(is_mcp_enabled(_get_config_service(request), raise_on_error=True)):
+    try:
+        enabled = await is_mcp_enabled(_get_config_service(request), on_unreadable="raise")
+    except SecretUnavailable:
+        # The platform settings cannot be read (a changed SECRET_KEY): the flag is unavailable, not off. Every MCP route
+        # answers 503 so the page shows why, except an admin's explicit deletion of unreadable server records, which
+        # needs no flag (it holds the recovery grant; the route checks it again) and must stay reachable.
+        route = request.scope.get("route")
+        if current_grant() is not None and getattr(route, "endpoint", None) is delete_unreadable_instances:
+            return
+        raise
+    if not enabled:
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail="MCP servers are disabled for this organization.",
@@ -639,6 +657,11 @@ def _build_instance_record(
             "tokenUrl": payload.token_url,
             "scopes": list(payload.scopes or []),
         })
+    # When the connection target last changed: a credential obtained before that is not for the target now.
+    if existing is not None and mcp_service.connection_target(existing, registry) != mcp_service.connection_target(record, registry):
+        record["targetChangedAt"] = now_ms
+    elif existing is not None and existing.get("targetChangedAt") is not None:
+        record["targetChangedAt"] = existing["targetChangedAt"]
     # Per-server settings an edition extension writes on its own routes (runner, boundary): an instance edit keeps
     # them, so no edit form can mark a server as inside the organization on the side.
     for kept in ("egressHosts", "runnerImage", "insideOrganization", "insideOrganizationSetBy", "insideOrganizationSetAt"):
@@ -759,6 +782,26 @@ def _without_connection_details(instance: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in instance.items() if k not in _ADMIN_ONLY_CONNECTION_FIELDS}
 
 
+async def _save_record(
+    config_service: ConfigurationService, path: str, record: dict[str, Any], *, edited_from: dict[str, Any] | None = None,
+) -> bool:
+    """Write one record through ``update_config``. An unreadable stored value or a lost race (HTTP 503 / 409) passes
+    through; any other failure to save answers ``False`` so the route reports it in its own words. ``edited_from`` is the
+    record an edit was built from: when the stored one is no longer exactly that (it was saved since, even within the
+    same millisecond), the edit is refused with ``ConfigConflict`` (409) and nothing is written."""
+
+    def save(current: Any) -> Any:  # noqa: ANN401
+        if edited_from is not None and current != edited_from:
+            raise ConfigConflict(path)
+        return record
+
+    try:
+        return await config_service.update_config(path, save)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Could not save %s", path)
+        return False
 def _refuse_delegated_stdio(request: Request, payload: MCPServerInstanceConfig) -> None:
     """A STDIO server runs a command on the PipesHub host; setting one up takes an
     interactive session, so a token cannot, whatever its scopes."""
@@ -826,7 +869,7 @@ async def create_instance(
     )
     _assert_instance_urls_allowed(record)
 
-    success = await config_service.set_config(mcp_service.instance_record_path(record), record)
+    success = await _save_record(config_service, mcp_service.instance_record_path(record), record)
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to create MCP server instance.")
 
@@ -869,6 +912,7 @@ async def update_instance(
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="MCP server instance not found.")
     await _require_manage_access(existing, user_context, request, config_service, "update")
     forbid_inherited_mcp_mutation(existing)
+    read_as = copy.deepcopy(existing)  # what the edit is refused against if the stored record changed since
 
     registry = _get_mcp_registry(request)
     _validate_instance_config(payload, registry)
@@ -890,17 +934,19 @@ async def update_instance(
     )
     _assert_instance_urls_allowed(record)
 
-    # Stored tokens, env values and refresh tokens were given for the old target; sending
-    # them to a new URL, token endpoint or program would hand them to someone else. Purged
-    # before the new target is saved, so no request can pair the two; a purge that cannot be
-    # confirmed leaves the old target in place (503 for an outage, 500 otherwise).
-    credentials_reset = _connection_target_changed(existing, record)
+    # An edit read from a record that changed meanwhile is refused (409) before it touches the credentials. Stored
+    # tokens, env values and refresh tokens were given for the old target; sending them to a new URL, token endpoint
+    # or program would hand them to someone else, so they are purged before the new target is saved, and a purge that
+    # fails saves nothing (a retry purges again).
+    path = mcp_service.instance_record_path(record)
+    if await config_service.get_config(path, default=None, use_cache=False) != read_as:
+        raise ConfigConflict(path)
+    credentials_reset = _connection_target_changed(existing, record, registry)
     if credentials_reset:
         await await_or_503(_purge_instance_credentials(config_service, existing, user_context["user_id"]))
     else:
         credentials_reset = await _settle_shared_credential(config_service, existing, record)
-
-    success = await config_service.set_config(mcp_service.instance_record_path(record), record)
+    success = await _save_record(config_service, path, record, edited_from=read_as)
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to update MCP server instance.")
     await sync_capabilities(config_service, current_org_id())
@@ -950,9 +996,11 @@ async def _settle_shared_credential(
     return removed and shared_before
 
 
-# The runner hands a STDIO server's secrets to every host it may reach, so a new host is a new target too.
+# The fields a sign-in state keeps of the server it started on, enough for `mcp_service.connection_target` to tell
+# whether the server's connection settings changed before the callback.
 _CONNECTION_TARGET_FIELDS = (
-    "typeId", "transport", "url", "command", "args", "authMode", "tokenUrl", DECLARED_EGRESS_HOSTS,
+    "typeId", "isCustom", "transport", "url", "command", "args", "authMode", "tokenUrl", "authorizationUrl",
+    DECLARED_EGRESS_HOSTS,
 )
 
 
@@ -961,17 +1009,10 @@ def _connection_target(instance: dict[str, Any]) -> dict[str, Any]:
     return {field: instance.get(field) for field in _CONNECTION_TARGET_FIELDS}
 
 
-def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any]) -> bool:
-    fields = _CONNECTION_TARGET_FIELDS
-    if not record.get("isCustom") and existing.get("typeId") == record.get("typeId"):
-        # Same catalog type: runtime connects to the template's target whatever the stored copy
-        # says, so a copy that trails a release moves no credential. A new auth mode does, and so
-        # does a new URL when the template lets the admin type it (Okta).
-        # The global registry, like `instance_config_from_dict`: both must agree on whether `url` is locked.
-        template = mcp_service.catalog_template(record.get("typeId"))
-        fields = ("authMode", "url") if template and template.url_editable is True else ("authMode",)
-    # `or None` so an older record's missing key and a new empty list compare equal.
-    return any((existing.get(field) or None) != (record.get(field) or None) for field in fields)
+def _connection_target_changed(existing: dict[str, Any], record: dict[str, Any], registry: Optional[MCPRegistry] = None) -> bool:
+    # A catalog server connects to its template's target whatever the stored copy says, so a copy that trails a release
+    # moves no credential; a new type or auth mode does, and so does a new URL when the template lets the admin type it.
+    return mcp_service.connection_target(existing, registry) != mcp_service.connection_target(record, registry)
 
 
 async def _purge_instance_credentials(
@@ -1003,6 +1044,43 @@ async def _assert_instance_not_in_use(request: Request, instance: dict[str, Any]
         status_code=HttpStatusCode.CONFLICT.value,
         detail=f"Cannot delete MCP server '{instance.get('name')}': it is used by {shown}. Remove it from those agents first.",
     )
+
+
+@router.post("/instances/delete-unreadable", dependencies=[Depends(require_scopes(OAuthScopes.MCP_DELETE))])
+async def delete_unreadable_instances(request: Request) -> dict[str, Any]:
+    """Recovery after a lost SECRET_KEY: delete the caller's org's MCP server records that cannot be read.
+
+    An instance id is generated by the server, so an unreadable record cannot be replaced; the administrator deletes it
+    and creates the server again. Needs the body ``replaceUnreadable: true`` from an interactive admin session (the
+    replace-unreadable grant); a token, a non-admin or a request without the flag is refused and nothing is deleted.
+    Readable records are left alone. Agents that had one attached lose it, as they could not use it either; the answer
+    and each audit event name them (``deleted[].referencingAgents``), so the administrator can reattach the new server.
+    """
+    from app.api.routes.toolsets import _get_graph_provider
+
+    config_service = _get_config_service(request)
+    grant = current_grant()
+    if grant is None:
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value,
+            detail="Deleting unreadable MCP servers needs an administrator's signed-in session and replaceUnreadable: true.",
+        )
+    graph_provider = _get_graph_provider(request)
+    # The grant's org is the verified caller's (app.config.replace_unreadable.grant_for).
+    org_id = grant.org_id
+
+    async def agents_using(instance_id: str) -> list[dict[str, str]]:
+        try:
+            return await graph_provider.get_agents_using_mcp_instance(instance_id, org_id)
+        except Exception as e:
+            # The request's line logs it once, with its class and stack.
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail="Cannot delete the unreadable MCP servers: unable to list the agents that use them. Please try again.",
+            ) from e
+
+    deleted = await mcp_lifecycle.delete_unreadable_instances(config_service, org_id, agents_using)
+    return {"success": True, "deleted": deleted}
 
 
 @router.delete("/instances/{instance_id}", dependencies=[Depends(require_scopes(OAuthScopes.MCP_DELETE))])
@@ -1258,6 +1336,7 @@ async def authenticate_instance(
     await _assert_can_write_credentials(instance, user_context, request, config_service)
     owner_id = mcp_service.credential_owner_id(instance, user_id)
     record = _build_credential_record(instance, payload, owner_id, org_id)
+    record[FINGERPRINT_FIELD] = await mcp_service.current_target_fingerprint(instance, config_service)
 
     success = await legacy_records(config_service).save("mcp", org_id, instance_id, owner_id, record, user_id=user_id)
     if not success:
@@ -1507,7 +1586,21 @@ async def _resolve_oauth_client(
                 record[mcp_token_refresh.PREVIOUS_CLIENT_FIELD] = {
                     key: value for key, value in shared_dcr.items() if key != mcp_token_refresh.PREVIOUS_CLIENT_FIELD
                 }
-            saved = await config_service.set_config(shared_path, record)
+            replaced_id = shared_dcr.get("clientId")
+            lost = {"to": None}
+
+            def replace_registration(current: Any) -> Any:  # noqa: ANN401
+                # Only the registration this request replaced: another request that registered a client meanwhile wins.
+                if not isinstance(current, dict) or current.get("clientId") != replaced_id:
+                    lost["to"] = current
+                    return NO_CHANGE
+                lost["to"] = None
+                return record
+
+            saved = await update_config_changed(config_service, shared_path, replace_registration)
+            winner = lost["to"]
+            if isinstance(winner, dict) and winner.get("clientId"):
+                return _SignInClient(winner["clientId"], winner.get("clientSecret"), True, _registered_auth_method(winner))
         else:
             saved = await config_service.create_config_if_absent(shared_path, record)
             if not saved:
@@ -1516,7 +1609,18 @@ async def _resolve_oauth_client(
                 winner = await config_service.get_config(shared_path, default=None, use_cache=False, raise_on_error=True)
                 if isinstance(winner, dict) and winner.get("clientId"):
                     return _SignInClient(winner["clientId"], winner.get("clientSecret"), True, _registered_auth_method(winner))
-                saved = await config_service.set_config(shared_path, record)
+                lost_to: dict[str, Any] = {}
+
+                def register(current: Any) -> Any:  # noqa: ANN401
+                    # A client that appeared since is the winner: used, not overwritten.
+                    if isinstance(current, dict) and current.get("clientId"):
+                        lost_to.update(current)
+                        return NO_CHANGE
+                    return record
+
+                saved = await update_config_changed(config_service, shared_path, register)
+                if lost_to:
+                    return _SignInClient(lost_to["clientId"], lost_to.get("clientSecret"), True, _registered_auth_method(lost_to))
         if not saved:
             # The callback reads the secret from here; without it the sign-in can't finish.
             raise HTTPException(
@@ -1655,6 +1759,8 @@ async def _build_oauth_authorization_url(
         "redirectUri": redirect_uri,
         "resource": resource,
         "expiresAt": get_epoch_timestamp_in_ms() + SIGN_IN_STATE_TTL_SECONDS * 1000,
+        # The target this sign-in is for: tokens obtained here are stamped with it, and not saved if the target moved meanwhile.
+        FINGERPRINT_FIELD: await mcp_service.current_target_fingerprint(instance, config_service),
         # The server as this sign-in found it: the callback saves nothing once its connection settings changed.
         "target": _connection_target(instance),
     }
@@ -1780,6 +1886,8 @@ async def _note_a_refused_client_document(
         return
     try:
         record = await config_service.get_config(get_mcp_oauth_state_path(state), default=None, use_cache=False)
+    except SecretUnavailable:
+        raise
     except Exception as e:
         error_class.log_failure(logger, "mcp.route.failed", e, op="read_sign_in_state")
         return
@@ -2051,6 +2159,14 @@ async def handle_oauth_callback(
     if not current or _connection_target_changed(target, current):
         return _server_changed(request)
 
+    signed_in_for = state_record.get(FINGERPRINT_FIELD)
+    if signed_in_for is not None and signed_in_for != await mcp_service.current_target_fingerprint(instance, config_service):
+        return _callback_failure(request, {
+            "success": False,
+            "error": "target_changed",
+            "errorMessage": "This MCP server was changed while you were signing in. Please try connecting again.",
+        }, error_class="conflict")
+
     now_ms = get_epoch_timestamp_in_ms()
     record = {
         "instanceId": instance_id,
@@ -2061,16 +2177,22 @@ async def handle_oauth_callback(
         "oauthTokens": tokens.model_dump(by_alias=True, mode="json"),
         "updatedAt": now_ms,
         "connectedAt": now_ms,
+        FINGERPRINT_FIELD: signed_in_for or await mcp_service.current_target_fingerprint(instance, config_service),
     }
     if state_record.get("ownerType") == "agent":
         # Saved through the agent guard above, admin-only where agent credentials are.
         record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
-    if not await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id):
+    failure: ConfigStoreUnavailable | None = None
+    try:
+        saved = await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id)
+    except ConfigStoreUnavailable as e:
+        saved, failure = False, e
+    if not saved:
         return _callback_failure(request, {
             "success": False,
             "error": "credentials_not_saved",
             "errorMessage": "Your sign-in couldn't be saved. Please try connecting again.",
-        }, error_class="unavailable")
+        }, failure, error_class="unavailable")
     await step_up.clear_step_up_scopes(config_service, instance_id, user_id)
 
     from app.connectors.core.base.token_service.startup_service import startup_service
@@ -2198,7 +2320,7 @@ async def update_oauth_config(
         "clientSecret": payload.client_secret,
         "updatedAt": get_epoch_timestamp_in_ms(),
     }
-    success = await config_service.set_config(get_mcp_oauth_client_config_path(instance_id), record)
+    success = await _save_record(config_service, get_mcp_oauth_client_config_path(instance_id), record)
     if not success:
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to save OAuth client configuration.")
     return {"success": True}
@@ -2647,6 +2769,7 @@ async def authenticate_agent_instance(
         )
     record = _build_credential_record(instance, payload, agent_key, org_id)
     record["agentKey"] = agent_key
+    record[FINGERPRINT_FIELD] = await mcp_service.current_target_fingerprint(instance, config_service)
     record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
 
     success = await legacy_records(config_service).save(

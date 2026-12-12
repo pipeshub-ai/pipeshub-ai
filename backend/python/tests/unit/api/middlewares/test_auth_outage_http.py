@@ -25,7 +25,10 @@ from fastapi.testclient import TestClient
 
 from app.api.middlewares import auth, caller_role
 from app.api.middlewares.request_log import install_request_logging
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.service import config_node_constants
 from app.utils.encryption.encryption_service import DecryptionError
 from app.utils.user_messages import DATABASE_UNREACHABLE
@@ -45,6 +48,10 @@ STORE_TEXT = "redis-outage.internal:6379 refused"  # driver text that must stay 
 # would already be stamped when a later case raises it, and that case would no longer test the stamp.
 OUTAGES = [(ConnectionError, "unavailable"), (TimeoutError, "timeout")]
 OUTAGE_IDS = ["refused", "timeout"]
+
+
+# A settings store that cannot be reached is a 503 that says so (and Retry-After), not a generic database message.
+CONFIG_STORE_DOWN = ConfigStoreUnavailable("", read=True).detail
 
 
 class Store:
@@ -190,15 +197,16 @@ def _assert_logged_as_retry_later(caplog: pytest.LogCaptureFixture, error_class:
 
 @pytest.mark.parametrize(("outage", "error_class"), OUTAGES, ids=OUTAGE_IDS)
 def test_a_store_outage_on_the_secret_read_answers_503_with_retry_after(service, caplog, outage, error_class) -> None:
+    del error_class  # the configuration service answers either outage as one: the settings store is unavailable
     service.store.error = outage(STORE_TEXT)
-    _assert_retry_later(_get(service, _token()), DATABASE_UNREACHABLE)
-    _assert_logged_as_retry_later(caplog, error_class)
+    _assert_retry_later(_get(service, _token()), CONFIG_STORE_DOWN)
+    _assert_logged_as_retry_later(caplog, "unavailable")
 
 
 def test_a_store_outage_on_the_secret_read_answers_503_for_a_service_token(service) -> None:
     """Internal callers (indexing, Node) use service tokens: the secret read comes first for them too."""
     service.store.error = ConnectionError(STORE_TEXT)
-    _assert_retry_later(_get(service, _service_token()), DATABASE_UNREACHABLE)
+    _assert_retry_later(_get(service, _service_token()), CONFIG_STORE_DOWN)
 
 
 def test_secrets_really_missing_stay_500(service) -> None:
@@ -329,7 +337,7 @@ def test_a_node_401_for_a_session_is_cached_for_the_ttl(service) -> None:
 
 def test_depends_path_a_store_outage_is_one_503(depends_app, caplog) -> None:
     depends_app.store.error = ConnectionError(STORE_TEXT)
-    _assert_retry_later(_get(depends_app, _token()), DATABASE_UNREACHABLE)
+    _assert_retry_later(_get(depends_app, _token()), CONFIG_STORE_DOWN)
     _assert_logged_as_retry_later(caplog)
 
 

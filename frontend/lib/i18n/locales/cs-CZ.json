@@ -5704,6 +5704,7 @@
         "other": "{{name}} je přidán, ale zatím nefunguje. Důvod najdete níže.",
         "dismiss": "Hotovo"
       },
+      "unavailable": "Servery MCP jsou dočasně nedostupné, protože úložiště nastavení není dosažitelné. Nic nebylo změněno. Zkuste to za chvíli znovu.",
       "searchYourServers": "Hledat ve vašich serverech",
       "categories": {
         "communication": "Komunikace",
@@ -8211,6 +8212,7 @@
     "somethingWentWrong": "Něco se pokazilo",
     "serverBusy": "Server je přetížený",
     "connectedServiceProblem": "Problém s připojenou službou",
+    "settingsUnreadable": "Uložená nastavení nelze přečíst",
     "accessDeniedDescription": "Nemáte oprávnění to udělat. Požádejte o přístup správce pracovního prostoru.",
     "invalidRequestDescription": "Některé údaje nejsou platné. Zkontrolujte je a zkuste to znovu.",
     "notFoundDescription": "Možná byla přesunuta nebo smazána. Obnovte stránku a zkuste to znovu.",
@@ -9113,6 +9115,32 @@
     "fileTooLarge": "Každý soubor smí mít nejvýše 5 MB.",
     "tooManyFiles": "Můžete přiložit až 5 souborů.",
     "filesTotalTooLarge": "Soubory mohou mít dohromady nejvýše 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. SECRET_KEY serveru pravděpodobně není ten, se kterým byla uložena: obnovte tento klíč a nastavení se vrátí.",
+    "unreadableMember": "Tato nastavení jsou uložená, ale nelze je přečíst, takže se nic nezměnilo. Požádejte správce, aby zkontroloval SECRET_KEY serveru.",
+    "conflict": "Někdo jiný to mezitím změnil. Načtěte stránku znovu a zkuste to znovu.",
+    "badge": "Nelze přečíst",
+    "replace": "Nahradit uložená nastavení",
+    "replaceHint": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zadáte všechny tajné hodnoty, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacing": "Nahrazujete uložená nastavení. Znovu zadejte všechny povinné tajné hodnoty, protože staré hodnoty nelze přečíst.",
+    "replaceHintNoSecrets": "Klíč nelze obnovit? Nastavení místo toho nahraďte: znovu zvolíte každé nastavení, staré hodnoty se natrvalo přepíšou a protokol auditu změnu zaznamená.",
+    "replacingNoSecrets": "Nahrazujete uložená nastavení. Před uložením zkontrolujte každé nastavení, protože staré hodnoty nelze přečíst.",
+    "replaceRequired": "Povinné pro nahrazení uložených nastavení",
+    "replacePickType": "Vyberte akci, kterou chcete nastavit znovu.",
+    "replacePickTypePlaceholder": "Vybrat akci",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Klíč nelze obnovit? Smažte servery, které nelze přečíst, a pak je přidejte znovu. Smažou se i jejich přihlašovací údaje a protokol auditu zaznamená každé smazání.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Smazán {{count}} server, který nešlo přečíst. Chcete-li ho používat, přidejte ho znovu.",
+    "deletedUnreadable_few": "Smazány {{count}} servery, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_many": "Smazáno {{count}} serveru, který nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadable_other": "Smazáno {{count}} serverů, které nešlo přečíst. Chcete-li je používat, přidejte je znovu.",
+    "deletedUnreadableAgents_one": "{{count}} agent přišel o smazaný server. Přidejte server znovu a pak ho k tomuto agentovi připojte:",
+    "deletedUnreadableAgents_few": "{{count}} agenti přišli o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_many": "{{count}} agenta přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "deletedUnreadableAgents_other": "{{count}} agentů přišlo o smazaný server. Přidejte server znovu a pak ho k těmto agentům připojte:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

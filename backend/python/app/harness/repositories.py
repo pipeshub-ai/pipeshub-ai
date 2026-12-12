@@ -584,7 +584,7 @@ REPOSITORY_CACHE_KEY: Final = "/services/agentHarness/repositoryCache"
 
 
 class StatusStore(Protocol):
-    async def set_config(self, key: str, value: dict[str, JsonValue]) -> bool: ...
+    async def update_config(self, key: str, mutate: Callable[[object], object]) -> bool: ...
 
 
 @dataclass
@@ -605,7 +605,7 @@ class CacheStatusPublisher:
         if self._last is not None and self._last[1] == status and now - self._last[0] < self.every_s:
             return
         try:
-            _ = await self.store.set_config(REPOSITORY_CACHE_KEY, {**status, "updatedAt": int(time.time())})
+            _ = await self.store.update_config(REPOSITORY_CACHE_KEY, lambda _old: {**status, "updatedAt": int(time.time())})
         except Exception as exc:  # the screen shows the last state; the fetch is not held for it
             _LOG.warning("repository.status_unpublished", errorType=type(exc).__name__)
             return

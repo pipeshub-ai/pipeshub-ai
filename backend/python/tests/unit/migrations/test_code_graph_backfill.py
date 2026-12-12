@@ -11,6 +11,7 @@ from app.migrations.code_graph_backfill import (
 )
 from app.modules.code_graph import version
 from app.modules.code_graph.version import PARSER_VERSION
+from tests.support.config_double import bridge_cas
 
 pytestmark = pytest.mark.asyncio
 
@@ -56,7 +57,9 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
     kafka.publish_event = AsyncMock()
     config = MagicMock()
     config.get_config = AsyncMock(return_value=None)
+    bridge_cas(config)
     config.set_config = AsyncMock(return_value=True)
+    bridge_cas(config)
 
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 1
     topic, event = kafka.publish_event.await_args.args
@@ -68,6 +71,7 @@ async def test_each_stale_repo_is_asked_to_reindex_once_per_version() -> None:
                                                {"done": True, "repos": 1})
 
     config.get_config = AsyncMock(return_value={"done": True})
+    bridge_cas(config)
     kafka.publish_event.reset_mock()
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 0
     kafka.publish_event.assert_not_awaited()
@@ -141,6 +145,7 @@ async def test_each_org_is_read_and_asked_under_that_org() -> None:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=None)
     config.set_config = AsyncMock(return_value=True)
+    bridge_cas(config)
 
     assert await run_code_graph_backfill(config, graph, kafka, MagicMock(), pause_seconds=0) == 2
     assert seen == [("g-o1", "o1"), ("g-o2", "o2")]

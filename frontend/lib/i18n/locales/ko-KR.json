@@ -5511,6 +5511,7 @@
         "other": "{{name}}이(가) 추가되었지만 아직 작동하지 않습니다. 아래에서 이유를 확인하세요.",
         "dismiss": "완료"
       },
+      "unavailable": "설정 저장소에 연결할 수 없어 MCP 서버를 일시적으로 사용할 수 없습니다. 변경된 내용은 없습니다. 잠시 후 다시 시도하세요.",
       "searchYourServers": "내 서버 검색",
       "categories": {
         "communication": "커뮤니케이션",
@@ -8159,6 +8160,7 @@
     "somethingWentWrong": "문제가 발생했습니다",
     "serverBusy": "서버가 사용 중입니다",
     "connectedServiceProblem": "연결된 서비스에 문제가 있습니다",
+    "settingsUnreadable": "저장된 설정을 읽을 수 없습니다",
     "accessDeniedDescription": "이 작업을 할 권한이 없습니다. 워크스페이스 관리자에게 접근 권한을 요청하세요.",
     "invalidRequestDescription": "일부 정보가 올바르지 않습니다. 확인한 후 다시 시도하세요.",
     "notFoundDescription": "이동되었거나 삭제되었을 수 있습니다. 페이지를 새로고침한 후 다시 시도하세요.",
@@ -8845,6 +8847,28 @@
     "fileTooLarge": "각 파일은 5MB 이하여야 합니다.",
     "tooManyFiles": "파일은 최대 5개까지 첨부할 수 있습니다.",
     "filesTotalTooLarge": "파일은 합쳐서 8MB까지 첨부할 수 있습니다."
+  },
+  "storedSettings": {
+    "unreadable": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 서버의 SECRET_KEY가 설정을 저장할 때 사용한 키가 아닐 가능성이 높습니다. 그 키를 복원하면 설정을 되찾을 수 있습니다.",
+    "unreadableMember": "이 설정은 저장되어 있지만 읽을 수 없어 아무것도 변경하지 않았습니다. 관리자에게 서버의 SECRET_KEY를 확인해 달라고 요청하세요.",
+    "conflict": "다른 사용자가 이 항목을 변경했습니다. 새로 고친 후 다시 시도하세요.",
+    "badge": "읽을 수 없음",
+    "replace": "저장된 설정 교체",
+    "replaceHint": "키를 복원할 수 없나요? 대신 설정을 교체하세요. 모든 비밀 값을 다시 입력하게 되며, 이전 값은 영구히 덮어쓰이고 감사 로그에 기록됩니다.",
+    "replacing": "저장된 설정을 교체하는 중입니다. 이전 값을 읽을 수 없으므로 필수 비밀 값을 모두 다시 입력하세요.",
+    "replaceHintNoSecrets": "키를 복원할 수 없나요? 대신 설정을 교체하세요. 모든 설정을 다시 선택하게 되며, 이전 값은 영구히 덮어쓰이고 감사 로그에 기록됩니다.",
+    "replacingNoSecrets": "저장된 설정을 교체하는 중입니다. 이전 값을 읽을 수 없으므로 저장하기 전에 모든 설정을 확인하세요.",
+    "replaceRequired": "저장된 설정을 교체하려면 필요합니다",
+    "replacePickType": "다시 설정할 작업을 선택하세요.",
+    "replacePickTypePlaceholder": "작업 선택",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "키를 복원할 수 없나요? 읽을 수 없는 서버를 삭제한 다음 다시 추가하세요. 해당 자격 증명도 삭제되며, 각 삭제는 감사 로그에 기록됩니다.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadable_other": "읽을 수 없는 서버 {{count}}개를 삭제했습니다. 사용하려면 다시 추가하세요.",
+    "deletedUnreadableAgents_one": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
+    "deletedUnreadableAgents_other": "에이전트 {{count}}개에서 삭제된 서버가 빠졌습니다. 서버를 다시 추가한 다음 에이전트에 연결하세요:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

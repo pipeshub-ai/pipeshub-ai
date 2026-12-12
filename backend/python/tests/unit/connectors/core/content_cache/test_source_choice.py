@@ -43,6 +43,7 @@ from app.connectors.core.base.content_cache.source_choice import (
     wait_or_defer,
 )
 from app.connectors.core.base.content_cache.types import Budget, ContentSource, RepoKey
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -288,6 +289,9 @@ class FakeKV:
         if self.fail == "list":
             raise ConnectionError("down")
         return [k for k in self.data if k.startswith(directory)]
+
+
+bridge_cas_class(FakeKV)
 
 
 def run(coro) -> object:

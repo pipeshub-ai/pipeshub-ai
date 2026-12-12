@@ -126,6 +126,8 @@ class ApiToolsetInstance(ApiToolsetModel):
     operations: list[CompiledOperation]
     created_at: int
     updated_at: int
+    # When an edit last changed where the credentials are sent (the API's origin, the scheme or its token URL).
+    target_changed_at: Optional[int] = None
 
 
 class OAuthClient(ApiToolsetModel):
@@ -153,3 +155,6 @@ class ApiToolsetCredentials(ApiToolsetModel):
     oauth: Optional[OAuthTokens] = None
     # Where these may be used (`service._credential_target` they were saved or signed in for); None before that was kept.
     target: Optional[list[Any]] = None
+    # The target these were given for (see ``app.agents.credential_target``) and when they were given.
+    target_fingerprint: Optional[str] = None
+    connected_at: Optional[int] = None

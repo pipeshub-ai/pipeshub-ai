@@ -22,6 +22,7 @@ from app.modules.record_index.stores import (
     StoreWriteFailed,
 )
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from tests.support.config_double import bridge_cas_class
 
 
 class _Config:
@@ -59,6 +60,9 @@ class _Config:
 
     async def delete_config(self, key: str) -> bool:
         return self.data.pop(key, None) is not None
+
+
+bridge_cas_class(_Config)
 
 
 def _defn(connector: str, fid: str, label: str, **kw: Any) -> AttributeDefinition:  # noqa: ANN401

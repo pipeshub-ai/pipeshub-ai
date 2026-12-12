@@ -191,8 +191,8 @@ async def _backfill_pass(
                     if len(rows) < page_size:
                         break
                     await held()
-                    await config_service.set_config(
-                        flag_key, {"done": False, "org": org_id, "after": cursor, **asdict(counts)})
+                    progress = {"done": False, "org": org_id, "after": cursor, **asdict(counts)}
+                    await config_service.update_config(flag_key, lambda _current, progress=progress: progress)
                     logger.info("Class units backfill page %d: %s", counts.pages, asdict(counts))
                     await asyncio.sleep(pause_seconds)
         await held()
@@ -201,7 +201,7 @@ async def _backfill_pass(
         return counts, False
     except _WaitingForPrecision:
         return counts, True
-    await config_service.set_config(flag_key, {"done": True, **asdict(counts)})
+    await config_service.update_config(flag_key, lambda _current: {"done": True, **asdict(counts)})
     logger.info("Class units backfill for %s done: %d record(s) gained %d unit(s), %d failed",
                 EMBED_UNITS_VERSION, counts.embedded, counts.units, counts.failed)
     return counts, False
@@ -302,7 +302,7 @@ async def mark_done_without_code(graph_provider: IGraphDBProvider, config_servic
                     filters={"recordType": RecordTypes.CODE_FILE.value, "orgId": org_id},
                     return_fields=["_key"], raise_on_error=True):
                 return False
-    await config_service.set_config(flag_key, {"done": True, **asdict(BackfillCounts())})
+    await config_service.update_config(flag_key, lambda _current: {"done": True, **asdict(BackfillCounts())})
     logger.info("Class units backfill for %s: no code indexed before it, so nothing to add", EMBED_UNITS_VERSION)
     return True
 

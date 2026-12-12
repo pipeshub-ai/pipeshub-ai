@@ -44,6 +44,7 @@ async def load(kv: KeyValueConfig, org_id: str, account: str, bootstrap: RssMode
 async def save(kv: KeyValueConfig, org_id: str, account: str, rates: ObservedRates, rss: FittedRss) -> None:
     """Best effort: what could not be saved is learned again."""
     try:
-        await kv.set_config(learned_key(org_id, account), {"rates": rates.to_dict(), "rss": rss.to_list()})
+        learned = {"rates": rates.to_dict(), "rss": rss.to_list()}
+        await kv.update_config(learned_key(org_id, account), lambda _current: learned)
     except Exception as exc:
         logger.warning("learned.unsaved error_class=%s", type(exc).__name__)

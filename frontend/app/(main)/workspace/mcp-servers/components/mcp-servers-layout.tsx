@@ -39,6 +39,10 @@ interface McpServersLayoutProps {
   onEdit?: (instance: McpMyServerEntry) => void;
   onAdd: (template: McpServerTemplate) => void;
   footer?: ReactNode;
+  /** Notes under the header, such as why the list could not be read. */
+  notice?: ReactNode;
+  /** The list could not be read: no "no servers yet", which would claim there are none. */
+  listUnavailable?: boolean;
 }
 
 /** The servers this person has, with their status, then the catalog to discover more in. */
@@ -63,6 +67,8 @@ export function McpServersLayout({
   onEdit,
   onAdd,
   footer,
+  notice,
+  listUnavailable = false,
 }: McpServersLayoutProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -120,11 +126,13 @@ export function McpServersLayout({
         </Flex>
       </Flex>
 
+      {notice}
+
       {isLoading ? (
         <CardGridSkeleton variant="mcp" count={16} minCardWidth={240} gap="3"  label={t('workspace.mcpServers.loading')} />
       ) : (
         <>
-          {instances.length === 0 ? (
+          {instances.length === 0 && listUnavailable ? null : instances.length === 0 ? (
             <Flex
               direction="column"
               align="center"

@@ -113,6 +113,7 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'PATCH /api/v1/configurationManager/metricsCollection/pushInterval': PLATFORM,
   'PATCH /api/v1/configurationManager/metricsCollection/serverUrl': PLATFORM,
   'POST /api/v1/mcp-servers/instances': CPD7,
+  'POST /api/v1/mcp-servers/instances/delete-unreadable': CPD7,
   'PUT /api/v1/mcp-servers/instances/:instanceId': CPD7,
   'DELETE /api/v1/mcp-servers/instances/:instanceId': CPD7,
   'PUT /api/v1/mcp-servers/instances/:instanceId/logo': CPD7,

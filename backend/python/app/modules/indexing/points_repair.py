@@ -339,8 +339,8 @@ async def _save(
     config_service: ConfigurationService, org_id: str, connector_id: str | None, after: str | None, now: int,
     tried: dict[str, str],
 ) -> None:
-    await config_service.set_config(
-        state_key(org_id), {"connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried}
+    await config_service.update_config(
+        state_key(org_id), lambda _current: {"connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried}
     )
 
 

@@ -1,0 +1,23 @@
+"""The Python registry tables come from backend/config/secret_key_registry.json, as Node's do."""
+
+import json
+from pathlib import Path
+
+from app.config.secret_keys import (
+    LEGACY_PLAINTEXT_KEYS,
+    RECOVERY_DELETABLE_KEYS,
+    RECOVERY_SECRET_FIELDS,
+    UNENCRYPTED_KEYS,
+    UNENCRYPTED_PREFIXES,
+)
+
+REGISTRY = Path(__file__).resolve().parents[4] / "config" / "secret_key_registry.json"
+
+
+def test_the_python_lists_equal_the_shared_registry() -> None:
+    data = json.loads(REGISTRY.read_text())
+    assert sorted(UNENCRYPTED_KEYS) == sorted(data["unencryptedKeys"])
+    assert sorted(UNENCRYPTED_PREFIXES) == sorted(data["unencryptedPrefixes"])
+    assert sorted(LEGACY_PLAINTEXT_KEYS) == sorted(data["legacyPlaintextKeys"])
+    assert {k: list(v) for k, v in RECOVERY_SECRET_FIELDS.items()} == data["recoverySecretFields"]
+    assert list(RECOVERY_DELETABLE_KEYS) == data["recoveryDeletableKeys"]

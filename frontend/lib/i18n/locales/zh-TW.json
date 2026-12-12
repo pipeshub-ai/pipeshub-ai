@@ -5511,6 +5511,7 @@
         "other": "{{name}} 已新增，但還無法使用。原因見下方。",
         "dismiss": "完成"
       },
+      "unavailable": "無法連線到設定儲存空間，MCP 伺服器暫時無法使用。未做任何變更。請稍後再試。",
       "searchYourServers": "搜尋你的伺服器",
       "categories": {
         "communication": "溝通",
@@ -8159,6 +8160,7 @@
     "somethingWentWrong": "發生錯誤",
     "serverBusy": "伺服器忙碌中",
     "connectedServiceProblem": "連線的服務發生問題",
+    "settingsUnreadable": "無法讀取已儲存的設定",
     "accessDeniedDescription": "你沒有執行此操作的權限。請向工作區管理員申請存取權限。",
     "invalidRequestDescription": "部分資訊無效。請檢查後重試。",
     "notFoundDescription": "它可能已被移動或刪除。請重新整理頁面後重試。",
@@ -8845,6 +8847,28 @@
     "fileTooLarge": "每個檔案不得超過 5 MB。",
     "tooManyFiles": "最多只能附加 5 個檔案。",
     "filesTotalTooLarge": "檔案總大小不能超過 8 MB。"
+  },
+  "storedSettings": {
+    "unreadable": "這些設定已儲存，但無法讀取，因此未做任何變更。伺服器的 SECRET_KEY 可能不是儲存這些設定時使用的金鑰：還原該金鑰即可找回設定。",
+    "unreadableMember": "這些設定已儲存，但無法讀取，因此未做任何變更。請管理員檢查伺服器的 SECRET_KEY。",
+    "conflict": "其他人已變更此項目。請重新載入後再試一次。",
+    "badge": "無法讀取",
+    "replace": "取代已儲存的設定",
+    "replaceHint": "無法還原金鑰？那就取代這些設定：你需要重新輸入所有機密值，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacing": "你正在取代已儲存的設定。由於舊值無法讀取，請重新輸入所有必填的機密值。",
+    "replaceHintNoSecrets": "無法還原金鑰？那就取代這些設定：你需要重新選擇每一項設定，舊值將被永久覆寫，稽核記錄會記下此操作。",
+    "replacingNoSecrets": "你正在取代已儲存的設定。由於舊值無法讀取，請在儲存前檢查每一項設定。",
+    "replaceRequired": "取代已儲存的設定時必填",
+    "replacePickType": "請選擇要重新設定的操作。",
+    "replacePickTypePlaceholder": "選擇操作",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "無法還原金鑰？刪除無法讀取的伺服器，然後重新新增。它們的憑證也會一併刪除，稽核記錄會記下每次刪除。",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadable_other": "已刪除 {{count}} 個無法讀取的伺服器。重新新增後即可使用。",
+    "deletedUnreadableAgents_one": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
+    "deletedUnreadableAgents_other": "{{count}} 個代理程式失去了一個已刪除的伺服器。請重新新增該伺服器，然後將其連接到這些代理程式：",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

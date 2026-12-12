@@ -310,10 +310,13 @@ describe('LabsPage load failures', () => {
 
     await waitFor(() =>
       // Only what was changed is sent, with the value this page had loaded.
-      expect(LabsApi.saveSettings).toHaveBeenCalledWith({
-        fileUploadMaxSizeBytes: 40 * 1024 * 1024,
-        expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
-      }),
+      expect(LabsApi.saveSettings).toHaveBeenCalledWith(
+        {
+          fileUploadMaxSizeBytes: 40 * 1024 * 1024,
+          expected: { fileUploadMaxSizeBytes: 30 * 1024 * 1024 },
+        },
+        false, // an ordinary save, not the replacement of unreadable settings
+      ),
     );
   });
 });

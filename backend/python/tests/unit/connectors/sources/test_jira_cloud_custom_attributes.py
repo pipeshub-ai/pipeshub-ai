@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.modules.record_index.stores import CATALOG_ROOT
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.sources.test_jira_cloud_connector import (
     _make_connector,
     _make_issue,
@@ -47,6 +48,7 @@ def _connector(response: MagicMock) -> object:
     connector.config_service.delete_config = delete_config
     connector.config_service.list_keys_in_directory = list_keys_in_directory
     connector.config_service.get_config = get_config
+    bridge_cas(connector.config_service)  # its writes go through the set_config above
     connector.saved = saved  # type: ignore[attr-defined]
     return connector
 

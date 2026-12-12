@@ -16,10 +16,12 @@ from app.services.janitor.lease import NullLock
 from app.services.janitor.runner import JanitorRunner, Outcome
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
+from tests.support.config_double import bridge_cas_class
 
 NOW_S = 1_800_000_000.0
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class _Config:
     def __init__(self, values: dict[str, Any] | None = None) -> None:
         self.values: dict[str, Any] = dict(values or {})

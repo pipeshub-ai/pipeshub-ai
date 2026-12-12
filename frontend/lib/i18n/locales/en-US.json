@@ -5554,6 +5554,7 @@
         "other": "{{name}} is added, but it isn't working yet. See below for why.",
         "dismiss": "Done"
       },
+      "unavailable": "MCP servers are temporarily unavailable because the settings store can't be reached. Nothing was changed. Try again in a moment.",
       "searchYourServers": "Search your servers",
       "categories": {
         "communication": "Communication",
@@ -8021,6 +8022,7 @@
     "somethingWentWrong": "Something went wrong",
     "serverBusy": "The server is busy",
     "connectedServiceProblem": "Problem with a connected service",
+    "settingsUnreadable": "Stored settings can't be read",
     "accessDeniedDescription": "You don't have permission to do this. Ask your workspace admin for access.",
     "invalidRequestDescription": "Some of the details aren't valid. Check them and try again.",
     "notFoundDescription": "It may have been moved or deleted. Refresh the page and try again.",
@@ -8973,6 +8975,28 @@
     "fileTooLarge": "Each file must be 5 MB or smaller.",
     "tooManyFiles": "You can attach up to 5 files.",
     "filesTotalTooLarge": "Files can total up to 8 MB."
+  },
+  "storedSettings": {
+    "unreadable": "These settings are saved but can't be read, so nothing was changed. The server's SECRET_KEY is probably not the one they were saved with: restore that key to get them back.",
+    "unreadableMember": "These settings are saved but can't be read, so nothing was changed. Ask your admin to check the server's SECRET_KEY.",
+    "conflict": "Someone else changed this. Reload and try again.",
+    "badge": "Can't be read",
+    "replace": "Replace stored settings",
+    "replaceHint": "Can't restore the key? Replace the settings instead: you enter every secret again, the old values are overwritten for good, and the audit log records it.",
+    "replacing": "You're replacing the stored settings. Enter every required secret again, because the old values can't be read.",
+    "replaceHintNoSecrets": "Can't restore the key? Replace the settings instead: you choose every setting again, the old values are overwritten for good, and the audit log records it.",
+    "replacingNoSecrets": "You're replacing the stored settings. Check every setting before you save, because the old values can't be read.",
+    "replaceRequired": "Required to replace the stored settings",
+    "replacePickType": "Choose the action to set up again.",
+    "replacePickTypePlaceholder": "Choose an action",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Can't restore the key? Delete the servers that can't be read, then add them again. Their credentials are deleted too, and the audit log records each deletion.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Deleted {{count}} server that couldn't be read. Add it again to use it.",
+    "deletedUnreadable_other": "Deleted {{count}} servers that couldn't be read. Add them again to use them.",
+    "deletedUnreadableAgents_one": "{{count}} agent lost a deleted server. Add the server again, then attach it to this agent:",
+    "deletedUnreadableAgents_other": "{{count}} agents lost a deleted server. Add the server again, then attach it to these agents:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

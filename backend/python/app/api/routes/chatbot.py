@@ -178,6 +178,7 @@ from app.utils.attachment_mime_types import (
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
@@ -574,9 +575,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -598,7 +599,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):
@@ -2737,6 +2738,10 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable as e:
+        # An optional customization, read for every chat: unreadable is answered with the built-in prompts, never a
+        # broken stream. Nothing here is written back.
+        logger_.warning("The custom system prompts cannot be read (%s); using the built-in prompts", e.reason)
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}

@@ -368,11 +368,17 @@ describe('Etcd3DistributedKeyValueStore', () => {
       expect(await store.compareAndSet('key', 'expected', 'new-val')).to.be.false;
     });
 
-    it('returns false when etcd fails', async () => {
+    it('throws when etcd fails: an outage is not a conflict', async () => {
       (store as any).client.if = () => {
         throw new Error('etcd down');
       };
-      expect(await store.compareAndSet('key', 'old', 'new')).to.be.false;
+      let thrown: unknown;
+      try {
+        await store.compareAndSet('key', 'old', 'new');
+      } catch (error) {
+        thrown = error;
+      }
+      expect((thrown as Error).message).to.equal('etcd down');
     });
   });
 

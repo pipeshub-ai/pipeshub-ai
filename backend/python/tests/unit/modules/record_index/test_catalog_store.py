@@ -15,6 +15,7 @@ from app.modules.record_index.stores import (
     ConfigCatalogStore,
     StoreWriteFailed,
 )
+from tests.support.config_double import bridge_cas_class
 
 
 class _Config:
@@ -41,6 +42,9 @@ class _Config:
         if not self.deletes:
             return False
         return self.data.pop(key, None) is not None
+
+
+bridge_cas_class(_Config)
 
 
 def _defs(connector: str, count: int) -> list[AttributeDefinition]:

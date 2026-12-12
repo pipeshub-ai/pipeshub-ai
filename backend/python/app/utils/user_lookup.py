@@ -183,7 +183,15 @@ async def get_template_or_503(graph_provider: IGraphDBProvider, template_id: str
 
 def raise_if_unavailable(cause: BaseException) -> None:
     """Raise the 503 (with Retry-After) for a failure the store could not answer just now (``error_class.retry_later``), so
-    the web app asks again by itself; any other failure returns, for the caller's own 500."""
+    the web app asks again by itself; any other failure returns, for the caller's own 500. An ``HTTPException`` is already
+    an answer: a 503 is raised as it is, so one that names its cause (``CONFIG_UNREADABLE``, ``CONFIG_STORE_UNAVAILABLE``)
+    keeps it, and any other is returned for the caller to raise."""
+    if isinstance(cause, HTTPException):
+        if cause.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value:
+            if cause.__cause__ is not None:
+                error_class.mark_error(cause.__cause__, hide_text=True)  # the store's text can quote what was sent
+            raise cause
+        return
     if error_class.retry_later(cause):
         raise _database_unreachable(cause) from cause
 

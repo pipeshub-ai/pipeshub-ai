@@ -66,6 +66,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.kh_cursor import (
     Boundary,
     CursorError,
@@ -1198,6 +1199,9 @@ class KnowledgeHubService:
                 return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
+        except SecretUnavailable:
+            # The cursor key cannot be read (wrong SECRET_KEY): a 503 that says so, not a failed listing.
+            raise
         except Exception as e:
             if listing.active:
                 # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.

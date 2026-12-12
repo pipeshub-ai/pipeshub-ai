@@ -22,6 +22,7 @@ from app.connectors.services.late_write_sweep import (
     retry_delay_ms,
 )
 from app.core.org_context import current_org_id
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +53,16 @@ class Config:
     async def set_config(self, key, value, **_kw) -> bool:
         self.kv[key] = value
         return True
+
+    async def create_config_if_absent(self, key, value, **_kw) -> bool:
+        # Through set_config, so a double that refuses writes refuses this one too.
+        return key not in self.kv and await self.set_config(key, value)
+
+    async def update_config(self, key, mutate, *, default=None, **_kw) -> bool:
+        # As ConfigurationService: a read that fails raises, never a write over what could not be read.
+        if self.read_error is not None:
+            raise self.read_error
+        return await self.set_config(key, mutate(self.kv.get(key, default)))
 
     async def delete_config(self, key) -> bool:
         return self.kv.pop(key, None) is not None
@@ -379,6 +390,25 @@ async def test_a_delete_recorded_while_a_sweep_runs_stays_pending(monkeypatch: p
 
     assert await sweeper(Deleting(), config).tick() == {"cleared": 1}
     assert [i["requestedAt"] for i in await list_pending_late_write_sweeps(config)] == [NOW]
+
+
+@pytest.mark.asyncio
+async def test_an_intent_that_cannot_be_read_is_skipped_and_the_others_still_run() -> None:
+    """After a key change one unreadable intent must not stall every other connector's sweep; it stays stored."""
+    config = await recorded(age_ms=GRACE_MS + 1)
+    broken = f"{PENDING_DIRECTORY}{ORG}/conn0/r"
+    config.kv[broken] = "ciphertext"
+    real_get = config.get_config
+
+    async def get_config(key, *args, **kwargs) -> object:
+        if key == broken:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+    assert [i["connectorId"] for i in await list_pending_late_write_sweeps(config)] == [CONNECTOR]
+    assert await sweeper(Graph(passes=[(4, 0)]), config).tick() == {"swept": 1}
+    assert broken in config.kv
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,6 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
+import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
@@ -620,7 +622,7 @@ describe('tokens_manager/services/cm.service', () => {
       mockKvStore = {
         get: sinon.stub(),
         set: sinon.stub().resolves(),
-        compareAndSet: sinon.stub().resolves(true),
+        compareAndSet: casViaSet(),
         connect: sinon.stub().resolves(),
         watchKey: sinon.stub().resolves(),
         isConnected: sinon.stub().returns(true),
@@ -1011,14 +1013,23 @@ describe('tokens_manager/services/cm.service', () => {
       }
       const doubled = JSON.stringify(JSON.stringify(endpoints))
 
-      it('getFrontendUrl resolves and rewrites the key as a single JSON layer', async () => {
+      // Both forms decode to the same record, so neither is written back: a write happens only when a value changes.
+      it('getFrontendUrl resolves a doubled value and leaves it as stored', async () => {
         delete process.env.FRONTEND_PUBLIC_URL
         mockKvStore.get.resolves(doubled)
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
-        const [key, written] = mockKvStore.set.lastCall.args
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('getFrontendUrl writes a changed doubled value back as a single JSON layer', async () => {
+        process.env.FRONTEND_PUBLIC_URL = 'http://new-frontend:3000'
+        mockKvStore.get.resolves(doubled)
+        await configService.getFrontendUrl()
+        const [key, , written] = mockKvStore.compareAndSet.lastCall.args
         expect(key).to.equal('/services/endpoints')
-        expect(JSON.parse(written)).to.deep.equal(endpoints)
+        expect(JSON.parse(written)).to.deep.equal({ ...endpoints, frontend: { publicEndpoint: 'http://new-frontend:3000' } })
+        delete process.env.FRONTEND_PUBLIC_URL
       })
 
       it('getFrontendUrl on a single-layer value is unchanged', async () => {
@@ -1026,7 +1037,7 @@ describe('tokens_manager/services/cm.service', () => {
         mockKvStore.get.resolves(JSON.stringify(endpoints))
         const result = await configService.getFrontendUrl()
         expect(result).to.equal('http://stored-frontend:3000')
-        expect(JSON.parse(mockKvStore.set.lastCall.args[1])).to.deep.equal(endpoints)
+        expect(mockKvStore.compareAndSet.called).to.be.false
       })
 
       it('getStorageBackendUrl reads the doubled value', async () => {
@@ -1430,19 +1441,27 @@ describe('tokens_manager/services/cm.service', () => {
     })
 
     describe('getEncryptedConfig - error handling', () => {
-      it('should return fallback env vars when get throws', async () => {
+      const rejects = async (call: () => Promise<unknown>) => {
+        try {
+          await call()
+        } catch (error) {
+          return error as any
+        }
+        return undefined
+      }
+
+      it('should not answer the environment when the store read throws', async () => {
         mockKvStore.get.rejects(new Error('connection error'))
-        const fallback = { host: 'fallback-host', port: 1234 }
-        const result = await (configService as any).getEncryptedConfig('/test/path', fallback)
-        expect(result).to.deep.equal(fallback)
+        const error = await rejects(() => (configService as any).getEncryptedConfig('/test/path', { host: 'fallback-host' }))
+        expect(error?.message).to.equal('connection error')
       })
 
-      it('should return fallback when decrypt throws', async () => {
-        mockKvStore.get.resolves('bad-encrypted-data')
-        mockEncryption.decrypt.throws(new Error('decrypt error'))
-        const fallback = { host: 'fallback-host' }
-        const result = await (configService as any).getEncryptedConfig('/test/path', fallback)
-        expect(result).to.deep.equal(fallback)
+      it('should raise SecretUnavailable, not answer the environment, when the stored value cannot be decrypted', async () => {
+        mockKvStore.get.resolves('aa:bb:cc')
+        mockEncryption.decrypt.throws(new SecretUnavailable('tag_failure'))
+        const error = await rejects(() => (configService as any).getEncryptedConfig('/test/path', { host: 'fallback-host' }))
+        expect(error).to.be.instanceOf(SecretUnavailable)
+        expect(mockKvStore.set.called).to.equal(false)
       })
     })
 
@@ -1537,26 +1556,37 @@ describe('tokens_manager/services/cm.service', () => {
         expect(written.messageBrokerType).to.equal('redis')
       })
 
-      it('should handle corrupted KV store data gracefully', async () => {
+      it('should refuse, and write nothing, when the stored deployment record is not JSON', async () => {
         mockKvStore.get.resolves('not-valid-json')
         process.env.MESSAGE_BROKER = 'kafka'
         process.env.KV_STORE_TYPE = 'etcd'
 
-        const result = await configService.getDeploymentConfig()
+        let thrown: unknown
+        try {
+          await configService.getDeploymentConfig()
+        } catch (error) {
+          thrown = error
+        }
 
-        expect(result.messageBrokerType).to.equal('kafka')
-        expect(result.kvStoreType).to.equal('etcd')
+        // The fields Python owns would be replaced by nothing; an unreadable record is an error, not an empty one.
+        expect(thrown).to.have.property('code', 'CONFIG_UNREADABLE')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+        expect(mockKvStore.set.called).to.be.false
       })
 
-      it('should handle KV store read error gracefully', async () => {
+      it('should not write defaults over the stored config when the KV store read fails', async () => {
         mockKvStore.get.rejects(new Error('connection timeout'))
-        process.env.MESSAGE_BROKER = 'redis'
-        process.env.KV_STORE_TYPE = 'redis'
+        mockKvStore.set.resetHistory()
 
-        const result = await configService.getDeploymentConfig()
+        let thrown: unknown
+        try {
+          await configService.getDeploymentConfig()
+        } catch (error) {
+          thrown = error
+        }
 
-        expect(result.messageBrokerType).to.equal('redis')
-        expect(result.kvStoreType).to.equal('redis')
+        expect(thrown).to.be.instanceOf(Error)
+        expect(mockKvStore.set.called).to.equal(false)
       })
 
       it('should lowercase env var values', async () => {
@@ -1793,7 +1823,7 @@ describe('ConfigService - coverage', () => {
     mockKvStore = {
       get: sinon.stub(),
       set: sinon.stub().resolves(),
-      compareAndSet: sinon.stub().resolves(true),
+      compareAndSet: casViaSet(),
       connect: sinon.stub().resolves(),
       watchKey: sinon.stub().resolves(),
     }
@@ -1912,7 +1942,8 @@ describe('ConfigService - coverage', () => {
 
       const result = await service.getRedisConfig()
       expect(result).to.deep.equal(redisData)
-      expect(mockKvStore.set.called).to.be.true
+      // The stored value already equals the environment's: nothing is written.
+      expect(mockKvStore.set.called).to.be.false
     })
   })
 
@@ -2350,13 +2381,18 @@ describe('ConfigService - coverage', () => {
   // getEncryptedConfig (private - tested through public methods)
   // =========================================================================
   describe('getEncryptedConfig - error handling', () => {
-    it('should fall back to env vars when decrypt fails', async () => {
+    it('should not fall back to env vars when the store read fails', async () => {
       mockKvStore.get.rejects(new Error('etcd connection failed'))
       process.env.KAFKA_BROKERS = 'localhost:9092'
       delete process.env.KAFKA_USERNAME
 
-      const result = await service.getKafkaConfig()
-      expect(result.brokers).to.deep.equal(['localhost:9092'])
+      let thrown: any
+      try {
+        await service.getKafkaConfig()
+      } catch (error) {
+        thrown = error
+      }
+      expect(thrown?.message).to.equal('etcd connection failed')
     })
   })
 

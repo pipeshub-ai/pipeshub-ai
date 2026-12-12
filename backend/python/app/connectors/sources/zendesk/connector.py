@@ -139,6 +139,7 @@ from app.sources.client.zendesk.zendesk import (
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -439,6 +440,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             config = await self.config_service.get_config(
                 f"/services/connectors/{self.connector_id}/config", use_cache=False
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(f"Zendesk: could not re-read stored credentials: {e}")
             return None
@@ -3285,6 +3288,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 token = await refresh_service.refresh_now(
                     self.connector_id, self.connector_name.value, refresh_token
                 )
+            except SecretUnavailable:
+                raise
             except Exception as e:
                 log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
                 return False

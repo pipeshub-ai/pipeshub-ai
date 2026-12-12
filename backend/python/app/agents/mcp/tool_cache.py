@@ -353,7 +353,7 @@ async def set_refused(
         return True
     try:
         # A store that answers False without raising is logged by set_config itself.
-        return await config_service.set_config(path, {"refused": True}, keep_in_cache=False, raise_on_error=True)
+        return await config_service.update_config(path, lambda _current: {"refused": True}, keep_in_cache=False)
     except Exception as e:
         # No error text: a store's can carry what it was writing.
         log_failure(

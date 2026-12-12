@@ -44,7 +44,8 @@ class ConfigPlaceStoreBase(Generic[P]):
 
     async def save(self, org_id: str, place: P) -> None:
         try:
-            if not await self._config.set_config(self.PREFIX + org_id, self._write(place), keep_in_cache=False):
+            written = self._write(place)
+            if not await self._config.update_config(self.PREFIX + org_id, lambda _current: written, keep_in_cache=False):
                 self._logger.warning("The %s's place of %s was not saved", self.WHAT, org_id)
         except Exception as exc:
             self._logger.warning("Could not save the %s's place of %s (%s)", self.WHAT, org_id, type(exc).__name__)

@@ -5503,6 +5503,7 @@
         "other": "{{name}} se ha añadido, pero aún no funciona. Abajo verás por qué.",
         "dismiss": "Listo"
       },
+      "unavailable": "Los servidores MCP no están disponibles temporalmente porque no se puede acceder al almacén de ajustes. No se ha cambiado nada. Vuelve a intentarlo en un momento.",
       "searchYourServers": "Buscar en tus servidores",
       "categories": {
         "communication": "Comunicación",
@@ -8313,6 +8314,7 @@
     "somethingWentWrong": "Algo salió mal",
     "serverBusy": "El servidor está ocupado",
     "connectedServiceProblem": "Problema con un servicio conectado",
+    "settingsUnreadable": "No se pueden leer los ajustes guardados",
     "accessDeniedDescription": "No tienes permiso para hacer esto. Pide acceso al administrador de tu espacio de trabajo.",
     "invalidRequestDescription": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo.",
     "notFoundDescription": "Puede que se haya movido o eliminado. Actualiza la página e inténtalo de nuevo.",
@@ -9011,6 +9013,30 @@
     "fileTooLarge": "Cada archivo debe ser de 5 MB o menos.",
     "tooManyFiles": "Puedes adjuntar hasta 5 archivos.",
     "filesTotalTooLarge": "Los archivos pueden ocupar hasta 8 MB en total."
+  },
+  "storedSettings": {
+    "unreadable": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Es probable que la SECRET_KEY del servidor no sea la misma con la que se guardó: restaura esa clave para recuperarla.",
+    "unreadableMember": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Pide a tu administrador que revise la SECRET_KEY del servidor.",
+    "conflict": "Otra persona ha cambiado esto. Vuelve a cargar e inténtalo de nuevo.",
+    "badge": "No se puede leer",
+    "replace": "Reemplazar la configuración guardada",
+    "replaceHint": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a introducir todos los valores secretos, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacing": "Estás reemplazando la configuración guardada. Vuelve a introducir todos los valores secretos obligatorios, porque los antiguos no se pueden leer.",
+    "replaceHintNoSecrets": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a elegir cada ajuste, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacingNoSecrets": "Estás reemplazando la configuración guardada. Revisa cada ajuste antes de guardar, porque los valores antiguos no se pueden leer.",
+    "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
+    "replacePickType": "Elige la acción que quieres volver a configurar.",
+    "replacePickTypePlaceholder": "Elegir una acción",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "¿No puedes restaurar la clave? Elimina los servidores que no se pueden leer y vuelve a añadirlos. También se eliminan sus credenciales, y el registro de auditoría anota cada eliminación.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Se eliminó {{count}} servidor que no se podía leer. Vuelve a añadirlo para usarlo.",
+    "deletedUnreadable_many": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadable_other": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadableAgents_one": "{{count}} agente perdió un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a este agente:",
+    "deletedUnreadableAgents_many": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "deletedUnreadableAgents_other": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

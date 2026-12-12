@@ -20,6 +20,7 @@ from app.services.vector_db.collection_manifest import (
     ManagedCollection,
     ManifestConflictError,
 )
+from tests.support.config_double import bridge_cas
 
 
 class FakeKV:
@@ -69,6 +70,7 @@ class FakeKV:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=get_config)
         svc.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(side_effect=create_config_if_absent)
         svc.delete_config = AsyncMock(side_effect=delete_config)
         svc.list_keys_in_directory = AsyncMock(side_effect=list_keys_in_directory)
@@ -576,6 +578,7 @@ class TestReadModifyWriteNeverClobbers:
         kv = self._seeded()
         svc = kv.as_config_service()
         svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(svc)
         store = CollectionManifestStore(svc, MagicMock())
 
         await store.record(_entry("c"))  # the first entry is created, not written over

@@ -480,7 +480,6 @@ SOFT_CALLERS = {
     "is_mcp_enabled": (lambda c: is_mcp_enabled(c), False),
     "is_api_toolsets_enabled": (lambda c: is_api_toolsets_enabled(c), False),
     "get_instance": (lambda c: mcp_service.get_instance("m1", c, ORG, USER), None),
-    "load_user_instances": (lambda c: toolset_store.load_user_instances(c, ORG, USER), []),
     "find_personal_instance": (lambda c: toolset_store.find_personal_instance(c, ORG, "p1"), None),
     "remember_for_personal_toolset": (
         lambda c: tool_approvals._remember_for_personal_toolset(

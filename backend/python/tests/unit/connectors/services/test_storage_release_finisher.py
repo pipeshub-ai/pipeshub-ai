@@ -17,6 +17,7 @@ from app.connectors.services.storage_release import (
     retry_delay_ms,
 )
 from app.core.org_context import ambient_org, current_org_id
+from tests.support.config_double import bridge_cas_class
 
 
 @pytest.fixture(autouse=True)
@@ -44,6 +45,8 @@ class Config:
 
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(Config)
 
 
 class Graph:

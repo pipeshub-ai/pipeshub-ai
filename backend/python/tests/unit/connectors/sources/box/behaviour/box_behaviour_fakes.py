@@ -29,6 +29,7 @@ from requests.structures import CaseInsensitiveDict
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.sources.client.box import box as box_client
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -1480,6 +1481,9 @@ class FakeConfigService:
         if self.fail_kv:
             raise RuntimeError("kv store unavailable")
         return self._store_of(path).pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)
 
 
 CONNECTOR_ID = "box-1"

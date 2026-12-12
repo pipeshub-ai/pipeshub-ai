@@ -17,7 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.config.configuration_service import delete_config_confirmed
+from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
@@ -61,7 +61,7 @@ async def record_redaction_intent(
         key = f"{DIRECTORY}{org_id}/{connector_id}/{uuid4().hex}"
         entry = {"orgId": org_id, "connectorId": connector_id, "recordIds": ids[i:i + CHUNK], "requestedAt": now, "armed": armed,
                  **({"confirmed": True} if confirmed else {})}
-        if not await config_service.set_config(key, entry):
+        if not await config_service.create_config_if_absent(key, entry):
             raise RedactionIntentError("could not record the records whose conversation text the delete removes")
         keys.append(key)
     return keys
@@ -109,8 +109,11 @@ async def settle_entry(
                 elif app.get("status") != _DELETING:
                     held = []
     if held:
-        if not await config_service.set_config(key, {**entry, "recordIds": held}):
-            raise RedactionIntentError("a redaction intent's remaining records were not kept")
+        # A store failure raises and the entry stays for a retry; one removed since it was read stays removed.
+        await config_service.update_config(
+            key, lambda current: {**current, "recordIds": held} if isinstance(current, dict) else NO_CHANGE,
+            keep_in_cache=False,
+        )
         return len(gone)
     if dry_run:
         return 0
@@ -126,12 +129,19 @@ async def settle_after_delete(
     where that write went through, for the janitor task."""
     for key in keys:
         try:
-            entry = await config_service.get_config(key, use_cache=False, raise_on_error=True)
-            if not isinstance(entry, dict):
+            armed: dict[str, Any] | None = None
+
+            def arm(current: Any) -> Any:  # noqa: ANN401
+                nonlocal armed
+                if not isinstance(current, dict):
+                    return NO_CHANGE
+                armed = {**current, "armed": True}
+                return armed
+
+            await config_service.update_config(key, arm, keep_in_cache=False)
+            if armed is None:
                 continue
-            entry = {**entry, "armed": True}
-            await config_service.set_config(key, entry)
-            await settle_entry(config_service, graph, key, entry)
+            await settle_entry(config_service, graph, key, armed)
         except Exception as exc:
             logger.warning("conversation_redaction.intent_left", extra={"error_type": type(exc).__name__})
 

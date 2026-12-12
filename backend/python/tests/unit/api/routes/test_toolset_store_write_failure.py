@@ -5,6 +5,7 @@
 routes must check the first, and read with ``raise_on_error=True`` before writing back.
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import ExitStack
 from typing import Any
@@ -32,8 +33,12 @@ from app.api.routes.toolsets import (
     update_toolset_instance,
     update_toolset_oauth_config,
 )
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 from tests.unit.api.routes import test_mcp_servers as mcp_tests
 from tests.unit.api.routes import test_toolsets_full_coverage as toolset_tests
 from tests.unit.api.routes.test_mcp_servers import _mock_request
@@ -83,16 +88,33 @@ def _service(
             stored[key] = value
         return writes
 
+    async def get_raw(key: str) -> bytes | None:
+        # update_config reads the stored bytes once; a failed read raises, as the stores do.
+        if not reads:
+            raise ConnectionError("store down")
+        return None if stored.get(key) is None else json.dumps(stored[key]).encode()
+
+    async def compare_and_set(key: str, expected: bytes | None, value: Any, **_kw: Any) -> bool:  # noqa: ANN401
+        current = None if stored.get(key) is None else json.dumps(stored[key]).encode()
+        if current != expected:
+            return False
+        return await create_key(key, value)
+
     store = AsyncMock()
     store.get_key = AsyncMock(side_effect=get_key)
     store.create_key = AsyncMock(side_effect=create_key)
+    store.get_raw = AsyncMock(side_effect=get_raw)
+    store.decode_raw = MagicMock(side_effect=lambda _key, raw: json.loads(raw))
+    store.compare_and_set = AsyncMock(side_effect=compare_and_set)
     return _build_service(store=store), store, stored
 
 
 def _failing_writes() -> AsyncMock:
-    """A config service whose every write reports failure the way the real one does."""
+    """A config service whose every write fails the way the real one does: set_config answers False, and
+    update_config (how secret-bearing keys are written) raises the store's error."""
     cs = AsyncMock()
     cs.set_config = AsyncMock(return_value=False)
+    cs.update_config = AsyncMock(side_effect=ConnectionError("could not save"))
     return cs
 
 
@@ -118,8 +140,12 @@ async def test_authenticate_with_a_failed_write_is_an_error_not_authenticated(wr
     cs, _store, stored = _service(writes=writes)
     with pytest.raises(HTTPException) as exc:
         await _authenticate(cs)
-    assert exc.value.status_code == 500
-    assert exc.value.detail == "Failed to save credentials."
+    # A store that raises is unavailable (503); one whose compare-and-set never lands is a conflict (409) after
+    # the retries. Neither is answered as authenticated or as a 500, and nothing is stored.
+    if writes is None:
+        assert (exc.value.status_code, exc.value.detail) == (503, ConfigStoreUnavailable(USER_AUTH_PATH).detail)
+    else:
+        assert exc.value.status_code == 409
     assert USER_AUTH_PATH not in stored
 
 
@@ -171,7 +197,8 @@ async def test_update_agent_credentials_write_failure_is_500() -> None:
     assert (exc.value.status_code, exc.value.detail) == (500, "Failed to update agent credentials.")
 
 
-async def test_create_instance_write_failure_is_500() -> None:
+async def test_create_instance_write_failure_is_503() -> None:
+    # The instance list is written by compare-and-set: a store that did not answer is a 503 (retry), not a 500.
     cs = _failing_writes()
     req = _make_request(body_dict={"instanceName": "My Jira", "toolsetType": "jira", "authType": "API_TOKEN"})
     req.app.state.toolset_registry = _make_registry("jira")
@@ -180,10 +207,10 @@ async def test_create_instance_write_failure_is_500() -> None:
          patch(f"{T}._check_instance_name_conflict", return_value=False):
         with pytest.raises(HTTPException) as exc:
             await create_toolset_instance(req, config_service=cs)
-    assert (exc.value.status_code, exc.value.detail) == (500, "Failed to save toolset instance. Please try again.")
+    assert exc.value.status_code == 503 and (exc.value.headers or {}).get("Retry-After") == "5"
 
 
-async def test_update_instance_write_failure_is_500_and_signs_nobody_out() -> None:
+async def test_update_instance_write_failure_is_503_and_signs_nobody_out() -> None:
     cs = _failing_writes()
     req = _make_request(body_dict={"authConfig": {"clientId": "new-cid", "clientSecret": "new-csec"}})
     req.app.state.toolset_registry = _make_registry("jira", ["OAUTH"])
@@ -195,11 +222,11 @@ async def test_update_instance_write_failure_is_500_and_signs_nobody_out() -> No
          patch(f"{T}._deauth_all_instance_users", new_callable=AsyncMock, return_value=1) as deauth:
         with pytest.raises(HTTPException) as exc:
             await update_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     deauth.assert_not_awaited()
 
 
-async def test_delete_instance_write_failure_is_500_and_keeps_its_rules() -> None:
+async def test_delete_instance_write_failure_is_503_and_keeps_its_rules() -> None:
     cs = _failing_writes()
     cs.list_keys_in_directory = AsyncMock(return_value=[])
     req = _make_request()
@@ -212,7 +239,7 @@ async def test_delete_instance_write_failure_is_500_and_keeps_its_rules() -> Non
          patch(f"{T}.toolset_store.delete_instance_rules", new_callable=AsyncMock) as delete_rules:
         with pytest.raises(HTTPException) as exc:
             await delete_toolset_instance("i1", req, cs)
-    assert exc.value.status_code == 500
+    assert exc.value.status_code == 503
     delete_rules.assert_not_awaited()
 
 
@@ -314,7 +341,8 @@ async def test_new_oauth_app_with_an_unreadable_list_overwrites_nothing() -> Non
             instance_name="My Jira", user_id="u1", org_id="o1", config_service=cs,
             registry=MagicMock(), base_url="http://localhost:3000",
         )
-    assert_oauth_app_save_failed(exc)
+    # The read-modify-write could not read the list: the store is unavailable (503), not a server bug.
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
 
 
@@ -330,9 +358,10 @@ async def test_new_oauth_app_with_a_readable_list_keeps_the_others() -> None:
     assert [c["_id"] for c in stored[OAUTH_APPS_PATH]] == ["oc-9", new_id]
 
 
-# The in-use check reads the instance list (a 503, retry); the app list is re-read inside the write's own catch-all.
-@pytest.mark.parametrize(("unreadable", "status"), [("in-use check", 503), ("app list", 500)])
-async def test_delete_oauth_config_with_an_unreadable_read_fails_and_overwrites_nothing(unreadable: str, status: int) -> None:
+# The in-use check is a plain read that raises, and the app list is read by the write itself: a store that can't be
+# reached is unavailable (503) at either, never a 500.
+@pytest.mark.parametrize("unreadable", ["in-use check", "app list"])
+async def test_delete_oauth_config_with_an_unreadable_read_is_503_and_overwrites_nothing(unreadable: str) -> None:
     cs, store, _stored = _service(reads=False)
     patches = [
         patch(f"{T}._check_user_is_admin", new_callable=AsyncMock, return_value=True),
@@ -346,7 +375,7 @@ async def test_delete_oauth_config_with_an_unreadable_read_fails_and_overwrites_
             stack.enter_context(p)
         with pytest.raises(HTTPException) as exc:
             await delete_toolset_oauth_config("jira", "oc-1", _make_request(), cs)
-    assert exc.value.status_code == status
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
 
 
@@ -375,7 +404,7 @@ async def test_delete_oauth_config_with_readable_lists_removes_only_that_app() -
 
 @pytest.mark.usefixtures("bound_o1")
 @pytest.mark.parametrize("agent", [False, True], ids=["user", "agent"])
-async def test_credential_update_with_an_unreadable_record_is_500_not_missing(agent: bool) -> None:
+async def test_credential_update_with_an_unreadable_record_is_503_not_missing(agent: bool) -> None:
     cs, store, _stored = _service(reads=False)
     req = _make_request(body_dict={"auth": {"apiToken": "new"}})
     with patch(f"{T}._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}):
@@ -384,7 +413,8 @@ async def test_credential_update_with_an_unreadable_record_is_500_not_missing(ag
                 await update_agent_toolset_credentials("a1", "i1", req, config_service=cs)
             else:
                 await update_toolset_credentials("i1", req, cs)
-    assert exc.value.status_code == 500
+    # The record is read by the write itself: a store that can't be reached is unavailable (503), never a 500.
+    assert exc.value.status_code == 503
     store.create_key.assert_not_awaited()
 
 
@@ -415,7 +445,8 @@ def _callback_service(set_config: AsyncMock) -> AsyncMock:
     cs = AsyncMock()
     cs.get_config = AsyncMock(return_value={})
     cs.set_config = set_config
-    return cs
+    # The callback saves through update_config, which raises when the store does not take the write.
+    return bridge_cas(cs, raise_on_failure=True)
 
 
 async def test_toolset_oauth_callback_write_failure_is_not_success() -> None:
@@ -456,6 +487,7 @@ async def _mcp_callback(set_config: AsyncMock) -> tuple[dict, MagicMock, AsyncMo
     cs.delete_config = AsyncMock()
     cs.create_config_if_absent = AsyncMock(return_value=True)
     cs.set_config = set_config
+    bridge_cas(cs, raise_on_failure=True)
     request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": cs})
     tokens = MagicMock()
     tokens.model_copy.return_value = tokens

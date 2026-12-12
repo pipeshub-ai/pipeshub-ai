@@ -23,6 +23,7 @@ from app.connectors.api.router import (
 )
 from app.models.entities import RecordType
 from app.utils.user_messages import not_found
+from tests.support.config_double import bridge_cas
 
 # ---------------------------------------------------------------------------
 # Module-level patch target
@@ -118,6 +119,7 @@ def _build_config_service(
     svc = AsyncMock()
     svc.get_config = AsyncMock(side_effect=_get_config)
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 

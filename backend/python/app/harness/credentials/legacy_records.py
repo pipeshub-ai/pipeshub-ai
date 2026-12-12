@@ -10,9 +10,14 @@ agree and a revert of the migration cannot revive it. A cohesion check
 
 from __future__ import annotations
 
+import copy
+import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from app.config.configuration_service import delete_config_or_raise
+from fastapi import HTTPException
+
+from app.config.configuration_service import NO_CHANGE, delete_config_or_raise
+from app.core.org_context import org_of
 from app.harness.credentials.binding_writer import ImportRequest, Material
 from app.harness.credentials.migration import owner_ref, record_expiry_ms, record_mode
 from app.harness.credentials.read_through import credentials_switch_on, record_digest
@@ -21,6 +26,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from app.harness.credentials.binding_writer import BindingWriter
+
+_LOG = logging.getLogger(__name__)
 
 Kind = Literal["toolset", "mcp"]
 
@@ -76,7 +83,7 @@ class LegacyCredentialRecords:
         ``narrowing``: the record only withdraws (``isAuthenticated`` off), so the old record follows it."""
         path = old_path(kind, instance_id, owner_id)
         if not credentials_switch_on() or narrowing:
-            written = bool(await self._config.set_config(path, record))
+            written = await self._replace(path, record)
             if not credentials_switch_on():
                 return written
         # An outage must not record "no old record": the read-through would then trust a copy it cannot compare.
@@ -99,6 +106,39 @@ class LegacyCredentialRecords:
             user_id=user_id,
         )
         return True
+
+    async def update(
+        self,
+        kind: Kind,
+        org_id: str | None,
+        instance_id: str,
+        owner_id: str,
+        change: Callable[[Any], Any],
+        *,
+        user_id: str | None = None,
+        narrowing: bool = False,
+    ) -> bool:
+        """``change`` (an ``update_config`` mutator) applied to the owner's current record (``None``: none). With the
+        switch off it is a compare-and-set on the old path; what makes ``update_config`` raise is raised."""
+        if not credentials_switch_on():
+            return bool(await self._config.update_config(old_path(kind, instance_id, owner_id), change))
+        current = await self.load(kind, org_id or "", instance_id, owner_id, raise_on_error=True)
+        changed = change(copy.deepcopy(current))
+        if changed is NO_CHANGE:
+            return True
+        org = org_id or org_of(changed) or ""
+        return await self.save(kind, org, instance_id, owner_id, changed, user_id=user_id, narrowing=narrowing)
+
+    async def _replace(self, path: str, record: dict[str, Any]) -> bool:
+        """A stored record that cannot be read, a lost race or an unreachable store (503 / 409) passes through, never
+        overwritten; any other failure to save is ``False``."""
+        try:
+            return bool(await self._config.update_config(path, lambda _current: record))
+        except HTTPException:
+            raise
+        except Exception:
+            _LOG.exception("Could not save %s", path)
+            return False
 
     async def remove(self, kind: Kind, org_id: str, instance_id: str, owner_id: str, *, user_id: str | None = None) -> None:
         """Disconnects ``owner_id`` (a user or an agent) from the instance; raises when the record may still be stored

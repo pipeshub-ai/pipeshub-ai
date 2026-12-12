@@ -115,19 +115,22 @@ export function encryptedLicenseStore(
       : (JSON.parse(encryption.decrypt(stored)) as unknown);
   const encoded = (value: unknown): string =>
     encryption.encrypt(JSON.stringify(value));
+  // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+  // A stored value that cannot be decrypted raises here, so it is never overwritten as if it were absent.
+  const update: Required<LicenseStore>['update'] = async (key, next) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const value = next(decoded(stored));
+      if (value === undefined) return;
+      if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+    }
+    throw new Error(`${key} kept changing while it was being updated`);
+  };
   return {
     read: async (key) => decoded(await kv.get<string>(key)),
-    write: (key, value) => kv.set(key, encoded(value)),
-    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
-    async update(key, next) {
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const stored = await kv.get<string>(key);
-        const value = next(decoded(stored));
-        if (value === undefined) return;
-        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
-      }
-      throw new Error(`${key} kept changing while it was being updated`);
-    },
+    // The store refuses set() over an encrypted key, so a write is an update to the given value.
+    write: (key, value) => update(key, () => value),
+    update,
   };
 }
 

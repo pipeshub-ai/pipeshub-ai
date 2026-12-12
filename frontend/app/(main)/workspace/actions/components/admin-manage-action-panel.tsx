@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useRouter } from 'next/navigation';
 import {
   AlertDialog,
@@ -208,6 +210,9 @@ export function AdminManageActionPanel({
     setInstanceName(instance.instanceName || instance.displayName || '');
   }, [instance.instanceName, instance.displayName]);
 
+  // Stored settings that cannot be read (SECRET_KEY) or were changed by someone else; saving over them is disabled.
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+
   useEffect(() => {
     setInstanceAuthFailed(false);
     if (!instanceId) {
@@ -222,10 +227,12 @@ export function AdminManageActionPanel({
         const doc = await ToolsetsApi.getToolsetInstance(instanceId);
         if (cancelled) return;
         setInstanceAuthFromGet(asAuthRecord(doc.auth));
-      } catch {
+        setStoredSettingsError(null);
+      } catch (e) {
         if (!cancelled) {
           setInstanceAuthFromGet(null);
           setInstanceAuthFailed(true);
+          setStoredSettingsError(claimStoredSettingsError(e));
         }
       } finally {
         if (!cancelled) setInstanceAuthLoading(false);
@@ -650,6 +657,7 @@ export function AdminManageActionPanel({
       onSaved();
       onClose();
     } catch (e) {
+      setStoredSettingsError(claimStoredSettingsError(e));
       setError(apiErrorDetail(e));
     } finally {
       setSaving(false);
@@ -984,7 +992,9 @@ export function AdminManageActionPanel({
         </Flex>
       </Flex>
 
-      {error ? (
+      <StoredSettingsBanner kind={storedSettingsError} />
+
+      {error && !storedSettingsError ? (
         <Callout.Root color="red">
           <Callout.Text>{error}</Callout.Text>
         </Callout.Root>
@@ -1009,7 +1019,13 @@ export function AdminManageActionPanel({
           type="button"
           color="jade"
           loading={saving}
-          disabled={!hasChanges || (oauth && (setupFieldsMissing || schemaLoading)) || savedSettingsMissing || (!oauth && instanceAuthLoading)}
+          disabled={
+            !hasChanges ||
+            storedSettingsError === 'unreadable' ||
+            (oauth && (setupFieldsMissing || schemaLoading)) ||
+            savedSettingsMissing ||
+            (!oauth && instanceAuthLoading)
+          }
           onClick={() => void handleSave()}
         >
           {t('action.save')}

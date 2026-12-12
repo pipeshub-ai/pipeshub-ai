@@ -62,6 +62,7 @@ from app.api.routes.mcp_servers import (
 )
 from app.config.constants.service import DefaultEndpoints
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -273,6 +274,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         with patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)):
             with pytest.raises(HTTPException) as exc:
@@ -286,6 +288,7 @@ class TestStdioPolicy:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", "true")
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         with patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)):
             record = await create_instance(request, self._custom_stdio(required_env=["MY_API_KEY"]))
@@ -309,6 +312,7 @@ class TestStdioPolicy:
         monkeypatch.setenv("MCP_ALLOW_CUSTOM_STDIO", flag)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         payload = MCPServerInstanceConfig(
             name=type_id, type_id=type_id, transport=MCPTransport.STDIO, auth_mode=MCPAuthMode.NONE, **overrides,
@@ -324,6 +328,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         payload = MCPServerInstanceConfig(
             name="Exa", type_id="exa", transport=MCPTransport.STDIO, auth_mode=MCPAuthMode.API_TOKEN,
@@ -340,6 +345,7 @@ class TestStdioPolicy:
         monkeypatch.delenv("MCP_ALLOW_CUSTOM_STDIO", raising=False)
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service, registry=_real_registry())
         existing = _api_token_instance(typeId=None, isCustom=True, transport=MCPTransport.SSE.value, url="https://x")
         with (
@@ -438,6 +444,7 @@ class TestInstanceCrud:
     async def test_create_instance_happy_path(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = MagicMock(
             transport=MCPTransport.STDIO,
@@ -473,6 +480,7 @@ class TestInstanceCrud:
         /authenticate. An `env` map on create is ignored, not stored."""
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = MagicMock(
             transport=MCPTransport.STDIO,
@@ -503,6 +511,7 @@ class TestInstanceCrud:
     async def test_create_instance_set_config_failure(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_service)
         registry = MagicMock()
         registry.get_template.return_value = None
         request = _admin_request(config_service=config_service, registry=registry)
@@ -547,12 +556,14 @@ class TestInstanceCrud:
     async def test_update_instance_happy_path(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         config_service.list_keys_in_directory = AsyncMock(return_value=[])
         config_service.delete_config = AsyncMock(return_value=True)
         registry = MagicMock()
         registry.get_template.return_value = None
         request = _admin_request(config_service=config_service, registry=registry)
         existing = _api_token_instance(isCustom=True, transport=MCPTransport.SSE.value, url="https://old.example.com")
+        config_service.get_config = AsyncMock(side_effect=lambda *a, **k: existing)  # the stored record is the one the edit was read as
         payload = MCPServerInstanceConfig(
             name="Renamed",
             transport=MCPTransport.SSE,
@@ -668,6 +679,7 @@ class TestAuthHandlers:
     async def test_authenticate_instance_saves_api_token(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         instance = _api_token_instance(requiredEnv=[])
         payload = AuthenticateRequest(apiToken="tok-1")
@@ -853,6 +865,7 @@ class TestOauthRouteWrappers:
     async def test_update_oauth_config_ok(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         with (
             patch("app.api.routes.mcp_servers._check_user_is_admin", new=AsyncMock(return_value=True)),
@@ -1052,6 +1065,7 @@ class TestAgentMcpRoutes:
     async def test_authenticate_agent_instance(self) -> None:
         config_service = MagicMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         request = _admin_request(config_service=config_service)
         instance = _api_token_instance(requiredEnv=[])
 

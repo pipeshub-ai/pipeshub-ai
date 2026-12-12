@@ -276,7 +276,10 @@ class TestRejectedGrant:
         await service._handle_refresh_token_invalid(PATH, MCPRefreshTokenInvalidError("x", error_code="invalid_scope", status=400))
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["reason"]) == (logging.ERROR, reason)
+        # A write the store did not take raises from update_config (ConfigStoreUnavailable), so it is logged as the failed
+        # write, not a reason.
+        got = fields(line)["reason"] if reason == "not_found" else fields(line)["error_type"]
+        assert (line.levelno, got) == (logging.ERROR, reason if reason == "not_found" else "ConfigStoreUnavailable")
         assert events(caplog, CR.EVENT_DEAUTHENTICATED) == []
 
     async def test_a_deauth_write_that_raises_is_an_error_with_a_stack_and_no_provider_text(
@@ -291,7 +294,7 @@ class TestRejectedGrant:
         await service._refresh_all_tokens()
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["error_type"]) == (logging.ERROR, "ConnectionError")
+        assert (line.levelno, fields(line)["error_type"]) == (logging.ERROR, "ConfigStoreUnavailable")
         assert line.exc_text
         assert fields(line)["org_id"] == ORG
         assert_no_secrets(caplog)

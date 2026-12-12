@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.config.key_value_store import KeyValueStore
+from app.config.key_value_store import KeyValueStore, StoredValueUnreadable
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
@@ -42,7 +42,7 @@ class _FakeInnerStore:
     def __init__(self) -> None:
         self._data: dict = {}
 
-    async def get_key(self, key: str):
+    async def get_key(self, key: str, *, raise_on_error: bool = False) -> object:
         return self._data.get(key)
 
     async def create_key(self, key, value, overwrite=True, ttl=None) -> bool:
@@ -134,8 +134,41 @@ class TestCreateKeyContract:
 
 # compare_and_set: the read-modify-write primitive for values several processes update.
 
+async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
+    """A compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the
+    exact bytes it came from, then swap only those bytes."""
+    value, raw = await store.get_for_update(key)
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)
+
+
+class _FakeTxn:
+    def __init__(self, client: "_FakeEtcdClient") -> None:
+        self._client = client
+
+    def version(self, key: str) -> "_FakeCompare":
+        return _FakeCompare(lambda v: (0 if self._client.data.get(key) is None else 1) == v)
+
+    def value(self, key: str) -> "_FakeCompare":
+        return _FakeCompare(lambda v: self._client.data.get(key) == v)
+
+    def put(self, key: str, value: bytes, lease: object = None) -> tuple[str, str, bytes]:
+        return ("put", key, value)
+
+
+class _FakeCompare:
+    def __init__(self, test: Callable[[object], bool]) -> None:
+        self._test = test
+
+    def __eq__(self, other: object) -> bool:
+        return self._test(other)
+
+    __hash__ = None
+
+
 class _FakeEtcdClient:
-    """The three etcd3 calls the store's compare_and_set makes, over a dict of raw bytes."""
+    """The etcd3 calls the store's compare_and_set makes (a get and one transaction), over a dict of raw bytes."""
 
     def __init__(self) -> None:
         self.data: dict[str, bytes] = {}
@@ -158,6 +191,17 @@ class _FakeEtcdClient:
     def put(self, key, value, lease=None) -> bool:
         self.data[key] = value
         return True
+
+    @property
+    def transactions(self) -> _FakeTxn:
+        return _FakeTxn(self)
+
+    def transaction(self, compare: list, success: list, failure: list) -> tuple[bool, list]:
+        if not all(compare):
+            return False, []
+        for _, key, value in success:
+            self.data[key] = value
+        return True, []
 
 
 def _redis() -> KeyValueStore:
@@ -217,21 +261,21 @@ class TestCompareAndSetContract:
     async def test_none_creates_an_absent_key(self, make_store) -> None:
         store = make_store()
 
-        assert await store.compare_and_set("/k", None, {"n": 1}) is True
+        assert await _cas(store, "/k", None, {"n": 1}) is True
         assert await store.get_key("/k") == {"n": 1}
 
     async def test_none_does_not_overwrite_a_present_key(self, make_store) -> None:
         store = make_store()
         await store.create_key("/k", {"n": 1})
 
-        assert await store.compare_and_set("/k", None, {"n": 2}) is False
+        assert await _cas(store, "/k", None, {"n": 2}) is False
         assert await store.get_key("/k") == {"n": 1}
 
     async def test_the_expected_value_is_replaced(self, make_store) -> None:
         store = make_store()
         await store.create_key("/k", {"n": 1, "accounts": ["a"]})
 
-        assert await store.compare_and_set("/k", {"n": 1, "accounts": ["a"]}, {"n": 2}) is True
+        assert await _cas(store, "/k", {"n": 1, "accounts": ["a"]}, {"n": 2}) is True
         assert await store.get_key("/k") == {"n": 2}
 
     async def test_a_stale_expected_value_is_refused(self, make_store) -> None:
@@ -239,13 +283,13 @@ class TestCompareAndSetContract:
         await store.create_key("/k", {"n": 1})
         await store.create_key("/k", {"n": 2})
 
-        assert await store.compare_and_set("/k", {"n": 1}, {"n": 3}) is False
+        assert await _cas(store, "/k", {"n": 1}, {"n": 3}) is False
         assert await store.get_key("/k") == {"n": 2}
 
     async def test_a_present_expected_value_on_an_absent_key_is_refused(self, make_store) -> None:
         store = make_store()
 
-        assert await store.compare_and_set("/k", {"n": 1}, {"n": 2}) is False
+        assert await _cas(store, "/k", {"n": 1}, {"n": 2}) is False
         assert await store.get_key("/k") is None
 
     async def test_two_racing_writers_from_one_read_have_one_winner(self, make_store) -> None:
@@ -254,8 +298,8 @@ class TestCompareAndSetContract:
         await store.create_key("/k", {"n": 1})
 
         results = await asyncio.gather(
-            store.compare_and_set("/k", {"n": 1}, {"n": "a"}),
-            store.compare_and_set("/k", {"n": 1}, {"n": "b"}),
+            _cas(store, "/k", {"n": 1}, {"n": "a"}),
+            _cas(store, "/k", {"n": 1}, {"n": "b"}),
         )
 
         assert sorted(results) == [False, True]
@@ -270,7 +314,7 @@ async def test_the_encrypted_stores_compare_values_not_ciphertexts(cls) -> None:
     await store.create_key("/k", {"n": 1})
     first = await store.store.get_key("/k")
 
-    assert await store.compare_and_set("/k", {"n": 1}, {"n": 2}) is True
+    assert await _cas(store, "/k", {"n": 1}, {"n": 2}) is True
     assert await store.get_key("/k") == {"n": 2}
     assert await store.store.get_key("/k") != first
     assert "n" not in await store.store.get_key("/k")  # still encrypted at rest
@@ -281,9 +325,10 @@ async def test_the_encrypted_stores_compare_values_not_ciphertexts(cls) -> None:
 async def test_the_encrypted_stores_raise_on_a_failed_read(cls) -> None:
     store = _encrypted_over(cls)()
     store.store.get_key = AsyncMock(side_effect=ConnectionError("down"))
+    store.store.get_raw = AsyncMock(side_effect=ConnectionError("down"))
 
     with pytest.raises(ConnectionError):
-        await store.compare_and_set("/k", None, {"n": 1})
+        await _cas(store, "/k", None, {"n": 1})
 
 
 @pytest.mark.asyncio
@@ -294,7 +339,7 @@ async def test_the_encrypted_stores_raise_on_a_value_they_cannot_decrypt(cls) ->
     await store.store.create_key("/k", "not-a-ciphertext")
 
     with pytest.raises(DecryptionError):
-        await store.compare_and_set("/k", None, {"n": 1})
+        await _cas(store, "/k", None, {"n": 1})
     assert await store.store.get_key("/k") == "not-a-ciphertext"
 
 
@@ -313,8 +358,8 @@ async def test_redis_writers_that_both_read_before_either_writes_have_one_winner
 
     client.get = read_then_wait
     results = await asyncio.gather(
-        store.compare_and_set("/k", {"n": 1}, {"n": "a"}),
-        store.compare_and_set("/k", {"n": 1}, {"n": "b"}),
+        _cas(store, "/k", {"n": 1}, {"n": "a"}),
+        _cas(store, "/k", {"n": 1}, {"n": "b"}),
     )
     client.get = read
 
@@ -331,7 +376,7 @@ async def test_redis_raises_when_the_server_fails() -> None:
     store._get_client = MagicMock(return_value=client)
 
     with pytest.raises(ConnectionError):
-        await store.compare_and_set("/k", {"n": 1}, {"n": 2})
+        await _cas(store, "/k", {"n": 1}, {"n": 2})
 
 
 @pytest.mark.asyncio
@@ -340,8 +385,8 @@ async def test_redis_raises_on_bytes_it_cannot_decode() -> None:
     await store._get_client().set(store._build_key("/k"), b"\xff\xfe")
     store.deserializer = lambda b: None  # the factory deserializer's answer for bytes that are not UTF-8
 
-    with pytest.raises(ValueError, match="could not be decoded"):
-        await store.compare_and_set("/k", None, {"n": 1})
+    with pytest.raises(StoredValueUnreadable, match="could not be decoded"):
+        await _cas(store, "/k", None, {"n": 1})
 
 
 @pytest.mark.asyncio
@@ -350,7 +395,7 @@ async def test_etcd_raises_when_the_server_fails() -> None:
     store.connection_manager.client.get = MagicMock(side_effect=OSError("unavailable"))
 
     with pytest.raises(ConnectionError):
-        await store.compare_and_set("/k", None, {"n": 1})
+        await _cas(store, "/k", None, {"n": 1})
 
 
 @pytest.mark.asyncio

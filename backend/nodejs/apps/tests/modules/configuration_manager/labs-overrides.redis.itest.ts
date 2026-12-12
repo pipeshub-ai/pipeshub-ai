@@ -52,11 +52,14 @@ describe('Labs overrides on the Redis key-value store (UX1 itest)', function () 
   });
 
   const config = () => loadConfigurationManagerConfig();
-  const writeRaw = async (document: Record<string, unknown>) =>
-    kvs.set(
+  // A raw seed: set() only creates a secret-bearing key, so the previous document goes first.
+  const writeRaw = async (document: Record<string, unknown>) => {
+    await kvs.delete(configPaths.platform.settings);
+    await kvs.set(
       configPaths.platform.settings,
       EncryptionService.getInstance(config().algorithm, config().secretKey).encrypt(JSON.stringify(document)),
     );
+  };
   const readRaw = async () =>
     JSON.parse(
       EncryptionService.getInstance(config().algorithm, config().secretKey).decrypt(

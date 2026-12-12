@@ -31,6 +31,7 @@ from app.utils.cluster_refresh_lock import (
     TOKEN_REQUEST_TIMEOUT_SECONDS,
     RefreshLockLostError,
 )
+from tests.support.config_double import bridge_cas_class
 
 CONNECTOR_PATH = "/services/connectors/c1/config"
 TOOLSET_PATH = "/services/toolsets/inst-1/user-1"
@@ -59,6 +60,9 @@ class _Store:
 
     async def delete_config(self, key: str) -> bool:
         return self.data.pop(key, None) is not None
+
+
+bridge_cas_class(_Store)
 
 
 def _note_lock_requests(config: _Store) -> asyncio.Event:

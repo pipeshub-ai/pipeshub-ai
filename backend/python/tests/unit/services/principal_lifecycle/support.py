@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 
 class FakeGraph:
     def __init__(self) -> None:
@@ -106,6 +108,7 @@ class FakeGraph:
         return True
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class FakeKv:
     def __init__(self, keys: dict[str, object]) -> None:
         self.keys = dict(keys)

@@ -35,6 +35,7 @@ from harness_core.effects.ambiguity import (
 )
 from harness_core.effects.failures import known_code, retry_after_s, tool_error_code
 from harness_core.effects.types import EffectUnknown
+from harness_core.kernel.core.exceptions import RunAborted
 from harness_core.kernel.core.messages import malformed_call_error
 from harness_core.kernel.core.tool_content import UNKNOWN_TOOL_ERROR_PREFIX
 from harness_core.kernel.core.types import Source, ToolCall
@@ -712,6 +713,8 @@ class ToolExecutor:
 
         try:
             return await tool.execute(**normalized)
+        except RunAborted:
+            raise
         except EffectUnknown as exc:
             # A tool's own "may have happened" is an ambiguous send of this call.
             note_ambiguous_send(type(exc).__name__)

@@ -5511,6 +5511,7 @@
         "other": "{{name}} 已添加，但还不能使用。原因见下方。",
         "dismiss": "完成"
       },
+      "unavailable": "无法连接到设置存储，MCP 服务器暂时不可用。未做任何更改。请稍后重试。",
       "searchYourServers": "搜索你的服务器",
       "categories": {
         "communication": "沟通",
@@ -8159,6 +8160,7 @@
     "somethingWentWrong": "出了点问题",
     "serverBusy": "服务器繁忙",
     "connectedServiceProblem": "关联服务出现问题",
+    "settingsUnreadable": "无法读取已保存的设置",
     "accessDeniedDescription": "你没有执行此操作的权限。请向工作区管理员申请访问权限。",
     "invalidRequestDescription": "部分信息无效。请检查后重试。",
     "notFoundDescription": "它可能已被移动或删除。请刷新页面后重试。",
@@ -8845,6 +8847,28 @@
     "fileTooLarge": "每个文件不能超过 5 MB。",
     "tooManyFiles": "最多只能附加 5 个文件。",
     "filesTotalTooLarge": "文件总大小不能超过 8 MB。"
+  },
+  "storedSettings": {
+    "unreadable": "这些设置已保存，但无法读取，因此未做任何更改。服务器的 SECRET_KEY 可能不是保存这些设置时使用的密钥：恢复该密钥即可找回设置。",
+    "unreadableMember": "这些设置已保存，但无法读取，因此未做任何更改。请让管理员检查服务器的 SECRET_KEY。",
+    "conflict": "其他人已更改此项。请重新加载后再试。",
+    "badge": "无法读取",
+    "replace": "替换已存储的设置",
+    "replaceHint": "无法恢复密钥？那就替换这些设置：你需要重新输入所有机密值，旧值将被永久覆盖，审计日志会记录此操作。",
+    "replacing": "你正在替换已保存的设置。由于旧值无法读取，请重新输入所有必填的机密值。",
+    "replaceHintNoSecrets": "无法恢复密钥？那就替换这些设置：你需要重新选择每一项设置，旧值将被永久覆盖，审计日志会记录此操作。",
+    "replacingNoSecrets": "你正在替换已保存的设置。由于旧值无法读取，请在保存前检查每一项设置。",
+    "replaceRequired": "替换已保存的设置时必填",
+    "replacePickType": "请选择要重新设置的操作。",
+    "replacePickTypePlaceholder": "选择操作",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "无法恢复密钥？删除无法读取的服务器，然后重新添加。它们的凭据也会被删除，审计日志会记录每次删除。",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "已删除 {{count}} 个无法读取的服务器。重新添加后即可使用。",
+    "deletedUnreadable_other": "已删除 {{count}} 个无法读取的服务器。重新添加后即可使用。",
+    "deletedUnreadableAgents_one": "{{count}} 个智能体失去了一个已删除的服务器。请重新添加该服务器，然后将其连接到这些智能体：",
+    "deletedUnreadableAgents_other": "{{count}} 个智能体失去了一个已删除的服务器。请重新添加该服务器，然后将其连接到这些智能体：",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

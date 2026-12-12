@@ -103,6 +103,14 @@ def extra_node_collections() -> dict[str, tuple[tuple[str, ...], ...]]:
     return {}
 
 
+def extra_feature_flag_safe_values() -> dict[str, dict]:
+    """Platform feature flags this build defines beyond the shared registry's ``featureFlags``, each with its safe
+    value (the value enforcement uses while the stored platform settings cannot be read). Merged by
+    ``app.services.featureflag.platform_settings.flag_safe_value``; a flag the shared registry lists is refused there.
+    Here there are none."""
+    return {}
+
+
 def kv_key_org(key: str) -> str | None:
     """The org a key-value entry belongs to, or ``None`` for an entry of the whole install. Tools that copy or rewrite entries
     outside a request (``app.scripts.kv_redis_to_postgres``) bind this org for each entry's writes. This build's keys belong to
@@ -123,8 +131,9 @@ async def kv_copy_prepare(store: "PostgresKeyValueStore[bytes]", key: str, value
 
 async def save_config_record(config_service: "ConfigurationService", key: str, value: object) -> bool:
     """Saves a config record with no lifetime that is written again whenever it changes (a person's or an instance's
-    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here ``set_config`` replaces it."""
-    return bool(await config_service.set_config(key, value, keep_in_cache=False))
+    tool rules, ``app.agents.agent_loop.tool_approvals``). ``True`` once it is stored. Here it is replaced whole, through
+    ``update_config``, so a stored record that cannot be read raises instead of being overwritten."""
+    return bool(await config_service.update_config(key, lambda _current: value, keep_in_cache=False))
 
 
 def extra_embed_call_sites() -> tuple[tuple[str, str, str, str | None], ...]:

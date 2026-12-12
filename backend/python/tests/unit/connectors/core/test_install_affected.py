@@ -6,6 +6,7 @@ with their own connector to one source (per org, inactive ones included, as the 
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -65,6 +66,12 @@ def _registry_with(apps: list[dict] | Exception) -> tuple:
     data_store.graph_provider = gp
     container.data_store = AsyncMock(return_value=data_store)
     container.config_service.return_value.set_config = AsyncMock(return_value=True)
+
+    async def update_config(key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so the tests see the report written, refused or failing.
+        return await container.config_service.return_value.set_config(key, mutate(None), **kwargs)
+
+    container.config_service.return_value.update_config = update_config
     # A report from an earlier start is stored: a start that cannot write a new one must remove it.
     container.config_service.return_value.delete_config = AsyncMock(return_value=True)
     return registry, gp, container.config_service.return_value.set_config

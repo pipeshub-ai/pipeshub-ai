@@ -276,6 +276,14 @@ export const updateMcpInstance = proxyMcp(
   { audit: (req) => auditMcpServer(req, 'update', 'settings') },
 );
 
+// Recovery after a lost SECRET_KEY: Python deletes the org's unreadable MCP server records only for an
+// administrator's session whose body carries `replaceUnreadable: true`; the body is passed on unchanged.
+export const deleteUnreadableMcpInstances = proxyMcp(
+  HttpMethod.POST,
+  () => '/instances/delete-unreadable',
+  'Delete unreadable MCP server instances',
+);
+
 export const deleteMcpInstance = proxyMcp(
   HttpMethod.DELETE,
   (req) => `/instances/${encInstanceId(req)}`,

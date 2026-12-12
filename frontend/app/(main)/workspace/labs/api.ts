@@ -90,9 +90,10 @@ export const LabsApi = {
     return data;
   },
 
-  /** POST /platform/settings — records only what is sent */
-  async saveSettings(changes: PlatformSettingsChanges): Promise<void> {
-    await apiClient.post(SETTINGS_URL, changes, { suppressErrorToast: true });
+  /** POST /platform/settings — records only what is sent. `replaceUnreadable` overwrites settings that cannot be read. */
+  async saveSettings(changes: PlatformSettingsChanges, replaceUnreadable = false): Promise<void> {
+    const body = replaceUnreadable ? { ...changes, replaceUnreadable: true } : changes;
+    await apiClient.post(SETTINGS_URL, body, { suppressErrorToast: true });
   },
 
   /** GET /platform/feature-flags/available — list of toggleable flags */

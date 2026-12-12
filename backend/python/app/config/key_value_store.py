@@ -5,6 +5,24 @@ from typing import Any, Callable, Generic, List, Optional, TypeVar
 T = TypeVar("T")
 
 
+class RawBytes(bytes):
+    """A value a backend's ``compare_and_set`` stores exactly as these bytes, without its serializer: recovery puts
+    quarantined bytes back byte for byte (still ciphertext under the key that wrote them)."""
+
+
+# A write guard: ``(key, raw)``. A guarded write lands only if ``key`` still holds exactly ``raw``, checked in the same
+# store operation as the write (the key fence: a SECRET_KEY change can't slip in between the check and the write).
+WriteGuard = tuple[str, bytes]
+
+
+class StoredValueUnreadable(ConnectionError):
+    """A value is stored but the backend's deserializer cannot turn its bytes into a value.
+
+    Raised by a backend's ``get_key(..., raise_on_error=True)``; the encrypted stores always ask, so bytes that are
+    present and unreadable never read as an absent key.
+    """
+
+
 class KeyValueStore(ABC, Generic[T]):
     """
     Abstract base class defining the interface for distributed key-value stores.
@@ -86,26 +104,47 @@ class KeyValueStore(ABC, Generic[T]):
         """
         pass
 
-    @abstractmethod
-    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
+    async def get_raw(self, key: str) -> Optional[bytes]:
+        """The bytes stored under ``key`` exactly as the backend holds them, or ``None`` when nothing is stored.
+
+        Never cached and never decoded: the value a read-modify-write hands back to
+        :meth:`compare_and_set` as ``expected_raw``.
         """
-        Atomically set ``key`` to ``new`` only if its current value equals ``expected``.
+        raise NotImplementedError
 
-        ``expected=None`` means the key must be absent (an expired key counts as absent).
-        The comparison is on the value, not its stored bytes, and the write is made only
-        if the stored bytes are still the ones that value was read from, so a concurrent
-        writer between the read and the write makes this return False (one that wrote the
-        same bytes back is not noticed). The new value has no TTL, as with ``create_key``
-        without one.
+    async def compare_and_set(
+        self, key: str, expected_raw: Optional[bytes], new_value: T, *, guard: Optional[WriteGuard] = None
+    ) -> bool:
+        """Store ``new_value`` only if the stored bytes still equal ``expected_raw`` (``None``: only if nothing is stored),
+        and, with ``guard``, only if the guard key still holds the guard's bytes, in one store operation.
 
-        Returns:
-            True if this call wrote ``new``, False if the current value was not ``expected``.
-
-        Raises:
-            ConnectionError: If the store is unavailable; never answered as False.
-            ValueError: If the stored value cannot be decoded.
+        Returns ``False`` when another writer changed the key or the guard key. A backend
+        failure raises, so an outage is never reported as a conflict.
         """
-        pass
+        raise NotImplementedError
+
+    def decode_raw(self, key: str, raw: bytes) -> Optional[T]:
+        """Decode bytes :meth:`get_raw` returned for ``key`` as a read would; raises when they cannot be read.
+
+        Lets a caller judge the exact bytes it will compare-and-set against, not a second read of the key.
+        """
+        raise NotImplementedError
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes, *, guard: Optional[WriteGuard] = None) -> bool:
+        """Delete ``key`` only if the stored bytes still equal ``expected_raw`` (and, with ``guard``, the guard key still
+        holds the guard's bytes, in the same operation).
+
+        Returns ``False`` when another writer changed or removed the key, or changed the guard key. A backend failure raises.
+        """
+        raise NotImplementedError
+
+    async def get_for_update(self, key: str) -> "tuple[Optional[T], Optional[bytes]]":
+        """``(value, raw)`` read for a read-modify-write: the decoded value and the exact bytes to hand to :meth:`compare_and_set`.
+
+        Both are ``None`` when nothing is stored. A stored value that cannot be read raises.
+        """
+        raw = await self.get_raw(key)
+        return (None if raw is None else await self.get_key(key, raise_on_error=True)), raw
 
     @abstractmethod
     async def delete_key(self, key: str) -> bool:
@@ -227,15 +266,3 @@ class KeyValueStore(ABC, Generic[T]):
     async def unsubscribe_changes(self, handle: Any) -> None:  # noqa: ANN401
         """Cancel a subscription returned by :meth:`subscribe_changes`. No-op by default."""
         return None
-
-
-def decode_for_compare(deserializer: Callable[[bytes], Any], raw: bytes) -> Any:  # noqa: ANN401
-    """The value ``raw`` holds, for ``compare_and_set``.
-
-    The store deserializers answer None for bytes they cannot decode; read as "absent",
-    a compare against None would then overwrite a value nobody could read.
-    """
-    value = deserializer(raw)
-    if value is None and raw:
-        raise ValueError("Stored value could not be decoded")
-    return value

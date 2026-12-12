@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from tests.support.config_double import bridge_cas_class
+
 AI_MODELS = "/services/aiModels"
 PROXY_ENV = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
@@ -70,3 +72,8 @@ class ModeConfig:
         for listener in self.listeners:
             listener(key)
         return True
+
+
+bridge_cas_class(ModeConfig)
+
+

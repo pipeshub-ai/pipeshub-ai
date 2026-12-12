@@ -1,0 +1,111 @@
+"""One classifier: Python decides plain / secret / legacy-plaintext exactly as Node does, from the shared registry.
+
+The cases file lists every key the stack writes (live key shapes, every registry entry scoped and unscoped, every literal
+key in the code); Node runs the same file (tests/libs/secrets/secretKeyClassification.test.ts).
+"""
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from app.config.secret_key_registry_data import REGISTRY
+from app.config.secret_keys import (
+    classify,
+    is_secret_bearing,
+    is_unencrypted_key,
+    unscoped_path,
+)
+
+BACKEND = Path(__file__).resolve().parents[4]
+REPO = BACKEND.parent
+CASES = json.loads((BACKEND / "config" / "secret_key_classification_cases.json").read_text())["cases"]
+
+
+def _generator() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("gen_secret_key_registry", REPO / "scripts" / "gen_secret_key_registry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["key"] for c in CASES])
+def test_every_written_key_gets_the_shared_class(case: dict) -> None:
+    assert classify(case["key"]) == case["class"]
+    assert is_secret_bearing(case["key"]) == (case["class"] != "plain")
+    assert is_unencrypted_key(case["key"]) == (case["class"] == "plain")
+
+
+def test_an_org_scoped_key_is_judged_by_its_unscoped_path() -> None:
+    assert unscoped_path("6a1f/services/storage") == "/services/storage"
+    assert unscoped_path("6a1f/migrations/x_v1") == "/migrations/x_v1"
+    assert unscoped_path("/services/storage") == "/services/storage"
+    assert unscoped_path("a/b/services/storage") == "a/b/services/storage"
+    for key in ("org1/services/storage", "org1/services/inheritance", "org1/services/mcp/accessPolicy/p1"):
+        assert classify(key) == "plain", key
+
+
+def test_the_embedded_registry_is_the_shared_file() -> None:
+    assert REGISTRY == json.loads((BACKEND / "config" / "secret_key_registry.json").read_text())
+
+
+def test_generated_files_are_current_and_every_literal_key_has_a_case(capsys: pytest.CaptureFixture[str]) -> None:
+    generator = _generator()
+    registry = json.loads((BACKEND / "config" / "secret_key_registry.json").read_text())
+    cases = {"cases": CASES}
+    assert generator.missing_cases(registry, cases) == [], "run scripts/gen_secret_key_registry.py --add-missing-cases"
+    assert (BACKEND / "python" / "app" / "config" / "secret_key_registry_data.py").read_text() == generator.python_module(
+        generator._registry_text()
+    ), "run scripts/gen_secret_key_registry.py"
+    assert (BACKEND / "nodejs" / "apps" / "src" / "libs" / "secrets" / "secretKeyRegistry.generated.ts").read_text() == (
+        generator.ts_module(generator._registry_text())
+    ), "run scripts/gen_secret_key_registry.py"
+
+
+def test_the_key_scan_reads_code_literals_not_paths_quoted_in_docstrings() -> None:
+    """A backticked path in a Python docstring or comment is documentation (a connector's docstring may quote its
+    vendor's own ``/services/mcp/v1/...`` URLs), not a key; it must not demand a classification case. A literal in code still does,
+    and in TypeScript a backtick opens a template literal, so a backticked path there is still a key."""
+    generator = _generator()
+    source = (
+        'def url():\n'
+        '    """Oracle serves ``/services/mcp/v1/all``; the store keeps `/services/doc/only`."""\n'
+        '    # see ``/services/comment/only``\n'
+        '    return "/services/real/key", f"/services/real/{org}/item"\n'
+    )
+    assert generator.keys_in(source, python=True) == {"/services/real/key", "/services/real/x/item"}
+    assert generator.keys_in("const k = `/services/node/${id}/config`;", python=False) == {"/services/node/x/config"}
+    assert "/services/mcp/v1/all" not in generator.literal_keys()
+    assert "/services/mcp/v1/suiteapp/com.netsuite.mcpstandardtools" not in generator.literal_keys()
+
+
+def test_the_cases_agree_with_the_independent_reference_rule() -> None:
+    """The generator's rule is written without app code; a case whose class differs from it was edited by hand."""
+    generator = _generator()
+    for case in CASES:
+        assert generator.reference_class(REGISTRY, case["key"]) == case["class"], case["key"]
+
+
+def test_the_fuzz_vectors_get_the_shared_class_and_are_current() -> None:
+    """Fixed seeds (one from the design review) over registry entries, org prefixes, line terminators and control
+    characters, and random paths; Node classifies the same file."""
+    generator = _generator()
+    fuzz_path = BACKEND / "config" / "secret_key_classification_fuzz.json"
+    assert fuzz_path.read_text() == generator.fuzz_file(REGISTRY), "run scripts/gen_secret_key_registry.py"
+    wrong = [(c["key"], classify(c["key"]), c["class"]) for c in json.loads(fuzz_path.read_text())["cases"]
+             if classify(c["key"]) != c["class"]]
+    assert wrong == []
+
+
+@pytest.mark.parametrize("org", ["", "org1"])
+@pytest.mark.parametrize("level", ["warning", "critical"])
+def test_the_sandbox_alert_claims_are_stored_plain_as_their_writer_expects(org: str, level: str) -> None:
+    """The cooldown claims (services/sandbox_alerts/cooldown.py) carry no secret and are written, read and deleted as
+    plain values; they must not become secret-bearing (encrypted, fenced, refused as plain writes)."""
+    from app.config.constants.service import config_node_constants
+
+    key = f"{org + '/' if org else ''}{config_node_constants.SANDBOX_ALERTS.value.lstrip('/') if org else config_node_constants.SANDBOX_ALERTS.value}/scope-1/{level}"
+    assert classify(key) == "plain"
+    assert not is_secret_bearing(key)

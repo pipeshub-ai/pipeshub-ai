@@ -760,7 +760,7 @@ export const updateConnectorInstanceConfig =
   ): Promise<void> => {
     try {
       const { connectorId } = req.params;
-      const { auth, sync, filters, baseUrl } = req.body;
+      const { auth, sync, filters, baseUrl, replaceUnreadable } = req.body;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');
@@ -771,6 +771,8 @@ export const updateConnectorInstanceConfig =
         sync,
         filters,
         baseUrl: baseUrl,
+        // Forwarded as sent: the connector service grants the replacement only to an admin session.
+        ...(replaceUnreadable === true ? { replaceUnreadable: true } : {}),
       };
 
       const headers = buildProxyHeaders(req);
@@ -828,6 +830,10 @@ export const updateConnectorInstanceAuthConfig = (appConfig: AppConfig) =>
     (body) => ({
       auth: body.auth,
       baseUrl: body.baseUrl,
+      // Forwarded as sent: the connector service grants the replacement only to an admin session.
+      ...((body as { replaceUnreadable?: unknown }).replaceUnreadable === true
+        ? { replaceUnreadable: true }
+        : {}),
     }),
     'Updating connector instance auth config',
     'auth',

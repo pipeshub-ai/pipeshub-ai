@@ -20,6 +20,7 @@ from app.modules.demo_data.access import (
     write_preference,
 )
 from app.utils.error_class import classify_error, level_for
+from tests.support.config_double import bridge_cas
 from tests.support.graph_read_errors import SENTINELS, marked_internal, unmarked
 from tests.support.log_capture import failure_line
 
@@ -46,7 +47,9 @@ def _config(saved: dict[str, Any] | None = None) -> MagicMock:
     store = {} if saved is None else {preference_key("org", "u1"): saved}
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=lambda key, use_cache=True, **_: store.get(key))
+    bridge_cas(config)
     config.set_config = AsyncMock(side_effect=lambda key, value: store.__setitem__(key, value) or True)
+    bridge_cas(config)
     config.delete_config = AsyncMock(side_effect=lambda key: store.pop(key, None) is not None)
     config.store = store
     return config
@@ -144,6 +147,7 @@ async def test_clearing_a_choice_that_is_still_there_is_reported() -> None:
 async def test_a_failed_save_is_reported() -> None:
     config = _config()
     config.set_config = AsyncMock(return_value=False)
+    bridge_cas(config)
     with pytest.raises(RuntimeError):
         await write_preference(config, "org", "u1", include=True)
 
@@ -260,6 +264,7 @@ async def test_an_unreadable_organization_setting_keeps_the_demo_out() -> None:
         return real_get(key, use_cache)
 
     config.get_config = AsyncMock(side_effect=get)
+    bridge_cas(config)
     graph = _graph([DEMO])
 
     assert await excluded_demo_connector_ids(graph, config, "org", "u1") == frozenset({"demo-1"})

@@ -43,9 +43,9 @@ class DanglingTeamEdgesMigrationService:
 
         removed = (result or {}).get("removed", 0)
         try:
-            await self.config_service.set_config(
+            await self.config_service.update_config(
                 self.MIGRATION_FLAG_KEY,
-                {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()},
+                lambda _current: {"done": True, "removed": removed, "timestamp": get_epoch_timestamp_in_ms()},
             )
         except Exception as e:
             self.logger.warning(f"Failed to set the dangling team edges flag: {e}; it will re-run (harmlessly)")

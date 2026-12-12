@@ -59,10 +59,13 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'provider_error'"): 1,
-    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 1,
+    ('api/routes/toolsets.py', 'keyword', "'server_error'"): 2,  # request-failure log fields (a store outage too); never a record's
     ('api/routes/toolsets.py', 'keyword', "'toolset_setup_error'"): 1,
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
+    ('config/configuration_service.py', 'dict', 'grant.reason'): 1,  # the audit line of an explicit replacement; never a record's
+    ('config/configuration_service.py', 'dict', 'unreadable.reason'): 1,  # the same audit line: why the replaced value was unreadable
+    ('config/recover_main.py', 'dict', 'reason'): 1,  # the recover command's quarantine record of an unreadable value
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
@@ -399,6 +402,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('utils/aimodels.py', 'attribute', 'reason if reason is not None else stt_refusal_reason(status_code)'): 1,
     ('utils/credential_refresh_log.py', 'dict', "'recursion'"): 1,
     ('utils/embedding_precision.py', 'dict', 'result.detail'): 1,
+    ('utils/encryption/encryption_service.py', 'attribute', 'reason'): 1,  # SecretUnavailable's code (decrypt_failed, ...); never a record's
     ('utils/indexing_timing.py', 'dict', 'reason'): 1,
     ('utils/spool.py', 'dict', "st.disabled_reason or 'not started'"): 1,
     ('web/errors.py', 'attribute', 'reason'): 1,

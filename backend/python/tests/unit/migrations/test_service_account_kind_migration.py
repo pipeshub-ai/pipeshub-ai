@@ -8,6 +8,7 @@ import pytest
 from app.migrations.service_account_kind_migration import (
     ServiceAccountKindMigrationService,
 )
+from tests.support.config_double import bridge_cas
 
 FLAG = "/migrations/service_account_kind_v1"
 
@@ -15,7 +16,9 @@ FLAG = "/migrations/service_account_kind_v1"
 def _service(provider, state=None) -> tuple[ServiceAccountKindMigrationService, MagicMock]:
     config = MagicMock()
     config.get_config = AsyncMock(return_value=state)
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     # The migration re-reads before recording done; keep answering the same.
     return ServiceAccountKindMigrationService(provider, config, MagicMock()), config
 
@@ -160,7 +163,9 @@ async def test_a_store_that_cannot_be_read_is_not_an_empty_key() -> None:
     provider = _provider({})
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=ConnectionError("etcd down"))
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     service = ServiceAccountKindMigrationService(provider, config, MagicMock())
 
     assert (await service.migrate())["success"] is False
@@ -176,7 +181,9 @@ async def test_a_list_that_changed_while_we_worked_is_not_recorded_done() -> Non
     config.get_config = AsyncMock(
         side_effect=[_staged("u1"), _staged("u1", "u2")]
     )
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     service = ServiceAccountKindMigrationService(provider, config, MagicMock())
 
     assert (await service.migrate())["stamped"] == 1
@@ -297,6 +304,12 @@ async def test_a_second_pass_does_not_rewrite_what_the_first_one_stamped() -> No
     # First pass sees the plain staged list; the second sees what it recorded.
     after_first = {**staged, "stampedUserIds": ["u1"]}
     config.get_config = AsyncMock(side_effect=[staged, after_first])
+    # The record is written through update_config; what it writes is what these assertions read.
+
+    async def update_config(key: str, mutate: object, **_: object) -> bool:
+        return bool(await config.set_config(key, mutate(staged)))  # the document the pass applied is the stored one
+
+    config.update_config = update_config
     service = ServiceAccountKindMigrationService(provider, config, MagicMock())
 
     first = await service.migrate()
@@ -330,7 +343,9 @@ async def test_a_changed_disabled_set_is_not_marked_done() -> None:
     newer = _staged("u1", "u2", disabled=["u2"])
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=[applied, newer])
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     service = ServiceAccountKindMigrationService(provider, config, MagicMock())
 
     assert (await service.migrate())["success"] is True
@@ -347,7 +362,9 @@ async def test_progress_does_not_write_a_stale_list_back() -> None:
     newer = _staged("u1", "u-not-yet", "u3")
     config = MagicMock()
     config.get_config = AsyncMock(side_effect=[applied, newer])
+    bridge_cas(config)
     config.set_config = AsyncMock()
+    bridge_cas(config)
     service = ServiceAccountKindMigrationService(provider, config, MagicMock())
 
     result = await service.migrate()

@@ -7,6 +7,7 @@ import { IClock, systemClock } from '../../../libs/types/clock';
 import { Logger } from '../../../libs/services/logger.service';
 import { PLATFORM_FEATURE_FLAGS } from '../constants/constants';
 import { getPlatformSettingsFromStore } from '../utils/util';
+import { flagSafeValue } from '../../../libs/secrets/secretKeys';
 
 export interface IFeatureFlags {
   /** Never throws. */
@@ -27,14 +28,20 @@ export class PlatformFeatureFlags implements IFeatureFlags {
   ) {}
 
   async isEnabled(key: string): Promise<boolean> {
+    let flags: Record<string, boolean> | null = null;
     try {
-      const flags = await this.load();
+      flags = await this.load();
       if (flags && typeof flags[key] === 'boolean') {
         return flags[key];
       }
     } catch (error) {
-      logger.warn('Feature flag lookup failed; using default', { key, error });
+      logger.warn('Feature flag lookup failed; using its safe value', {
+        key,
+        error,
+      });
     }
+    // Settings that could not be read are not "never saved": the flag's safe value, so an admin's opt-out is kept.
+    if (flags === null) return flagSafeValue(key) === true;
     return (
       PLATFORM_FEATURE_FLAGS.find((d) => d.key === key)?.defaultEnabled ?? false
     );

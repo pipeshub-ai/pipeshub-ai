@@ -13,6 +13,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.tools.base import (
     _PYTHON_TYPES,
     ParameterType,
@@ -779,6 +780,8 @@ class PipesHubStructuredToolAdapter(Tool):
                 result = await coroutine(**kwargs)
             else:
                 result = self._structured_tool.func(**kwargs)
+        except RunAborted:
+            raise
         except Exception as exc:
             # The executor logs it once, with its stack.
             return ToolOutput(success=False, error=str(exc), cause=exc, end_fields={"reason": "exception"})

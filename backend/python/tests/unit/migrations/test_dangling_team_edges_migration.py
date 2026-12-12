@@ -9,13 +9,14 @@ from app.migrations.dangling_team_edges_migration import (
     DanglingTeamEdgesMigrationService,
     run_dangling_team_edges_migration,
 )
+from tests.support.config_double import bridge_cas
 
 
 def _config(done: bool = False) -> MagicMock:
     config = MagicMock()
     config.get_config = AsyncMock(return_value={"done": True} if done else None)
     config.set_config = AsyncMock()
-    return config
+    return bridge_cas(config)  # the flag is written with update_config, through set_config
 
 
 @pytest.mark.asyncio

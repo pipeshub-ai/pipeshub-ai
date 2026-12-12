@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.config.constants.service import config_node_constants
 from app.modules.named_entities.domain.kinds import EntityKind, default_enabled_kinds
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 NAMED_ENTITIES_CONFIG_KEY = "/services/namedEntities"
 
@@ -73,6 +74,8 @@ async def load_named_entity_config(config_service) -> NamedEntityConfig:
             default={},
             use_cache=False,
         )
+    except SecretUnavailable:
+        raise
     except Exception:
         return NamedEntityConfig()
     if not isinstance(raw, dict) or not raw:

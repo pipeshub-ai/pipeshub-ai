@@ -3,11 +3,14 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Button } from '@radix-ui/themes';
+import { Box, Button, Flex } from '@radix-ui/themes';
+import { FootNote } from '@/app/components/ui/foot-note';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api';
 import { ServiceGate } from '@/app/components/ui/service-gate';
+import { StoredSettingsBanner } from '@/app/components/stored-settings-banner';
+import { claimStoredSettingsError, isStoreUnavailableError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import {
   useFeatureFlagsStore,
@@ -42,6 +45,15 @@ function TeamMcpServersPageContent() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [busyInstanceId, setBusyInstanceId] = useState<string | null>(null);
   const [authDialogInstance, setAuthDialogInstance] = useState<McpMyServerEntry | null>(null);
+  // A server record that cannot be read (SECRET_KEY) makes the list answer 503: the page says so instead of showing
+  // an empty catalog, and offers the one recovery, deleting the unreadable records (their ids cannot be reused).
+  const [storedSettingsError, setStoredSettingsError] = useState<StoredSettingsErrorKind | null>(null);
+  const [storeUnavailable, setStoreUnavailable] = useState(false);
+  const [confirmDeleteUnreadable, setConfirmDeleteUnreadable] = useState(false);
+  const [isDeletingUnreadable, setIsDeletingUnreadable] = useState(false);
+  // The agents that had a deleted unreadable server attached: shown until dismissed, so the admin can reattach the
+  // server once it is added again.
+  const [agentsThatLostAServer, setAgentsThatLostAServer] = useState<{ id: string; name: string }[]>([]);
 
   const serverId = searchParams.get('serverId');
   const justAdded = searchParams.get('added') === '1';
@@ -79,19 +91,28 @@ function TeamMcpServersPageContent() {
     const s = useMcpTeamStore.getState();
     s.setLoading(true);
     try {
-      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all([
+      const reads = [
         McpServersApi.getCatalog({ limit: 200 }),
         McpServersApi.getMyMcpServers(false),
         McpServersApi.listInstances(),
-      ]);
+      ] as const;
+      // The note shows one stored-settings failure for all three reads, so none of them may also toast.
+      for (const read of reads) read.catch(claimStoredSettingsError);
+      const [catalogRes, myServersRes, allInstancesRes] = await Promise.all(reads);
       if (requestId !== loadRequestIdRef.current) return;
       s.setTemplates(catalogRes.templates);
       s.setCustomStdioAllowed(catalogRes.customStdioAllowed === true);
       // The admin's own personal servers live on their personal page, not in the org catalog.
       s.setInstances(orgInstancesWithStatus(allInstancesRes.instances, myServersRes.instances));
+      setStoredSettingsError(null);
+      setStoreUnavailable(false);
     } catch (error: unknown) {
       if (requestId !== loadRequestIdRef.current) return;
-      toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
+      const kind = claimStoredSettingsError(error);
+      setStoredSettingsError(kind);
+      const outage = !kind && isStoreUnavailableError(error);
+      setStoreUnavailable(outage);
+      if (!kind && !outage) toastApiFailure(error, t('workspace.mcpServers.toasts.loadError'));
     } finally {
       if (requestId === loadRequestIdRef.current) s.setLoading(false);
     }
@@ -130,6 +151,25 @@ function TeamMcpServersPageContent() {
       setIsDeleting(false);
     }
   }, [store, loadData, t, serverId, router]);
+
+  const handleDeleteUnreadable = useCallback(async () => {
+    setIsDeletingUnreadable(true);
+    try {
+      const { deleted } = await McpServersApi.deleteUnreadableInstances();
+      toast.success(t('storedSettings.deletedUnreadable', { count: deleted.length }));
+      const agents = new Map<string, { id: string; name: string }>();
+      for (const entry of deleted) for (const agent of entry.referencingAgents) agents.set(agent.id, agent);
+      setAgentsThatLostAServer([...agents.values()]);
+      setConfirmDeleteUnreadable(false);
+      void loadData();
+    } catch (error) {
+      const kind = claimStoredSettingsError(error);
+      if (kind) setStoredSettingsError(kind);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.deleteError'));
+    } finally {
+      setIsDeletingUnreadable(false);
+    }
+  }, [loadData, t]);
 
   // ── Auth: OAuth popup + api_token/headers dialog (mirrors the personal page) ──
 
@@ -243,6 +283,46 @@ function TeamMcpServersPageContent() {
           onReconnect={handleAuthenticate}
           onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
           onAdd={store.openCreateFromTemplate}
+          listUnavailable={storedSettingsError === 'unreadable' || storeUnavailable}
+          notice={
+            storedSettingsError || storeUnavailable || agentsThatLostAServer.length > 0 ? (
+              <Flex direction="column" gap="3">
+                <StoredSettingsBanner
+                  kind={storedSettingsError}
+                  onReplace={isAdmin ? () => setConfirmDeleteUnreadable(true) : undefined}
+                  actionLabelKey="storedSettings.deleteUnreadable"
+                  actionHintKey="storedSettings.deleteUnreadableHint"
+                />
+                {storeUnavailable && (
+                  <Box role="alert" data-testid="mcp-store-unavailable">
+                    <FootNote tone="caution">{t('workspace.mcpServers.unavailable')}</FootNote>
+                  </Box>
+                )}
+                {agentsThatLostAServer.length > 0 && (
+                  <Box role="status" data-testid="mcp-deleted-unreadable-agents">
+                    <FootNote
+                      tone="caution"
+                      icon="warning"
+                      action={
+                        <Button size="1" variant="soft" color="gray" onClick={() => setAgentsThatLostAServer([])}>
+                          {t('storedSettings.dismiss')}
+                        </Button>
+                      }
+                    >
+                      <Flex as="span" direction="column" gap="1">
+                        <span>
+                          {t('storedSettings.deletedUnreadableAgents', { count: agentsThatLostAServer.length })}
+                        </span>
+                        {agentsThatLostAServer.map((agent) => (
+                          <span key={agent.id}>{agent.name || agent.id}</span>
+                        ))}
+                      </Flex>
+                    </FootNote>
+                  </Box>
+                )}
+              </Flex>
+            ) : null
+          }
           footer={
             <EnterpriseFeatureNotice availableIn="enterprise"
               title={t('workspace.mcpServers.enterprise.userServersTitle')}
@@ -289,6 +369,18 @@ function TeamMcpServersPageContent() {
         isLoading={isDeleting}
         confirmLoadingLabel={t('action.deleting')}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <ConfirmationDialog
+        open={confirmDeleteUnreadable}
+        onOpenChange={setConfirmDeleteUnreadable}
+        title={t('storedSettings.deleteUnreadable')}
+        message={t('storedSettings.deleteUnreadableConfirm')}
+        confirmLabel={t('workspace.mcpServers.cta.delete')}
+        confirmVariant="danger"
+        isLoading={isDeletingUnreadable}
+        confirmLoadingLabel={t('action.deleting')}
+        onConfirm={() => void handleDeleteUnreadable()}
       />
     </>
   );

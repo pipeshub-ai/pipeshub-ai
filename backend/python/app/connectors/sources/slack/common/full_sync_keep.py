@@ -384,7 +384,9 @@ class SlackFullSyncKeepMixin:
             )
         path = self._pending_threads_path(channel_id)
         if pending or not self._delete_empty_pending_threads:
-            saved = await self.config_service.set_config(path, {"thread_ts": pending}, keep_in_cache=False)
+            value = {"thread_ts": pending}
+            # update_config: a connector key is written only by compare-and-set.
+            saved = await self.config_service.update_config(path, lambda _current: value, keep_in_cache=False)
         else:
             saved = await delete_config_confirmed(self.config_service, path)
         if not saved:

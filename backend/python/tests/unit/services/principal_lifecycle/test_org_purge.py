@@ -19,6 +19,7 @@ from app.services.principal_lifecycle.purge_results import (
     org_result_key,
     write_org,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -98,6 +99,7 @@ class Graph:
         return self.nodes_left
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class Config:
     def __init__(self, keys: dict | None = None) -> None:
         self.keys = dict(keys or {})

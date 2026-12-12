@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from tests.support.config_double import bridge_cas
+
 if TYPE_CHECKING:
     from app.connectors.sources.slack.team.connector import ProcessingContext
 
@@ -46,6 +48,8 @@ def _make_connector():
     # Threads pending a retry of their replies live in the config store.
     config_svc.get_config = AsyncMock(return_value=None)
     config_svc.set_config = AsyncMock(return_value=True)
+    # Writes go through compare-and-set; the double runs it over get_config/set_config above.
+    bridge_cas(config_svc)
 
     # Patch the base-class __init__ so we don't need full DI wiring
     with patch.object(SlackConnector, "__init__", lambda self, *a, **kw: None):

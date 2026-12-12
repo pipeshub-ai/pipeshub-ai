@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
-import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { SecretUnavailable } from '../../../libs/errors/encryption.errors';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { decodeStored } from '../../../libs/secrets/updateConfig';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
 
 /**
@@ -166,25 +167,27 @@ export async function readMembership(
   return evaluateMembership(entries, now);
 }
 
-/** The stored blob as saved (decrypted), including fields the typed reader drops. */
+/**
+ * The stored blob as saved (decrypted), including fields the typed reader drops. Absent is {}; one that is stored but
+ * cannot be read raises SecretUnavailable (503), so a caller never saves over it.
+ */
 export async function readStoredPlatformBlob(
-  keyValueStoreService: KeyValueStoreService,
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
 ): Promise<Record<string, unknown>> {
   const encrypted = await keyValueStoreService.get<string>(
     configPaths.platform.settings,
   );
   if (!encrypted) return {};
-  const cfg = loadConfigurationManagerConfig();
-  try {
-    const parsed: unknown = JSON.parse(
-      EncryptionService.getInstance(cfg.algorithm, cfg.secretKey).decrypt(
-        encrypted,
-      ),
+  const parsed = decodeStored<unknown>(
+    configPaths.platform.settings,
+    encrypted,
+    configCipher(),
+  );
+  if (parsed === null || typeof parsed !== 'object') {
+    throw new SecretUnavailable(
+      'unknown_format',
+      configPaths.platform.settings,
     );
-    return parsed !== null && typeof parsed === 'object'
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
   }
+  return parsed as Record<string, unknown>;
 }

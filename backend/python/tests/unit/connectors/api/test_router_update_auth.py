@@ -27,6 +27,7 @@ from app.connectors.api.router import (
     update_connector_instance_auth_config,
 )
 from app.utils.user_messages import not_found
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
 
 _ROUTER = "app.connectors.api.router"
@@ -131,6 +132,7 @@ def _make_config_service(
     svc = AsyncMock()
     svc.get_config = AsyncMock(side_effect=_get_config)
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 
@@ -997,6 +999,7 @@ class TestExistingOAuthConfigsNotAList:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=_get_config)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         registry = _make_connector_registry()
         container = _make_container(config_service)
@@ -1048,6 +1051,7 @@ class TestExistingConfigEmpty:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=_get_config)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         registry = _make_connector_registry()
         container = _make_container(config_service)

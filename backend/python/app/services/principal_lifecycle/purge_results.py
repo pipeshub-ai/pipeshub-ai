@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigConflict
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -37,7 +38,11 @@ async def org_purge_requested(config_service: ConfigurationService, org_id: str)
 
 async def _store(config_service: ConfigurationService, key: str, value: dict[str, Any], what: str) -> None:
     """Raises when the store refuses the write: the event is then redelivered instead of Node waiting for nothing."""
-    if not await config_service.set_config(key, value, keep_in_cache=False):
+    try:
+        stored = await config_service.update_config(key, lambda _current: value, keep_in_cache=False)
+    except (ConnectionError, ConfigConflict) as e:
+        raise RuntimeError(f"{what} was not stored") from e
+    if not stored:
         raise RuntimeError(f"{what} was not stored")
 
 

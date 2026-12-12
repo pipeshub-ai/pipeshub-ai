@@ -149,6 +149,7 @@ async def test_the_delete_route_publishes_every_payload() -> None:
     kafka = AsyncMock()
     container = MagicMock()
     container.logger = MagicMock(return_value=MagicMock())
+    container.config_service.return_value.get_config = AsyncMock(return_value={})  # settings never saved
 
     await delete_record("mail-1", _mock_request(container=container), graph, kafka)
 
@@ -182,6 +183,7 @@ async def test_the_delete_route_reports_the_record_whose_cleanup_did_not_go_out(
 
     container = MagicMock()
     container.logger = MagicMock(return_value=MagicMock())
+    container.config_service.return_value.get_config = AsyncMock(return_value={})  # settings never saved
     with patch("app.connectors.api.router.retry_async", side_effect=publish):
         response = await delete_record("mail-1", _mock_request(container=container), graph, AsyncMock())
 

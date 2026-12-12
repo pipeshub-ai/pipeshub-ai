@@ -30,6 +30,7 @@ from app.modules.record_metadata.schemas import (
     latest_key,
     schema_key,
 )
+from tests.support.config_double import bridge_cas
 
 ORG, CONNECTOR = "org-1", "conn-1"
 
@@ -43,6 +44,7 @@ class _Config:
         self.get_config = AsyncMock(side_effect=self._get)
         self.create_config_if_absent = AsyncMock(side_effect=self._create)
         self.set_config = AsyncMock(side_effect=self._set)
+        bridge_cas(self)
 
     async def _set(self, key: str, value: Any) -> bool:  # noqa: ANN401
         self.values[key] = value
@@ -82,6 +84,8 @@ class TestRegistry:
         assert [p["name"] for p in stored["properties"]] == ["a", "b"]
         # Reads skip the cache and fail loudly, so an outage never reads as "no schema yet".
         for call in config.get_config.await_args_list:
+            if "default" in call.kwargs:
+                continue  # the read inside update_config (the double builds it on get_config)
             assert call.kwargs == {"use_cache": False, "raise_on_error": True}
         # Only the latest pointer is ever rewritten; a version never is.
         assert [c.args[0] for c in config.set_config.await_args_list] == [latest_key(CONNECTOR)]

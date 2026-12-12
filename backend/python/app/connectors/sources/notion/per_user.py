@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthProvider,
@@ -263,7 +264,10 @@ async def _refresh_connection_locked(
             connector_id, config_service=config_service, org_id=org_id, logger=logger
         )
         # Stored below, and only over the refresh token spent here.
-        provider = OAuthProvider(oauth_config, config_service, connection_path(connector_id, connection.user_id))
+        provider = OAuthProvider(
+            oauth_config, config_service, connection_path(connector_id, connection.user_id),
+            refresh_token_of=_connection_refresh_token,
+        )
         try:
             token = await provider.refresh_access_token(stored.refresh_token, persist=False)
         finally:
@@ -305,12 +309,23 @@ async def _refresh_connection_locked(
     return True
 
 
+def _connection_refresh_token(record: dict[str, Any]) -> str | None:
+    """The refresh token a stored connection holds: the rotated one the provider stored under ``credentials``, else the one
+    the connection was saved with (``refreshToken``)."""
+    rotated = record.get("credentials")
+    if isinstance(rotated, dict) and rotated.get("refresh_token"):
+        return rotated["refresh_token"]
+    return record.get("refreshToken")
+
+
 async def _drop_rotated(config_service: ConfigurationService, connector_id: str, user_id: str) -> None:
-    path = connection_path(connector_id, user_id)
-    data = await config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
-    if isinstance(data, dict) and "credentials" in data:
+    def drop(data: Any) -> Any:  # noqa: ANN401
+        if not (isinstance(data, dict) and "credentials" in data):
+            return NO_CHANGE
         del data["credentials"]
-        await config_service.set_config(path, data, keep_in_cache=False)
+        return data
+
+    await config_service.update_config(connection_path(connector_id, user_id), drop, keep_in_cache=False)
 
 
 def _adopt(connection: UserConnection, stored: UserConnection) -> None:

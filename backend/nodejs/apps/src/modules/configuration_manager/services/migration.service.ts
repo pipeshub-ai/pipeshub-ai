@@ -1,3 +1,6 @@
+import { compareAndSetConfig } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
+import { setMigrationFlag } from '../../../libs/secrets/migrationFlag';
 import { inject, injectable } from 'inversify';
 import { Logger } from '../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -342,7 +345,8 @@ export class MigrationService {
           'No organisation found — fresh setup detected. ' +
             'Marking connector sync schedule migration as done without backfill.',
         );
-        await this.keyValueStoreService.set(
+        await setMigrationFlag(
+          this.keyValueStoreService,
           configPaths.connectorSyncScheduledJobsMigrationV2,
           'true',
         );
@@ -448,11 +452,14 @@ export class MigrationService {
     aiModels['llm'] = llmConfigs;
     aiModels['embedding'] = embeddingConfigs;
 
-    const encryptedAiModels = EncryptionService.getInstance(
-      this.configManagerConfig.algorithm,
-      this.configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(aiModels));
-    await this.keyValueStoreService.set(configPaths.aiModels, encryptedAiModels);
+    // Written only if the document is still the bytes that were migrated.
+    await compareAndSetConfig(
+      this.keyValueStoreService,
+      configCipher(),
+      configPaths.aiModels,
+      encryptedAIConfig,
+      aiModels,
+    );
 
     this.logger.info('✅ Ai models configurations migrated');
   }

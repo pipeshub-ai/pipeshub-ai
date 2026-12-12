@@ -91,6 +91,32 @@ describe('useToolsetTypeInstanceList', () => {
     await waitFor(() => expect(result.current.typeListLoading).toBe(false));
     expect(result.current.typeListInstances).toEqual([]);
     expect(result.current.typeListFilterCounts).toBeNull();
+    expect(result.current.typeListStoredSettingsError).toBeNull();
+  });
+
+  it('reports stored instances that cannot be read as such, not as an empty list', async () => {
+    api.getMyToolsets.mockRejectedValue({
+      type: 'SERVER_ERROR',
+      message: 'x',
+      statusCode: 503,
+      originalError: { response: { status: 503, data: { error: { code: 'CONFIG_UNREADABLE' } } } },
+    });
+    const { result } = setup();
+    await waitFor(() => expect(result.current.typeListLoading).toBe(false));
+    expect(result.current.typeListStoredSettingsError).toBe('unreadable');
+    expect(result.current.typeListInstances).toEqual([]);
+  });
+
+  it('clears the report once the instances can be read again', async () => {
+    api.getMyToolsets
+      .mockRejectedValueOnce({ response: { status: 503, data: { error: { code: 'CONFIG_UNREADABLE' } } } })
+      .mockResolvedValue(page('calendar', ['Calendar']));
+    const { result, rerender } = setup();
+    await waitFor(() => expect(result.current.typeListStoredSettingsError).toBe('unreadable'));
+    rerender({ type: 'drive' });
+    rerender({ type: 'calendar' });
+    await waitFor(() => expect(result.current.typeListInstances).toHaveLength(1));
+    expect(result.current.typeListStoredSettingsError).toBeNull();
   });
 
   it("says why the list didn't load, under the page's title", async () => {

@@ -47,6 +47,7 @@ from app.agents.agent_loop.tool_approvals import (
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.agents.adapter.support.scripted_transport import (
     ScriptedStep,
@@ -83,6 +84,10 @@ class _Store:
         self.ttls[key] = ttl_seconds
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the rule write fail too.
+        return await self.set_config(key, mutate(copy.deepcopy(self.values.get(key))), **kwargs)
+
     async def create_config_if_absent(self, key: str, value: Any, *, ttl_seconds: int | None = None) -> bool:  # noqa: ANN401
         if key in self.values:
             return False
@@ -92,6 +97,8 @@ class _Store:
 
     def pending(self) -> list[dict[str, Any]]:
         return [v for k, v in self.values.items() if "/tool-approvals/pending/" in k]
+
+bridge_cas_class(_Store)
 
 
 _ASK, _ALLOW, _BLOCK = "ask", "allow", "block"

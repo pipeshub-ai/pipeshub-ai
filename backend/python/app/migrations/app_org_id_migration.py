@@ -2,6 +2,7 @@ from typing import Any
 
 from app.config.configuration_service import ConfigurationService
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 
@@ -25,6 +26,8 @@ class AppOrgIdMigrationService:
         try:
             flag = await self.config_service.get_config(self.MIGRATION_FLAG_KEY)
             return bool(flag and flag.get("done") is True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.debug(f"Unable to read migration flag (assuming not done): {e}")
             return False
@@ -47,11 +50,8 @@ class AppOrgIdMigrationService:
                 f"⚠️ {ambiguous} App(s) without orgId are linked to several organizations; left unset"
             )
         try:
-            await self.config_service.set_config(
-                self.MIGRATION_FLAG_KEY,
-                {"done": True, "backfilled": backfilled, "ambiguous": ambiguous,
-                 "timestamp": get_epoch_timestamp_in_ms()},
-            )
+            await self.config_service.update_config(self.MIGRATION_FLAG_KEY, lambda _current: {"done": True, "backfilled": backfilled, "ambiguous": ambiguous,
+                 "timestamp": get_epoch_timestamp_in_ms()})
         except Exception as e:
             self.logger.warning(f"⚠️ Failed to set the App orgId migration flag: {e}; it will re-run (harmlessly)")
         return {"success": True, "backfilled": backfilled, "ambiguous": ambiguous}

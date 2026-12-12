@@ -30,6 +30,7 @@ from msgraph_core.middleware.async_graph_transport import AsyncGraphTransport
 from packaging.version import Version
 from requests.structures import CaseInsensitiveDict
 
+from app.config.configuration_service import NO_CHANGE
 from app.connectors.core.base.data_processor.source_accounts import SourceAccounts
 from app.services.graph_db.common.record_visibility import is_live_record
 
@@ -261,6 +262,12 @@ class FakeConfigService:
         self.values[path] = json.loads(json.dumps(value))
         return True
 
+    async def update_config(self, path: str, mutate: Any, *, default: object = None, **_: object) -> bool:  # noqa: ANN401
+        # Through this fake's own set_config, so a test that makes it refuse or raise sees the write do the same.
+        updated = mutate(await self.get_config(path, default))
+        if inspect.isawaitable(updated):
+            updated = await updated
+        return True if updated is NO_CHANGE else await self.set_config(path, updated)
     async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
         if await self.get_config(path) != expected:
             return False

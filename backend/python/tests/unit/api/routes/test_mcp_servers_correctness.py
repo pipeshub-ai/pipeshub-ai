@@ -296,6 +296,7 @@ class TestCredentialResetOnEdit:
         store.set_config, store.delete_config = _set, _delete
         await update_instance(route_request(store), "inst-1", _update_payload(url="https://moved.example.com/mcp"))
 
+        # the purge comes first so a failed purge saves nothing; a refused edit (409) is refused before either
         assert order.index("delete /services/mcp/credentials/inst-1/admin-a") < order.index(f"set {INSTANCE_PATH}")
 
 

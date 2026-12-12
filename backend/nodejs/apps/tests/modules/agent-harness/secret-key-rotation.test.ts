@@ -20,6 +20,7 @@ import {
 import {
   ConfigStoreReencryptStep,
   DataKeyRewrapStep,
+  KeyFenceStep,
   OAuthClientSecretStep,
   type ClientSecretStore,
   type ForOrg,
@@ -34,6 +35,7 @@ import {
   secretKeyRing,
   SecretKeyRingError,
 } from '../../../src/libs/encryptor/secret-key-ring';
+import { FENCE_KEY, fingerprintOfSecret, parseFence } from '../../../src/libs/secrets/keyFence';
 import { SealedContentError } from '../../../src/modules/agent-harness/domain/errors';
 
 const ALG = 'aes-256-gcm';
@@ -280,8 +282,8 @@ describe('ADR-KEY-01: rotating SECRET_KEY', () => {
       expect(ring.decryptDetailed(sealed)).to.deep.equal({ plaintext: 'value', current: false });
       const rewritten = ring.encrypt('value');
       expect(ring.decryptDetailed(rewritten)).to.deep.equal({ plaintext: 'value', current: true });
-      expect(() => cipherOf(oldKey).decrypt(rewritten)).to.throw(/Decryption failed/);
-      expect(() => cipherOf(secret()).decrypt(sealed)).to.throw(/Decryption failed/);
+      expect(() => cipherOf(oldKey).decrypt(rewritten)).to.throw(/cannot be read/);
+      expect(() => cipherOf(secret()).decrypt(sealed)).to.throw(/cannot be read/);
     });
 
     it('KR-3: the process-wide cipher takes the ring only for the deployment\'s own key', () => {
@@ -299,7 +301,7 @@ describe('ADR-KEY-01: rotating SECRET_KEY', () => {
         expect(platform.decryptDetailed(cipherOf(oldKey).encrypt('x')).current).to.equal(false);
         holder.instance = undefined;
         const other = EncryptionService.getInstance(ALG, hashedSecret(secret()));
-        expect(() => other.decrypt(cipherOf(oldKey).encrypt('x'))).to.throw(/Decryption failed/);
+        expect(() => other.decrypt(cipherOf(oldKey).encrypt('x'))).to.throw(/cannot be read/);
         holder.instance = undefined;
         process.env.SECRET_KEY_NEXT = newKey;
         // A broken ring here: the caller's key reads alone (the services refuse the ring before this).
@@ -361,7 +363,7 @@ describe('ADR-KEY-01: rotating SECRET_KEY', () => {
       expect((await new OrgDataKeys({ store, kek: after.kek }).byRef(ORG_A, writtenBefore)).key.equals(writtenBefore.key)).to.equal(true);
       expect((await new OrgDataKeys({ store, kek: before.kek }).byRef(ORG_B, writtenAfter)).key.equals(writtenAfter.key)).to.equal(true);
       // A build from before the ring reads only its one key: it must not run during the switch.
-      expect(() => cipherOf(oldKey).decrypt(after.cipher.encrypt('c'))).to.throw(/Decryption failed/);
+      expect(() => cipherOf(oldKey).decrypt(after.cipher.encrypt('c'))).to.throw(/cannot be read/);
     });
   });
 
@@ -578,6 +580,42 @@ describe('ADR-KEY-01: rotating SECRET_KEY', () => {
       const rewrap = new DataKeyRewrapStep(w.store, ringKek(w.newKey, w.oldKey), sameOrg);
       const dry = await rewrap.run({ apply: false, checkpoint: () => undefined, progress: () => undefined });
       expect(dry.unreadable).to.equal(1);
+    });
+  });
+
+  describe('the key fence moves last (KR-18)', () => {
+    const fenceOf = (raw: string, quoted: boolean): string => {
+      const record = JSON.stringify({ v: 1, fp: fingerprintOfSecret(raw), since: 'x' });
+      return quoted ? JSON.stringify(record) : record;
+    };
+    const stepFor = (kv: MemoryKv, ...raws: string[]): KeyFenceStep =>
+      new KeyFenceStep(kv, raws.map(fingerprintOfSecret));
+    const apply: StepContext = { apply: true, checkpoint: () => undefined, progress: () => undefined };
+    const survey: StepContext = { ...apply, apply: false };
+
+    for (const quoted of [true, false]) {
+      it(`rotate moves a fence on the previous key and keeps its ${quoted ? 'JSON-quoted' : 'plain'} form; the new key alone then passes it`, async () => {
+        const [oldKey, newKey] = [secret(), secret()];
+        const kv = new MemoryKv();
+        kv.values.set(FENCE_KEY, fenceOf(oldKey, quoted));
+        const step = stepFor(kv, newKey, oldKey);
+        expect(await step.run(survey)).to.include({ total: 1, previous: 1, moved: 0 });
+        expect(await step.run(apply)).to.include({ total: 1, current: 1, moved: 1, previous: 0 });
+        const raw = kv.values.get(FENCE_KEY) as string;
+        expect(typeof JSON.parse(raw) === 'string').to.equal(quoted);
+        expect(parseFence(raw)).to.deep.equal({ state: 'ok', fp: fingerprintOfSecret(newKey) });
+        expect(await stepFor(kv, newKey).run(survey)).to.include({ current: 1, previous: 0, unreadable: 0 });
+      });
+    }
+
+    it('a fence naming a third key, or one that cannot be read, is unreadable and never moved; none is nothing to do', async () => {
+      for (const value of [fenceOf(secret(), false), '{"v": 9}']) {
+        const kv = new MemoryKv();
+        kv.values.set(FENCE_KEY, value);
+        expect(await stepFor(kv, secret(), secret()).run(apply)).to.include({ unreadable: 1, moved: 0 });
+        expect(kv.values.get(FENCE_KEY)).to.equal(value);
+      }
+      expect(await stepFor(new MemoryKv(), secret()).run(apply)).to.include({ total: 0, unreadable: 0 });
     });
   });
 });

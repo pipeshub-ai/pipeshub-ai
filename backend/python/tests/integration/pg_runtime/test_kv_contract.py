@@ -14,11 +14,21 @@ pytest.importorskip("fakeredis.aioredis")
 
 from collections.abc import Callable
 
+from app.config.key_value_store import KeyValueStore
 from app.config.providers.postgres_store import PostgresKeyValueStore
 from app.config.providers.redis import redis_store as redis_store_module
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.inprocess_provider import InProcessRedisProvider
+
+
+async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
+    """A compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the
+    exact bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)
 
 SER = lambda v: json.dumps(v).encode()  # noqa: E731
 DE = lambda b: json.loads(b)  # noqa: E731
@@ -176,25 +186,25 @@ async def test_a_failing_purge_does_not_fail_the_write(runtime, uid) -> None:
 
 async def test_compare_and_set_semantics(make_store) -> None:
     s, k = make_store(), make_store.p + "cas"
-    assert await s.compare_and_set(k, None, {"n": 1}) is True
-    assert await s.compare_and_set(k, None, {"n": 2}) is False  # present: not absent
-    assert await s.compare_and_set(k, {"n": 0}, {"n": 2}) is False  # stale
+    assert await _cas(s, k, None, {"n": 1}) is True
+    assert await _cas(s, k, None, {"n": 2}) is False  # present: not absent
+    assert await _cas(s, k, {"n": 0}, {"n": 2}) is False  # stale
     assert await s.get_key(k) == {"n": 1}
-    assert await s.compare_and_set(k, {"n": 1}, {"n": 2}) is True
+    assert await _cas(s, k, {"n": 1}, {"n": 2}) is True
     assert await s.get_key(k) == {"n": 2}
-    assert await s.compare_and_set(make_store.p + "absent", {"n": 1}, {"n": 2}) is False
+    assert await _cas(s, make_store.p + "absent", {"n": 1}, {"n": 2}) is False
 
 
 async def test_compare_and_set_treats_an_expired_key_as_absent_and_writes_no_ttl(make_store) -> None:
     s, k = make_store(), make_store.p + "cas-ttl"
     await s.create_key(k, "old", ttl=1)
-    assert await s.compare_and_set(k, "old", "new") is True
+    assert await _cas(s, k, "old", "new") is True
     await asyncio.sleep(1.3)
     assert await s.get_key(k) == "new"  # the swap dropped the TTL, as an overwrite does
     await s.create_key(k, "dead", ttl=1)
     await asyncio.sleep(1.3)
-    assert await s.compare_and_set(k, "dead", "x") is False
-    assert await s.compare_and_set(k, None, "fresh") is True
+    assert await _cas(s, k, "dead", "x") is False
+    assert await _cas(s, k, None, "fresh") is True
     assert await s.get_key(k) == "fresh"
 
 
@@ -206,7 +216,7 @@ async def test_concurrent_compare_and_set_has_exactly_one_winner(make_store, exp
         await make_store().create_key(k, expected)
     writers = [make_store() for _ in range(8)]
     results = await asyncio.gather(
-        *(w.compare_and_set(k, expected, {"accounts": [i]}) for i, w in enumerate(writers))
+        *(_cas(w, k, expected, {"accounts": [i]}) for i, w in enumerate(writers))
     )
     assert results.count(True) == 1, results
     assert await make_store().get_key(k) == {"accounts": [results.index(True)]}

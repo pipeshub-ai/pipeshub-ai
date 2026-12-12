@@ -738,14 +738,17 @@ class TrashPurger:
         return PurgeState.from_dict(raw)
 
     async def _save_state(self, state: PurgeState) -> None:
-        if not await self.config_service.set_config(STATE_KEY, state.to_dict()):
+        # The lease first: a holder that lost it (it expired during a slow page) must not overwrite the new holder's progress.
+        if not await self.lock.refresh():
+            raise TrashPurgeError("lost the purge lease; its progress was not saved")
+        if not await self.config_service.update_config(STATE_KEY, lambda _current: state.to_dict()):
             raise TrashPurgeError("could not save the purge's progress")
 
     async def _save_outbox(self, key: str, org_id: str, items: dict[str, dict]) -> None:
-        # Before the graph delete: once a record is gone, this is the only record of what it owed.
-        if not await self.config_service.set_config(
-            key, {"orgId": org_id, "createdAt": self.clock(), "items": items}
-        ):
+        # Before the graph delete: once a record is gone, this is the only record of what it owed. Under the lease, as the state is.
+        if not await self.lock.refresh():
+            raise TrashPurgeError("lost the purge lease; the cleanup a purge page owes was not saved")
+        if not await self.config_service.update_config(key, lambda _current: {"orgId": org_id, "createdAt": self.clock(), "items": items}):
             raise TrashPurgeError("could not save the cleanup a purge page owes")
 
     async def _forget_outbox(self, key: str) -> None:

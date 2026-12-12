@@ -1,5 +1,6 @@
 'use client';
 
+import { isSettingsUnreadableToastOpen } from '@/lib/api/error-toast';
 import { toast } from '@/lib/store/toast-store';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 
@@ -8,6 +9,8 @@ import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
  * so members are told who can fix it instead of getting a button they can't use.
  */
 export function showNoModelToast(): void {
+  // Models that are stored but unreadable are not "not configured"; that error is already on screen.
+  if (isSettingsUnreadableToastOpen()) return;
   // Unknown (profile still loading) counts as a member: never offer a page they may not open.
   if (selectIsAdmin(useUserStore.getState()) !== true) {
     toast.warning('No AI model configured', {

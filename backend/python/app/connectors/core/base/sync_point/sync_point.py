@@ -5,7 +5,10 @@ from typing import Any, Dict, List, Optional
 from app.connectors.core.base.data_processor.source_accounts import settle_listings
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.interfaces.sync_point.isync_point import ISyncPoint
-from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.encryption.encryption_service import (
+    EncryptionService,
+    SecretUnavailable,
+)
 from app.utils.encryption.secret_key_ring import (
     deployment_cipher_key,
     secret_key_configured,
@@ -129,6 +132,9 @@ class SyncPoint(ISyncPoint):
                     decrypted_value = self.encryption_service.decrypt(decrypted_data[field])
                     decrypted_data[field] = decrypted_value
                     del decrypted_data[marker]
+                except SecretUnavailable:
+                    # Handing back the ciphertext as if it were the value lets the next write store it as one.
+                    raise
                 except Exception as e:
                     logging.warning(f"Failed to decrypt {field}: {e}")
 

@@ -1,27 +1,47 @@
 # src/config/configuration_service.py
 import asyncio
+import contextlib
+import copy
+import inspect
 import logging
 import os
+import random
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
 
 import dotenv
 from cachetools import LRUCache, TTLCache
+from fastapi import HTTPException
 
 from app.config.constants.service import (
     RedisDefaults,
     RedisEnv,
     config_node_constants,
 )
+from app.config.key_fence import KeyFenced
 from app.config.key_value_store import KeyValueStore
+from app.config.replace_unreadable import current_grant
+from app.config.secret_keys import (
+    check_key_name,
+    deletion_allowed,
+    is_secret_bearing,
+    org_matches,
+    recovery_fields_for,
+    replacement_problem,
+)
 from app.services.messaging.config import RedisConfig
 from app.utils.encryption.component_key import (
     COMPONENT_DOCUMENTS,
     component_identity,
     process_cipher_key,
 )
-from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.encryption.encryption_service import (
+    EncryptionService,
+    SecretUnavailable,
+)
 
 _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
@@ -32,6 +52,111 @@ CHANGE_HEARTBEAT_KEY = "/system/config-change-heartbeat"
 # Upper bound on how long close() waits for the watch thread to hand over the
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
+_UNREADABLE_LOG_INTERVAL_SECONDS = 60.0
+_DEFAULT_KV_OPERATION_TIMEOUT_MS = 5000  # Node's DEFAULT_KV_OPERATION_TIMEOUT_MS (libs/keyValueStore/outageGuard.ts)
+_KV_LIST_TIMEOUT_FACTOR = 6  # Node's KV_LIST_TIMEOUT_FACTOR: a listing walks the whole store, or a directory of it
+
+
+def _kv_read_timeout_seconds() -> float:
+    try:
+        ms = float(os.environ.get("KV_OPERATION_TIMEOUT_MS", ""))
+    except ValueError:
+        ms = 0
+    return (ms if ms > 0 else _DEFAULT_KV_OPERATION_TIMEOUT_MS) / 1000
+
+
+async def _bounded_read(read: Awaitable[Any], deadline_factor: int = 1) -> Any:  # noqa: ANN401
+    """A store read that does not answer within ``KV_OPERATION_TIMEOUT_MS`` is a ``ConnectionError`` (a paused store
+    never answers), which the callers answer as ``ConfigStoreUnavailable`` (503) or as their default. Reads only: a
+    write that timed out could still land, so writes keep the store's own timeouts."""
+    try:
+        return await asyncio.wait_for(read, _kv_read_timeout_seconds() * deadline_factor)
+    except TimeoutError as e:
+        raise ConnectionError("the configuration store did not answer in time") from e
+
+
+class ConfigConflict(HTTPException):
+    """A read-modify-write lost to a concurrent writer on every attempt. Nothing was written (409 ``CONFIG_CONFLICT``)."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(
+            status_code=409,
+            detail={
+                "code": "CONFIG_CONFLICT",
+                "message": "The configuration was changed by someone else. Nothing was changed; try again.",
+            },
+        )
+
+
+class ConfigStoreUnavailable(ConnectionError, HTTPException):
+    """The store could not be reached, for a read-modify-write or for a read that raises (503). Never a 500: the
+    request may simply be retried.
+
+    Still a ``ConnectionError``, so callers that retry, log or classify a store outage see the class they did; a route
+    that lets an ``HTTPException`` through answers it as such, and the installed handler answers a route's 500 raised
+    while handling one as this 503 (``app.config.secret_unavailable_handler``). The store's own error is its
+    ``__cause__``. ``read=True`` is a read that writes nothing, so its detail doesn't speak of a change.
+    """
+
+    def __init__(self, key: str, *, read: bool = False) -> None:
+        self.key = key
+        ConnectionError.__init__(self, f"The configuration store could not be reached for {key}")
+        HTTPException.__init__(
+            self,
+            status_code=503,
+            detail=(
+                "The settings store couldn't be reached. Please try again in a moment."
+                if read
+                else "The settings store couldn't be reached, so the change wasn't confirmed. Please try again in a moment."
+            ),
+            headers={"Retry-After": "5"},  # the web app asks again by itself, as for any store outage
+        )
+
+    @classmethod
+    def caused_by(cls, key: str, cause: BaseException, *, read: bool = False) -> "ConfigStoreUnavailable":
+        """The 503 for ``cause``, whose text stays out of the logs: a driver's message may quote what was sent
+        (``error_class.mark_error(..., hide_text=True)``, set directly here because that module imports this one)."""
+        with contextlib.suppress(AttributeError, TypeError):
+            cause.log_hide_text = True  # type: ignore[attr-defined]
+        return cls(key, read=read)
+
+
+# What a read that raises answers when the settings cannot be had: never "not set".
+STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
+
+
+def strict_secret_writes() -> bool:
+    """Whether ``set_config`` refuses to overwrite a secret-bearing key.
+
+    On unless ``CONFIG_STRICT_SECRET_WRITES`` is set to a false value (an emergency switch for an install that hits an
+    overwrite the code has not been moved off yet; ``scripts/check_secret_writes.py`` keeps new ones out).
+    """
+    return os.getenv("CONFIG_STRICT_SECRET_WRITES", "true").lower() not in ("0", "false", "no")
+
+
+class PlainWriteRefused(RuntimeError):
+    """``set_config`` was asked to overwrite a secret-bearing key. Use ``update_config(key, mutate)``: it reads the stored
+    value (raising when that cannot be read) and writes only if nobody changed it since."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__("A secret-bearing key cannot be overwritten with set_config; use update_config")
+
+
+@dataclass(frozen=True)
+class ConfigSnapshot:
+    """What a read-modify-write read: a private copy of the decoded value, and the stored bytes to write against."""
+
+    value: Any
+    raw: bytes | None
+
+
+# Returned by an ``update_config`` mutator to leave the stored value as it is.
+NO_CHANGE = object()
+_CAS_MAX_ATTEMPTS = 10
+_CAS_BACKOFF_BASE_SECONDS = 0.01
+_CAS_BACKOFF_CAP_SECONDS = 0.5
 
 
 class ConfigurationService:
@@ -71,6 +196,12 @@ class ConfigurationService:
         self._cache_lock = threading.Lock()
         # When each cached value was stored (monotonic seconds), for ``max_age_seconds``.
         self._cached_at: dict[str, float] = {}
+        self._unreadable_logged: dict[str, float] = {}
+        if not strict_secret_writes():
+            self.logger.error(
+                "CONFIG_STRICT_SECRET_WRITES is off: a secret-bearing key can be overwritten without being read. "
+                "Do not run this way except to roll back."
+            )
         # Bumped whenever a key's cached copy stops being trustworthy (an invalidation, a clear, a local write or
         # delete). A read keeps what it fetched only if nothing was bumped during its await: otherwise a slow read
         # that started before another process saved the key would put the old value back with a fresh timestamp.
@@ -120,6 +251,8 @@ class ConfigurationService:
         `default`. By default "could not read the store" and "the key is not
         set" give the same answer, which is wrong for a caller that acts on
         absence -- a delete that reads an empty list as "nothing to delete".
+        A store that can't be reached then raises `ConfigStoreUnavailable`
+        (a `ConnectionError`, answered 503); any other failure is re-raised as is.
 
         `keep_in_cache=False` leaves the LRU alone, for keys that are many, large or
         short-lived (MCP tool catalogs) and would push org config out of it.
@@ -129,6 +262,7 @@ class ConfigurationService:
         bound covers the case where the subscription that delivers them died, for
         a key that is acted on (the artifact flags).
         """
+        check_key_name(key)
         sealed_in = getattr(self, "_sealed_endpoints_in", None)
         if sealed_in is not None and key == config_node_constants.ENDPOINTS.value:
             document = await self.get_config(
@@ -159,9 +293,9 @@ class ConfigurationService:
             # store and test double; the encrypted stores swallow a failed read
             # into None unless asked, which reads here as a missing key.
             if raise_on_error:
-                value = await self.store.get_key(key, raise_on_error=True)
+                value = await _bounded_read(self.store.get_key(key, raise_on_error=True))
             else:
-                value = await self.store.get_key(key)
+                value = await _bounded_read(self.store.get_key(key))
             if value is None:
                 # Try environment variable fallback for specific services
                 env_fallback = self._get_env_fallback(key)
@@ -179,9 +313,15 @@ class ConfigurationService:
                 with self._cache_lock:
                     self._remember_unless_changed(key, value, read_from, read_started)
             return value
+        except SecretUnavailable as e:
+            # Stored but unreadable: never the default, the env fallback or None.
+            self._warn_unreadable(key, e)
+            raise
         except Exception as e:
             self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
             if raise_on_error:
+                if isinstance(e, ConnectionError) and not isinstance(e, ConfigStoreUnavailable):
+                    raise ConfigStoreUnavailable.caused_by(key, e, read=True) from e
                 raise
             # Try environment variable fallback on error
             env_fallback = self._get_env_fallback(key)
@@ -190,6 +330,33 @@ class ConfigurationService:
                 self.logger.debug("📦 Using environment variable fallback after the error")
                 return env_fallback
             return default
+
+    async def get_config_for_save(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
+        """Read ``key`` for a save route that merges the stored value into a new one (uncached, raising when unreadable).
+
+        An unreadable value raises ``SecretUnavailable`` (503), exactly as ``get_config`` does, except under an explicit
+        replacement (``replaceUnreadable``: the request's grant, see ``app.config.replace_unreadable``) of a key whose
+        secret fields ``RECOVERY_SECRET_FIELDS`` lists: the stored value is then taken as absent, so the route builds the
+        whole new value from the request alone. The write itself still goes through ``update_config``, which checks that
+        every secret field is fresh and writes once against the unreadable bytes.
+        """
+        try:
+            return await self.get_config(key, default=default, use_cache=False, raise_on_error=True)
+        except SecretUnavailable:
+            grant = current_grant()
+            if grant is None or recovery_fields_for(key) is None or not org_matches(key, grant.org_id):
+                raise
+            return default
+
+    def _warn_unreadable(self, key: str, error: SecretUnavailable) -> None:
+        """One WARNING per key per interval, without a traceback: an unreadable key is read on every request."""
+        now = time.monotonic()
+        with self._cache_lock:
+            last = self._unreadable_logged.get(key)
+            if last is not None and now - last < _UNREADABLE_LOG_INTERVAL_SECONDS:
+                return
+            self._unreadable_logged[key] = now
+        self.logger.warning("Stored configuration cannot be read (key=%s, reason=%s)", key, error.reason)
 
     def _remember(self, key: str, value: object) -> None:
         """Cache *value* this process just wrote; the caller holds ``_cache_lock``. A read still in flight for the
@@ -477,13 +644,28 @@ class ConfigurationService:
         store's error is raised unlogged, for a caller that answers the failure itself
         (a route, so an outage answers 503). A store that answers False without
         raising is False either way."""
+        check_key_name(key)
+        if ttl_seconds is not None and ttl_seconds <= 0:
+            # 0 used to read as "no TTL", which made a lease write create-only on a secret-bearing key.
+            raise ValueError(f"ttl_seconds must be positive or None, not {ttl_seconds}")
         try:
             self.logger.debug("set_config called for key: %s (store type: %s)", key, type(self.store).__name__)
 
-            # Store in KV store
+            # A key the store encrypts can be created here but never replaced: replacing it blind is how an
+            # unreadable value used to be overwritten. A TTL marks a lease or a cache entry, which holds no secret to lose.
+            create_only = strict_secret_writes() and is_secret_bearing(key) and not ttl_seconds
+            if not strict_secret_writes() and is_secret_bearing(key) and not ttl_seconds:
+                self.logger.error(
+                    "CONFIG_STRICT_SECRET_WRITES is off: set_config is overwriting a secret-bearing key "
+                    "(%s) that update_config would have protected. Roll-back switch only.", key,
+                )
             try:
                 expiry = {"ttl": ttl_seconds} if ttl_seconds else {}
-                success = await self.store.create_key(key, value, overwrite=True, **expiry)
+                success = await self.store.create_key(key, value, overwrite=not create_only, **expiry)
+                if create_only and not success and isinstance(await self.store.get_raw(key), (bytes, bytearray)):
+                    raise PlainWriteRefused(key)
+            except (PlainWriteRefused, KeyFenced):
+                raise
             except Exception as store_error:
                 if raise_on_error:
                     raise
@@ -506,6 +688,8 @@ class ConfigurationService:
 
             return success
 
+        except (PlainWriteRefused, KeyFenced):
+            raise
         except Exception as e:
             if raise_on_error:
                 raise
@@ -527,6 +711,7 @@ class ConfigurationService:
         ``ttl_seconds`` makes the store expire the key (Redis ``EX``, an etcd
         lease), which is what lets it serve as a lock a crashed holder can't keep.
         """
+        check_key_name(key)
         created = await self.store.create_key(key, value, overwrite=False, ttl=ttl_seconds)
         if created:
             with self._cache_lock:
@@ -548,50 +733,208 @@ class ConfigurationService:
         """Atomically replace ``key`` with ``new`` only if it still holds ``expected`` (None: the key is absent).
 
         For read-modify-write across processes: read with ``get_config(key, use_cache=False, raise_on_error=True)``,
-        change it, then call this; False means another writer got there first, so read again and retry. Like
-        :meth:`create_config_if_absent` a store failure raises instead of answering False, which a retry loop
-        would read as "lost the race" forever.
+        change it, then call this; False means another writer got there first, so read again and retry. Compared on the
+        decoded value, and written only if the stored bytes are still the ones that value was read from. A stored value
+        that cannot be read raises ``SecretUnavailable`` (it is never compared as absent), and a store failure raises
+        ``ConfigStoreUnavailable`` instead of answering False, which a retry loop would read as "lost the race" forever.
         """
-        swapped = await self.store.compare_and_set(key, expected, new)
-        # Evicted either way. On a win, ``new`` is not cached: a later writer's invalidation can arrive while the
-        # store call is still returning, and caching after it would serve ``new`` over that writer's value.
-        # On a loss, the value is not what the caller last read, so the cached one may be stale too.
-        self._evict(key)
-        if swapped:
-            await self._publish_cache_invalidation(key)
-        return swapped
-
-    async def update_config(self, key: str, value: str | int | float | bool | dict | list) -> bool:
-        """Update configuration value with optional encryption"""
-        try:
-            # Check if key exists
-            existing_value = await self.store.get_key(key)
-            if existing_value is None:
-                self.logger.warning("⚠️ Key %s does not exist, creating new key", key)
-                return await self.set_config(key, value)
-
-            # Update in KV store
-            try:
-                await self.store.update_value(key, value)
-            except Exception as store_error:
-                self._log_store_failure("config.update.failed", store_error, key)
-                return False
-
-            # Update cache with value
-            with self._cache_lock:
-                self._remember(key, value)
-            self.logger.debug("✅ Successfully updated config for key: %s", key)
-
-            # Publish cache invalidation for other processes (Redis only)
-            await self._publish_cache_invalidation(key)
-            return True
-
-        except Exception as e:
-            self.logger.error("❌ Failed to update config %s: %s", key, str(e))
+        snapshot = await self.read_config_for_update(key)
+        if snapshot.value != expected:
+            self._evict(key)
             return False
+        try:
+            # Not cached on a win: a later writer's invalidation can arrive while the store call is still returning.
+            await self.write_config_if_unchanged(key, snapshot, new, keep_in_cache=False)
+        except ConfigConflict:
+            self._evict(key)
+            return False
+        return True
+
+    async def read_config_for_update(self, key: str, default: Any = None) -> ConfigSnapshot:  # noqa: ANN401
+        """Read ``key`` for a read-modify-write: uncached, with the bytes :meth:`write_config_if_unchanged` checks.
+
+        ``default`` stands in when nothing is stored. A stored value that cannot be read raises
+        ``SecretUnavailable``, whatever ``default`` is, so the caller never writes over it.
+        """
+        check_key_name(key)
+        try:
+            value, raw = await self.store.get_for_update(key)
+        except SecretUnavailable as e:
+            self._warn_unreadable(key, e)
+            raise
+        except ConfigStoreUnavailable:
+            raise
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        return ConfigSnapshot(copy.deepcopy(default if value is None else value), raw)
+
+    async def _read_once(self, key: str, default: Any) -> tuple[ConfigSnapshot, SecretUnavailable | None]:  # noqa: ANN401
+        """One uncached read of the stored bytes, decoded here. When they cannot be read the snapshot holds exactly those
+        bytes (no second read), so an explicit replacement or deletion swaps against the bytes that failed: a value
+        saved after them, by this process or by one holding another key, makes the swap a conflict."""
+        try:
+            raw = await _bounded_read(self.store.get_raw(key))
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        if not isinstance(raw, (bytes, bytearray)) or not raw:
+            return ConfigSnapshot(copy.deepcopy(default), raw), None
+        try:
+            value = self.store.decode_raw(key, bytes(raw))
+        except NotImplementedError:
+            # A backend used without the encrypted wrapper (tests, tools) has no decoder of its own; it never decrypts,
+            # so its own read-for-update is enough.
+            try:
+                value, raw = await _bounded_read(self.store.get_for_update(key))
+            except ConnectionError as e:
+                raise ConfigStoreUnavailable.caused_by(key, e) from e
+        except SecretUnavailable as unreadable:
+            self._warn_unreadable(key, unreadable)
+            return ConfigSnapshot(None, bytes(raw)), unreadable
+        return ConfigSnapshot(copy.deepcopy(default if value is None else value), raw), None
+
+    async def write_config_if_unchanged(
+        self, key: str, snapshot: ConfigSnapshot, value: Any, *, keep_in_cache: bool = True  # noqa: ANN401
+    ) -> None:
+        """Write ``value`` only if ``key`` still holds the bytes ``snapshot`` read; otherwise raise ``ConfigConflict``.
+
+        A store that can't be reached raises ``ConfigStoreUnavailable`` (503), so an outage is never reported as a
+        conflict or as a server bug (500).
+        """
+        try:
+            saved = await self.store.compare_and_set(key, snapshot.raw, value)
+        except ConfigStoreUnavailable:
+            raise
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        if not saved:
+            raise ConfigConflict(key)
+        with self._cache_lock:
+            if keep_in_cache:
+                self._remember(key, value)
+            else:
+                self._bump(key)
+                self.cache.pop(key, None)
+        await self._publish_cache_invalidation(key)
+
+    async def update_config(
+        self,
+        key: str,
+        mutate: Callable[[Any], Any],
+        *,
+        default: Any = None,  # noqa: ANN401
+        max_attempts: int = _CAS_MAX_ATTEMPTS,
+        keep_in_cache: bool = True,
+    ) -> bool:
+        """Read-modify-write of a secret-bearing key that cannot overwrite what it did not read.
+
+        Reads the stored bytes uncached, hands ``mutate`` a copy of the decoded value (``default`` when
+        nothing is stored), and writes the result only if the bytes are still the ones it read. On a
+        lost race it reads again, up to ``max_attempts``, then raises ``ConfigConflict``. A stored value
+        that cannot be read raises ``SecretUnavailable`` and nothing is written. ``mutate`` returns the
+        new value, or ``NO_CHANGE``; it may be async. Returns ``True`` once the key holds the result (or needed no change). A
+        store that can't be reached raises ``ConfigStoreUnavailable`` (503).
+        """
+        check_key_name(key)
+        for attempt in range(max_attempts):
+            snapshot, unreadable = await self._read_once(key, default)
+            if unreadable is not None:
+                snapshot = self._snapshot_for_replacement(key, default, snapshot, unreadable)
+            updated = mutate(copy.deepcopy(snapshot.value))
+            if inspect.isawaitable(updated):
+                updated = await updated
+            if updated is NO_CHANGE:
+                if unreadable is not None:
+                    raise unreadable
+                return True
+            if unreadable is not None:
+                await self._replace_unreadable(key, snapshot, updated, unreadable, keep_in_cache)
+                return True
+            try:
+                await self.write_config_if_unchanged(key, snapshot, updated, keep_in_cache=keep_in_cache)
+            except ConfigConflict:
+                # Full-jitter exponential backoff: losers of one race spread out instead of colliding again in step.
+                await asyncio.sleep(random.uniform(0, min(_CAS_BACKOFF_CAP_SECONDS, _CAS_BACKOFF_BASE_SECONDS * 2**attempt)))
+                continue
+            return True
+        raise ConfigConflict(key)
+
+    def _snapshot_for_replacement(
+        self, key: str, default: Any, failed: ConfigSnapshot, unreadable: SecretUnavailable  # noqa: ANN401
+    ) -> ConfigSnapshot:
+        """The unreadable bytes to replace, or the original ``SecretUnavailable`` when no explicit replacement is allowed.
+
+        Needs a ``ReplaceUnreadableGrant`` for this request (see ``app.config.replace_unreadable``) and a key that lists
+        its secret fields. The mutator then starts from ``default``, never from the unreadable value.
+        """
+        grant = current_grant()
+        if grant is None or recovery_fields_for(key) is None:
+            raise unreadable
+        if not org_matches(key, grant.org_id):
+            self.logger.warning("Replacement of an unreadable stored value refused (key=%s): another organisation's key", key)
+            raise unreadable
+        return ConfigSnapshot(copy.deepcopy(default), failed.raw)
+
+    async def _replace_unreadable(
+        self, key: str, snapshot: ConfigSnapshot, value: Any, unreadable: SecretUnavailable, keep_in_cache: bool  # noqa: ANN401
+    ) -> None:
+        """Write the replacement once, against the unreadable bytes; audit it. Refused values leave the key untouched."""
+        grant = current_grant()
+        problem = replacement_problem(key, value)
+        if grant is not None and problem is None and not org_matches(key, grant.org_id):
+            problem = "the key belongs to another organisation"
+        if grant is None or problem is not None:
+            self.logger.warning("Replacement of an unreadable stored value refused (key=%s): %s", key, problem)
+            raise unreadable
+        # One attempt: a concurrent change is a 409, never retried into an overwrite.
+        await self.write_config_if_unchanged(key, snapshot, value, keep_in_cache=keep_in_cache)
+        self.logger.warning(
+            "audit: unreadable stored configuration replaced (key=%s, org=%s, user=%s, reason=%s)",
+            key, grant.org_id, grant.user_id, grant.reason,
+            extra={"audit": True, "event": "config.replace_unreadable", "key": key, "org_id": grant.org_id,
+                   "user_id": grant.user_id, "reason": grant.reason},
+        )
+
+    async def delete_unreadable_config(
+        self, key: str, *, impact: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    ) -> bool:
+        """Delete ``key`` only while its stored value cannot be read, as an explicit, audited admin action.
+
+        For a per-instance record with no replace path (``deletion_allowed``). ``False`` when nothing is stored or the
+        value reads (the caller deletes a readable record its usual way). An unreadable value is deleted only under this
+        request's ``ReplaceUnreadableGrant`` (otherwise its ``SecretUnavailable`` is raised, 503), and once, by a
+        compare-and-delete against the unreadable bytes: a concurrent change is a 409 ``ConfigConflict``.
+
+        ``impact``, when given, is awaited once the record is known to be unreadable and before it is deleted; what it
+        returns (never a stored value) goes into the audit event. If it raises, nothing is deleted.
+        """
+        check_key_name(key)
+        failed, unreadable = await self._read_once(key, None)
+        if unreadable is not None:
+            grant = current_grant()
+            if grant is None or not deletion_allowed(key):
+                raise unreadable
+            if not org_matches(key, grant.org_id):
+                self.logger.warning("Deletion of an unreadable stored value refused (key=%s): another organisation's key", key)
+                raise unreadable
+            raw = failed.raw
+            detail = await impact() if impact is not None else {}
+            if not await self.store.compare_and_delete(key, raw):
+                raise ConfigConflict(key) from unreadable
+            with self._cache_lock:
+                self.cache.pop(key, None)
+            await self._publish_cache_invalidation(key)
+            self.logger.warning(
+                "audit: unreadable stored configuration deleted (key=%s, org=%s, user=%s, reason=%s, impact=%s)",
+                key, grant.org_id, grant.user_id, unreadable.reason, detail,
+                extra={**detail, "audit": True, "event": "config.delete_unreadable", "key": key,
+                       "org_id": grant.org_id, "user_id": grant.user_id, "reason": unreadable.reason},
+            )
+            return True
+        return False
 
     async def delete_config(self, key: str) -> bool:
         """Delete configuration value"""
+        check_key_name(key)
         try:
             success = await self.store.delete_key(key)
             self._evict(key)  # before the publish await below, so no read in between gets the deleted value
@@ -607,6 +950,8 @@ class ConfigurationService:
 
             return success
 
+        except KeyFenced:
+            raise
         except Exception as e:
             self._log_store_failure("config.delete.failed", e, key)
             return False
@@ -711,8 +1056,51 @@ class ConfigurationService:
         )
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
-        """List all keys in a directory"""
-        return await self.store.list_keys_in_directory(directory)
+        """List all keys in a directory. A store that can't be reached, or doesn't finish within the listing deadline,
+        raises ``ConfigStoreUnavailable`` (503): never an empty or partial list."""
+        try:
+            return await _bounded_read(self.store.list_keys_in_directory(directory), _KV_LIST_TIMEOUT_FACTOR)
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(directory, e, read=True) from e
+
+
+async def update_config_changed(
+    config_service: ConfigurationService, key: str, mutate: Callable[[Any], Any], **kwargs: Any,  # noqa: ANN401
+) -> bool:
+    """``update_config``, answering whether a value was written. ``update_config`` answers True when ``mutate`` returned
+    ``NO_CHANGE`` too ("the key needed no change"); a caller that logs or acts on "stored" needs to tell the two apart: a
+    mutator that answers ``NO_CHANGE`` means the value is no longer the one the change assumed (a lost race). The answer
+    is about the last time ``mutate`` ran, which is the one whose result was written (or not)."""
+    changed = False
+
+    def wrapped(current: Any) -> Any:  # noqa: ANN401
+        nonlocal changed
+        result = mutate(current)
+        if inspect.isawaitable(result):
+            async def settle() -> Any:  # noqa: ANN401
+                nonlocal changed
+                settled = await result
+                changed = settled is not NO_CHANGE
+                return settled
+
+            return settle()
+        changed = result is not NO_CHANGE
+        return result
+
+    written = await config_service.update_config(key, wrapped, **kwargs)
+    return changed and written is not False
+
+
+def start_over_unless_readable(key: str, value: Any) -> Callable[[Any], Any]:  # noqa: ANN401
+    """The ``update_config`` mutator of an explicit replacement that starts a list over: ``value`` goes over the
+    unreadable list (handed in as the empty default) or an absent one, and a list that reads now (another admin replaced
+    it meanwhile) is a ``ConfigConflict`` (409), so that replacement is never wiped."""
+    def start_over(current: Any) -> Any:  # noqa: ANN401
+        if current:
+            raise ConfigConflict(key)
+        return value
+
+    return start_over
 
 
 async def delete_config_confirmed(config_service: ConfigurationService, key: str) -> bool:

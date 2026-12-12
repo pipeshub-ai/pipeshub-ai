@@ -530,6 +530,17 @@ describe('Toolsets Controller', () => {
   // createToolsetInstance
   // -----------------------------------------------------------------------
   describe('createToolsetInstance', () => {
+    it('forwards the replaceUnreadable flag and the caller session to the connector service', async () => {
+      executeStub.resolves({ statusCode: 200, data: {} } as any)
+      const handler = createToolsetInstance(createMockAppConfig())
+      const body = { instanceName: 'n', toolsetType: 'jira', authType: 'API_TOKEN', authConfig: { apiToken: 'x' }, replaceUnreadable: true }
+      const req = createMockRequest({ body, headers: { authorization: 'Bearer session-token' } })
+      await handler(req, createMockResponse(), createMockNext())
+      expect(executeStub.firstCall.args[0]).to.include('/api/v1/toolsets/instances')
+      expect(executeStub.firstCall.args[2]).to.include({ authorization: 'Bearer session-token' })
+      expect(executeStub.firstCall.args[3]).to.deep.include({ replaceUnreadable: true })
+    })
+
     it('should call next with UnauthorizedError when userId is missing', async () => {
       const handler = createToolsetInstance(createMockAppConfig())
       const req = createMockRequest({ user: {} })

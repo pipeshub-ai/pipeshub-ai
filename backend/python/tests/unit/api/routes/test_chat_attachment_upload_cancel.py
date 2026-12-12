@@ -458,6 +458,10 @@ class _Kv:
         self.values[key] = json.loads(json.dumps(value))
         return True
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the marker write fail too.
+        return await self.set_config(key, mutate(await self.get_config(key)), **kwargs)
+
     async def get_config(self, key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
         value = self.values.get(key, default)
         return json.loads(json.dumps(value)) if value is not None else value

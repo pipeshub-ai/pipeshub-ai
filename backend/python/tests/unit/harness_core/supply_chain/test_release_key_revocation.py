@@ -210,8 +210,9 @@ class FakeConfig:
             raise ConnectionError("store down")
         return self.stored
 
-    async def set_config(self, key: str, value: object) -> bool:
+    async def update_config(self, key: str, mutate: Any) -> bool:  # noqa: ANN401
         del key
+        value = mutate(self.stored)
         self.writes.append(value)
         self.stored = value
         return True

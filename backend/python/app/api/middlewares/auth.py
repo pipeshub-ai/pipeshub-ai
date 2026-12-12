@@ -37,6 +37,7 @@ from app.api.middlewares.token_policy import (
 )
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.config.replace_unreadable import bind_grant as bind_replace_unreadable_grant
 from app.core.org_context import OrgContext, set_request_context
 from app.utils import error_class
 from app.utils.logging_fields import log_once
@@ -383,6 +384,7 @@ async def authMiddleware(request: Request) -> Request:
         # Attach the authenticated user information to the request state
         request.state.user = payload
         _bind_org_context(request, payload)
+        await bind_replace_unreadable_grant(request, payload)
 
         logger.debug(f"Authentication successful. Token type: {payload.get('token_type', 'unknown')}")
 

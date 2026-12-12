@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from app.api.middlewares.auth import is_request_admin, require_scopes
-from app.config.configuration_service import delete_config_confirmed
+from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -416,10 +416,11 @@ async def _authorization_url(
         url = await provider.start_authorization(owner="user")
     finally:
         await provider.close()
-    session = sign_in_path(connector_id, user_id)
-    stored = await config_service.get_config(session, use_cache=False, keep_in_cache=False, raise_on_error=True)
-    if isinstance(stored, dict):
-        await config_service.set_config(session, {**stored, "startedAt": started_at}, keep_in_cache=False)
+    await config_service.update_config(
+        sign_in_path(connector_id, user_id),
+        lambda stored: {**stored, "startedAt": started_at} if isinstance(stored, dict) else NO_CHANGE,
+        keep_in_cache=False,
+    )
     parts = urlparse(url)
     query = parse_qs(parts.query)
     query["state"] = [_encode_sign_in_state(query["state"][0], connector_id, user_id if link_user else None)]

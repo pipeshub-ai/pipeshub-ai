@@ -11,7 +11,8 @@ import {
   AiModelsDocumentChanged,
   aiModelsDocDigest,
 } from '../../../../src/modules/configuration_manager/services/aiModelsConfig.repository';
-import { ConflictError, InternalServerError } from '../../../../src/libs/errors/http.errors';
+import { ConflictError } from '../../../../src/libs/errors/http.errors';
+import { SecretUnavailable } from '../../../../src/libs/errors/encryption.errors';
 import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types';
 
 function identityCipher() {
@@ -194,10 +195,10 @@ describe('AiModelsConfigRepository', () => {
         () => expect.fail('an unreadable document must fail the call'),
         (e: unknown) => e as Error & { cause?: unknown },
       );
-      expect(error).to.be.instanceOf(InternalServerError);
-      expect(error.message).to.equal('The stored AI model settings could not be read.');
-      expect(error.cause).to.be.instanceOf(SyntaxError);
-      for (const text of [error.message, String(error.stack), (error.cause as Error).message]) {
+      // Unreadable is reported as unreadable (503), never as absent settings a save could overwrite.
+      expect(error).to.be.instanceOf(SecretUnavailable);
+      expect((error as SecretUnavailable).key).to.equal(configPaths.aiModels);
+      for (const text of [error.message, String(error.stack), JSON.stringify(error)]) {
         expect(text).to.not.contain('sk-stored-secret');
       }
     });

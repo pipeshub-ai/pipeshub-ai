@@ -1,12 +1,23 @@
 import { Logger } from './logger.service';
 import { IKVStoreConnection } from '../types/keyValueStore.types';
-import { DistributedKeyValueStore } from '../keyValueStore/keyValueStore';
+import {
+  DistributedKeyValueStore,
+  WriteGuard,
+} from '../keyValueStore/keyValueStore';
 import type { EtcdAuthAdmin } from '../keyValueStore/etcd-auth';
 import { KeyValueStoreFactory } from '../keyValueStore/keyValueStoreFactory';
+import { OutageGuardedKeyValueStore } from '../keyValueStore/outageGuard';
 import {
   KeyValueStoreType,
   StoreType,
 } from '../keyValueStore/constants/KeyValueStoreType';
+import {
+  ConfigConflict,
+  ConfigStoreUnavailable,
+  PlainWriteRefused,
+} from '../errors/encryption.errors';
+import { checkKeyName, isSecretBearing } from '../secrets/secretKeys';
+import { assertKeyFence } from '../secrets/keyFence';
 import { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
 import { KvValueCodec, kvValueCodec } from '../../edition';
 
@@ -20,6 +31,14 @@ function readable<T>(stored: T | null): T | null {
     ? (stored.slice(1, -1) as T)
     : stored;
 }
+
+/** On unless explicitly switched off (emergency roll-back only). Read per call so the switch needs no restart. */
+export const strictSecretWrites = (): boolean =>
+  (process.env.CONFIG_STRICT_SECRET_WRITES ?? 'true').trim().toLowerCase() !==
+  'false';
+
+/** A stored secret's write or delete by value is a compare-and-set under the fence; this many lost races and it gives up. */
+const GUARDED_ATTEMPTS = 5;
 
 export class KeyValueStoreService implements IKVStoreConnection {
   private static instance: KeyValueStoreService;
@@ -100,11 +119,14 @@ export class KeyValueStoreService implements IKVStoreConnection {
 
         this.logger.info(`Using ${storeType} as key-value store backend`);
 
-        this.store = KeyValueStoreFactory.createStore(
-          storeType,
-          storeConfig,
-          (value: any) => Buffer.from(value),
-          (buffer: Buffer) => buffer.toString(),
+        // An unreachable or unresponsive store answers ConfigStoreUnavailable (503), never a 500 or a hang.
+        this.store = new OutageGuardedKeyValueStore(
+          KeyValueStoreFactory.createStore(
+            storeType,
+            storeConfig,
+            (value: any) => Buffer.from(value),
+            (buffer: Buffer) => buffer.toString(),
+          ),
         );
 
         // Verify connection by performing a health check
@@ -218,23 +240,83 @@ export class KeyValueStoreService implements IKVStoreConnection {
   }
 
   /**
-   * Sets a value in the store, creating new key or updating existing
+   * Sets a value in the store, creating a new key. An existing key that holds a secret (every key except the plaintext
+   * ones in secretKeys.ts) is never overwritten here: the write raises PlainWriteRefused and the caller uses
+   * updateConfig (libs/secrets), which checks the stored bytes first. CONFIG_STRICT_SECRET_WRITES=false turns the
+   * refusal into an ERROR log; it exists only to roll back.
    * @param key - The key to set
    * @param value - The value to store
    */
   async set<T>(key: string, given: T): Promise<void> {
+    checkKeyName(key);
     await this.ensureConnection();
     const value = this.encode(key, given);
+    let guard = await this.fenceGuard(key);
+    if (guard === undefined) {
+      await this.unguardedSet(key, value);
+      return;
+    }
+    // A stored secret under a fence: every write compares the fence in the same store operation.
+    for (let attempt = 1; ; attempt++) {
+      const current: unknown = await this.store.getKey(key);
+      if (current !== null) this.refuseOverwrite(key);
+      if (await this.store.compareAndSet(key, current, value, guard)) break;
+      guard = await this.fenceGuard(key); // a fence moved to another key refuses here (KeyFenced)
+      if (guard === undefined || attempt >= GUARDED_ATTEMPTS)
+        throw new ConfigConflict(key);
+    }
+    await this.publishCacheInvalidation(key);
+  }
+
+  private async unguardedSet(key: string, value: unknown): Promise<void> {
     try {
       await this.store.createKey(key, value);
     } catch (error) {
       if (error instanceof Error && error.message.includes('already exists')) {
+        this.refuseOverwrite(key);
         await this.store.updateValue(key, value);
       } else {
         throw error;
       }
     }
     await this.publishCacheInvalidation(key);
+  }
+
+  /** set() never overwrites a stored secret (strict mode); with the roll-back switch it logs instead. */
+  private refuseOverwrite(key: string): void {
+    if (!isSecretBearing(key)) return;
+    if (strictSecretWrites()) throw new PlainWriteRefused(key);
+    this.logger.error(
+      'Blind overwrite of a registered key (CONFIG_STRICT_SECRET_WRITES=false); updateConfig would have protected it',
+      { key },
+    );
+  }
+
+  /**
+   * Before a stored secret is written or deleted: refuse (KeyFenced, 503) when this process's SECRET_KEY is not the
+   * install's (libs/secrets/keyFence.ts). Answers the fence as a write guard for the store call, so the fence is
+   * compared in the same operation as the write. Plain keys are not fenced (undefined).
+   */
+  private async fenceGuard(
+    key: string,
+  ): Promise<WriteGuard<unknown> | undefined> {
+    if (!isSecretBearing(key)) return undefined;
+    return assertKeyFence((k) => this.store.getKey(k));
+  }
+
+  /** Writes a plain, expiring value (a lease); never a stored secret. */
+  async setWithExpiry(
+    key: string,
+    value: string,
+    ttlSeconds: number,
+  ): Promise<void> {
+    checkKeyName(key);
+    if (isSecretBearing(key))
+      throw new Error(
+        `${key} holds secrets: it is never written with an expiry`,
+      );
+    await this.ensureConnection();
+    await this.store.setWithExpiry(key, value, ttlSeconds);
   }
 
   /**
@@ -253,8 +335,22 @@ export class KeyValueStoreService implements IKVStoreConnection {
    * @param key - The key to delete
    */
   async delete(key: string): Promise<void> {
+    checkKeyName(key);
     await this.ensureConnection();
-    await this.store.deleteKey(key);
+    let guard = await this.fenceGuard(key);
+    if (guard === undefined) {
+      await this.store.deleteKey(key);
+      await this.publishCacheInvalidation(key);
+      return;
+    }
+    for (let attempt = 1; ; attempt++) {
+      const current: unknown = await this.store.getKey(key);
+      if (current === null) return;
+      if (await this.store.compareAndDelete(key, current, guard)) break;
+      guard = await this.fenceGuard(key);
+      if (guard === undefined || attempt >= GUARDED_ATTEMPTS)
+        throw new ConfigConflict(key);
+    }
     await this.publishCacheInvalidation(key);
   }
 
@@ -305,7 +401,9 @@ export class KeyValueStoreService implements IKVStoreConnection {
     expectedValue: T | null,
     newValue: T,
   ): Promise<boolean> {
+    checkKeyName(key);
     await this.ensureConnection();
+    const guard = await this.fenceGuard(key);
     const encoded = this.encode(key, newValue);
     let success: boolean;
     if (
@@ -318,6 +416,7 @@ export class KeyValueStoreService implements IKVStoreConnection {
       try {
         kept = (await this.store.getKey(key)) as T | null;
       } catch (error) {
+        if (error instanceof ConfigStoreUnavailable) throw error; // an outage is 503, never a lost race
         // the same contract as the store's own compare-and-set: a failure is `false` (the callers retry), never a rejection
         this.logger.warn('compare-and-set read failed', {
           error: (error as Error).message,
@@ -331,9 +430,14 @@ export class KeyValueStoreService implements IKVStoreConnection {
         quoted && typeof encoded === 'string' && CIPHERTEXT.test(encoded)
           ? (JSON.stringify(encoded) as T)
           : encoded;
-      success = await this.store.compareAndSet(key, kept, next);
+      success = await this.store.compareAndSet(key, kept, next, guard);
     } else {
-      success = await this.store.compareAndSet(key, expectedValue, encoded);
+      success = await this.store.compareAndSet(
+        key,
+        expectedValue,
+        encoded,
+        guard,
+      );
       if (!success && typeof expectedValue === 'string') {
         // The caller expects what `get` returned; the store may keep it in the older quoted form. One retry against the kept form
         // when it reads as the expected value: the store's compare is still the atomic check.
@@ -341,6 +445,7 @@ export class KeyValueStoreService implements IKVStoreConnection {
         try {
           kept = (await this.store.getKey(key)) as T | null;
         } catch (error) {
+          if (error instanceof ConfigStoreUnavailable) throw error; // an outage is 503, never a lost race
           // the store's own compare already answered false: a failure of the read after it keeps that answer
           this.logger.warn('compare-and-set read failed', {
             error: (error as Error).message,
@@ -353,10 +458,12 @@ export class KeyValueStoreService implements IKVStoreConnection {
             typeof encoded === 'string' && CIPHERTEXT.test(encoded)
               ? (JSON.stringify(encoded) as T)
               : encoded;
-          success = await this.store.compareAndSet(key, kept, next);
+          success = await this.store.compareAndSet(key, kept, next, guard);
         }
       }
     }
+    // A guarded write that lost: a fence moved to another key is refused, never reported as a plain conflict.
+    if (!success && guard !== undefined) await this.fenceGuard(key);
     if (success) {
       await this.publishCacheInvalidation(key);
     }

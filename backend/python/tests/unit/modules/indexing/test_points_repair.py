@@ -27,6 +27,7 @@ from app.modules.indexing.run import IndexingPipeline
 from app.modules.transformers.vectorstore import VectorStore
 from app.services.principal_lifecycle.purge_results import org_requested_key
 from app.services.vector_db.models import CollectionConfig, VectorPoint
+from tests.support.config_double import bridge_cas_class
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
 from tests.support.vector_db import make_collection_registry
 from tests.support.vrid_race_world import DUP, TWIN, V, World, bind_leases
@@ -81,6 +82,7 @@ class Graph:
         return {"recordId": record["_key"], "orgId": record.get("orgId")}
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class KV:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}

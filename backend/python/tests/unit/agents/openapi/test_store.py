@@ -18,6 +18,7 @@ from app.agents.openapi.models import (
 from app.agents.openapi.store import ApiToolsetStore
 from app.config.configuration_service import ConfigKeyNotDeletedError
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from tests.support.in_memory_config import InMemoryConfigService
 
 
@@ -58,6 +59,70 @@ async def test_a_deleted_user_loses_only_their_own_credentials() -> None:
     # Another org's toolset with the same user id is not touched.
     assert await store.get_credentials("i3", "u1") is not None
     assert [i.id for i in await store.list_instances("org-1")] == ["i1", "i2"]
+
+
+async def test_an_undecryptable_record_never_stops_removing_the_readable_ones() -> None:
+    """Its key does not name its org, so it is kept; the deleted org's and user's readable data still goes."""
+    store, config = await _store_with_two_orgs()
+    broken = "/services/api-toolsets/instances/broken"
+    config.values[broken] = {"orgId": "org-1"}
+    real_get = config.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key == broken:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+    with pytest.raises(SecretUnavailable):
+        await store.list_instances("org-1")  # an ordinary listing still says so
+    await store.remove_owner("org-1", "u1")
+    assert await store.get_credentials("i1", "u1") is None and await store.get_credentials("i2", "u1") is None
+    assert await store.remove_org("org-1") == 2
+    assert not [k for k in config.values if "/i1" in k or "/i2" in k]
+    assert broken in config.values
+
+
+def _unreadable(config: InMemoryConfigService, *keys: str) -> None:
+    real_get = config.get_config
+
+    async def get_config(key: str, *args: object, **kwargs: object) -> object:
+        if key in keys:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    config.get_config = get_config  # type: ignore[method-assign]
+
+
+async def test_a_deleted_orgs_unreadable_record_goes_when_its_key_names_the_org() -> None:
+    from tests.support.org_scoped_config import OrgScopedConfig
+
+    raw = InMemoryConfigService()
+    for org, instance_id in (("org-1", "i1"), ("org-1", "broken"), ("org-2", "theirs")):
+        scoped = ApiToolsetStore(OrgScopedConfig(raw, org))  # type: ignore[arg-type]
+        await scoped.save_instance(_instance(instance_id, org))
+        await scoped.save_credentials(instance_id, "u1", ApiToolsetCredentials(api_key="k"))
+    _unreadable(raw, "org-1/services/api-toolsets/instances/broken", "org-2/services/api-toolsets/instances/theirs")
+
+    assert await ApiToolsetStore(OrgScopedConfig(raw, "org-1")).remove_org("org-1") == 2  # type: ignore[arg-type]
+
+    assert sorted(raw.values) == [
+        "org-2/services/api-toolsets/credentials/theirs/u1", "org-2/services/api-toolsets/instances/theirs",
+    ]
+
+
+async def test_an_unscoped_unreadable_record_goes_only_when_the_org_is_the_only_one() -> None:
+    config = InMemoryConfigService()
+    store = ApiToolsetStore(config)
+    await store.save_instance(_instance("broken", "org-1"))
+    await store.save_credentials("broken", "u1", ApiToolsetCredentials(api_key="k"))
+    _unreadable(config, "/services/api-toolsets/instances/broken")
+
+    assert await store.remove_org("org-1") == 0
+    assert "/services/api-toolsets/instances/broken" in config.values
+
+    assert await store.remove_org("org-1", sole_org=True) == 1
+    assert config.values == {}
 
 
 async def test_an_unreadable_record_is_skipped_when_listing() -> None:
@@ -197,3 +262,27 @@ async def test_a_fault_of_ours_beside_a_kept_key_is_not_reported_as_an_outage() 
     with pytest.raises(ValueError, match="a fault of ours") as raised:
         await store.remove_owner("org-1", "u1")
     assert error_class.classify_error(raised.value) == "internal"
+
+
+async def test_a_kept_credential_that_cannot_be_read_is_not_taken_as_deleted() -> None:
+    """The delete's confirming read meets an unreadable value: that is no proof it is gone, so it raises."""
+    store, config = await _kept_store()
+    key = get_credentials_path("i1", "u1")
+    config.kept = {key}
+    _unreadable(config, key)
+    with pytest.raises(SecretUnavailable):
+        await store.delete_credentials("i1", "u1")
+    assert key in config.values
+
+
+async def test_removing_an_org_with_a_kept_unreadable_record_removes_the_rest_then_raises() -> None:
+    store, config = await _kept_store()
+    broken = "/services/api-toolsets/instances/broken"
+    config.values[broken] = {"orgId": "org-1"}
+    config.kept = {broken}
+    _unreadable(config, broken)
+    with pytest.raises(SecretUnavailable) as raised:
+        await store.remove_org("org-1", sole_org=True)
+    assert broken in config.values
+    assert get_instance_path("i1") not in config.values and get_instance_path("i2") not in config.values
+    assert raised.value.__notes__ == ["1 of 3 toolsets failed"]

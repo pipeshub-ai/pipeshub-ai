@@ -10,10 +10,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+
+if TYPE_CHECKING:
+    from app.config.key_value_store import KeyValueStore
+
+
+async def _cas(store: KeyValueStore, key: str, expected: object, new: object) -> bool:
+    """A compare on the decoded value, as ConfigurationService.compare_and_set_config makes it: read the value with the
+    exact bytes it came from, then swap only those bytes (the store's compare-and-set takes the bytes)."""
+    value, raw = await store.get_for_update(key)
+    if value != expected:
+        return False
+    return await store.compare_and_set(key, raw, new)
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -67,10 +80,10 @@ class TestKvStoreOnARealCluster:
 
     async def test_compare_and_set_on_a_real_cluster(self, store) -> None:
         """The swap is a Lua script with its key in KEYS, which the cluster client routes to the key's slot."""
-        assert await store.compare_and_set("/cas", None, {"n": 1}) is True
-        assert await store.compare_and_set("/cas", None, {"n": 2}) is False
-        assert await store.compare_and_set("/cas", {"n": 0}, {"n": 2}) is False
-        assert await store.compare_and_set("/cas", {"n": 1}, {"n": 2}) is True
+        assert await _cas(store, "/cas", None, {"n": 1}) is True
+        assert await _cas(store, "/cas", None, {"n": 2}) is False
+        assert await _cas(store, "/cas", {"n": 0}, {"n": 2}) is False
+        assert await _cas(store, "/cas", {"n": 1}, {"n": 2}) is True
         assert (await store.get_key("/cas")) == {"n": 2}
 
     @pytest.mark.parametrize("expected", [{"n": 0}, None], ids=["present", "absent"])
@@ -80,7 +93,7 @@ class TestKvStoreOnARealCluster:
             if expected is not None:
                 await store.create_key(key, expected)
 
-            results = await asyncio.gather(*(store.compare_and_set(key, expected, {"n": f"w{i}"}) for i in range(8)))
+            results = await asyncio.gather(*(_cas(store, key, expected, {"n": f"w{i}"}) for i in range(8)))
 
             assert results.count(True) == 1, results
             assert (await store.get_key(key)) == {"n": f"w{results.index(True)}"}

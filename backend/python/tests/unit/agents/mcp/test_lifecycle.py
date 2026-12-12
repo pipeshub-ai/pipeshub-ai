@@ -129,6 +129,88 @@ class TestRemoveOrgMcpData:
         assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
 
 
+def _with_unreadable(store: FakeConfigService, *keys: str) -> FakeConfigService:
+    """Reads of `keys` raise as an undecryptable value does; deletes and listings work (they read nothing)."""
+    from app.utils.encryption.encryption_service import SecretUnavailable
+
+    real_get = store.get_config
+
+    async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key in keys:
+            raise SecretUnavailable(key, "tag_failure")
+        return await real_get(key, *args, **kwargs)
+
+    store.get_config = get_config  # type: ignore[method-assign]
+    return store
+
+
+class TestUnreadableRecords:
+    """A deleted user's or org's data goes even when some records cannot be read: the readable ones as usual, an
+    unreadable personal one (its path names its owner) outright with its credentials. An unreadable org-wide record,
+    whose key does not name its org, is kept."""
+
+    async def test_a_user_with_an_unreadable_personal_server_loses_everything(self, refresh_service: MagicMock) -> None:
+        store = _store()
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        _with_unreadable(store, "/services/mcp/user-instances/org-1/u-alice/alice-own", "/services/mcp/instances/broken")
+
+        await lifecycle.remove_user_mcp_data(store, "org-1", "u-alice")
+
+        for gone in ("/services/mcp/user-instances/org-1/u-alice/alice-own", "/services/mcp/credentials/alice-own/u-alice",
+                     "/services/mcp/oauth-clients/alice-own", "/services/mcp/logos/alice-own",
+                     "/services/mcp/credentials/gh/u-alice"):
+            assert gone not in store.data, gone
+        assert "/services/mcp/instances/broken" in store.data
+        assert "/services/mcp/credentials/other/u-alice" in store.data
+
+    async def test_an_org_with_unreadable_records_loses_every_readable_and_personal_one(self, refresh_service: MagicMock) -> None:
+        store = _store()
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        _with_unreadable(store, "/services/mcp/user-instances/org-1/u-bob/bob-own", "/services/mcp/instances/broken")
+
+        await lifecycle.remove_org_mcp_data(store, "org-1")
+
+        assert not [k for k in store.data if "/gh" in k or "alice-own" in k or "bob-own" in k]
+        assert "/services/mcp/instances/broken" in store.data
+        assert "/services/mcp/user-instances/org-2/u-zed/zed-own" in store.data
+
+
+class TestUnreadableOrgWideRecords:
+    """A deleted org's unreadable org-wide record goes when its key names the org (an org-scoped store), or names no
+    org and the org is the only one; another org's never does."""
+
+    async def test_an_org_scoped_unreadable_record_goes_and_another_orgs_stays(self, refresh_service: MagicMock) -> None:
+        from tests.support.org_scoped_config import OrgScopedConfig
+
+        raw = FakeConfigService({
+            "org-1/services/mcp/instances/broken": _instance("broken"),
+            "org-1/services/mcp/credentials/broken/u-alice": _cred(),
+            "org-1/services/mcp/oauth-clients/broken": {"clientId": "static"},
+            "org-1/services/mcp/instances/gh": _instance("gh"),
+            "org-2/services/mcp/instances/theirs": _instance("theirs", org="org-2"),
+            "org-2/services/mcp/credentials/theirs/u-zed": _cred("org-2"),
+        })
+        _with_unreadable(raw, "org-1/services/mcp/instances/broken", "org-2/services/mcp/instances/theirs")
+
+        await lifecycle.remove_org_mcp_data(OrgScopedConfig(raw, "org-1"), "org-1")
+
+        assert sorted(raw.data) == ["org-2/services/mcp/credentials/theirs/u-zed", "org-2/services/mcp/instances/theirs"]
+
+    async def test_an_unscoped_unreadable_record_goes_only_when_the_org_is_the_only_one(self, refresh_service: MagicMock) -> None:
+        store = _store()
+        del store.data["/services/mcp/instances/other"]
+        store.data["/services/mcp/instances/broken"] = _instance("broken")
+        store.data["/services/mcp/credentials/broken/u-alice"] = _cred()
+        _with_unreadable(store, "/services/mcp/instances/broken")
+
+        await lifecycle.remove_org_mcp_data(store, "org-1")
+        assert "/services/mcp/instances/broken" in store.data  # not known to be this org's
+
+        await lifecycle.remove_org_mcp_data(store, "org-1", sole_org=True)
+        assert "/services/mcp/instances/broken" not in store.data
+        assert "/services/mcp/credentials/broken/u-alice" not in store.data
+
+
 class TestUserToolRules:
     def _with_rules(self) -> FakeConfigService:
         store = _store()
@@ -241,6 +323,26 @@ class TestDeletionEventsCleanUp:
         assert ok is True
         assert "/services/mcp/instances/gh" not in store.data
         assert "/services/mcp/instances/other" in store.data
+
+    @pytest.mark.parametrize(("orgs", "removed"), [(["org-1"], True), (["org-1", "org-2"], False), (None, False)])
+    async def test_org_deleted_removes_unreadable_org_wide_records_only_when_it_is_the_only_org(
+        self, refresh_service: MagicMock, orgs: list[str] | None, removed: bool,
+    ) -> None:
+        unreadable = ("/services/mcp/instances/broken", "/services/api-toolsets/instances/broken-api")
+        store = FakeConfigService({key: {"orgId": "org-1"} for key in unreadable})
+        store.data["/services/mcp/credentials/broken/u-alice"] = _cred()
+        store.data["/services/api-toolsets/credentials/broken-api/u-alice"] = {"apiKey": "k"}
+        _with_unreadable(store, *unreadable)
+        service = self._service(store)
+        service.graph_provider.get_all_orgs = (
+            AsyncMock(return_value=[{"_key": org} for org in orgs]) if orgs else AsyncMock(side_effect=RuntimeError("down"))
+        )
+
+        assert await service.process_event("orgDeleted", {"orgId": "org-1"}) is True
+
+        assert (store.data == {}) is removed
+        if not removed:
+            assert set(unreadable) <= set(store.data)
 
     async def test_a_failing_cleanup_does_not_fail_the_event(self) -> None:
         service = self._service(_store())

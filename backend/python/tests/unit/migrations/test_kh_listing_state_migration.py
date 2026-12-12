@@ -11,6 +11,7 @@ from app.migrations.kh_listing_state_migration import (
     KhChildrenOrderMigrationService,
     KhListingStateMigrationService,
 )
+from tests.support.config_double import bridge_cas
 
 
 @pytest.mark.asyncio
@@ -19,7 +20,7 @@ from app.migrations.kh_listing_state_migration import (
 async def test_a_flag_that_could_not_be_written_fails_the_step_so_it_is_retried(service, stamp) -> None:
     provider = AsyncMock()
     getattr(provider, stamp).return_value = {"stamped": 3}
-    config = AsyncMock()
+    config = bridge_cas(AsyncMock())
     config.get_config.return_value = None
     config.set_config.side_effect = ConnectionError("store unavailable")
     migration = service(provider, config, logging.getLogger("test"))
@@ -38,7 +39,7 @@ async def test_a_flag_the_store_refused_to_write_fails_the_step_so_it_is_retried
     # ConfigurationService.set_config answers False, without raising, when the store did not take the write.
     provider = AsyncMock()
     getattr(provider, stamp).return_value = {"stamped": 3}
-    config = AsyncMock()
+    config = bridge_cas(AsyncMock())
     config.get_config.return_value = None
     config.set_config.return_value = False
     migration = service(provider, config, logging.getLogger("test"))

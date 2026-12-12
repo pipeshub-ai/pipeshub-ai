@@ -382,9 +382,8 @@ class EventReconciler:
                     await self.c.config_service.delete_config(self.path)
                     self._stored = False
                 return True
-            saved = await self.c.config_service.set_config(
-                self.path, {"marks": [m.as_value() for m in self.marks.values()]}, keep_in_cache=False,
-            )
+            stored = {"marks": [m.as_value() for m in self.marks.values()]}
+            saved = await self.c.config_service.update_config(self.path, lambda _current: stored, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.c.logger, "box.events.marks_write_failed", e, include_error_text=False)
             return False

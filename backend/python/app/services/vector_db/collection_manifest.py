@@ -180,7 +180,7 @@ class CollectionManifestStore:
         # set_config answers False on any store failure rather than raising. Ignoring it made record()
         # succeed while nothing was stored, and left the cache claiming the new state: a collection in
         # use that the manifest does not list, which is what makes a delete miss its points.
-        if await self._config_service.set_config(key, value) is False:
+        if await self._config_service.update_config(key, lambda _current: value) is False:
             raise RuntimeError(
                 f"Could not save the collection manifest entry {key}; "
                 "the configuration store rejected the write. It will be retried."

@@ -18,6 +18,9 @@ from app.config.configuration_service import (
     delete_config_confirmed,
 )
 from app.core.org_context import spawn_in_request
+
+# Every key here holds a credential or a person's access, so it is written with update_config: a stored value that
+# cannot be read raises instead of being overwritten, and a store failure raises instead of answering False.
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -240,10 +243,9 @@ async def save_connection(
     the write, so whichever process writes a stale connection, one of the two deletes it; the store has no
     conditional write to do it in one. A connector delete removes its config before it sweeps the rest of its
     keys, so the same holds for a write that races it (the removal markers go with the connector)."""
-    if not await config_service.set_config(
-        connection_path(connector_id, connection.user_id), connection.to_dict(), keep_in_cache=False
-    ):
-        raise RuntimeError(f"Could not save the connection of user {connection.user_id} to {connector_id}")
+    await config_service.update_config(
+        connection_path(connector_id, connection.user_id), lambda _current: connection.to_dict(), keep_in_cache=False
+    )
     if _removed(connection, await _removed_at(config_service, connector_id, connection.user_id)) or await _connector_gone(
         config_service, connector_id
     ):
@@ -260,10 +262,9 @@ async def save_connection(
 
 async def mark_removed(config_service: ConfigurationService, connector_id: str, user_id: str, now_ms: int) -> None:
     """Record a removal before deleting the connection (see ``save_connection``)."""
-    if not await config_service.set_config(
-        removal_path(connector_id, user_id, now_ms), {"removedAt": now_ms}, keep_in_cache=False
-    ):
-        raise RuntimeError(f"Could not record the removal of user {user_id} from {connector_id}")
+    await config_service.update_config(
+        removal_path(connector_id, user_id, now_ms), lambda _current: {"removedAt": now_ms}, keep_in_cache=False
+    )
     await _prune_removals_quietly(config_service, connector_id, user_id)
 
 
@@ -407,10 +408,9 @@ async def get_invite(config_service: ConfigurationService, connector_id: str, us
 
 
 async def save_invite(config_service: ConfigurationService, connector_id: str, invite: Invite) -> None:
-    if not await config_service.set_config(
-        invite_path(connector_id, invite.user_id), invite.to_dict(), keep_in_cache=False
-    ):
-        raise RuntimeError(f"Could not save the invite of user {invite.user_id} to {connector_id}")
+    await config_service.update_config(
+        invite_path(connector_id, invite.user_id), lambda _current: invite.to_dict(), keep_in_cache=False
+    )
 
 
 async def delete_invite(config_service: ConfigurationService, connector_id: str, user_id: str) -> bool:
@@ -476,12 +476,15 @@ async def create_link(
     if not org_id or _LINK_SEPARATOR in org_id or "/" in org_id:
         raise ValueError("A connect link needs a plain org id")
     secret = secrets.token_urlsafe(32)
-    current = await _user_links(config_service, connector_id, user_id)
-    links = [x for x in current.get("links", []) if isinstance(x, dict) and int(x.get("expiresAt") or 0) > now_ms]
-    links = [*links, {"hash": _hash(secret), "expiresAt": now_ms + LINK_TTL_MS}][-_MAX_LINKS_PER_USER:]
-    record = {"userId": user_id, "orgId": org_id, "links": links}
-    if not await config_service.set_config(_link_key(connector_id, user_id), record, keep_in_cache=False):
-        raise RuntimeError(f"Could not save a connect link for user {user_id} to {connector_id}")
+
+    def add_link(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        # From the stored record, re-read on a lost race, so a link created concurrently is kept.
+        stored = current if isinstance(current, dict) and isinstance(current.get("links"), list) else {}
+        links = [x for x in stored.get("links", []) if isinstance(x, dict) and int(x.get("expiresAt") or 0) > now_ms]
+        links = [*links, {"hash": _hash(secret), "expiresAt": now_ms + LINK_TTL_MS}][-_MAX_LINKS_PER_USER:]
+        return {"userId": user_id, "orgId": org_id, "links": links}
+
+    await config_service.update_config(_link_key(connector_id, user_id), add_link, keep_in_cache=False)
     return _LINK_SEPARATOR.join((org_id, connector_id, user_id, secret))
 
 
@@ -549,10 +552,9 @@ async def save_members(
     config_service: ConfigurationService, connector_id: str, members: list[dict[str, Any]], now_ms: int
 ) -> None:
     """``members``: ``{"sourceUserId", "name", "email"}`` for each person the source lists with an email."""
-    if not await config_service.set_config(
-        members_path(connector_id), {"updatedAt": now_ms, "members": members}, keep_in_cache=False
-    ):
-        raise RuntimeError(f"Could not save the member list of {connector_id}")
+    await config_service.update_config(
+        members_path(connector_id), lambda _current: {"updatedAt": now_ms, "members": members}, keep_in_cache=False
+    )
 
 
 async def get_members(
