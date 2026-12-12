@@ -489,6 +489,7 @@ fi
 check "compose wires PIPESHUB_ENABLE_DCR" "$compose" 'PIPESHUB_ENABLE_DCR=${PIPESHUB_ENABLE_DCR:-}'
 check "compose wires PIPESHUB_ENABLE_DEVICE_GRANT" "$compose" 'PIPESHUB_ENABLE_DEVICE_GRANT=${PIPESHUB_ENABLE_DEVICE_GRANT:-}'
 check "compose passes the published port to the app" "$compose" 'APP_PORT=${APP_PORT:-3000}'
+check "compose passes the OAuth issuer override to the app" "$compose" 'OAUTH_ISSUER=${OAUTH_ISSUER:-}'
 
 echo "== In-tree installer: crash-loop detection (real function) =="
 eval "$(extract_fn crash_looping_containers "$INNER_INSTALLER")"

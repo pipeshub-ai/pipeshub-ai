@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Flex, Text, Box } from '@radix-ui/themes';
 import { formatDate } from '@/lib/utils/formatters';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { OpenInGraphLink } from './open-in-graph-link';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 
 interface FileDetailsTabProps {
@@ -176,6 +177,8 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
           <DetailRow label={t('recordView.labels.collection')} value={knowledgeBase?.name} />
           <DetailRow label={t('recordView.labels.permissions')} value={permissions?.[0]?.relationship || t('recordView.permissionOwner')} />
         </Flex>
+
+        <OpenInGraphLink recordId={record.id} />
       </Flex>
 
       {/* Record Information Section */}

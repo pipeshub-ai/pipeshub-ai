@@ -631,6 +631,7 @@ describe('U3: who may decide a run’s approvals', () => {
       executions: {
         get: async (_org: string, runId: string) =>
           runId === 'run-parent' ? run('run-parent') : null,
+        notApprovableAsks: async () => new Map(),
       } as never,
       interactions: {} as never,
       sessions: {

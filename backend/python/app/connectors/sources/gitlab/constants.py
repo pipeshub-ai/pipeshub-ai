@@ -144,3 +144,46 @@ _AUTH_ERROR_MARKERS: tuple[str, ...] = (
 # Filter-options picker limits
 _FILTER_OPTIONS_MAX_PER_PAGE = 100   # GitLab caps per_page at 100
 _FILTER_OPTIONS_MAX_SCAN_PAGES = 20  # Stop local scanning after this many upstream pages
+
+# ---------------------------------------------------------------------------
+# Deleted-item check (deleted_work_items.py)
+# ---------------------------------------------------------------------------
+# Every number here bounds work per run and per day; none of them decides whether an item is removed (only
+# a 404 for that item does). Tests change them on ``deleted_work_items`` itself.
+
+DELETION_BATCH = 100            # stored iids asked about in one GraphQL read
+DELETION_CALLS_RUN = 400        # GitLab calls per kind and project in one run (soft: a batch in progress finishes)
+DELETION_BOOST_RUN = 300        # extra calls in a run the count hint says is worth it
+DELETION_BOOST_DAY = 1500       # extra calls per kind and project in 24 h, the hard stop of the boost
+DELETION_KIND_SECONDS = 450     # the check's own time budget per kind (soft by one call)
+DELETION_BOOST_SECONDS = 150    # added to it for a boosted kind
+# With a run deadline: the check ends this long before it. One call can take minutes under a rate budget
+# (up to 879 s was measured), so the reserve is a margin and not a bound.
+DELETION_RUN_RESERVE_S = 600
+DELETION_MIN_LEFT_S = 660       # less than this left before the run deadline: the check is skipped
+# Until the connector's rate-limit layer paces calls: the check's own pace, per (host, token account).
+DELETION_PACE_GITLAB_COM_S = 1.4
+DELETION_PACE_OTHER_S = 0.1
+DELETION_RATE_WAIT_MAX_S = 60   # a 429 asking for longer than this ends the check for the run
+DELETION_RATE_WAIT_TRIES = 3    # waits for one call
+DELETION_LAG_S = 900            # a row changed within this of now is not looked up (replica lag); also the least time
+                                # between the two 404s that remove an item
+DELETION_WATCHDOG_MIN_S = 3 * 24 * 3600
+DELETION_WATCHDOG_REPEAT_S = 24 * 3600
+DELETION_RETRY_MAX = 200
+DELETION_CONFIRM_MAX = 100      # items with one 404 waiting for the second (the state stores each with its time)
+DELETION_ZERO_HOLD_S = 24 * 3600  # a count of 0 for stored items holds removals this long, then the per-item rule runs
+DELETION_BAD_RUNS = 3
+DELETION_WINDOWS_MIN = (5, 3)   # (D batches, R pages) per run at least
+DELETION_WINDOWS_MAX = 180
+DELETION_RPOS_MAX = 200
+DELETION_CREATED_REMOVALS_RUN = 2000  # items outside the Created filter removed in one run (not a deletion: no 404)
+DELETION_STATE_EVERY = 25       # steps between state writes
+DELETION_COUNT_TIMEOUT_S = 20.0
+DELETION_CALL_TIMEOUT_S = 60.0  # one deletion-check call, each attempt (the run's 600 s reserve covers one in flight)
+DELETION_COUNT_BREAKER = 3
+DELETION_COUNT_SKIP_S = 24 * 3600
+DELETION_INDEX_ROWS_MAX = 2_000_000
+DELETION_INDEX_MAX_AGE_S = 36 * 3600
+DELETION_LADDER_PAGES = 10      # first:10 pages, then first:1 pages, each at most this many
+DELETION_REST_WINDOW_SLACK = 10_000

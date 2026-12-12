@@ -54,6 +54,7 @@ import { durableStreamLog, followDurableRun, isRootTerminalFrame } from './durab
 import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
 import { MAX_DENY_REASON_CHARS } from './approval-preview';
+import { notApprovableAsksOf } from './not-approvable';
 import { countedApprovals, type CountedApprovals } from './interactions';
 import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
 import { toFollowups, toStepDetail } from './activity';
@@ -768,7 +769,13 @@ export const ChatApi = {
       const { data } = await apiClient.get<DecisionAuthority>(
         `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/interactions/authority`,
       );
-      return { approve: data.approve === true, deny: data.deny === true, ...(data.edit === true ? { edit: true } : {}) };
+      const notApprovable = notApprovableAsksOf(data.notApprovable);
+      return {
+        approve: data.approve === true,
+        deny: data.deny === true,
+        ...(data.edit === true ? { edit: true } : {}),
+        ...(notApprovable ? { notApprovable } : {}),
+      };
     } catch {
       return { approve: true, deny: true };
     }

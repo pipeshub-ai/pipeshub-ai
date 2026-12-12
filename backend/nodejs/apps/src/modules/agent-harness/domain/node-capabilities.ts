@@ -149,6 +149,13 @@ export const ATTACHMENT_TOO_LARGE_FEATURE = 'attachment_too_large';
  */
 export const ATTACHMENT_COUNT_FEATURE = 'attachment_count';
 
+/**
+ * `interaction.explained` carrying `notApprovable`: an ask the server already knows an Approve can't run (a shared
+ * chat whose run read sources not everyone in it can open). The card offers Deny only, and a decision approving it
+ * is refused. Without it the worker sends the ask as before and its gate refuses the call after an Approve.
+ */
+export const APPROVAL_NOT_APPROVABLE_FEATURE = 'approval_not_approvable';
+
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
   features: [
@@ -185,6 +192,7 @@ export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
     ATTACHMENT_TOO_LARGE_FEATURE,
     ATTACHMENT_COUNT_FEATURE,
     CAPABILITY_ANNOUNCEMENTS_FEATURE,
+    APPROVAL_NOT_APPROVABLE_FEATURE,
   ],
 });
 

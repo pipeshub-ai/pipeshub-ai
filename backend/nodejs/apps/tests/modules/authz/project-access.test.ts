@@ -8,10 +8,13 @@ import { Project } from '../../../src/modules/projects/schema/project.schema';
 import { ProjectServiceAccessAdapter } from '../../../src/modules/projects/services/project-access.adapter';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { matchesFilter } from '../enterprise_search/controller/chat-test-harness';
+import { itAsOrg } from '../../helpers/request-org-context';
 
 const oid = () => new mongoose.Types.ObjectId();
 const ORG = oid();
 const OTHER_ORG = oid();
+// The adapter acts for the org the request runs as.
+const it = itAsOrg(ORG.toString());
 const ME = oid();
 const OWNER = oid();
 const TEAM_A = oid();

@@ -1472,7 +1472,10 @@ class TestRunDispatch:
 
         sync._incremental_sync.assert_awaited_once()
         sync._full_sync.assert_awaited_once()
-        c.record_sync_point.update_sync_point.assert_awaited_once()
+        # The marker (which commit is being written toward), then the checkpoint that clears it.
+        marker, checkpoint = (call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list)
+        assert marker == {"applying": "head-sha", "applying_label": "main"}
+        assert checkpoint["last_commit_sha"] == "head-sha" and checkpoint["applying"] is None
 
 
 class TestPersistenceFailurePropagation:
@@ -2020,18 +2023,20 @@ class TestRunDispatchEdgeCases:
 
         sync._full_sync.assert_not_awaited()
 
-    async def test_checkpoint_read_failure_treats_as_no_checkpoint(self) -> None:
+    async def test_checkpoint_read_failure_stops_the_run_before_any_listing(self) -> None:
+        """The store raises for an outage and answers an empty result for a checkpoint that does not exist: a failed read is not "no checkpoint"."""
         c = make_mock_connector()
         c.runtime.ds_call.return_value = ok_response(
             type("Branch", (), {"commit": type("Commit", (), {"sha": "head-sha"})()})()
         )
-        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("missing"))
+        c.record_sync_point.read_sync_point = AsyncMock(side_effect=RuntimeError("store down"))
         sync = ReposSync(c)
         sync._full_sync = _async_return(True)
 
-        await sync.run(make_repo(repo_id=1))
+        assert await sync.run(make_repo(repo_id=1)) is False
 
-        sync._full_sync.assert_awaited_once()
+        sync._full_sync.assert_not_awaited()
+        c.record_sync_point.update_sync_point.assert_not_awaited()
 
     async def test_full_sync_error_does_not_advance_checkpoint(self) -> None:
         c = make_mock_connector()

@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from harness_core.tools.base import Tool
     from harness_core.tools.invocation import InvocationJournal
 
-__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end"]
+__all__ = ["UNKNOWN_TOOL_ERROR_PREFIX", "ToolExecutor", "collapse_repeated_name", "log_tool_call_end", "resolved_tool_name"]
 
 logger = logging.getLogger("harness_core.tools")
 
@@ -141,6 +141,27 @@ class _Ended:
     output: ToolOutput | None = None
     duration_ms: int | None = None
     deny_reason: str | None = None
+
+
+def resolved_tool_name(registry: ToolRegistry, name: str) -> str:
+    """``ToolExecutor.resolve_tool_name`` over ``registry``: what a policy reads to judge the call its executor runs."""
+    if registry.has(name):
+        return name
+    collapsed = collapse_repeated_name(name)
+    if collapsed is not None and collapsed != name and registry.has(collapsed):
+        return collapsed
+    # The model addressed a toolset by its group name (e.g. a
+    # `KnowledgeHub`-style toolset with one tool, called as
+    # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
+    # of the concrete `app__tool` name. `expand_tool_names` already
+    # knows how to turn a group/prefix name into its member tool names
+    # for schema listing (see `registry.py`) — reuse it here so a call
+    # that unambiguously means one tool still succeeds instead of
+    # round-tripping an "unknown tool" error back to the model.
+    candidates = registry.expand_tool_names([name])
+    if len(candidates) == 1:
+        return candidates[0]
+    return name
 
 
 def collapse_repeated_name(name: str) -> str | None:
@@ -523,23 +544,7 @@ class ToolExecutor:
         silently skip a check that should have applied to the tool that
         actually runs.
         """
-        if self._registry.has(name):
-            return name
-        collapsed = collapse_repeated_name(name)
-        if collapsed is not None and collapsed != name and self._registry.has(collapsed):
-            return collapsed
-        # The model addressed a toolset by its group name (e.g. a
-        # `KnowledgeHub`-style toolset with one tool, called as
-        # `"knowledgehub"` instead of `"knowledgehub__list_files"`) instead
-        # of the concrete `app__tool` name. `expand_tool_names` already
-        # knows how to turn a group/prefix name into its member tool names
-        # for schema listing (see `registry.py`) — reuse it here so a call
-        # that unambiguously means one tool still succeeds instead of
-        # round-tripping an "unknown tool" error back to the model.
-        candidates = self._registry.expand_tool_names([name])
-        if len(candidates) == 1:
-            return candidates[0]
-        return name
+        return resolved_tool_name(self._registry, name)
 
     def unknown_tool_error(
         self, name: str, *, callable_: Callable[[str], bool] | None = None

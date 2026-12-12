@@ -7,7 +7,12 @@ import {
   ATTACHMENT_DEFAULT_MAX_BYTES,
   SUPPORTED_FILE_TYPES,
 } from "./utils/attachment-file-types";
-import type { CutShortReason, InteractionDecision, RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
+import type {
+  CutShortReason,
+  InteractionDecision,
+  NotApprovableReason,
+  RuleLayer,
+} from '@/lib/contracts/harness/generated/core/enums';
 import type { TurnGatesRequest } from './run-gates';
 import type { ResolvedRunConfig } from '@/lib/contracts/control-plane/generated/resolved-run-config';
 import type { RepoActivity } from './repository-steps';
@@ -707,6 +712,11 @@ export interface ApprovalReason {
   editable?: true;
   /** With `editable` (WP-56): the tool's argument names in its schema's order, for the edit card. */
   fieldOrder?: string[];
+  /**
+   * 8f: approving can't make the call run here (a shared chat whose answer used sources not everyone in it can
+   * open), so the card shows Allow disabled with why, and Deny. Never names a source or a person.
+   */
+  notApprovable?: NotApprovableReason;
   /** The fields an edition's rule adds to the reason, as the server sent them (`approvalAskRules` reads them). */
   edition?: Readonly<Record<string, unknown>>;
 }
@@ -1399,6 +1409,8 @@ export interface DecisionAuthority {
   deny: boolean;
   /** AP-06: the viewer is the person the run acts for, so may edit a call before approving it. */
   edit?: boolean;
+  /** 8f: the run's open asks approving can't make run, by interaction id, with why; read afresh with the authority. */
+  notApprovable?: Readonly<Record<string, NotApprovableReason>>;
   /** What rules beyond the usual one add for the run's asks they decide (`ApprovalAskRules`). */
   [field: string]: unknown;
 }

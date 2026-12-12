@@ -389,7 +389,7 @@ def _stopped_turn() -> list[dict[str, Any]]:
     """The conversation as Node sends it after the request that stopped on the card."""
     return [
         {"role": "user_query", "content": _QUESTION},
-        {"role": "bot_response", "content": _WAITING, "tool_results": [{
+        {"role": "bot_response", "content": _WAITING, "_ref": "row-2", "tool_results": [{
             "tool_id": "c1", "tool_name": "jira__delete_issue", "args": {"key": "ENG-1"},
             "result": _WAITING, "status": "error",
         }]},

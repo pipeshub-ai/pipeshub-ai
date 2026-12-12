@@ -81,9 +81,16 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
+    # The repository store's refusals and commit outcome. None of them writes a record: each is a row of the push endpoint's ``rejected`` list
+    # (``insufficient_space``, ``invalid_path``: why one pushed file was refused, said to the client), or the repository's own commit state
+    # (``commit_reason``, written to the manifest's meta and read back by ``commit_status``). A record's ``indexingStatus``/``reason`` pair and its
+    # parked flag are not involved, so there is no sanctioned record writer to go through, and the UI never shows them as a record's wait text.
+    ('connectors/sources/local_repo/store.py', 'dict', "'insufficient_space'"): 2,
+    ('connectors/sources/local_repo/store.py', 'dict', 'None'): 1,                         # the commit state's reason when none is recorded
+    ('connectors/sources/local_repo/store.py', 'dict', "get('commit_reason', '') or None"): 1,
     ('connectors/sources/local_repo/store.py', 'attribute', 'reason'): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'ignored'"): 1,
-    ('connectors/sources/local_repo/store.py', 'dict', "'invalid_path'"): 1,
+    ('connectors/sources/local_repo/store.py', 'dict', "'invalid_path'"): 2,                      # a path or entry the push refused: a row of the client's reply, never a record
     ('connectors/sources/local_repo/store.py', 'dict', "'too_large'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', "'too_many_files'"): 1,
     ('connectors/sources/local_repo/store.py', 'dict', 'exc.reason'): 4,
@@ -134,6 +141,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'finish_ok'"): 1,
     ('modules/named_entities/strategies/agentic.py', 'subscript', "'no_progress'"): 1,
     ('modules/ocr/cpu_chain.py', 'dict', 'check.reason'): 1,  # a log field: why the Hindi check left pages unchecked
+    ('modules/ocr/render.py', 'attribute', 'reason'): 1,  # PageNotRead's cause, named on the page; never a record's
+    ('modules/ocr/render.py', 'dict', 'verdict.reason'): 1,  # classify's verdict sent back by the pdfium process
     ('modules/ocr/selection.py', 'dict', 'status.reason'): 1,  # a log field: why the optional backend is not ready
     ('modules/ocr/text_layer.py', 'attribute', 'reason'): 1,  # TextLayerError's cause (timed_out, failed), never a record's
     ('modules/parsers/excel/excel_parser.py', 'dict', 'detail'): 1,

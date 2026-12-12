@@ -85,6 +85,9 @@ if TYPE_CHECKING:
 # `answers_only_history`: a spec pinning `x.pipeshub.history` (a chat others read): the session's earlier turns reach
 # the model as their questions and answers' text, never their tool calls, results or reference data. Every worker of
 # this build.
+# `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
+# is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
+# journal. Every worker of this build.
 # `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
 # every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
 # Every worker of this build.
@@ -115,6 +118,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "mcp_first_use",
     "model_fallback",
     "output_locale",
+    "pinned_history",
     "region_aware",
     "release_pin",
     "resolved_config",

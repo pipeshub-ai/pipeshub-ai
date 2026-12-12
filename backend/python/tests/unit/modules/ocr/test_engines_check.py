@@ -230,7 +230,7 @@ def test_a_check_that_cannot_finish_sends_every_page_to_the_hindi_read(failure: 
 
     check = tesseract.devanagari_found(pdf, [1], OcrLimits(), 30.0, {1: [(0.1, 0.1, 0.5, 0.13)]})
 
-    assert check == tesseract.DevanagariCheck([1], [1], "timeout" if failure == "timeout" else "tesseract_failed")
+    assert check == tesseract.DevanagariCheck([1], [1], "timeout:1" if failure == "timeout" else "tesseract_failed:1")
 
 
 def test_a_long_scan_is_checked_in_batches_of_pages(monkeypatch) -> None:
@@ -289,39 +289,24 @@ def test_pages_the_check_has_no_time_left_for_are_sent_on(monkeypatch) -> None:
 
     check = tesseract.devanagari_found(text_pdf_with(["a line"] * 3), [1], OcrLimits(), 0.0, {1: [(0.1, 0.1, 0.5, 0.13)]})
 
-    assert check == tesseract.DevanagariCheck([1], [1], "deadline") and calls == []
+    assert check == tesseract.DevanagariCheck([1], [1], "deadline:1") and calls == []
 
 
-def test_the_check_reads_the_deadline_before_each_crop_and_before_tesseract(monkeypatch) -> None:
-    """The time left is read before each page's crops and before Tesseract starts, not once per batch: with it gone
-    after the first page, no other page is cropped, Tesseract does not run, and the batch goes on unchecked."""
-    import io
-    from types import SimpleNamespace
-
-    import pypdfium2
-    from PIL import Image
-
+def test_an_expired_budget_does_not_start_the_pdfium_process(monkeypatch) -> None:
+    from app.modules.ocr import tesseract
     from app.modules.ocr.limits import OcrLimits
-    from tests.unit.modules.ocr.samples import text_pdf_with
 
-    calls: list[object] = []
-    tesseract = _patched_check(monkeypatch, calls)
-    ticks = iter(range(0, 10_000, 10))
-    monkeypatch.setattr(tesseract, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    cropped: list[object] = []
-    monkeypatch.setattr(tesseract, "_line_crop", lambda page, box, cap: cropped.append(box) or Image.new("L", (90, 36)))
-    one = pypdfium2.PdfDocument(text_pdf_with(["a line"]))
-    document = pypdfium2.PdfDocument.new()
-    for _ in range(3):
-        document.import_pages(one)
-    buffer = io.BytesIO()
-    document.save(buffer)
+    monkeypatch.setattr(tesseract, "tesseract_version", lambda: "5.0")
+    monkeypatch.setattr(tesseract, "_hindi_problem", lambda: None)
 
-    check = tesseract.devanagari_found(buffer.getvalue(), [1, 2, 3], OcrLimits(), 35.0,
-                                       dict.fromkeys([1, 2, 3], [(0.1, 0.1, 0.5, 0.13)]))
+    def refuse(*_a: object, **_k: object) -> None:
+        raise AssertionError("pdfium was started with no time left")
 
-    assert len(cropped) == 1 and calls == []
-    assert check == tesseract.DevanagariCheck([1, 2, 3], [1, 2, 3], "deadline")
+    monkeypatch.setattr(tesseract, "ContainedPages", refuse)
+
+    check = tesseract.devanagari_found(b"%PDF", [1, 2], OcrLimits(), 0.0, {1: [(0.1, 0.1, 0.5, 0.13)]})
+
+    assert check == tesseract.DevanagariCheck([1], [1], "deadline:1")
 
 
 def test_a_huge_rotated_page_is_sent_on_without_rendering_it_whole(monkeypatch) -> None:
@@ -340,60 +325,113 @@ def test_a_huge_rotated_page_is_sent_on_without_rendering_it_whole(monkeypatch) 
     document.save(buffer)
     calls: list[object] = []
     tesseract = _patched_check(monkeypatch, calls)
-    monkeypatch.setattr(tesseract, "_line_crop", _guarded(tesseract._line_crop))
+    replies = _pdfium_replies(monkeypatch)
 
     check = tesseract.devanagari_found(buffer.getvalue(), [1], OcrLimits(), 60.0, {1: [(0.4, 0.5, 0.6, 0.501)]})
 
-    assert check == tesseract.DevanagariCheck([1], [1], "page_too_large") and calls == []
+    assert check == tesseract.DevanagariCheck([1], [1], "page_too_large:1") and calls == []
+    assert replies[-1] == ({"too_small": True}, None)  # the pdfium process rendered nothing
 
 
-def _guarded(line_crop: object) -> object:
-    """``_line_crop`` with ``page.render`` refused: the test fails if anything is rendered."""
-    def crop(page: object, box: object, max_mpixels: float) -> object:
-        page.render = lambda *a, **k: pytest.fail("rendered")  # type: ignore[attr-defined]
-        return line_crop(page, box, max_mpixels)  # type: ignore[operator]
-    return crop
+def _pdfium_replies(monkeypatch) -> list[tuple[dict[str, object], bytes | None]]:
+    """Every reply of the pdfium process, as the worker receives it."""
+    from app.modules.ocr import render
+
+    replies: list[tuple[dict[str, object], bytes | None]] = []
+    original = render.PdfiumProcess.receive
+
+    def receive(self: render.PdfiumProcess, **_: object) -> tuple[dict[str, object], bytes | None]:
+        reply = original(self)
+        replies.append(reply)
+        return reply
+
+    monkeypatch.setattr(render.PdfiumProcess, "receive", receive)
+    return replies
 
 
-def test_a_page_is_not_cropped_when_the_pdfium_lock_came_free_past_the_deadline(monkeypatch) -> None:
-    """The time left was there before the lock, gone once another job let go of it: the page is not cropped."""
-    import io
+def test_the_check_stops_cropping_at_the_deadline_and_sends_the_rest_on(monkeypatch) -> None:
+    """The deadline is read before each page's crops, not once per batch: no page is cropped past it, and with the
+    time gone Tesseract is not started (``_patched_check`` fails the test if it is); every page of the batch goes on
+    to the Hindi read unchecked."""
     from types import SimpleNamespace
 
-    import pypdfium2
+    from PIL import Image
 
+    from app.modules.ocr import render
     from app.modules.ocr.limits import OcrLimits
     from tests.unit.modules.ocr.samples import text_pdf_with
 
-    calls: list[object] = []
-    tesseract = _patched_check(monkeypatch, calls)
+    tesseract = _patched_check(monkeypatch, [])
     ticks = iter(range(0, 10_000, 10))
     monkeypatch.setattr(tesseract, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
-    monkeypatch.setattr(tesseract, "_line_crop", lambda *_a: pytest.fail("cropped past the deadline"))
-    pdf = pypdfium2.PdfDocument(text_pdf_with(["a line"]))
+    cropped: list[int] = []
+    monkeypatch.setattr(render.ContainedPages, "crops",
+                        lambda self, number, boxes, **_: cropped.append(number) or [Image.new("L", (100, 36), 255)])
+    pdf = text_pdf_with(["a line"] * 3)
+    import io
+
+    import pypdfium2
+
+    one = pypdfium2.PdfDocument(pdf)
+    document = pypdfium2.PdfDocument.new()
+    for _ in range(3):
+        document.import_pages(one)
     buffer = io.BytesIO()
-    pdf.save(buffer)
+    document.save(buffer)
 
-    check = tesseract.devanagari_found(buffer.getvalue(), [1], OcrLimits(), 25.0, {1: [(0.1, 0.1, 0.5, 0.13)]})
+    check = tesseract.devanagari_found(buffer.getvalue(), [1, 2, 3], OcrLimits(), 25.0,
+                                       dict.fromkeys([1, 2, 3], [(0.1, 0.1, 0.5, 0.13)]))
 
-    assert check == tesseract.DevanagariCheck([1], [1], "deadline") and calls == []
+    assert cropped == [1]
+    assert sorted(check.unchecked) == [1, 2, 3] and check.reason == "deadline:3"
 
 
 def test_a_sheet_that_cannot_be_written_sends_the_pages_on_unchecked(monkeypatch) -> None:
     """A full disk while the crops are saved: the pages go to the Hindi read unchecked, and OnnxTR's read stands."""
     from PIL import Image
 
+    from app.modules.ocr import render
     from app.modules.ocr.limits import OcrLimits
     from tests.unit.modules.ocr.samples import text_pdf_with
 
     calls: list[object] = []
     tesseract = _patched_check(monkeypatch, calls)
-    monkeypatch.setattr(tesseract, "_line_crop", lambda *_a: Image.new("L", (90, 36), 255))
+    monkeypatch.setattr(render.ContainedPages, "crops", lambda *_a, **_k: [Image.new("L", (100, 36), 255)])
     monkeypatch.setattr(Image.Image, "save", lambda *_a, **_k: (_ for _ in ()).throw(OSError(28, "No space left")))
 
     check = tesseract.devanagari_found(text_pdf_with(["a line"]), [1], OcrLimits(), 60.0, {1: [(0.1, 0.1, 0.5, 0.13)]})
 
-    assert check == tesseract.DevanagariCheck([1], [1], "tesseract_failed") and calls == []
+    assert check == tesseract.DevanagariCheck([1], [1], "tesseract_failed:1") and calls == []
+
+
+def test_a_page_s_crop_refusal_stands_when_tesseract_then_times_out(monkeypatch) -> None:
+    """Page 1 is refused its crops for memory and Tesseract times out on page 2: each page keeps its own reason."""
+    import io
+    import subprocess
+
+    import pypdfium2
+    from PIL import Image
+
+    from app.modules.ocr import render
+    from app.modules.ocr.limits import OcrLimits
+    from tests.unit.modules.ocr.samples import text_pdf_with
+
+    tesseract = _patched_check(monkeypatch, [])
+    monkeypatch.setattr(render.ContainedPages, "crops",
+                        lambda self, number, boxes, **_: "memory_limit" if number == 1 else [Image.new("L", (100, 36))])
+    monkeypatch.setattr(tesseract.subprocess, "run",
+                        lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("tesseract", 1.0)))
+    one = pypdfium2.PdfDocument(text_pdf_with(["a line"]))
+    document = pypdfium2.PdfDocument.new()
+    document.import_pages(one)
+    document.import_pages(one)
+    buffer = io.BytesIO()
+    document.save(buffer)
+
+    check = tesseract.devanagari_found(buffer.getvalue(), [1, 2], OcrLimits(), 60.0,
+                                       dict.fromkeys([1, 2], [(0.1, 0.1, 0.5, 0.13)]))
+
+    assert check == tesseract.DevanagariCheck([1, 2], [1, 2], "memory_limit:1,timeout:1")
 
 
 def test_a_failed_hindi_model_probe_is_tried_again(monkeypatch) -> None:

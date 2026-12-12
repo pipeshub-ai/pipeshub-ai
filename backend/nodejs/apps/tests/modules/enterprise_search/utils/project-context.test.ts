@@ -19,10 +19,13 @@ import {
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { itAsOrg } from '../../../helpers/request-org-context'
 
 const NO_TEAMS = { resolveTeamIds: async () => [] as string[] }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString()
+// The project store acts for the org the request runs as.
+const it = itAsOrg(ORG_ID)
 const USER_ID = new mongoose.Types.ObjectId().toString()
 const PROJECT_ID = new mongoose.Types.ObjectId().toString()
 

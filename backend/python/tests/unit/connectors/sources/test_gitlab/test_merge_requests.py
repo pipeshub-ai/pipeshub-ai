@@ -470,7 +470,7 @@ class TestBuildPullRequestBlocks:
         commit.title = "Fix bug"
         commit.web_url = "https://gitlab.com/ns/proj/-/commit/abc123"
         commit.committed_date = "2024-01-01T00:00:00Z"
-        commits_res = MagicMock(success=True, data=[commit], error=None)
+        commits_res = MagicMock(success=True, data={"commits": [commit], "more": False}, error=None)
 
         async def ds_call_side(fn, **kwargs):
             if "get_merge_request" in str(fn):

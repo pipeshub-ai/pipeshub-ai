@@ -4,7 +4,7 @@ import EnterpriseSemanticSearch, {
   IEnterpriseSemanticSearch,
 } from '../../../modules/enterprise_search/schema/search.schema';
 import { BadRequestError } from '../../errors/http.errors';
-import { sessionOf } from '../mongo';
+import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import { redactableRecordIds } from '../conversation/record-redaction';
 import type { Tx } from '../uow';
@@ -166,9 +166,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     const update: Record<string, unknown> = { sharedWith: sharing.sharedWith };
     if (sharing.isShared !== undefined) update.isShared = sharing.isShared;
     if (sharing.shareLink !== undefined) update.shareLink = sharing.shareLink;
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(id, update, {
-      session: sessionOf(tx),
-    });
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
+      update,
+      { session: sessionOf(tx) },
+    );
     return doc ? dto(doc) : null;
   }
 
@@ -184,10 +186,11 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
         ? { isShared: false, $unset: { shareLink: 1 } }
         : {}),
     };
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(id, update, {
-      session: sessionOf(tx),
-      returnDocument: 'after',
-    });
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
+      update,
+      { session: sessionOf(tx), returnDocument: 'after' },
+    );
     return doc ? dto(doc) : null;
   }
 
@@ -196,8 +199,8 @@ export class MongoSemanticSearchRepository implements SemanticSearchRepository {
     byUserId: string,
     tx?: Tx,
   ): Promise<SemanticSearchDto | null> {
-    const doc = await EnterpriseSemanticSearch.findByIdAndUpdate(
-      id,
+    const doc = await EnterpriseSemanticSearch.findOneAndUpdate(
+      { _id: id, orgId: ambientOrgId() },
       {
         $set: {
           isArchived: true,

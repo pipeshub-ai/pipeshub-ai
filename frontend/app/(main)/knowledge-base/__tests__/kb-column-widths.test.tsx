@@ -37,25 +37,31 @@ describe('records table column widths', () => {
     window.localStorage.clear();
   });
 
-  it('moves only the boundary between two columns, and saves it', () => {
+  it('resizes the column left of the boundary, leaves its neighbour, and saves it', () => {
     render(<Harness left="size" right="created" />);
     drag(30);
-    // size 96 -> 126 would leave created at 117, under its 120 minimum: the boundary stops at 123 / 120
-    expect(screen.getByTestId('w').textContent).toBe('123px 120px 146px');
-    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths')!)).toMatchObject({ size: 123, created: 120 });
+    // Size grows by the drag; Created keeps its width and File name gives up the room
+    expect(screen.getByTestId('w').textContent).toBe('114px 112px 116px');
+    expect(JSON.parse(window.localStorage.getItem('pipeshub.kb.columnWidths.v2')!)).toEqual({ size: 114 });
 
     cleanup();
     render(<Harness left="size" right="created" />);
-    expect(screen.getByTestId('w').textContent).toBe('123px 120px 146px');
+    expect(screen.getByTestId('w').textContent).toBe('114px 112px 116px');
+  });
+
+  it('ignores widths saved under the old key, which held every column including the old defaults', () => {
+    window.localStorage.setItem('pipeshub.kb.columnWidths', JSON.stringify({ size: 96, created: 147, updated: 146 }));
+    render(<Harness left="size" right="created" />);
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 116px');
   });
 
   it("keeps each column above its own minimum, and double-click restores the defaults", () => {
     render(<Harness left="updated" right={null} />);
     drag(-500);
-    // Updated stops at its 120px minimum, wide enough for "29 Oct 2026"
-    expect(screen.getByTestId('w').textContent).toBe('96px 147px 120px');
+    // Updated stops at its 114px minimum, wide enough for its header
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 114px');
     fireEvent.doubleClick(screen.getByRole('separator', { name: 'handle', hidden: true }));
-    expect(screen.getByTestId('w').textContent).toBe('96px 147px 146px');
+    expect(screen.getByTestId('w').textContent).toBe('84px 112px 116px');
   });
 
   it('gives Author its own width, between Source and Size', () => {
@@ -64,6 +70,6 @@ describe('records table column widths', () => {
       return <output data-testid="a">{(style as Record<string, string>)['--kb-col-author']}</output>;
     }
     render(<AuthorHarness />);
-    expect(screen.getByTestId('a').textContent).toBe('160px');
+    expect(screen.getByTestId('a').textContent).toBe('136px');
   });
 });
