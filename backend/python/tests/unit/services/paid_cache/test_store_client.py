@@ -336,3 +336,29 @@ async def test_a_412_is_a_lost_race_answered_after_one_request(storage: FakePaid
     monkeypatch.setattr(store_module, "get_shared_session", lambda: session)
     assert await _store(storage).put_to(_entry(), b"x") is False      # type: ignore[arg-type]
     assert session.calls == 1                                         # a 412 is never retried
+
+
+async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache is optional: a refused connection fails the call (the caller goes on without the cache) but must not
+    be reported as ``unavailable=storage``, which cuts the indexing concurrency of every app pod."""
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.modules.transformers import blob_storage as blob_storage_module
+    from app.modules.transformers.blob_storage import BlobStorage
+    from app.services.resource_governor.feedback import DownstreamFeedback, set_default_downstream_feedback
+
+    feedback = DownstreamFeedback()
+    set_default_downstream_feedback(feedback)
+    monkeypatch.setattr(blob_storage_module.asyncio, "sleep", AsyncMock())
+    failed = MagicMock()
+    monkeypatch.setattr(store_module, "CACHE_CALLS_FAILED", failed)
+    blob = BlobStorage(logger=MagicMock(), config_service=MagicMock(), graph_provider=MagicMock())
+    monkeypatch.setattr(blob, "_get_auth_and_config", AsyncMock(return_value=({}, "http://127.0.0.1:1", "s3")))
+    try:
+        with pytest.raises(Exception, match="Cannot connect"):
+            await NodePaidResultStore(blob, logging.getLogger("paid-store-test")).presign("org-1", "rec-1", [(PATH, "get")])
+        assert feedback.drain().is_empty
+        # What the brake no longer sees is counted, so a misrouted path still shows.
+        failed.inc.assert_called_once_with("connect")
+    finally:
+        set_default_downstream_feedback(None)
