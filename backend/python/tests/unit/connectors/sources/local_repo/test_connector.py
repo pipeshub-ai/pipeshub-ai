@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1017,6 +1018,119 @@ async def test_a_sync_point_from_before_the_marker_existed_is_read_as_unknown_no
         await env.c.run_sync()
     assert "gen/api.py" in env.graph.records
     assert "gen/api.py" not in env.repo.meta().get("excludedFiles", {}), "unknown is not confirmed: nothing is reported until a sync can list"
+
+
+async def test_a_file_from_an_older_checkpoint_stays_unknown_through_an_unchanged_outage_sync_until_a_sync_can_list(env):
+    """A file left out by its content (not by a path rule) is classified only when it is new or changed, so a fresh connector instance's unchanged
+    listing-less sync classifies nothing and must not turn the unknown state into "nothing is unconfirmed"."""
+    push(env.repo, **{"a.py": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    # Its content turns generated while an unrelated rule change resets the file list, so only the prune with a listing can retire its record.
+    push(env.repo, **{"a.py": GENERATED, ".gitattributes": "docs/** linguist-generated\n"})
+    with _no_listing(env):
+        await env.c.run_sync()
+    assert "a.py" in env.graph.records and "a.py" not in env.repo.meta().get("excludedFiles", {})
+    env.c.record_sync_point.doc.pop("unconfirmed")  # what the sync point of the previous release holds
+    env.c._excluded.clear()  # a fresh connector instance
+    with _no_listing(env):
+        await env.c.run_sync()  # unchanged: nothing is classified, nothing is reconciled
+    env.c._excluded.clear()
+    push(env.repo, **{"a.py": GENERATED + "y = 2\n"})  # its generated content changes during the next outage
+    with _no_listing(env):
+        await env.c.run_sync()
+    assert "a.py" in env.graph.records
+    assert "a.py" not in env.repo.meta().get("excludedFiles", {}), "nothing has ruled out its record, so it is not reported"
+    await env.c.run_sync()  # a sync that can list prunes it, and only then it is reported
+    assert "a.py" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.py": "generated"}
+
+
+async def test_a_file_the_old_release_withheld_is_reported_by_the_first_sync_that_can_list_after_the_upgrade(env):
+    """No sync point of the old release holds the marker, so nothing names the file: the rows with no hash are decided again once."""
+    await _marked_with_its_record(env)
+    with _no_listing(env):
+        await env.c.run_sync()
+    env.c.record_sync_point.doc.pop("unconfirmed")  # the sync point the old release left
+    env.c._excluded.clear()
+    await env.c.run_sync()
+    assert "gen/api.py" not in env.graph.records
+    assert env.repo.meta()["excludedFiles"] == {"gen/api.py": "gitattributes"}
+
+
+async def test_an_unchanged_file_left_out_by_its_content_is_reported_when_the_listing_recovers_after_an_unknown_state(env):
+    push(env.repo, **{"a.py": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{"a.py": GENERATED, ".gitattributes": "docs/** linguist-generated\n"})
+    with _no_listing(env):
+        await env.c.run_sync()
+    env.c.record_sync_point.doc.pop("unconfirmed")
+    env.c._excluded.clear()
+    with _no_listing(env):
+        await env.c.run_sync()  # still unknown
+    env.c._excluded.clear()
+    await env.c.run_sync()  # the listing is back: the file is decided again, its record pruned, the exclusion reported and kept
+    assert "a.py" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.py": "generated"}
+    env.c._excluded.clear()
+    await env.c.run_sync()
+    assert env.repo.meta()["excludedFiles"] == {"a.py": "generated"}, "later unchanged syncs keep reporting it"
+
+
+async def test_a_record_held_because_its_file_cannot_be_read_is_not_reported_left_out_and_stays_unconfirmed(env):
+    push(env.repo, **{"a.py": "x = 1\n", "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    push(env.repo, **{"a.py": GENERATED, ".gitattributes": "docs/** linguist-generated\n"})
+    with _no_listing(env):
+        await env.c.run_sync()  # hashless row, record kept, marker names a.py
+    env.c._excluded.clear()
+    push(env.repo, **{"a.py": GENERATED + "y = 2\n"})
+    with patch.object(env.c, "_inspect", side_effect=OSError("unreadable")):
+        await env.c.run_sync()  # the listing works; the file cannot be read, so its record is kept on purpose
+    assert "a.py" in env.graph.records and "a.py" not in env.repo.meta().get("excludedFiles", {})
+    assert "a.py" in json.loads(env.c.record_sync_point.doc["unconfirmed"]), "its record is not ruled out, so it stays unconfirmed"
+    await env.c.run_sync()
+    assert "a.py" not in env.graph.records and env.repo.meta()["excludedFiles"] == {"a.py": "generated"}
+
+
+async def test_a_settled_left_out_report_survives_a_sync_that_cannot_read_the_changed_file(env):
+    push(env.repo, **{"a.py": GENERATED, "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert env.repo.meta()["excludedFiles"] == {"a.py": "generated"} and "a.py" not in env.graph.records  # settled: no record, reported
+    push(env.repo, **{"a.py": GENERATED + "y = 2\n"})  # its bytes change, and the read of it fails
+    with patch.object(env.c, "_inspect", side_effect=OSError("unreadable")):
+        await env.c.run_sync()
+    assert env.repo.meta().get("excludedFiles") == {"a.py": "generated"}, "it has no record to keep: the report stays"
+    assert "a.py" not in json.loads(env.c.record_sync_point.doc["unconfirmed"])
+
+
+async def test_a_settled_left_out_report_survives_an_unreadable_file_when_the_sync_point_is_an_older_one(env):
+    push(env.repo, **{"a.py": GENERATED, "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert env.repo.meta()["excludedFiles"] == {"a.py": "generated"}
+    env.c.record_sync_point.doc.pop("unconfirmed", None)  # a sync point from before the marker: its hashless rows are decided again
+    with patch.object(env.c, "_inspect", side_effect=OSError("unreadable")):
+        await env.c.run_sync()  # the listing works, and the read of the file fails: the row that was dropped to be decided again is put back
+    assert env.repo.meta().get("excludedFiles") == {"a.py": "generated"}
+    await env.c.run_sync()
+    assert env.repo.meta()["excludedFiles"] == {"a.py": "generated"} and "a.py" not in env.graph.records
+
+
+async def test_a_settled_left_out_report_survives_a_head_that_cannot_be_read(env):
+    from app.connectors.sources.local_folder.connector import HeadUnreadable
+
+    push(env.repo, **{"a.py": GENERATED, "app.py": "a = 1\n"})
+    await env.c.run_sync()
+    assert env.repo.meta()["excludedFiles"] == {"a.py": "generated"}
+    push(env.repo, **{"a.py": GENERATED + "y = 2\n"})  # changed bytes: read, and then its head cannot be read to classify it
+    with patch.object(type(env.c), "_file_record", side_effect=HeadUnreadable("head")):
+        await env.c.run_sync()
+    assert env.repo.meta().get("excludedFiles") == {"a.py": "generated"}, "the file is not live: its report is not removed while it is undecided"
+
+
+def test_the_unknown_marker_entry_is_not_a_path_a_repository_can_hold():
+    from app.connectors.sources.local_folder.connector import UNKNOWN
+    from app.connectors.sources.local_repo.store import StoreError, clean_path
+
+    with pytest.raises(StoreError):
+        clean_path(UNKNOWN)
 
 
 async def test_marking_while_the_store_cannot_list_deletes_nothing_until_a_later_sync_can(env):

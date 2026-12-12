@@ -132,6 +132,12 @@ def external_id(rel: str) -> str:
     return unicodedata.normalize("NFC", rel)
 
 
+#: The entry of the ``unconfirmed`` marker that says every file left out is unconfirmed, including the ones this sync did not classify (an
+#: unchanged file is not decided again): written while no sync that could list has ended the unknown state of an older sync point. The empty
+#: string: no path can be it (a path has a name), unlike any file a repository may hold.
+UNKNOWN = ""
+
+
 class HeadUnreadable(OSError):
     """The start of a file a rule needed to read could not be read: the file is neither kept nor left out, and the sync decides it again later."""
 
@@ -497,11 +503,20 @@ class FolderConnector(BaseConnector):
             unconfirmed: dict[str, str] = dict(json.loads(point.get("unconfirmed") or "{}"))
         except (TypeError, ValueError):
             unconfirmed, unconfirmed_known = {}, False
+        # The unknown state outlives a sync that classifies nothing: it is written back as the ``UNKNOWN`` entry until a sync that can list ends it.
+        if UNKNOWN in unconfirmed:
+            unconfirmed.pop(UNKNOWN)
+            unconfirmed_known = False
         if point.get("root") != self._root_identity():
             # A different root (or a sync point from before roots were recorded): the manifest is not about this tree.
             prev, prev_dirs, unconfirmed, unconfirmed_known = {}, set(), {}, True
         kinds: dict[str, tuple[str, str | None]] = {}
         stored = await self._stored_ids(kinds)
+        decided_before = {r: v for r, v in prev.items() if not v[2]}  # the rows of the files left out, kept to be put back when a file cannot be read
+        if stored is not None and not unconfirmed_known:
+            # No sync that could list has ruled out the rows with no hash (a sync point from before the marker, or one still unknown): they are
+            # decided again, once, so a file left out by its content is classified, its record pruned and the exclusion reported and kept.
+            prev = {r: v for r, v in prev.items() if v[2]}
         candidates = await asyncio.to_thread(self._refile_candidates, prev, kinds) if stored is not None else set()
         if stored is not None:
             # Records lost from the store (purge, restore) are rewritten even when the file is unchanged.
@@ -557,6 +572,7 @@ class FolderConnector(BaseConnector):
                 failed += 1
                 unreadable.add(e.rel)
                 self._log_failure("local_folder.file_unreadable", exc, logging.WARNING, rel=e.rel)
+                old = old or decided_before.get(e.rel)  # a row dropped to be decided again is not lost to a read that fails
                 if old:
                     manifest[e.rel] = old  # keep it; do not delete on a read error
                 continue
@@ -590,9 +606,11 @@ class FolderConnector(BaseConnector):
                 failed += 1
                 unreadable.add(e.rel)
                 self._log_failure("local_folder.file_unclassified", exc, logging.WARNING, rel=e.rel)
-                old = prev.get(e.rel)
+                old = prev.get(e.rel) or decided_before.get(e.rel)
                 if old:
                     manifest[e.rel] = old
+                    if not old[2]:
+                        live.discard(e.rel)  # a left-out row: the file is not live, or the report of it is dropped while the head keeps failing
                 else:
                     manifest.pop(e.rel, None)
                     live.discard(e.rel)
@@ -636,7 +654,10 @@ class FolderConnector(BaseConnector):
         # A path whose record could not be retired still has it: not reported as left out until the retry removes it.
         # Without the stored-record listing nothing was pruned and a gitignored file's old record cannot be ruled out,
         # so gitignored files wait for a sync that could list them.
-        still_held = {external_id(x) for x in (*undeleted, *unpruned)}
+        # A record kept on purpose (its file could not be read) is held too: its file is not reported left out while the record stays. Only a record
+        # that is stored: a file ruled out earlier has none, and its report stays.
+        kept_ids = {external_id(x) for x in held if stored is not None and external_id(x) in stored}
+        still_held = {external_id(x) for x in (*undeleted, *unpruned)} | kept_ids
         reportable = gitignored if stored is not None else {}
         # Likewise a file left out by any rule: its old record cannot be ruled out without the stored listing. It is withheld unless the previous sync
         # already knew it as left out (a row with no hash that no earlier sync left unconfirmed), and reported by the first sync that can list.
@@ -657,7 +678,7 @@ class FolderConnector(BaseConnector):
             excluded_now = dict(getattr(self, "_excluded", {}))
         # What stays unconfirmed: in a sync that cannot list, what it withheld; in one that can, what it could not retire (its row is a left-out row
         # and the delete or the prune of its record failed).
-        still_unconfirmed = unlisted if stored is None else {
+        still_unconfirmed = ({**unlisted, **({} if unconfirmed_known else {UNKNOWN: ""})}) if stored is None else {
             r: excluded_now.get(r) or unconfirmed.get(r) or "left_out" for r, v in manifest.items() if not v[2] and external_id(r) in still_held
         }
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
