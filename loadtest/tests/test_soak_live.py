@@ -184,7 +184,13 @@ def test_planted_faults(stack, tmp_path: Path) -> None:
     assert "live.allowed_event" not in errors.detail
     # (4) a service restart and a cgroup OOM kill: both fail unless declared
     assert by_name["oom_kill"].status == "fail" and by_name["oom_kill"].numbers["total"] == 1
-    assert by_name["restarts"].status == "fail" and "parsing" in by_name["restarts"].detail
+    mains = sorted(
+        (p.service, k[1], len(p.rows)) for k, p in soak_report.load(out).procs.items() if p.container == n4 and p.main
+    )
+    assert by_name["restarts"].status == "fail" and "parsing" in by_name["restarts"].detail, (
+        by_name["restarts"].detail,
+        f"mains seen in the planted container (service, pid, rows): {mains}",
+    )
     # (1) the burst is an observation, not a failure; the run is too short to call the growth a leak
     assert verdict.observations["spikes"]["cpu:indexing"], verdict.observations["spikes"]
     leaks = [c for c in verdict.checks if c.name.startswith("leak service:indexing")]
@@ -223,7 +229,14 @@ def test_sigkill_leaves_no_host_client(tmp_path: Path) -> None:
         deadline = time.monotonic() + 40
         while time.monotonic() < deadline and not _clients(names[0]):
             time.sleep(0.5)
-        assert _clients(names[0]), "the run started no docker client"
+        if not _clients(names[0]):
+            seen = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
+            proc.kill()
+            out, err = proc.communicate(timeout=10)
+            raise AssertionError(
+                f"the run started no docker client; exit {proc.returncode}; stderr: {err.decode()[-600:]}; "
+                f"stdout: {out.decode()[-300:]}; ps lines naming docker: {[x for x in seen.splitlines() if 'docker' in x][:8]}"
+            )
         proc.kill()
         proc.wait(timeout=10)
         deadline = time.monotonic() + 15
