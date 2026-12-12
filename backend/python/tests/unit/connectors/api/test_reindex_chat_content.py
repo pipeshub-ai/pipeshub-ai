@@ -69,9 +69,11 @@ async def test_a_chat_file_the_caller_cannot_read_gets_the_providers_answer() ->
 
 
 # A refused or failed reindex is logged once, by the request line (INFO for a 4xx, ERROR for a 5xx: docs/logging.md,
-# "An exception is logged once, here"); the route raises and writes no failure line of its own, at any wording.
+# "An exception is logged once, here"); the route raises and writes no failure line of its own, at any level or wording.
+# Its only line is the one it writes before the provider answers.
 def _route_failure_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    return [m for r in caplog.records if r.levelno >= logging.INFO
+            and not (m := r.getMessage()).startswith("🔄 Attempting to reindex")]
 
 
 @pytest.mark.asyncio
