@@ -314,7 +314,15 @@ on:
       - '.github/workflows/backend-matrix.yml'
   schedule:
     - cron: '0 3 * * *'
+    # Sundays: the large GitLab scale world (the gitlab-scale leg); the other nights run the medium one.
+    - cron: '0 4 * * 0'
   workflow_dispatch:
+    inputs:
+      size:
+        description: 'GitLab scale world for the gitlab-scale leg'
+        type: choice
+        options: [m, l]
+        default: m
 
 permissions:
   contents: read
@@ -357,7 +365,7 @@ jobs:
         uses: ./.github/actions/pr-changes
 
   backend:
-    name: ${{ matrix.suite }} · ${{ matrix.backend }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
+    name: ${{ matrix.label || matrix.suite }} · ${{ matrix.backend }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
@@ -366,7 +374,7 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     # One graph job per store reached 37-43 minutes; its shards take about 15 each (scripts/graph_shards.py).
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.timeout || 45 }}
 
     strategy:
       fail-fast: false
@@ -455,19 +463,35 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml integration/docker-compose.integration.messaging.yml integration/docker-compose.integration.vector-db.yml
             services: arango-graph-it redis-messaging-it qdrant-vector-it
             select: arango
-          # A job of its own: inside the graph jobs it would take them past their timeout.
+          # A job of its own: inside the graph jobs it would take them past their timeout. Each test of the
+          # deletion and sync modules runs with the trash off and on (BOTH_TRASH_MODES). `marks` leaves out the M
+          # and L scale worlds (and S on ArangoDB: the scale baselines are Neo4j's). `select` also takes the harness
+          # tests (this file's name carries no store; the one that uses a world is picked by its store).
           - suite: gitlab
             backend: neo4j
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            select: neo4j
+            select: neo4j or (harness and not arango)
+            marks: not gitlab_scale_m and not gitlab_scale_l
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml
             services: arango-graph-it
             tests: tests/integration/gitlab_simulated
-            select: arango
+            select: arango or (harness and not neo4j)
+            marks: not gitlab_scale_s and not gitlab_scale_m and not gitlab_scale_l
+          # The medium world every night and the large one on Sundays (schedule), or the one dispatched; never on a
+          # pull request. The numbers are in the job summary and the gitlab-scale-* artifact.
+          - suite: gitlab
+            label: gitlab-scale
+            backend: neo4j
+            compose: integration/docker-compose.integration.graph-db.yml
+            services: neo4j-graph-it
+            tests: tests/integration/gitlab_simulated
+            select: neo4j or (harness and not arango)
+            scale: true
+            timeout: 120
           # The kv legs also run the Node key-value service against the same stores (tests/integration/kv/test_kv_cross_language.py);
           # the etcd leg carries its PostgreSQL case too (a migrated database, started below).
           - suite: kv
@@ -496,7 +520,13 @@ jobs:
     env:
       # 'true' when this pull request changes code this suite covers
       # (scripts/pr_changes.py); every other event runs every suite.
-      SUITE_RUNS: ${{ needs.changes.outputs[format('matrix_{0}', matrix.suite)] }}
+      # The gitlab-scale leg never runs on a pull request, and it is the only leg the weekly cron runs.
+      SUITE_RUNS: ${{ (matrix.scale && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch') && 'false' || (!matrix.scale && github.event.schedule == '0 4 * * 0') && 'false' || needs.changes.outputs[format('matrix_{0}', matrix.suite)] }}
+      # The GitLab simulator's test selection (tests/integration/gitlab_simulated).
+      MARKS: ${{ matrix.marks }}
+      SCALE: ${{ matrix.scale }}
+      SCALE_SIZE: ${{ github.event.inputs.size || (github.event.schedule == '0 4 * * 0' && 'l' || 'm') }}
+      GITLAB_SCALE_OUT: ${{ github.workspace }}/gitlab-scale
       COMPOSE: ${{ matrix.compose }}
       SERVICES: ${{ matrix.services }}
       TESTS: ${{ matrix.tests }}
@@ -616,7 +646,8 @@ jobs:
           # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
           # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
-          pytest $TESTS -m "integration and not redis_restart and not stress" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
+          if [ "$SCALE" = true ]; then MARKS="gitlab_scale_$SCALE_SIZE"; fi
+          pytest $TESTS -m "integration and not redis_restart and not stress${MARKS:+ and ($MARKS)}" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped
         if: env.SUITE_RUNS == 'true'
@@ -641,6 +672,14 @@ jobs:
               sys.exit(1)
           print(f"{tests} tests ran against a real backend, none skipped.")
           EOF
+
+      - name: Keep the GitLab scale numbers
+        if: always() && env.SUITE_RUNS == 'true' && matrix.suite == 'gitlab' && matrix.backend == 'neo4j'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gitlab-scale-${{ matrix.scale && env.SCALE_SIZE || 's' }}
+          path: gitlab-scale/
+          if-no-files-found: error
 
       - name: Dump service logs
         if: failure() && env.SUITE_RUNS == 'true' && matrix.compose
@@ -668,6 +707,7 @@ jobs:
        (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)) ||
        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:db')) &&
         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:db"]'), github.event.label.name)))) &&
+      github.event.schedule != '0 4 * * 0' &&
       needs.changes.outputs.matrix_storage == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30

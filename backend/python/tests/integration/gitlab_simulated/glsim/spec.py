@@ -30,10 +30,18 @@ FILLER_STR = "__sim_unmodelled__"
 FILLER_INT = -987654321
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A key given twice would silently drop the first override."""
+    keys = [k for k, _ in pairs]
+    if dupes := sorted({k for k in keys if keys.count(k) > 1}):
+        raise ValueError(f"supplement.json gives these keys twice: {dupes}")
+    return dict(pairs)
+
+
 @lru_cache(maxsize=1)
 def spec() -> dict[str, Any]:
     raw = json.loads((ROOT / "openapi_gitlab_subset.json").read_text())
-    sup = json.loads((ROOT / "supplement.json").read_text())
+    sup = json.loads((ROOT / "supplement.json").read_text(), object_pairs_hook=_unique_keys)
     for path, ops in sup["paths"].items():
         raw["paths"].setdefault(path, {}).update(ops)
     for name, props in sup.get("definition_fixes", {}).items():
