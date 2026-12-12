@@ -74,7 +74,8 @@ def wait_section() -> str:
 
 class KindSetupWaits(unittest.TestCase):
     def run_section(self, docs: list[dict]) -> tuple[int, list[str], str]:
-        workloads = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
+        workloads = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet")
+                     and d["metadata"].get("labels", {}).get("app.kubernetes.io/instance") == RELEASE]
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             (tmp_dir / "bin").mkdir()
@@ -155,7 +156,8 @@ class KindSetupWaits(unittest.TestCase):
                 "  rollout)",
                 '  wait) echo "timed out waiting for the condition on pods/pipeshub-ai-parsing-old-0" >&2; exit 1 ;;\n  rollout)'))
             kubectl.chmod(0o755)
-            workloads = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
+            workloads = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet")
+                         and d["metadata"].get("labels", {}).get("app.kubernetes.io/instance") == RELEASE]
             (tmp_dir / "listing").write_text("".join(
                 f"{d['kind']}/{d['metadata']['name']} {d['metadata'].get('labels', {}).get('pipeshub.ai/workload', '')}\n"
                 for d in workloads))
