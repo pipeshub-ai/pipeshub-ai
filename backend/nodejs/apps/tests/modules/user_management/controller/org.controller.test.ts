@@ -2119,6 +2119,26 @@ describe('OrgController - additional coverage', () => {
       ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
+    // Each search the scanner makes, counted in characters: a scan that went
+    // back to the end of the file for every unclosed opener would be quadratic.
+    const charactersSearched = (svg: string): number => {
+      const indexOf = String.prototype.indexOf
+      let searched = 0
+      const stub = sinon
+        .stub(String.prototype, 'indexOf')
+        .callsFake(function (this: string, search: string, from?: number) {
+          const at = indexOf.call(this, search, from)
+          searched += (at < 0 ? this.length : at) - (from ?? 0)
+          return at
+        })
+      try {
+        refusal(svg)
+      } finally {
+        stub.restore()
+      }
+      return searched
+    }
+
     for (const [label, svg] of [
       ['unclosed style elements', `<svg>${'<style>'.repeat(60000)}`],
       ['unclosed comments', `<svg>${'<!--'.repeat(120000)}`],
@@ -2126,9 +2146,7 @@ describe('OrgController - additional coverage', () => {
       ['unclosed CDATA sections', `<svg>${'<![CDATA['.repeat(50000)}`],
     ] as const) {
       it(`refuses ${label} in one pass`, () => {
-        const started = Date.now()
-        refusal(svg)
-        expect(Date.now() - started).to.be.below(2000)
+        expect(charactersSearched(svg)).to.be.at.most(2 * svg.length)
       })
     }
 
