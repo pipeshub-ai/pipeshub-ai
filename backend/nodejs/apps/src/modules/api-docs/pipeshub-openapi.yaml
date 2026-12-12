@@ -22611,19 +22611,22 @@ components:
       description: |
         Body of `POST /chat/speak`. No gateway validator reads it; the speech
         service does. Fields it does not know are ignored rather than refused.
-      required:
-        - text
+        `text` is required by the route, not by this schema: a missing, null,
+        empty or whitespace-only `text` is answered `400` ("text is required"),
+        never `422`.
       properties:
         text:
           type: string
+          nullable: true
           minLength: 1
           maxLength: 4096
           pattern: '\S'
           description: |
-            UTF-8 text to synthesize. Capped at 4096 characters to match the
-            underlying provider limit (OpenAI TTS) and avoid unbounded cost
-            (longer text is answered `413`). Empty or whitespace-only text is
-            answered `400`; a missing or non-string `text` is answered `422`.
+            UTF-8 text to synthesize; required by the route. Capped at 4096
+            characters to match the underlying provider limit (OpenAI TTS) and
+            avoid unbounded cost (longer text is answered `413`). A missing,
+            null, empty or whitespace-only `text` is answered `400` ("text is
+            required"); a `text` that is not a string is answered `422`.
           example: "Hello, this is a PipesHub voice test."
         voice:
           type: string
@@ -62312,7 +62315,10 @@ paths:
         - oauth2: [conversation:chat]
       requestBody:
         required: true
-        description: Text to synthesize and optional voice, format, and speed parameters.
+        description: |
+          Text to synthesize (required: a missing, null, empty or whitespace-only
+          `text` is answered `400`, "text is required") and optional voice,
+          format, and speed parameters.
         content:
           application/json:
             schema:
