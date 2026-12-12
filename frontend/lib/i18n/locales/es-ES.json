@@ -8127,6 +8127,12 @@
       "refusedNotAllowed": "Solo la persona para la que se ejecuta esta tarea puede cambiar lo que envía. Puedes permitirla o denegarla tal como se pide.",
       "refusedNotOffered": "Esta solicitud no se puede editar. Permítela o deniégala tal como se pide."
     },
+    "notApprovable": {
+      "sharedSources": "Este chat es compartido y esta respuesta usó fuentes que no todos aquí pueden abrir, así que la acción no se puede ejecutar aquí.",
+      "sharedAnswer": "Esto reenviaría una respuesta que alguien compartió solo contigo, así que la acción no se puede ejecutar aquí.",
+      "sharedSkill": "Este chat es compartido y esta respuesta usó fuentes que no todos aquí pueden abrir, así que la habilidad no se puede guardar aquí.",
+      "refused": "Esta acción no se puede ejecutar desde este chat. Puedes denegarla."
+    },
     "externalPolicy": {
       "why": "El sistema de políticas de tu organización pidió que una persona apruebe esto. No ocurrirá nada hasta que decidas."
     },

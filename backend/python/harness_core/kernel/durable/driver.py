@@ -159,6 +159,7 @@ from harness_core.journal.types import (
     APPROVAL_ARGS_DIGEST,
     APPROVAL_EDIT_ORDER,
     APPROVAL_EDITS,
+    APPROVAL_NOT_APPROVABLE,
     APPROVAL_REASONS,
     APPROVAL_RULE_GRANTS,
     APPROVAL_RULE_LAYERS,
@@ -3939,6 +3940,7 @@ class _ClaimedRun:
                 external_policy=self.claim.journal_accepts(EXTERNAL_POLICY_ASKS),
                 edit_order=self.claim.journal_accepts(APPROVAL_EDIT_ORDER),
                 args_digest=self.claim.journal_accepts(APPROVAL_ARGS_DIGEST),
+                not_approvable=self.claim.journal_accepts(APPROVAL_NOT_APPROVABLE),
             )
         else:
             reason = None

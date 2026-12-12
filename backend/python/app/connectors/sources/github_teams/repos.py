@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import os
 import uuid
 from collections import deque
@@ -76,6 +77,15 @@ from app.connectors.core.registry.code_indexing_flags import (
     code_exclude_globs,
     code_indexing_flags,
 )
+from app.connectors.core.registry.code_repo_entries import (
+    code_include_for,
+    code_pin_for,
+    is_sha40,
+    stored_entry_problem,
+)
+from app.connectors.core.registry.filters import SyncFilterKey
+from app.connectors.sources.github_teams.pins import PinError, PinResolver, Target
+from app.connectors.sources.github_teams.prune_guard import FilterTally
 from app.models.entities import (
     CodeFileRecord,
     FileRecord,
@@ -95,6 +105,7 @@ from app.modules.parsers.code_parser.gitattributes import (
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
 from app.modules.parsers.code_parser.path_policy import (
+    BUILTIN_RULES_VERSION,
     EXCLUDE_MEANING_VERSION,
     PathPolicy,
     exclude_meaning_stale,
@@ -118,6 +129,8 @@ from .models import (
 from .timestamps import TimestampBackfill
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
     from app.sources.external.github.github_async import GhObject
 
@@ -156,6 +169,11 @@ def _could_be_edited_renames(deletes: dict[str, str], adds: dict[str, str]) -> b
             if difflib.SequenceMatcher(None, a_stem, d_stem).ratio() >= 0.6:
                 return True
     return False
+
+
+def _has_stored_form(path: str) -> bool:
+    """False for a path the API degraded (it holds U+FFFD, its bytes are lost): ``_kept_entries`` never creates it, so the guard must not count it either."""
+    return "\ufffd" not in path
 
 
 def _storable(path: str) -> bool:
@@ -201,6 +219,21 @@ def _oversized(size: int) -> HTTPException:
 _EXCLUDE_MEANING_KEY = "exclude_meaning"
 
 
+class _Walk:
+    """What a subtree walk reports back: whether every node was listed, and how many tree calls it made."""
+
+    __slots__ = ("ok", "on_skipped", "tree_calls")
+
+    def __init__(self, on_skipped: Callable[[str], None] | None = None) -> None:
+        self.ok = True
+        self.tree_calls = 0
+        self.on_skipped = on_skipped  # told of each folder the walk does not enter because the filters drop it
+
+
+class _EmptyRepository(Exception):
+    """The repository has no commit: GitHub names a default branch for it and answers 404 for that branch."""
+
+
 class ReposSync:
     """Handles code repository (file/blob) synchronisation for ``GitHubTeamsConnector``."""
 
@@ -212,6 +245,23 @@ class ReposSync:
         self.git = GitSync(self)
         # Per repo, loaded at the start of each run.
         self._policy = PathPolicy()
+        self.pins = PinResolver(connector)
+        # What each repository syncs in the run in progress, by repository id (never one shared field: one ReposSync serves
+        # every repository in turn, and the timestamp backfill reads these after all of them).
+        self._targets: dict[int, Target] = {}
+        self._tag_commits: dict[tuple[int, str], str] = {}
+        # 40-hex pins a lookup showed to be commits (so no tag answers for them); this run's memory, like the tag cache.
+        self._commit_ids: set[tuple[int, str]] = set()
+        # Pins a lookup showed to name nothing (no such commit, no such tag): the same answer for the rest of the run.
+        self._absent_pins: set[tuple[int, str]] = set()
+        # A tag lookup that started before a refusal (or a filter reload) must not store its answer after it: the eviction advances the key's
+        # generation, the lookup stores only if the generation it started under is still current.
+        self._tag_generation: dict[tuple[int, str], int] = {}
+        self._reload_generation = 0
+        # Repositories whose pin was refused in this process: a stored containment proof is not honoured for them until a run proves the commit again.
+        self._pin_refused: set[int] = set()
+        # False when the root ``.gitattributes`` could not be read (not merely absent): the policy of this run is then incomplete.
+        self._linguist_complete = True
 
     # ------------------------------------------------------------------
     # 1. Entry point: dispatch + checkpoints
@@ -221,6 +271,11 @@ class ReposSync:
         """The branch whose code is synced: the admin's pick, else the repo's default."""
         return code_branch(self.c.sync_filters) or repo.default_branch
 
+    def ref_in_run(self, repo: GhObject) -> str | None:
+        """The ref names and links use while a repository is being synced: the pinned commit, else the branch."""
+        target = self._targets.get(repo.id)
+        return target.sha if target is not None and target.pinned else self.branch_for(repo)
+
     async def _is_empty(self, repo: GhObject) -> bool:
         """True only when GitHub says so: it answers 409 "Git Repository is empty" for the commits."""
         res = await self.c.runtime.ds_call(
@@ -228,22 +283,129 @@ class ReposSync:
         )
         return res.status_code == HttpStatusCode.CONFLICT.value
 
-    async def run(self, repo: GhObject) -> bool:
-        """Sync a repo's code: incremental from the checkpoint's commit, full
-        sync when there is none or the incremental pass fails.
-        Returns False when the code could not be brought up to date."""
-        c = self.c
-        owner, name = repo.owner.login, repo.name
-        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
-        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
-        if not self._exclude_patterns_usable(repo):
-            return False
-        branch = self.branch_for(repo)
-        if not branch:
-            self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
-            return True
+    def forget_targets(self) -> None:
+        """Drop what the previous run synced, when the filters are reloaded for a new one: until a repository runs again, ``ref_of`` must read the
+        pin now saved (and prove it), not answer with the commit an earlier run left behind."""
+        self._targets.clear()
+        self._tag_commits.clear()
+        self._commit_ids.clear()
+        self._absent_pins.clear()
+        self._reload_generation += 1
 
-        branch_res = await c.runtime.ds_call(c.data_source.get_branch, owner, name, branch)
+    async def ref_of(self, repo: GhObject) -> str | None:
+        """The ref for a repository outside its run (backfill, a stream after a restart), never read from the checkpoint:
+        saving filters deletes every checkpoint until each repository's next full sync. In a run: the run's target.
+        Otherwise the filter's pin (a sha is the sha; a tag is resolved once per run of that repository), else the branch.
+        Raises ``PinError`` when a pinned tag cannot be resolved: callers fail closed, never fall back to the branch."""
+        target = self._targets.get(repo.id)
+        if target is not None:
+            return target.sha if target.pinned else self.branch_for(repo)
+        entry = code_pin_for(self.c.sync_filters, repo.id, repo.full_name)
+        if entry is None:
+            # A stored pin that cannot be read is skipped by ``code_pin_for``; a run refuses it, so a read outside the run must not answer with the branch.
+            broken = stored_entry_problem(self.c.sync_filters, repo.id, repo.full_name, only=SyncFilterKey.PINNED_REVISIONS)
+            if broken is not None:
+                raise PinError(f"the pin saved for {repo.full_name} cannot be read: {broken}")
+            return self.branch_for(repo)
+        started = (self._reload_generation, self._tag_generation.get((repo.id, entry.revision), 0))  # before any await below
+        if entry.ref is None and is_sha40(entry.revision) and (repo.id, entry.revision) in self._tag_commits:
+            return self._tag_commits[(repo.id, entry.revision)]  # answered by the tag lookup below earlier: no commit has this id
+        if is_sha40(entry.revision):
+            # GitHub serves any commit of the fork network by id, so the id alone is no proof it belongs to this repository: only one a run proved
+            # (the stored containment proof) is read. Without it (a refused pin, or the proof deleted by a full sync's prep) the caller fails closed.
+            proof = await self._read_point(repo.id, "pin-check")
+            # The proof is for the ref the pin names now: an edit of only the ref (``S~release/a`` to ``S~release/b``) deletes nothing, and the new ref
+            # has not been shown to contain the commit until a run does it.
+            wanted = entry.ref or (f"refs/heads/{repo.default_branch}" if repo.default_branch else None)
+            if (
+                proof and proof.get("sha") == entry.revision and (wanted is None or proof.get("ref") == wanted)
+                and repo.id not in self._pin_refused  # a refusal whose clearing of the stored proof failed must not leave it usable
+            ):
+                return entry.revision
+            if entry.ref is not None:
+                # A pin with a containing ref names a commit; a tag that happens to be named like it must never stand in for it.
+                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} is on {entry.ref} yet")
+            # No proof and no ref: the id may still be a TAG whose name is 40 hex characters. A run tries the commit first (``PinResolver.resolve``),
+            # so a name that is a commit is that commit, never the tag of the same name: ask the same way, and fail closed on a commit with no proof.
+            unproven = f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet"
+            if (repo.id, entry.revision) in self._commit_ids or (repo.id, entry.revision) in self._absent_pins:
+                raise PinError(unproven)
+            commit = await self.c.runtime.ds_call(self.c.data_source.get_commit, repo.owner.login, repo.name, entry.revision)
+            if getattr(commit, "success", False) and getattr(commit, "data", None):
+                self._commit_ids.add((repo.id, entry.revision))
+                raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
+            if getattr(commit, "status_code", None) not in (404, 422):
+                raise PinError(f"could not read commit {entry.revision[:10]} of {repo.full_name}: {getattr(commit, 'error', None)}")
+        key = (repo.id, entry.revision)
+        if key in self._absent_pins and not is_sha40(entry.revision):
+            raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
+        if key not in self._tag_commits:
+            sha = await self.pins.tag_commit(repo.owner.login, repo.name, entry.revision)
+            current = (self._reload_generation, self._tag_generation.get(key, 0)) == started
+            if sha is None:
+                if current:
+                    self._absent_pins.add(key)
+                if is_sha40(entry.revision):
+                    raise PinError(f"{repo.full_name} has no proof that commit {entry.revision[:10]} belongs to it yet")
+                raise PinError(f"{repo.full_name} has no tag {entry.revision!r}")
+            if not current:
+                return sha  # a refusal or a reload came while this was read: the answer serves this read only, the next one asks again
+            self._tag_commits[key] = sha
+        return self._tag_commits[key]
+
+    def _sync_point_key(self, repo_id: int, what: str) -> str:
+        return generate_record_sync_point_key(Connectors.GITHUB_TEAMS.value, f"{repo_id}-{what}", "")
+
+    async def _read_point(self, repo_id: int, what: str) -> dict[str, Any] | None:
+        try:
+            return await self.c.record_sync_point.read_sync_point(self._sync_point_key(repo_id, what))
+        except Exception:
+            return None
+
+    async def _pinned_target(self, repo: GhObject, entry: Any) -> Target | None:  # noqa: ANN401
+        """Resolve a repository's pin; None (nothing read or written, records kept) when it cannot be applied."""
+        verified = await self._read_point(repo.id, "pin-check")
+        # Dropped before resolving, so a tag that no longer resolves is not served from an earlier run's answer by a read outside the run.
+        self._tag_commits.pop((repo.id, entry.revision), None)
+        self._absent_pins.discard((repo.id, entry.revision))
+        gen_key = (repo.id, entry.revision)
+        self._tag_generation[gen_key] = self._tag_generation.get(gen_key, 0) + 1  # a lookup begun before this point may not store its answer
+        try:
+            target = await self.pins.resolve(repo, entry, verified=verified)
+        except PinError as why:
+            self._tag_commits.pop(gen_key, None)
+            self._absent_pins.discard(gen_key)
+            self._tag_generation[gen_key] += 1  # and none begun before the refusal, either
+            self._pin_refused.add(repo.id)
+            self.logger.error("Pin %r of %s not applied, existing records kept: %s", entry.revision, repo.full_name, why)
+            # The proof of an earlier run is no longer one (the commit may have been force-pushed off its ref): reads outside the run, which take
+            # the pin's id from it (ref_of), fail closed until a run proves the commit again. Cleared on every refusal, also when the proof could
+            # not be read here, and overwritten with one that matches nothing when it cannot be deleted.
+            key = self._sync_point_key(repo.id, "pin-check")
+            try:
+                await self.c.record_sync_point.delete_sync_point(key)
+            except Exception:
+                self.logger.warning("Could not clear the pin proof of %s; overwriting it", repo.full_name, exc_info=True)
+                try:
+                    await self.c.record_sync_point.update_sync_point(key, {"sha": "", "ref": "", "tip": ""})
+                except Exception:
+                    self.logger.error("Could not overwrite the pin proof of %s", repo.full_name, exc_info=True)
+            return None
+        self._pin_refused.discard(repo.id)
+        if target.ref_tip is not None and (
+            (verified or {}).get("tip") != target.ref_tip
+            or (verified or {}).get("sha") != target.sha
+            or (verified or {}).get("ref") != target.ref  # two refs at one tip: the proof must name the ref the pin names now
+        ):
+            await self.c.record_sync_point.update_sync_point(
+                self._sync_point_key(repo.id, "pin-check"), {"sha": target.sha, "ref": target.ref, "tip": target.ref_tip},
+            )
+        return target
+
+    async def _branch_target(self, repo: GhObject, branch: str) -> Target | None:
+        """The branch's head, or None when it cannot be read. Raises ``_EmptyRepository`` for a repository with no commit."""
+        c = self.c
+        branch_res = await c.runtime.ds_call(c.data_source.get_branch, repo.owner.login, repo.name, branch)
         if not branch_res.success or not branch_res.data:
             if branch_res.status_code == HttpStatusCode.NOT_FOUND.value and branch != repo.default_branch:
                 # Never fall back to the default branch: its files would replace the
@@ -256,26 +418,84 @@ class ReposSync:
                 # GitHub names "main" as the default of a repository with no commit, yet
                 # answers 404 for it. There is nothing to sync, and nothing to prune.
                 self.logger.info("Repo %s has no commits; skipping code sync", repo.full_name)
-                return True
+                raise _EmptyRepository
             else:
                 self.logger.error(
                     "Failed to fetch branch %s for %s: %s", branch, repo.full_name, branch_res.error
                 )
-            return False
+            return None
         commit = getattr(branch_res.data, "commit", None)
         current_sha = getattr(commit, "sha", None) if commit else None
         if not current_sha:
             self.logger.error("No HEAD commit SHA on branch %s for %s", branch, repo.full_name)
-            return False
+            return None
+        return Target(label=branch, sha=current_sha)
 
+    async def run(self, repo: GhObject) -> bool:
+        """Sync a repo's code: incremental from the checkpoint's commit, full
+        sync when there is none or the incremental pass fails.
+        Returns False when the code could not be brought up to date."""
+        c = self.c
+        self._targets.pop(repo.id, None)
+        # An unreadable Exclude entry stops the repository before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        if not self._exclude_patterns_usable(repo):
+            return False
+        broken = stored_entry_problem(c.sync_filters, repo.id, repo.full_name)
+        if broken is not None:
+            # Skipped, an entry that does not parse would sync its repository unpinned or whole.
+            self.logger.error("Code of %s not synced, existing records kept: a stored pin or include entry cannot be read: %s", repo.full_name, broken)
+            return False
+        pin = code_pin_for(c.sync_filters, repo.id, repo.full_name)
+        if pin is not None:
+            target = await self._pinned_target(repo, pin)
+        else:
+            branch = self.branch_for(repo)
+            if not branch:
+                self.logger.warning("Repo %s has no default branch (empty repo?); skipping code sync", repo.full_name)
+                return True
+            try:
+                target = await self._branch_target(repo, branch)
+            except _EmptyRepository:
+                return True       # nothing to sync, and nothing to prune
+        if target is None:
+            return False
+        self._targets[repo.id] = target
+        branch, current_sha = target.label, target.sha
+        include = code_include_for(c.sync_filters, repo.id, repo.full_name)
+
+        self._linguist_complete = True
         self._policy = PathPolicy(
             linguist=await self._load_linguist_exclusions(repo, current_sha),
             exclude_globs=code_exclude_globs(c.sync_filters),
+            include_specs=include,
         )
+        if not self._linguist_complete:
+            # With rules that could not be read, a listing judges the tree on a policy the repository does not have, and its prune could remove files
+            # the real policy keeps. Nothing is read further or written; an absent file (404) is not this.
+            self.logger.error("Code of %s not synced, existing records kept: its .gitattributes could not be read", repo.full_name)
+            return False
 
-        checkpoint = await self._get_checkpoint(repo.id)
+        try:
+            checkpoint = await self._read_checkpoint(repo.id)
+        except Exception:
+            # Not "no checkpoint": a full listing would write records with nothing to say it began, so nothing is written and the next run retries.
+            self.logger.error("Code of %s not synced, existing records kept: its checkpoint could not be read", repo.full_name, exc_info=True)
+            return False
         last_sha = checkpoint.get(GitHubLiterals.LAST_COMMIT_SHA.value) if checkpoint else None
         last_branch = checkpoint.get(GitHubLiterals.SYNCED_BRANCH.value) if checkpoint else None
+        if checkpoint and checkpoint.get("included") and not include:
+            # Normally saving the filters deleted the checkpoint; reaching here means the include entries vanished some
+            # other way (the full-sync prep failed to delete it). Widening to the whole repository would be a surprise.
+            self.logger.error(
+                "Code of %s not synced, existing records kept: it was synced under Include paths %s and none is set now. "
+                "Re-save the filters to index the whole repository.", repo.full_name, checkpoint["included"],
+            )
+            return False
+        # A difference sync that did not finish leaves records of two commits behind one checkpoint. Checked before both
+        # short-circuits below: the unchanged-sha skip and the branch-change shortcut would call that index current.
+        dirty = bool(checkpoint and checkpoint.get("applying"))
+        marker_written = False
 
         if last_sha is not None and exclude_meaning_stale(
             code_exclude_globs(c.sync_filters), checkpoint.get(_EXCLUDE_MEANING_KEY),
@@ -283,11 +503,33 @@ class ReposSync:
             # Saved Exclude entries are read differently than when this repository was last synced: only a walk removes what they now exclude.
             self.logger.info("Exclude Paths of %s are read differently now; running one full sync", repo.full_name)
             last_sha = None
-        if last_sha is None:
-            self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+        # A pin or branch edit keeps the checkpoint (it is not a reason to walk everything), but a difference sync carries no guard: with Include or
+        # Exclude entries set, a commit that lacks the included path would have its records deleted (and a full listing would have refused it).
+        # So the move is one guarded listing, as a first sync is.
+        # A pinned tag moved upstream keeps its label and changes its commit: the same unguarded delete, so it is covered too. A followed branch that
+        # moves (or is renamed) upstream is the source's doing and keeps its difference sync.
+        moved_under_filters = bool(
+            last_sha is not None and last_sha != current_sha
+            and ((last_branch and last_branch != branch) or target.pinned)
+            and (self._policy.include_specs or self._policy.exclude_globs)
+        )
+        if moved_under_filters:
+            self.logger.info("Synced ref of %s changed (%s -> %s) under path filters; checking the filters on a full listing", repo.full_name, last_branch, branch)
+        if last_sha is None or dirty or moved_under_filters:
+            # A refusal is the answer of a full listing: only a run that takes one is held to it (a difference sync of the same commit is not).
+            if await self._refused_before(repo, current_sha):
+                return False
+            if dirty:
+                self.logger.warning("Code sync of %s was interrupted before; syncing it in full at %s", repo.full_name, current_sha[:8])
+            else:
+                self.logger.info("No code checkpoint for %s; running full sync", repo.full_name)
+            if checkpoint:
+                # A full listing writes records against a checkpoint that names another commit: a failure part-way must leave the marker, or restoring
+                # that commit would read the partial writes as a clean index.
+                marker_written = await self._mark_applying(repo, target)
             ok = await self._full_sync(repo, current_sha)
             if ok:
-                await self._update_checkpoint(repo, current_sha, branch)
+                await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written or dirty)
             else:
                 self.logger.warning("Full code sync for %s completed with errors; checkpoint not advanced", repo.full_name)
             return ok
@@ -302,7 +544,7 @@ class ReposSync:
                 repo.full_name, last_branch, branch,
             )
             if last_sha == current_sha:
-                await self._update_checkpoint(repo, current_sha, branch)
+                await self._update_checkpoint(repo, current_sha, branch, include=include)
                 return True
         elif last_sha == current_sha:
             self.logger.debug("Code repo unchanged for %s (HEAD %s); skipping", repo.full_name, current_sha[:8])
@@ -310,18 +552,55 @@ class ReposSync:
             await self._record_synced_commit(repo, current_sha)
             return True
 
+        marker_written = await self._mark_applying(repo, target)
         ok = await self._incremental_sync(repo, last_sha, current_sha)
         if ok:
-            await self._update_checkpoint(repo, current_sha, branch)
+            await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written)
             return True
 
         self.logger.warning("Incremental code sync failed for %s; falling back to full sync", repo.full_name)
+        if await self._refused_before(repo, current_sha):
+            return False
         ok = await self._full_sync(repo, current_sha)
         if ok:
-            await self._update_checkpoint(repo, current_sha, branch)
+            await self._update_checkpoint(repo, current_sha, branch, include=include, clear_applying=marker_written)
         else:
             self.logger.warning("Full sync fallback for %s completed with errors; checkpoint not advanced", repo.full_name)
         return ok
+
+    async def _mark_applying(self, repo: GhObject, target: Target) -> bool:
+        """Say, in the checkpoint, which commit this run is about to write toward. True when written.
+
+        A run that finds it still there knows the index may hold records of two commits and syncs in full (a difference
+        cannot describe a partial write). Stored flat (``applying`` is the commit's sha, ``applying_label`` its label): Neo4j properties cannot hold a map. Merged into the checkpoint; the success write sets both to null explicitly, because
+        the stores merge rather than replace and ArangoDB keeps null attributes (readers treat null as absent).
+        """
+        await self.c.record_sync_point.update_sync_point(
+            self._checkpoint_key(repo.id), {"applying": target.sha, "applying_label": target.label},
+        )
+        return True
+
+    async def _refused_before(self, repo: GhObject, sha: str) -> bool:
+        """True when this commit under these filters was refused before: the answer is the same, so no listing is paid for."""
+        record = await self._read_point(repo.id, "code-refusal")
+        if record and record.get("sha") == sha and record.get("filters") == self._filters_hash():
+            self.logger.error("Code of %s at %s still refused under the current filters: %s", repo.full_name, sha[:8], record.get("why"))
+            return True
+        return False
+
+    def _filters_hash(self) -> str:
+        policy = self._policy
+        text = "\0".join([f"rules{BUILTIN_RULES_VERSION}.{EXCLUDE_MEANING_VERSION}", *sorted(policy.exclude_globs), "|", *sorted(policy.include_specs)])
+        return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+    async def _refuse(self, repo: GhObject, sha: str, why: str) -> None:
+        self.logger.error("Code of %s not synced, existing records kept: %s", repo.full_name, why)
+        if not self._linguist_complete:
+            # The rules the refusal was judged on are incomplete: the same commit under the same filters may pass once they are read, so the next run lists again.
+            return
+        await self.c.record_sync_point.update_sync_point(
+            self._sync_point_key(repo.id, "code-refusal"), {"sha": sha, "filters": self._filters_hash(), "why": why},
+        )
 
     # ------------------------------------------------------------------
     # Which paths get records
@@ -336,7 +615,11 @@ class ReposSync:
             )
         except Exception as e:
             self.logger.warning("Could not read .gitattributes for %s: %s", repo.full_name, e)
+            self._linguist_complete = False
             return LinguistExclusions()
+        if not res.success and getattr(res, "status_code", None) != HttpStatusCode.NOT_FOUND.value:
+            # Absent (404) is "no rules"; any other failure leaves the policy unknown: a refusal judged on it must not be remembered.
+            self._linguist_complete = False
         content = getattr(res.data, "content", None) if res.success and res.data is not None else None
         if not content:
             return LinguistExclusions()
@@ -388,7 +671,7 @@ class ReposSync:
         # A path the API degraded (it holds U+FFFD, so its bytes are lost) is never created from lossy text.
         return [
             e for e in entries
-            if "\ufffd" not in e[0] and (self._keeps_folder(e[0]) if e[1] == "tree" else self._keeps_file(e[0]))
+            if _has_stored_form(e[0]) and (self._keeps_folder(e[0]) if e[1] == "tree" else self._keeps_file(e[0]))
         ]
 
     def _is_excluded_path(self, path: str) -> bool:
@@ -426,22 +709,33 @@ class ReposSync:
             Connectors.GITHUB_TEAMS.value, f"{repo_id}-code-repository", ""
         )
 
+    async def _read_checkpoint(self, repo_id: int) -> dict[str, Any] | None:
+        """The checkpoint; None only when the store answers that there is none. A failed read raises."""
+        return await self.c.record_sync_point.read_sync_point(self._checkpoint_key(repo_id))
+
     async def _get_checkpoint(self, repo_id: int) -> dict[str, Any] | None:
         try:
             return await self.c.record_sync_point.read_sync_point(self._checkpoint_key(repo_id))
         except Exception:
             return None
 
-    async def _update_checkpoint(self, repo: GhObject, commit_sha: str, branch: str) -> None:
-        await self.c.record_sync_point.update_sync_point(
-            self._checkpoint_key(repo.id),
-            {
-                GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
-                GitHubLiterals.SYNCED_BRANCH.value: branch,
-                GitHubLiterals.FULL_NAME.value: repo.full_name,
-                _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
-            },
-        )
+    async def _update_checkpoint(
+        self, repo: GhObject, commit_sha: str, branch: str, *, include: tuple[str, ...] = (), clear_applying: bool = False,
+    ) -> None:
+        data: dict[str, Any] = {
+            GitHubLiterals.LAST_COMMIT_SHA.value: commit_sha,
+            GitHubLiterals.SYNCED_BRANCH.value: branch,
+            GitHubLiterals.FULL_NAME.value: repo.full_name,
+            _EXCLUDE_MEANING_KEY: EXCLUDE_MEANING_VERSION,
+        }
+        if include:
+            data["included"] = list(include)  # remembered, so a vanished include list is not read as "the whole repository"
+        if clear_applying:
+            data["applying"] = None
+            data["applying_label"] = None
+            if not include:
+                data["included"] = None
+        await self.c.record_sync_point.update_sync_point(self._checkpoint_key(repo.id), data)
         await self._record_synced_commit(repo, commit_sha)
 
     async def _record_synced_commit(self, repo: GhObject, commit_sha: str) -> None:
@@ -480,6 +774,13 @@ class ReposSync:
             for el in (tree.tree or [])
             if el.path
         ]
+        tally = FilterTally(self._policy)
+        if tally.active:
+            tally.add(p for p, kind, *_ in all_entries if kind == "blob" and _has_stored_form(p))
+            why = tally.refusal(repo.full_name, head_sha)
+            if why is not None:
+                await self._refuse(repo, head_sha, why)
+                return False
         entries = self._kept_entries(all_entries)
         persisted_ok, folders, blobs = await self._persist_tree_entries(repo, entries, head_sha)
         self.logger.info(
@@ -490,32 +791,15 @@ class ReposSync:
         # A failed prune holds the checkpoint back, so the next sync walks and prunes again.
         return persisted_ok and await self._prune_deleted_paths(repo, {path for path, *_ in entries})
 
-    async def _full_sync_untruncated(self, repo: GhObject, head_sha: str) -> bool:
-        """Subtree walk for a repo whose recursive Git Tree came back truncated.
+    async def _tree_nodes(self, repo: GhObject, head_sha: str, walk: "_Walk"):  # noqa: ANN202
+        """Walk a truncated tree one node at a time and yield each node's entries (``(path, type, sha, size)``), nothing written.
 
-        Each queued node is fetched *recursively*, so one call normally covers a
-        whole subtree; only a node that itself comes back truncated is split into
-        its immediate children and re-queued. A repo with a few dozen top-level
-        directories therefore costs tens of calls rather than one per directory,
-        and the recursion only deepens where the API limit is really hit.
-
-        Entries are persisted per node as the walk proceeds rather than
-        accumulated and written at the end — the same streaming shape the GitLab
-        connector uses. Memory stays flat and records land continuously, so a
-        walk that dies at 90% keeps the 90%. Out-of-order arrival is safe: a blob
-        whose parent folder has not been written yet gets a placeholder parent
-        from the data-entities processor, upgraded in place when the real folder
-        record arrives.
-        """
+        Each queued node is fetched *recursively*, so one call normally covers a whole subtree; only a node that itself comes back truncated is split
+        into its immediate children and re-queued. A failed or unsplittable node sets ``walk.ok = False`` and is skipped. Folders the filters drop are
+        not walked at all, which saves their tree calls on a giant repo."""
         c = self.c
         owner, name = repo.owner.login, repo.name
-        all_ok = True
-        walked_paths: set[str] = set()
-        folders_walked = blobs_walked = tree_calls = 0
-
-        # The root's recursive fetch already returned truncated — that is why
-        # this path is running — so it is seeded as pre-split instead of being
-        # re-fetched recursively just to be told the same thing again.
+        # The root's recursive fetch already returned truncated — that is why this path is running — so it is seeded as pre-split.
         queue: deque[tuple[str, str, bool]] = deque([("", head_sha, True)])
         while queue:
             prefix, sha, known_truncated = queue.popleft()
@@ -523,83 +807,92 @@ class ReposSync:
             children: list[tuple[str, str]] = []
 
             if not known_truncated:
-                tree_calls += 1
+                walk.tree_calls += 1
                 res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, sha, True)
                 if not res.success or res.data is None:
                     self.logger.warning(
-                        "Recursive subtree fetch failed for %s at %r (sha=%s): %s",
-                        repo.full_name, prefix, sha, res.error,
+                        "Recursive subtree fetch failed for %s at %r (sha=%s): %s", repo.full_name, prefix, sha, res.error,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 if not getattr(res.data, "truncated", False):
                     entries = _git_tree_entries(prefix, res.data)
 
             if entries is None:
-                # Subtree too large for one recursive call: take only this level
-                # and walk each child directory on its own.
-                tree_calls += 1
+                walk.tree_calls += 1
                 res = await c.runtime.ds_call(c.data_source.get_git_tree, owner, name, sha, False)
                 if not res.success or res.data is None:
                     self.logger.warning(
-                        "Subtree fetch failed for %s at %r (sha=%s): %s",
-                        repo.full_name, prefix, sha, res.error,
+                        "Subtree fetch failed for %s at %r (sha=%s): %s", repo.full_name, prefix, sha, res.error,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 if getattr(res.data, "truncated", False):
-                    # One directory with more direct children than the API will
-                    # return: there is no smaller unit left to split into, so the
-                    # walk is knowingly incomplete. Fail the sync so pruning is
-                    # skipped and the checkpoint withheld — silently accepting it
+                    # One directory with more direct children than the API will return: there is no smaller unit left to split into, so the
+                    # walk is knowingly incomplete. Fail the sync so pruning is skipped and the checkpoint withheld — silently accepting it
                     # would let the next prune delete files that still exist.
                     self.logger.error(
-                        "Directory %r in %s exceeds the Git Tree limit even without "
-                        "recursion; it cannot be split further, so this walk is "
-                        "incomplete. Not pruning and not advancing the checkpoint.",
-                        prefix or "<root>", repo.full_name,
+                        "Directory %r in %s exceeds the Git Tree limit even without recursion; it cannot be split further, so this walk is "
+                        "incomplete. Not pruning and not advancing the checkpoint.", prefix or "<root>", repo.full_name,
                     )
-                    all_ok = False
+                    walk.ok = False
                     continue
                 entries = _git_tree_entries(prefix, res.data)
-                children = [(p, sha_) for p, t, sha_, _sz in entries if t == "tree"]
+                for p, t, sha_, _sz in entries:
+                    if t != "tree":
+                        continue
+                    if self._keeps_folder(p):
+                        children.append((p, sha_))
+                    elif walk.on_skipped is not None:
+                        walk.on_skipped(p)
 
-            # Excluded subtrees are not walked at all, which also saves their
-            # tree calls on a giant repo.
-            entries = self._kept_entries(entries)
-            children = [(p, sha_) for p, sha_ in children if self._keeps_folder(p)]
-
-            if entries:
-                ok, n_folders, n_blobs = await self._persist_tree_entries(repo, entries, head_sha)
-                all_ok = ok and all_ok
-                folders_walked += n_folders
-                blobs_walked += n_blobs
-                walked_paths.update(path for path, *_ in entries)
-                # One line per subtree rather than a fixed cadence: a subtree is
-                # a whole recursive call, so the count is proportional to real
-                # work (tens of lines, not thousands) and a stall is visible at
-                # the path it stalled on.
-            # Enqueue before logging so the reported queue depth includes the
-            # children this node just produced.
+            yield entries
             for child_path, child_sha in children:
                 queue.append((child_path, child_sha, False))
 
-            if entries:
-                self.logger.info(
-                    "Subtree walk %s: %s -> %s folder(s), %s file(s) "
-                    "[total %s folder(s), %s file(s); %s subtree(s) queued]",
-                    repo.full_name, prefix or "<root>", n_folders, n_blobs,
-                    folders_walked, blobs_walked, len(queue),
-                )
+    async def _full_sync_untruncated(self, repo: GhObject, head_sha: str) -> bool:
+        """Subtree walk for a repo whose recursive Git Tree came back truncated, in one pass.
 
+        Each node is persisted as the walk proceeds rather than accumulated — the streaming shape the GitLab connector uses — so a walk that dies at 90%
+        keeps the 90%, and the tree is listed once (every ``git/trees`` call counts against the rate limit, and a giant tree has thousands). What the
+        filters keep is counted on the way (``FilterTally``: a few counters, memory flat). A refusal (an Include path that selects nothing, or filters
+        that leave no file) only has to stop the prune: nothing is removed until the end, and what was written meanwhile are files the filters keep.
+        Out-of-order arrival is safe: a blob whose parent folder has not been written yet gets a placeholder parent from the data-entities
+        processor, upgraded in place when the real folder record arrives.
+        """
+        tally = FilterTally(self._policy)
+        walk = _Walk(tally.skipped_folder if tally.active else None)
+        all_ok = True
+        walked_paths: set[str] = set()
+        folders_walked = blobs_walked = 0
+        async for node in self._tree_nodes(repo, head_sha, walk):
+            if tally.active:
+                tally.add(p for p, kind, *_ in node if kind == "blob" and _has_stored_form(p))
+            kept = self._kept_entries(node)
+            if kept:
+                ok, n_folders, n_blobs = await self._persist_tree_entries(repo, kept, head_sha)
+                all_ok = ok and all_ok
+                folders_walked += n_folders
+                blobs_walked += n_blobs
+                walked_paths.update(path for path, *_ in kept)
+                self.logger.info(
+                    "Subtree walk %s: %s folder(s), %s file(s) [total %s folder(s), %s file(s)]",
+                    repo.full_name, n_folders, n_blobs, folders_walked, blobs_walked,
+                )
+        all_ok = all_ok and walk.ok
         self.logger.info(
             "Full code sync for %s: %s folder(s), %s file(s) persisted in %s tree call(s)%s",
-            repo.full_name, folders_walked, blobs_walked, tree_calls,
+            repo.full_name, folders_walked, blobs_walked, walk.tree_calls,
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
-        # Deliberately no pruning after a partial walk: anything "missing" may
-        # simply not have been walked.
-        return all_ok and await self._prune_deleted_paths(repo, walked_paths)
+        # Deliberately no pruning after a partial walk: anything "missing" may simply not have been walked.
+        if not all_ok:
+            return False
+        why = tally.refusal(repo.full_name, head_sha)
+        if why is not None:
+            await self._refuse(repo, head_sha, why)
+            return False
+        return await self._prune_deleted_paths(repo, walked_paths)
 
     async def _persist_tree_entries(
         self, repo: GhObject, entries: list[tuple[str, str, str, int | None]],
@@ -1043,7 +1336,7 @@ class ReposSync:
         # None, and the backfill's missing-only query never revisits an
         # already-dated record.
         dates = await self.timestamps.fetch_commit_dates(
-            repo.owner.login, repo.name, list(path_to_sha.keys()), commit_sha or self.branch_for(repo),
+            repo.owner.login, repo.name, list(path_to_sha.keys()), commit_sha or self.ref_in_run(repo),
         )
         records: list[Record] = []
         for path, sha in path_to_sha.items():
@@ -1131,7 +1424,7 @@ class ReposSync:
         parent_path = path.rpartition("/")[0] if "/" in path else None
         external_id = tree_external_id(repo.id, path)
         parent_external_id = tree_external_id(repo.id, parent_path) if parent_path else None
-        weburl = f"{repo.html_url}/tree/{self.branch_for(repo)}/{path}"
+        weburl = f"{repo.html_url}/tree/{self.ref_in_run(repo)}/{path}"
         record = FileRecord(
             id=str(uuid.uuid4()), org_id=c.data_entities_processor.org_id, record_name=name,
             record_type=RecordType.FILE.value, connector_name=c.connector_name, connector_id=c.connector_id,
@@ -1188,7 +1481,7 @@ class ReposSync:
             parent_record_type=(RecordType.FILE if parent_external_id else None),
             # Pinned to the commit the file was synced at: a citation keeps
             # pointing at the lines it quoted after the branch moves (P-8, A-12).
-            weburl=f"{repo.html_url}/blob/{commit_sha or self.branch_for(repo)}/{path}",
+            weburl=f"{repo.html_url}/blob/{commit_sha or self.ref_in_run(repo)}/{path}",
             commit_sha=commit_sha,
         )
         if not code_files_enabled:
@@ -1280,9 +1573,13 @@ class ReposSync:
 
         # At the commit the record was synced at, not the moving branch head:
         # the content indexed is the content the record describes (P-8).
+        try:
+            ref = getattr(record, "commit_sha", None) or await self.ref_of(repo)
+        except PinError as why:
+            # A pinned repository never falls back to the moving branch.
+            raise HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, f"Cannot resolve the pin of {repo.full_name}: {why}") from why
         content_res = await c.runtime.ds_call(
-            c.data_source.get_file_contents, repo.owner.login, repo.name, file_path,
-            getattr(record, "commit_sha", None) or self.branch_for(repo),
+            c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, ref,
         )
         if content_res.status_code == HttpStatusCode.NOT_FOUND.value:
             # The lookup may be remembered from before the default branch was
@@ -1307,8 +1604,14 @@ class ReposSync:
                 repo.owner.login, repo.name, self.branch_for(repo),
             ):
                 repo = fresh
+                # The record's own commit when it has one (a renamed repository serves it too); otherwise the ref of the
+                # repository as it is now. Never the moving branch of a pinned repository (ref_of refuses that).
+                try:
+                    retry_ref = getattr(record, "commit_sha", None) or await self.ref_of(repo)
+                except PinError as why:
+                    raise HTTPException(HttpStatusCode.SERVICE_UNAVAILABLE.value, f"Cannot resolve the pin of {repo.full_name}: {why}") from why
                 content_res = await c.runtime.ds_call(
-                    c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, self.branch_for(repo),
+                    c.data_source.get_file_contents, repo.owner.login, repo.name, file_path, retry_ref,
                 )
         if not content_res.success or content_res.data is None:
             raise_for_stream_fetch(

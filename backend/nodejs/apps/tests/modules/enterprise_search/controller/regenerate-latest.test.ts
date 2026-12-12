@@ -8,6 +8,7 @@ import { turnDeps } from '../helpers/turn-deps'
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 
 /** The answer a regenerate targets is the newest answer, then its question, however many rows came after them. */
 
@@ -34,7 +35,8 @@ function regenerate(w: ReturnType<typeof world>, agent: boolean, messageId: stri
     context: { requestId: 'req-regenerate' },
   })
   const handler = agent ? controller.regenerateAgentAnswers(appConfig, turnDeps()) : controller.regenerateAnswers(appConfig, turnDeps())
-  const done = handler(req as never, res as never, next as never)
+  // Behind the auth middleware, in the owner's org.
+  const done = inRequestOrg(handler)(req as never, res as never, next as never)
   return { res, next, done }
 }
 

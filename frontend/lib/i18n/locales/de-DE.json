@@ -8048,6 +8048,12 @@
       "refusedNotAllowed": "Nur die Person, für die diese Aufgabe läuft, kann ändern, was sie sendet. Sie können sie wie angefragt erlauben oder ablehnen.",
       "refusedNotOffered": "Diese Anfrage kann nicht bearbeitet werden. Erlauben oder lehnen Sie sie wie angefragt ab."
     },
+    "notApprovable": {
+      "sharedSources": "Dieser Chat ist geteilt, und diese Antwort hat Quellen verwendet, die nicht alle hier öffnen können. Die Aktion kann hier daher nicht ausgeführt werden.",
+      "sharedAnswer": "Damit würde eine Antwort weitergegeben, die jemand nur mit Ihnen geteilt hat. Die Aktion kann hier daher nicht ausgeführt werden.",
+      "sharedSkill": "Dieser Chat ist geteilt, und diese Antwort hat Quellen verwendet, die nicht alle hier öffnen können. Der Skill kann hier daher nicht gespeichert werden.",
+      "refused": "Diese Aktion kann in diesem Chat nicht ausgeführt werden. Sie können sie ablehnen."
+    },
     "externalPolicy": {
       "why": "Das Richtliniensystem Ihrer Organisation verlangt, dass eine Person dies genehmigt. Es passiert nichts, bis Sie entscheiden."
     },

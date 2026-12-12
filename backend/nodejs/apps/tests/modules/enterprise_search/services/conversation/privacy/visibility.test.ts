@@ -2502,13 +2502,14 @@ describe('the reader check: who may see an answer', () => {
       expect(rows[0]).to.include({ content: 'Hello.', _ref: a._id })
     })
 
-    it("an answer Dana lost access to: no label keeps it from her own model, as main's history filter alone decides", async () => {
-      // Every caller runs main's history filter (`historyForModel`) first: it empties what cites a record she lost.
+    it("an answer Dana lost access to: still shown to her, but none of it goes to her own model, whatever it cites", async () => {
+      // Main's history filter (`historyForModel`) empties only what cites a record she lost; the label names every
+      // source the run read, cited or not (a tool's result, a card's run), so the label decides her model too.
       const a = answer('R2 says.', {}, { direct: { records: [R2] } })
       const w = world([a])
       w.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 1000 })
       const rows = await includableRows(reader(DANA), session, [a], { deps: w.deps })
-      expect(rows[0]).to.include({ content: 'R2 says.' })
+      expect(rows[0]).to.include({ content: '' }).and.not.have.property('_ref')
       const bobs = await includableRows(reader(BOB), session, [a], { deps: w.deps })
       expect(bobs[0]).to.include({ content: '' })
     })
@@ -3236,5 +3237,229 @@ describe('where others read the chat, the asker’s own answers from before the 
     expect(skipped).to.not.have.property('_ref')
     expect(skipped).to.not.have.property('_ver')
     expect(await toCarol(session, { replyTargetId: String(a._id) })).to.include({ content: 'Old: the launch moved.', _ref: a._id })
+  })
+})
+
+describe("the asker's own answer once she can no longer read what it was built on", () => {
+  afterEach(() => {
+    resetVisibility()
+  })
+
+  const EXPIRES = 1_900_000_000_000
+  const waitingCall = {
+    type: 'tool_call',
+    toolCallId: 'call-w04',
+    toolName: 'mcp_tickets_create_ticket',
+    args: JSON.stringify({ title: 'The board file is R' }),
+    status: 'awaiting_approval',
+    approval: {
+      approvalId: 'ap-w04',
+      instanceId: 'inst-1',
+      serverName: 'Tickets',
+      toolName: 'create_ticket',
+      kind: 'write',
+      readOnly: false,
+      restricted: true,
+      canRemember: false,
+      expiresAt: EXPIRES,
+      arguments: { title: 'The board file is R' },
+    },
+  }
+  /** Dana's run read `labelOver`'s sources and stopped on a card for a write, as W-04's does. */
+  const heldOn = (labelOver: Record<string, unknown>) =>
+    answer('I will open the ticket.\n\nWaiting for your approval to run create_ticket on Tickets.', { parts: [waitingCall, { type: 'text', content: 'I will open the ticket.' }] }, labelOver)
+  /** The access service, now that Dana can no longer open `lost`. */
+  const losing = (w: World, lost: string[]): World => {
+    const before = w.deps.readable!
+    w.deps.readable = async (who, ids, ...rest) => {
+      const out = await before(who, ids, ...rest)
+      if (who.userId !== DANA) return out
+      return { ...out, readable: new Set([...out.readable].filter((id) => !lost.includes(id))) }
+    }
+    return w
+  }
+  type Row = Record<string, unknown>
+  const modelOf = async (rows: ReaderRow[], w: World, extra: Record<string, unknown> = {}) =>
+    (await includableRows(reader(DANA), session, rows, { deps: w.deps, ...extra })) as Row[]
+
+  // Each way of losing a source reaches the check as one of these: the access service no longer opens a record or a
+  // collection for her (access revoked, a team or group left, the collection unshared, the connector disconnected), or
+  // an agent it ran is no longer hers to use. (A record deleted since is not lost access: its asker keeps the answer by
+  // its label, as before.)
+  const losses: Array<[string, () => { row: ReaderRow & Row; w: World }]> = [
+    ['her access to the record revoked (or its team or group left)', () => {
+      const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      return { row, w: losing(world([row]), [R]) }
+    }],
+    ['its collection unshared or its connector disconnected', () => {
+      const row = answer('The board pack says revenue grew.', {}, { direct: { nodes: ['kb-board'] } })
+      const w = world([row])
+      w.deps.readable = async (_who, ids) => ({ readable: new Set(), asked: new Set(ids), deleted: new Set(), failed: false, validUntil: Date.now() + 30_000 })
+      return { row, w }
+    }],
+    ['an agent it ran no longer hers to use', () => {
+      const row = answer('Via the agent.', {}, { direct: { agents: [{ key: 'agent-1', kind: 'config' }] } })
+      return { row, w: world([row], { agents: { 'agent-1': [] } }) }
+    }],
+  ]
+
+  for (const [how, make] of losses) {
+    it(`${how}: still shown to her, and her model is given none of it, not even when she replies to it`, async () => {
+      const { row, w } = make()
+      const q = question('What did it say?')
+      // The display rule stands: no label hides her own answer from her.
+      expect((await verdictsFor(DANA, [row], w)).get(String(row._id))).to.include({ verdict: 'visible', basis: 'asker' })
+      for (const extra of [{}, { replyTargetId: String(row._id) }]) {
+        const [, given] = await modelOf([q, row], w, extra)
+        expect(given, JSON.stringify(extra)).to.include({ content: '' }).and.not.have.property('_ref')
+      }
+    })
+  }
+
+  describe('a follow-up of hers built on her own answer whose source she lost', () => {
+    /** Her later answer, given `on` as text, with a card of its own run. */
+    const followUp = (on: ReaderRow & Row, text = 'As I said, R says revenue grew.') => {
+      const runId = nextId()
+      const t = answer(text, { runId }, { parents: [{ id: on._id, ver: on.labelVer, mode: 'text' }] })
+      const card = { _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "R says revenue grew"', runId }
+      return { t, card }
+    }
+
+    for (const [how, make] of losses) {
+      it(`${how}: her follow-up and its card reach no model, not even when she replies to it`, async () => {
+        const { row: a, w } = make()
+        const { t, card } = followUp(a)
+        const rows = [question('What did it say?'), a, question('And so?'), card, t]
+        for (const r of [t, card]) w.store.set(String(r._id), r)
+        for (const extra of [{}, { replyTargetId: String(t._id) }]) {
+          const given = await modelOf(rows, w, extra)
+          const of = (r: { _id?: unknown }) => given.find((m) => String(m._id) === String(r._id))
+          expect(of(t), JSON.stringify(extra)).to.include({ content: '' }).and.not.have.property('_ref')
+          expect(of(card), JSON.stringify(extra)).to.not.include({ content: card.content })
+        }
+      })
+    }
+
+    it('however deep: a follow-up of a follow-up of the lost answer reaches no model when she replies to it', async () => {
+      const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      const { t: t1 } = followUp(a)
+      const { t: t2 } = followUp(t1, 'So revenue grew, as I said twice.')
+      const rows = [a, t1, t2]
+      const given = await modelOf(rows, losing(world(rows), [R]), { replyTargetId: String(t2._id) })
+      for (const r of [t1, t2]) {
+        expect(given.find((m) => String(m._id) === String(r._id)), String(r._id)).to.include({ content: '' }).and.not.have.property('_ref')
+      }
+    })
+
+    it('the control: while she can still open R, her follow-up goes to her model whole and sealed', async () => {
+      const a = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+      const { t, card } = followUp(a)
+      const rows = [a, card, t]
+      const given = await modelOf(rows, world(rows))
+      expect(given.find((m) => String(m._id) === String(t._id))).to.include({ content: t.content, _ref: String(t._id) })
+      expect(given.find((m) => String(m._id) === card._id)).to.include({ content: card.content })
+    })
+
+    it('one built on an answer of hers that is hidden only for what that one was built on still goes when she replies to it', async () => {
+      const other = answer('Carol: R says.', {}, { direct: { records: [R] } }, CAROL)
+      const a = answer('Carol says R says.', {}, { parents: [{ id: other._id, ver: other.labelVer, mode: 'text' }] })
+      const { t } = followUp(a)
+      const rows = [other, a, t]
+      const w = losing(world(rows), [R])
+      const [, , quiet] = await modelOf(rows, w)
+      expect(quiet).to.include({ content: '' })
+      const [, , replied] = await modelOf(rows, w, { replyTargetId: String(t._id) })
+      expect(replied).to.include({ content: t.content, _ref: String(t._id) })
+    })
+  })
+
+  it('a card whose answer the history does not hold goes with that answer as stored: blank once she lost its source', async () => {
+    const runId = nextId()
+    const a = answer('R says revenue grew.', { runId }, { direct: { records: [R] } })
+    const card = { _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "R says revenue grew"', runId }
+    const rows = [question('What does R say?'), card]
+    const of = (given: Row[]) => given.find((m) => String(m._id) === card._id)
+    expect(of(await modelOf(rows, world([a, card])))).to.include({ content: card.content })
+    expect(of(await modelOf(rows, losing(world([a, card]), [R])))).to.not.include({ content: card.content })
+  })
+
+  it('the control: while she can open it, her own answer goes to her model whole and sealed', async () => {
+    const row = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const [given] = await modelOf([row], world([row]))
+    expect(given).to.include({ content: 'R says revenue grew.', _ref: String(row._id) })
+  })
+
+  describe('a call held on her card (W-04: approving after access is gone runs nothing)', () => {
+    it('the control: while she can open R, the card row goes sealed, so Allow carries on its run', async () => {
+      const card = heldOn({ direct: { records: [R] } })
+      const [given] = await modelOf([card], world([card]), { replyTargetId: String(card._id) })
+      expect(given).to.include({ _ref: String(card._id) })
+    })
+
+    it('once R is taken away, the card row goes with nothing and no seal, though the approval names it', async () => {
+      const card = heldOn({ direct: { records: [R] } })
+      const w = losing(world([card]), [R])
+      const [given] = await modelOf([card], w, { replyTargetId: String(card._id) })
+      expect(given).to.not.have.property('_ref')
+      expect(given).to.include({ content: '', _withheld: true })
+      expect(given?.parts).to.deep.equal([])
+    })
+
+    it('when the check cannot confirm her access now, the card row goes with nothing: decided on current access only', async () => {
+      const card = heldOn({ direct: { records: [R] } })
+      const [given] = await modelOf([card], world([card], { fail: true }), { replyTargetId: String(card._id) })
+      expect(given).to.not.have.property('_ref')
+    })
+
+    it('built on another answer she can no longer read: the card row goes with nothing, though she replies to it', async () => {
+      const other = answer('Carol: R says.', {}, { direct: { records: [R] } }, CAROL)
+      const card = heldOn({ parents: [{ id: other._id, ver: other.labelVer, mode: 'text' }] })
+      const w = losing(world([other, card]), [R])
+      const [, given] = await modelOf([other, card], w, { replyTargetId: String(card._id) })
+      expect(given).to.not.have.property('_ref')
+    })
+  })
+
+  it('a card that names no run goes with its turn: blank beside an answer her model is given none of, kept beside one it is', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "The board file is R"' })
+    const q1 = question('What does R say?')
+    const before = runless()
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const after = runless()
+    const q2 = question('And the public plan?')
+    const kept = runless()
+    const fine = answer('The plan is public.', {}, { direct: { records: [] } })
+    const rows = [q1, before, lost, after, q2, kept, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    const byId = (row: { _id: unknown }) => given.find((m) => String(m._id) === String(row._id))
+    for (const card of [before, after]) {
+      expect(byId(card), card._id).to.not.include({ content: card.content })
+    }
+    expect(byId(kept)).to.include({ content: kept.content })
+  })
+
+  it('a reply to a card in the same turn (`Tool approval:`) does not start it over: a runless card after it stays blank', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "The board file is R"' })
+    const q1 = question('What does R say?')
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const reply = question('Tool approval: allow')
+    const after = runless()
+    const fine = answer('The ticket is filed.', {}, { direct: { records: [] } })
+    const rows = [q1, lost, reply, after, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    const card = given.find((m) => String(m._id) === after._id)
+    expect(card).to.not.include({ content: after.content })
+  })
+
+  it('a question of her own that only opens like an approval starts a turn: the card after it goes with that turn', async () => {
+    const runless = () => ({ _id: nextId(), sessionId: ROOM, messageType: 'tool_call', requestedBy: DANA, content: 'card: create_ticket "Q3 sign-off"' })
+    const q1 = question('What does R say?')
+    const lost = answer('R says revenue grew.', {}, { direct: { records: [R] } })
+    const own = question('Tool approval: who signs off on the Q3 plan?')
+    const card = runless()
+    const fine = answer('Priya signs off.', {}, { direct: { records: [] } })
+    const rows = [q1, lost, own, card, fine]
+    const given = await modelOf(rows, losing(world(rows), [R]))
+    expect(given.find((m) => String(m._id) === card._id)).to.include({ content: card.content })
   })
 })
