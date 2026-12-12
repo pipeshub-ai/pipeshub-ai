@@ -497,38 +497,6 @@ jobs:
             --expect-suite 'tests.unit.modules.parsers.real_files.test_realfile_libreoffice_types=15' \
             --expect-suite 'tests.unit.modules.parsers.real_files.test_chat_ppt=13'
 
-      # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
-      - name: OCR suite ran in full
-        if: ${{ matrix.shard == 'modules' }}
-        working-directory: backend/python
-        env:
-          PIPESHUB_REQUIRE_OCR_TOOLS: '1'
-        run: |
-          pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
-          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 82 \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=36' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=20' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_hindi_real=6' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
-
-      # Bomb pages among scans through the whole OCR path inside a real 1.5 GB memory limit (a systemd scope), with
-      # an engine reading: nothing may be killed for memory. Without the limit these could not fail.
-      - name: OCR under a memory limit
-        if: ${{ matrix.shard == 'modules' }}
-        working-directory: backend/python
-        run: |
-          python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit "$RUNNER_TEMP/ocr-memory-docs"
-          # A systemd scope (MemoryMax, no swap) as this user; the script refuses to run unless the limit, the swap
-          # cap and the uid hold inside it, and the kernel kills an allocation past the limit first.
-          PIPESHUB_OCR_MEMORY_LIMIT_MB=1500 PIPESHUB_OCR_MEMORY_DOCS="$RUNNER_TEMP/ocr-memory-docs" \
-            PIPESHUB_REQUIRE_OCR_TOOLS=1 ../../scripts/run_in_memory_limit.sh 1500 \
-            python -m pytest --noconftest -p no:cacheprovider tests/unit/modules/ocr/memory_limit \
-            --timeout=1200 --junitxml=junit-ocr-memory.xml
-          python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
-            --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
-
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml
       # posts everything under that name to Slack.
@@ -866,8 +834,77 @@ jobs:
 
   # One check for everything the single python-unit-tests job used to run, so a
   # required status check keeps one name however the shards change.
+  # The OCR route with its real tools: the real-tool suite and a run inside a real memory limit. A job of its own,
+  # not steps of the modules shard: together they take about ten minutes, which a shard may not add to its 30
+  # (scripts/unit_shards.py: add a shard rather than raise the limit).
+  python-ocr-tools:
+    needs: changes
+    if: needs.changes.outputs.python_unit == 'true'
+    # Pinned: the memory-limit step relies on this image's systemd scopes and swap set-up.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # As in the modules shard; here the package lists are refreshed first (no LibreOffice step runs before).
+      - name: Install Tesseract
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends -o Acquire::Retries=3 tesseract-ocr tesseract-ocr-eng \
+            tesseract-ocr-osd tesseract-ocr-hin fonts-dejavu-core fonts-noto-core libfribidi0
+
+      - name: Fetch the OCR models
+        timeout-minutes: 5
+        run: |
+          python3 backend/python/app/modules/ocr/models.py fetch "$RUNNER_TEMP/ocr-models"
+          echo "OCR_MODEL_DIR=$RUNNER_TEMP/ocr-models" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      # The OCR suite runs again with the tools required, so a runner without Tesseract fails instead of skipping it.
+      - name: OCR suite ran in full
+        working-directory: backend/python
+        env:
+          PIPESHUB_REQUIRE_OCR_TOOLS: '1'
+        run: |
+          pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 82 \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=36' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=20' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_hindi_real=6' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
+
+      # Bomb pages among scans through the whole OCR path inside a real 1.5 GB memory limit (a systemd scope), with
+      # an engine reading: nothing may be killed for memory. Without the limit these could not fail.
+      - name: OCR under a memory limit
+        working-directory: backend/python
+        run: |
+          python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit "$RUNNER_TEMP/ocr-memory-docs"
+          # A systemd scope (MemoryMax, no swap) as this user; the script refuses to run unless the limit, the swap
+          # cap and the uid hold inside it, and the kernel kills an allocation past the limit first.
+          PIPESHUB_OCR_MEMORY_LIMIT_MB=1500 PIPESHUB_OCR_MEMORY_DOCS="$RUNNER_TEMP/ocr-memory-docs" \
+            PIPESHUB_REQUIRE_OCR_TOOLS=1 ../../scripts/run_in_memory_limit.sh 1500 \
+            python -m pytest --noconftest -p no:cacheprovider tests/unit/modules/ocr/memory_limit \
+            --timeout=1200 --junitxml=junit-ocr-memory.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
+            --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
+
   python-unit-tests:
-    needs: [changes, python-unit, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
+    needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]
     if: ${{ always() && needs.changes.outputs.python_unit == 'true' }}
     runs-on: ubuntu-latest
 
