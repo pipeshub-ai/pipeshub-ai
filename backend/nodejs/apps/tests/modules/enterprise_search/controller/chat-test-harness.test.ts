@@ -394,7 +394,7 @@ describe('chat test harness: the in-memory store only keeps what was really save
       const before = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'new' } }, { returnDocument: 'before' })
       expect(before?.title).to.equal('old')
       expect(session.title).to.equal('new')
-      const after = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'newer' } }, { new: true })
+      const after = await ChatSession.findOneAndUpdate({ _id: session._id }, { $set: { title: 'newer' } }, { returnDocument: 'after' })
       expect(after?.title).to.equal('newer')
     })
 
