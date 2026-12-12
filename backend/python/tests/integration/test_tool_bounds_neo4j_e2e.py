@@ -280,6 +280,33 @@ async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeyp
     assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
+async def test_the_seeds_read_binds_no_far_end_so_the_walk_starts_at_each_granted_node(fresh_w) -> None:
+    """The seeds read asks, of each granted node, whether the walk from the App reaches it. With the App bound at the far end of that walk (by node
+    identity, `WHERE kh_ot = app`, or by id, `kh_ot.id = app.id`) Neo4j may plan the walk from the App down and expand every child of every parent
+    below it: 154 million db hits for 6,213 ids on the first, an out-of-memory plan (4 million page hits, 195 MiB) on the second, each as the plan the
+    server compiled first and keeps (`replan=skip`). The statement now collects the ids of the tops each walk reaches and looks for the App's id in
+    them, so the walk has no end to start from.
+
+    This pins the statement's text, not a measurement: `PROFILE` and `EXPLAIN` plan afresh and show a plan other than the one in use, and the plan
+    in use depends on the statistics at the moment it was compiled. `test_unplaced[3]` and the kh-browse-cost job are the behavioural checks."""
+    w = fresh_w
+    rows = await w.g.client.execute_query("MATCH (n) WHERE (n:Record OR n:RecordGroup) AND n.connectorId = $a RETURN n.id AS id", parameters={"a": w.app})
+    seen: list[str] = []
+
+    async def spy(query: str, parameters: Any = None, **kw: Any) -> list[dict]:  # noqa: ANN401
+        seen.append(query)
+        return []
+    w.g._kh_query = spy
+    try:
+        await w.g._kh_v3_app_seeds(w.app, [r["id"] for r in rows], [], state=False, transaction=None, cross=None)
+    finally:
+        del w.g._kh_query
+    assert len(seen) == 1, len(seen)
+    text = " ".join(seen[0].split())
+    assert "app.id IN COLLECT { MATCH" in text and "RETURN DISTINCT kh_ot.id }" in text, text[:400]
+    assert "kh_ot = app" not in text and "kh_ot.id = app.id" not in text, text[:400]
+
+
 @pytest.mark.parametrize("depth", [1, 2, 3])
 @pytest.mark.parametrize("start,ptype", [("APP", "app"), ("F1", "folder"), ("G1", "recordGroup")])
 async def test_flatten_returns_exactly_the_nodes_within_the_depth(w, start, ptype, depth) -> None:
