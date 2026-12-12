@@ -2231,3 +2231,40 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- end -}}
 {{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
 {{- end }}
+
+{{/*
+An init container that waits until every "host:port" in .targets accepts a TCP connection, for at most .timeoutSeconds
+(then it fails and the pod restarts, so a dependency that never comes up is visible). Resolving the name and opening the
+port are both part of the wait: a StatefulSet pod's DNS name exists only once its pod has been created. Uses bash's
+/dev/tcp in .image, so no extra image has to be pulled or carried into an air-gapped cluster.
+Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeoutSeconds, resources, securityContext.
+*/}}
+{{- define "pipeshub-ai.waitForTcpInitContainer" -}}
+- name: {{ .name }}
+  image: {{ .image | quote }}
+  imagePullPolicy: {{ .pullPolicy }}
+  command:
+    - bash
+    - -ec
+    - |
+      deadline=$((SECONDS + {{ int .timeoutSeconds }}))
+      for target in {{ range .targets }}{{ . | quote }} {{ end }}; do
+        host="${target%:*}"; port="${target##*:}"
+        until (exec 3<>"/dev/tcp/${host}/${port}") 2>/dev/null; do
+          if [ "$SECONDS" -ge "$deadline" ]; then echo "timed out waiting for ${target}" >&2; exit 1; fi
+          echo "waiting for ${target}"; sleep 2
+        done
+        echo "${target} is accepting connections"
+      done
+  resources:
+    {{- toYaml .resources | nindent 4 }}
+  securityContext:
+    {{- toYaml .securityContext | nindent 4 }}
+{{- end }}
+
+{{/* The ZooKeeper "host:port" list, one per replica, as the brokers connect to it. */}}
+{{- define "pipeshub-ai.zookeeperTargets" -}}
+{{- range $i := until (int .Values.zookeeper.replicaCount) }}
+- {{ include "pipeshub-ai.fullname" $ }}-zookeeper-{{ $i }}.{{ include "pipeshub-ai.fullname" $ }}-zookeeper-headless.{{ $.Release.Namespace }}.svc.cluster.local:2181
+{{- end }}
+{{- end }}
