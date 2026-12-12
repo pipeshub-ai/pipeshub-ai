@@ -193,6 +193,10 @@ class Target:
             refs.append(ContainerRef(name=parts[1], service=parts[3] or parts[1], image=parts[2], id=parts[0]))
         return refs
 
+    #: The shell that runs the watcher. dash (Debian and Ubuntu's /bin/sh) gives a background command /dev/null for stdin
+    #: *before* it applies the command's own redirections, so the payload has to be carried on another descriptor.
+    SHELL = "sh"
+
     @staticmethod
     def _guarded(cmd: list[str]) -> list[str]:
         """Run `cmd` under a small watcher that ends it when this process is gone.
@@ -201,14 +205,14 @@ class Target:
         its container. The watcher polls the parent's pid once a second and kills the client; a TERM to the
         watcher (Stream.close) kills it at once. Where there is no POSIX shell the command runs unwatched.
         """
-        if os.name != "posix" or shutil.which("sh") is None:
+        if os.name != "posix" or shutil.which(Target.SHELL) is None:
             return cmd
         script = (
-            "P=$1; shift; \"$@\" <&0 & c=$!; trap 'kill $c 2>/dev/null; exit 0' TERM INT HUP; "
+            "P=$1; shift; exec 3<&0; \"$@\" <&3 3<&- & c=$!; exec 3<&-; trap 'kill $c 2>/dev/null; exit 0' TERM INT HUP; "
             'while kill -0 "$P" 2>/dev/null && kill -0 $c 2>/dev/null; do sleep 1; done; '
             "kill $c 2>/dev/null; wait $c 2>/dev/null"
         )
-        return ["sh", "-c", script, "sh", str(os.getpid()), *cmd]
+        return [Target.SHELL, "-c", script, "sh", str(os.getpid()), *cmd]
 
     def exec_stream(self, container: str, argv: list[str], stdin: str | None = None, user: str | None = None) -> Stream:
         cmd = [self.docker, "exec", "-i"]

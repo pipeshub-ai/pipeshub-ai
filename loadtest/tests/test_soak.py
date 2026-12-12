@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -448,3 +449,25 @@ def test_a_container_whose_python_probe_gets_no_answer_is_not_called_a_datastore
     assert not [r for r in rows if r["type"] == "cgroup"], (
         "an unanswered probe must not turn the container into a cgroup-only one"
     )
+
+
+@pytest.mark.parametrize("shell", ["sh", "/bin/dash", "/bin/bash"])
+def test_the_payload_reaches_the_client_through_the_watcher(tmp_path: Path, monkeypatch, shell: str) -> None:
+    """The watcher backgrounds the docker client. dash (Debian and Ubuntu's sh) gives a background command /dev/null for
+    stdin before it applies the command's own redirections, which left the in-container agent an empty script on a
+    hosted runner; the payload travels on another descriptor."""
+    if shutil.which(shell) is None:
+        pytest.skip(
+            f"{shell} is not installed"
+        )  # sh always is; the others are named so a runner that has them runs them
+    echo = tmp_path / "docker"
+    echo.write_text("#!/bin/sh\nexec cat\n")
+    echo.chmod(0o755)
+    monkeypatch.setattr(Target, "SHELL", shell)
+    stream = Target(base_url="", container="", docker=str(echo)).exec_stream(
+        "c", ["python3", "-"], stdin="payload line\n"
+    )
+    try:
+        assert next(iter(stream.lines("stdout"))) == "payload line"
+    finally:
+        stream.close()
