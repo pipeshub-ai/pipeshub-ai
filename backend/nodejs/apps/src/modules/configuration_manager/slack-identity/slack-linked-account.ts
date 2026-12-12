@@ -67,23 +67,27 @@ export async function accountStanding(
   users: LinkedAccountUsers = getUserRepository(),
 ): Promise<LinkedAccountStanding> {
   if (link.orgId !== orgId) return { reason: 'account_removed' };
-  const user = await users.getLive(orgId, link.userId);
-  if (!user) return { reason: 'account_removed' };
-  // Read as the link's org: a Slack bot's request names no org, so none is bound.
-  const state = await forOrg(orgId, 'slack-identity', () =>
-    users.getAccountState(link.userId),
-  );
-  if (!state) return { reason: 'account_removed' };
-  if (state.isDisabled === true) return { reason: 'account_disabled' };
-  if (state.kind === 'service') return { reason: 'service_account' };
-  return {
-    account: {
-      orgId: user.orgId,
-      userId: user._id,
-      email: user.email,
-      fullName: user.fullName,
+  // Both reads run as the link's org: a Slack bot's request names no org, so none is bound.
+  return forOrg(
+    orgId,
+    'slack-identity',
+    async (): Promise<LinkedAccountStanding> => {
+      const user = await users.getLive(orgId, link.userId);
+      if (!user) return { reason: 'account_removed' };
+      const state = await users.getAccountState(link.userId);
+      if (!state) return { reason: 'account_removed' };
+      if (state.isDisabled === true) return { reason: 'account_disabled' };
+      if (state.kind === 'service') return { reason: 'service_account' };
+      return {
+        account: {
+          orgId: user.orgId,
+          userId: user._id,
+          email: user.email,
+          fullName: user.fullName,
+        },
+      };
     },
-  };
+  );
 }
 
 export async function accountOf(

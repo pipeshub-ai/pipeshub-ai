@@ -12,10 +12,12 @@ import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { NotFoundError } from '../../../../src/libs/errors/http.errors';
 import {
+  currentOrgContext,
   getCurrentOrgId,
   makeOrgContext,
   runWithOrgContext,
 } from '../../../../src/libs/context/orgContext';
+import { setOrgRepository } from '../../../../src/libs/repositories/org';
 
 /**
  * Before issuing a session, generateAuthToken reads kind and isDisabled
@@ -64,6 +66,28 @@ describe('generateAuthToken', () => {
       () => generateAuthToken(user, jwtSecret).catch(() => undefined),
     );
     expect(readAs).to.deep.equal([validOrgId, validOrgId]);
+  });
+
+  it("reads the organisation as the account's org too when none is bound, and issues the session", async () => {
+    stubAccount({ kind: 'human', isDisabled: false });
+    const readAs: string[] = [];
+    // As the PostgreSQL store reads it: the org of the call, failing closed when none is bound.
+    setOrgRepository({
+      getLive: async (id: string) => {
+        readAs.push(String(currentOrgContext().orgId));
+        return { _id: id, accountType: 'business' };
+      },
+    } as never);
+    try {
+      const token = await generateAuthToken(
+        { orgId: validOrgId, _id: validUserId, email: 'test@example.com' },
+        jwtSecret,
+      );
+      expect(token.split('.')).to.have.lengthOf(3);
+      expect(readAs).to.deep.equal([validOrgId]);
+    } finally {
+      setOrgRepository();
+    }
   });
 
   it('refuses an account that names no org, without reading it', async () => {

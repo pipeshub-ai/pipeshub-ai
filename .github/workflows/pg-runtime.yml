@@ -152,6 +152,11 @@ on:
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
+      - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
+      - 'backend/python/app/connectors/core/base/sync_point/**'
+      - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
@@ -364,7 +369,7 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
           # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"

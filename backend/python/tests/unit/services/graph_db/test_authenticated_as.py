@@ -127,7 +127,13 @@ class TestRoleBuildersCountTheLinkedAccount:
             # a linked account counts only on a target of the link's connector (elsewhere the path reads the user alone), in the four
             # paths of its own and its groups', roles' and teams' grants (the target is the grant's own, so no loop over the targets
             # sits beside the grants loop)
-            assert query.count(" IN kh_in_connector ? principal_ids : [u._id])") == 4, name
+            # The record role reads group and role grants in one loop (path 3 and 5 as one), so three loops hold the link test there, four
+            # in the record group's; the one loop must take the principals and both kinds of member (test_record_role_principals
+            # reads every principal against a real store).
+            assert query.count(" IN kh_in_connector ? principal_ids : [u._id])") == (3 if name == "arango record" else 4), name
+            if name == "arango record":
+                assert "user_member_perm._from IN APPEND(principal_ids, [u._id], true)" in query
+                assert 'STARTS_WITH(user_member_perm._to, "groups/") OR STARTS_WITH(user_member_perm._to, "roles/")' in query
             assert "PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == " in query, name
             # the single-user anchors: the link lookup, and the organisation step, which reads the viewer's organisation only
             assert query.count("._from == u._id") == 2, name

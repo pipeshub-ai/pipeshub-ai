@@ -8652,10 +8652,6 @@
       "apps": "從應用程式開始",
       "none": "沒有你可以查看的相符項目。",
       "searchFailed": "無法完成搜尋。",
-      "related": "相關",
-      "relatedLoading": "正在尋找相鄰項目…",
-      "relatedFailed": "無法載入相鄰項目。",
-      "relatedEmpty": "一步之內沒有其他你可以查看的內容。",
       "open": "在圖中開啟",
       "group": {
         "in": "入鏈",
@@ -8681,8 +8677,7 @@
         "team": "團隊",
         "group": "群組",
         "role": "角色"
-      },
-      "retry": "再試一次"
+      }
     }
   },
   "accessNotice": {
@@ -9619,6 +9614,7 @@
       "files_one": "編輯了 {{count}} 個檔案",
       "files_other": "編輯了 {{count}} 個檔案",
       "askedYou": "向您提了一個問題",
+      "askedName": "向 {{name}} 提了一個問題",
       "approvals_one": "{{count}} 項批准",
       "approvals_other": "{{count}} 項批准",
       "costSoFar": "目前 {{cost}}"

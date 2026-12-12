@@ -64,21 +64,20 @@ export async function generateAuthToken(
   if (!isValidId(orgId)) {
     throw new NotFoundError('Organization not found');
   }
-  const account = await inAccountOrg(orgId, userId, 'sign-in', () =>
-    getUserRepository().getAccountState(userId),
-  );
-
-  if (!account) {
-    throw new NotFoundError('User not found');
-  }
-  if (account.kind === 'service') {
-    throw new ForbiddenError(SERVICE_ACCOUNT_SIGN_IN_MESSAGE);
-  }
-  if (account.isDisabled) {
-    throw new ForbiddenError(DISABLED_ACCOUNT_SIGN_IN_MESSAGE);
-  }
-
-  const org = await findActiveOrgById(user.orgId);
+  // Both reads run as that org: the org read too needs it bound on PostgreSQL.
+  const org = await inAccountOrg(orgId, userId, 'sign-in', async () => {
+    const account = await getUserRepository().getAccountState(userId);
+    if (!account) {
+      throw new NotFoundError('User not found');
+    }
+    if (account.kind === 'service') {
+      throw new ForbiddenError(SERVICE_ACCOUNT_SIGN_IN_MESSAGE);
+    }
+    if (account.isDisabled) {
+      throw new ForbiddenError(DISABLED_ACCOUNT_SIGN_IN_MESSAGE);
+    }
+    return findActiveOrgById(user.orgId);
+  });
   if (!org) {
     throw new NotFoundError('Organization not found');
   }

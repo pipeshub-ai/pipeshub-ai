@@ -45,6 +45,11 @@ import { responseSink, writeSseHead } from './sse';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
 import { turnKeptOnClassicLoop } from './classic-turn-mark';
+import {
+  pinnedHostFields,
+  pinnedTurnHistory,
+  type PinnedTurnRows,
+} from './pinned-history';
 
 /** Legacy's own run deadline for a chat turn (the admission default). */
 const CHAT_TURN_DEADLINE_MS = RELEASE_DEFAULTS.runs.deadlineMs;
@@ -279,6 +284,7 @@ export function chatTurnInput(
   kind: 'chat' | 'agent',
   turn: ChatTurnKind = 'send',
   command?: RunCommand,
+  hostFields: ReadonlySet<string> = new Set<string>(),
 ): RunInputSnapshot | null {
   if (!isObject(body)) return null;
   const sent = present(body);
@@ -294,6 +300,9 @@ export function chatTurnInput(
   // `units` is the default `codeVectorScope`: the same turn as one that omits it, so it routes the same (no reason to keep it on today's loop).
   if (sent['codeVectorScope'] === 'units') delete sent['codeVectorScope'];
   const durable = (key: string): boolean => {
+    // A field the host's own checks served for a turn it pinned (`pinTurnHistory`); the run never carries it.
+    if (hostFields.has(key) && chatTurnFieldRole(key) === undefined)
+      return true;
     const role = chatTurnFieldRole(key);
     return role !== undefined && role !== 'legacy';
   };
@@ -716,7 +725,13 @@ export function chatTurnMiddleware(
         : {}),
     };
     const turn = options.turn ?? 'send';
-    const input = chatTurnInput(body, options.kind, turn, expandedCommand(res));
+    const input = chatTurnInput(
+      body,
+      options.kind,
+      turn,
+      expandedCommand(res),
+      pinnedHostFields(req),
+    );
     // A knowledge-limited token's turn stays with today's loop, which holds it to the limit; so does one a guard in
     // front of the harness kept there (a chat other people read or write in).
     if (
@@ -730,6 +745,23 @@ export function chatTurnMiddleware(
       service.declined({ ...who, chatMode }, 'surface_request_not_supported');
       await legacy();
       return;
+    }
+    // The earlier turns a guard in front of the harness chose for this turn's model; one it cannot give keeps the turn
+    // on today's loop, which reads them itself.
+    let pinnedHistory: ReadonlyArray<Record<string, unknown>> | undefined;
+    let turnRows: PinnedTurnRows | undefined;
+    const pinned = pinnedTurnHistory(req);
+    if (pinned !== undefined) {
+      try {
+        const built = await pinned();
+        pinnedHistory = built.previousConversations;
+        turnRows = built.rows;
+      } catch {
+        if (await refusedAsGatedAnswer(identity)) return;
+        service.declined({ ...who, chatMode }, 'surface_request_not_supported');
+        await legacy();
+        return;
+      }
     }
     const caller = surface === 'slack' ? slackCaller(req, body) : undefined;
     const reply = surface === 'slack' ? slackReply(req, body) : undefined;
@@ -748,6 +780,10 @@ export function chatTurnMiddleware(
         ...(codingEngine !== undefined ? { codingEngine } : {}),
         ...(repository !== undefined ? { repository } : {}),
         ...(sentGates.kind === 'gates' ? { gates: sentGates.gates } : {}),
+        ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
+        ...(pinnedHistory !== undefined && turnRows !== undefined
+          ? { turnRows }
+          : {}),
         ...(options.kind === 'chat' && durableRequested(body)
           ? { durableRequested: true }
           : {}),

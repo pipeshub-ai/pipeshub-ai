@@ -112,6 +112,9 @@ from app.modules.indexing.recovery_metrics import (
     INDEX_NOT_READY_SKIPS,
 )
 from app.modules.indexing.scope_sweep_loop import run_scope_sweep_loop
+from app.modules.indexing.symbol_unit_kind_backfill import (
+    run_symbol_unit_kind_backfill_loop,
+)
 from app.modules.indexing.vector_membership_backfill import (
     run_vector_membership_backfill_loop,
 )
@@ -4223,6 +4226,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             run_stale_recovery_loop(app_container, graph_provider),
             worker_loop,
         )
+        app.state.symbol_unit_kind_future = asyncio.run_coroutine_threadsafe(
+            run_symbol_unit_kind_backfill_loop(app_container, graph_provider),
+            worker_loop,
+        )
         app.state.backfill_future = asyncio.run_coroutine_threadsafe(
             run_vector_membership_backfill_loop(app_container, graph_provider),
             worker_loop,
@@ -4253,6 +4260,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         )
         app.state.backfill_task = spawn_detached(
             run_vector_membership_backfill_loop(app_container, graph_provider)
+        )
+        app.state.symbol_unit_kind_task = spawn_detached(
+            run_symbol_unit_kind_backfill_loop(app_container, graph_provider)
         )
         app.state.entity_index_task = spawn_detached(
             run_entity_index_rebuild_loop(app_container, graph_provider)
@@ -4411,6 +4421,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             pass
         except Exception as e:
             logger.error(f"❌ Error during vector membership backfill future shutdown: {str(e)}")
+
+    symbol_unit_kind_task = getattr(app.state, "symbol_unit_kind_task", None)
+    if symbol_unit_kind_task:
+        if not symbol_unit_kind_task.done():
+            symbol_unit_kind_task.cancel()
+        try:
+            await symbol_unit_kind_task
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_class.log_failure(logger, "index.symbol_unit_kind_backfill_task_shutdown_failed", e, include_error_text=False)
+
+    symbol_unit_kind_future = getattr(app.state, "symbol_unit_kind_future", None)
+    if symbol_unit_kind_future:
+        if not symbol_unit_kind_future.done():
+            symbol_unit_kind_future.cancel()
+        try:
+            await asyncio.wrap_future(symbol_unit_kind_future)
+        except (asyncio.CancelledError, RuntimeError):
+            pass
+        except Exception as e:
+            error_class.log_failure(logger, "index.symbol_unit_kind_backfill_future_shutdown_failed", e, include_error_text=False)
 
     class_units_task = getattr(app.state, "class_units_task", None)
     if class_units_task:

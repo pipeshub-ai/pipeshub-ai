@@ -21,6 +21,7 @@ from app.utils.user_errors import (
     IMAGE_TEXT_NOT_READ,
     image_too_large_to_read,
 )
+from tests.support.log_capture import logged_line
 from tests.unit.modules.ocr.fakes import FakeConfig, models, resolver
 from tests.unit.modules.parsers.real_files.file_matrix import (
     image_png_text,
@@ -462,17 +463,17 @@ def test_the_bomb_check_is_what_refuses_it() -> None:
 async def test_a_picture_is_converted_inside_an_ocr_slot() -> None:
     """The conversion decodes the frames, so it waits for a slot like the reading does."""
     order: list[str] = []
-    real = images._ocr_slot
+    real = images._document_slot
 
-    def slot(limit: int) -> Any:  # noqa: ANN401
+    def slot(limits: OcrLimits) -> Any:  # noqa: ANN401
         order.append("slot")
-        return real(limit)
+        return real(limits)
 
     async def worker(fn: Any, *args: Any, label: str, size: int) -> Any:  # noqa: ANN401
         order.append("convert")
         return fn(*args)
 
-    with patch.object(images, "_ocr_slot", slot), patch.object(images, "_in_worker", new=worker):
+    with patch.object(images, "_document_slot", slot), patch.object(images, "_in_worker", new=worker):
         await images.read_image(image_png_text(), FakeProvider({1: "x"}), OcrLimits(), LOG)
 
     assert order == ["slot", "convert"]
@@ -612,3 +613,59 @@ async def test_a_picture_stopped_by_its_page_limit_names_the_page_limit() -> Non
     assert out["status"] == "EMPTY"
     assert out["reason"] == image_over_its_caps({"page_cap"}, 50.0, 1)
     assert "limit is 1" in out["reason"] and "megapixels" not in out["reason"]
+
+
+async def test_a_picture_on_a_container_that_holds_no_ocr_job_is_refused_and_makes_no_slots(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The picture is refused before its engine loads, and no slot count is fixed: once the limit is raised, two
+    documents are read at once. Its frames were never counted, so the log names no frame count."""
+    from app.modules.ocr import pipeline
+
+    fits = [0]
+    monkeypatch.setattr(pipeline, "ocr_concurrency", lambda _setting: fits[0])
+    provider = FakeProvider({1: "x"})
+
+    with caplog.at_level(logging.INFO, logger=LOG.name):
+        text = await images.read_image(image_png_text(), provider, OcrLimits(), LOG)
+
+    assert (provider.asked, text.skipped) == ([], {1: "memory_limit"})
+    line = logged_line(caplog.records, logging.INFO, "ocr.image")
+    assert (line.refused, hasattr(line, "frames")) == ("memory_limit", False)  # type: ignore[attr-defined]
+    fits[0] = 2
+    async with asyncio.timeout(5):
+        async with pipeline._ocr_slot(2) as first, pipeline._ocr_slot(2) as second:
+            assert first and second
+
+
+async def test_a_picture_beside_a_document_holding_its_memory_promise_is_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1.5 GiB free, two slots: a document was admitted and promised the 1 GiB its engine does not hold yet. A
+    picture's engine is the same: it is admitted as a document is, so it is refused, not read beside it."""
+    import contextvars
+
+    from app.modules.ocr import pipeline
+    from tests.unit.modules.ocr.test_pipeline import _memory
+
+    monkeypatch.setattr(pipeline, "ADMISSION_WAIT_S", 0.05)
+    _memory(monkeypatch, [1536 << 20])
+    admitted, picture_done = asyncio.Event(), asyncio.Event()
+
+    async def document() -> bool:
+        async with pipeline._document_slot(OcrLimits(max_concurrent=2)) as slot:
+            ok = await slot.admit()
+            admitted.set()
+            await picture_done.wait()
+        return ok
+
+    holder = asyncio.get_running_loop().create_task(document(), context=contextvars.Context())
+    await admitted.wait()
+    provider = FakeProvider({1: "x"})
+    try:
+        read = await images.read_image(image_png_text(), provider, OcrLimits(max_concurrent=2), LOG)
+    finally:
+        picture_done.set()
+
+    assert await holder
+    assert (provider.asked, read.skipped) == ([], {1: "memory_limit"})
