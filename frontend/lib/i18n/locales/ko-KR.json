@@ -5068,8 +5068,8 @@
         },
         "attention": {
           "title": "확인 필요",
-          "aiClassify": "검색은 되지만 AI 요약과 주제를 추가하지 못했습니다",
-          "aiEntities": "검색은 되지만 사람, 조직, 장소를 추출하지 못했습니다",
+          "aiClassify": "AI 요약과 주제를 추가하지 못했습니다",
+          "aiEntities": "사람, 조직, 장소를 추출하지 못했습니다",
           "permissions": "권한"
         },
         "records": {
@@ -5079,12 +5079,18 @@
           "ofTotal": "전체 {{total, number}}개 중",
           "indexing": "인덱싱 중",
           "notIndexed": "인덱싱되지 않음",
-          "byType": "유형별"
+          "byType": "유형별",
+          "showDetails": "자세히 보기",
+          "hideDetails": "자세히 숨기기"
         },
         "actions": {
           "syncNow": "지금 동기화",
           "reindexFailed": "실패한 레코드 다시 인덱싱({{n, number}})",
           "manualIndex": "수동 인덱싱({{n, number}})"
+        },
+        "list": {
+          "showAll": "{{n, number}}개 모두 보기",
+          "showFewer": "간략히 보기"
         },
         "notIndexed": {
           "title": "인덱싱되지 않음(설정 또는 항목 특성 때문)"
@@ -5104,9 +5110,7 @@
           "full": "전체 동기화",
           "quick": "동기화",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개 · {{removed, number}}개 제거됨",
-          "showAll": "{{n, number}}개 모두 보기",
-          "showFewer": "간략히 보기"
+          "counts": "{{found, number}}개 찾음 · 신규 또는 변경 {{changed, number}}개 · {{removed, number}}개 제거됨"
         },
         "trigger": {
           "manual": "수동으로 시작됨",

@@ -36,7 +36,8 @@ const K = 'workspace.connectors.progress';
 // Failures and missing models need someone; the rest is how the content is.
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 const NOT_INDEXED: IndexingStatus[] = ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF'];
-const RUNS_SHOWN = 3;
+// Long lists start short: the biggest few, the rest on request.
+const ROWS_SHOWN = 3;
 
 /** What the overview can do; absent while the connector is off, so it offers nothing. */
 export interface OverviewActions {
@@ -212,8 +213,11 @@ export function ConnectorOverview({
   const source = instance.name?.trim() || instance.type;
   // Sync, stop, reindex and retry all go through routes that check the connector sync permission.
   const locked = !useUserPermission('manageConnectorSync');
-  const [enrichmentOpen, setEnrichmentOpen] = useState(false);
+  // Open from the start: it is only on screen once the reader asked for the details.
+  const [enrichmentOpen, setEnrichmentOpen] = useState(true);
   const [allRuns, setAllRuns] = useState(false);
+  const [allProblems, setAllProblems] = useState(false);
+  const [details, setDetails] = useState(false);
   const permissions = usePermissionStatus(instance);
 
   const busy = actions?.busy;
@@ -249,7 +253,7 @@ export function ConnectorOverview({
       : view.lastRun?.outcome === 'stopped' ? view.lastError
         : null;
   const runs = view?.recentRuns ?? [];
-  const shownRuns = allRuns ? runs : runs.slice(0, RUNS_SHOWN);
+  const shownRuns = allRuns ? runs : runs.slice(0, ROWS_SHOWN);
   const lastSyncDetails = lastRunLines(instance.lastSyncSummary).map((line) =>
     t(`workspace.connectors.overview.lastRun.${line.key}`, { count: line.count }),
   );
@@ -275,7 +279,38 @@ export function ConnectorOverview({
     />
   );
 
-  const hasAttention = attentionGroups.length > 0 || classifyFailed > 0 || entitiesFailed > 0 || permissionProblems > 0;
+  // One list of what needs someone, biggest first.
+  const problems: { key: string; text: string; count: number; action: React.ReactNode }[] = [
+    ...attentionGroups.map((g) => ({
+      key: `${g.indexingStatus}:${g.reason}`,
+      text: g.reason || t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }),
+      count: g.count,
+      action: viewButton([g.indexingStatus as IndexingStatus]),
+    })),
+    ...(classifyFailed > 0 ? [{
+      key: 'classify',
+      text: t(`${K}.attention.aiClassify`),
+      count: classifyFailed,
+      action: actions ? retryButton(
+        `${t('workspace.connectors.overview.retryFailedClassification')} (${classifyFailed})`,
+        actions.onRetryClassification,
+        busy?.retryClassification ?? false,
+      ) : null,
+    }] : []),
+    ...(entitiesFailed > 0 ? [{
+      key: 'entities',
+      text: t(`${K}.attention.aiEntities`),
+      count: entitiesFailed,
+      action: actions ? retryButton(
+        `${t('workspace.connectors.overview.retryFailedEntities')} (${entitiesFailed})`,
+        actions.onRetryEntities,
+        busy?.retryEntities ?? false,
+      ) : null,
+    }] : []),
+  ].sort((a, b) => b.count - a.count);
+  const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
+  const hasAttention = problems.length > 0 || permissionProblems > 0;
+  const hasDetails = notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length);
 
   return (
     <Flex direction="column" gap="6">
@@ -367,38 +402,24 @@ export function ConnectorOverview({
             ) : null
           }
         >
-          <Flex direction="column">
-            {attentionGroups.map((g) => (
-              <ListRow
-                key={`${g.indexingStatus}:${g.reason}`}
-                text={g.reason || t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus })}
-                count={g.count}
-                action={viewButton([g.indexingStatus as IndexingStatus])}
-              />
-            ))}
-            {classifyFailed > 0 ? (
-              <ListRow
-                text={t(`${K}.attention.aiClassify`)}
-                count={classifyFailed}
-                action={actions ? retryButton(
-                  `${t('workspace.connectors.overview.retryFailedClassification')} (${classifyFailed})`,
-                  actions.onRetryClassification,
-                  busy?.retryClassification ?? false,
-                ) : null}
-              />
-            ) : null}
-            {entitiesFailed > 0 ? (
-              <ListRow
-                text={t(`${K}.attention.aiEntities`)}
-                count={entitiesFailed}
-                action={actions ? retryButton(
-                  `${t('workspace.connectors.overview.retryFailedEntities')} (${entitiesFailed})`,
-                  actions.onRetryEntities,
-                  busy?.retryEntities ?? false,
-                ) : null}
-              />
-            ) : null}
-          </Flex>
+          {problems.length ? (
+            <Flex direction="column">
+              {shownProblems.map((p) => (
+                <ListRow key={p.key} text={p.text} count={p.count} action={p.action} />
+              ))}
+              {problems.length > ROWS_SHOWN ? (
+                <Button
+                  size="1"
+                  variant="ghost"
+                  aria-expanded={allProblems}
+                  onClick={() => setAllProblems((v) => !v)}
+                  style={{ alignSelf: 'start', minHeight: 44 }}
+                >
+                  {allProblems ? t(`${K}.list.showFewer`) : t(`${K}.list.showAll`, { n: problems.length })}
+                </Button>
+              ) : null}
+            </Flex>
+          ) : null}
           {permissionProblems > 0 && permissions.data ? (
             <Flex direction="column" gap="2">
               <SubLabel>{t(`${K}.attention.permissions`)}</SubLabel>
@@ -466,42 +487,57 @@ export function ConnectorOverview({
           <Text size="1" style={{ color: 'var(--gray-11)' }}>{t(`${K}.indexing.inLineHelp`)}</Text>
         ) : null}
 
-        {notIndexedGroups.length ? (
-          <Flex direction="column" gap="1">
-            <SubLabel>{t(`${K}.notIndexed.title`)}</SubLabel>
-            <Flex direction="column">
-              {notIndexedGroups.map((g) => (
-                <ListRow
-                  key={`${g.indexingStatus}:${g.reason}`}
-                  text={[t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }), g.reason].filter(Boolean).join(': ')}
-                  count={g.count}
-                  action={viewButton([g.indexingStatus as IndexingStatus])}
-                />
-              ))}
-            </Flex>
-          </Flex>
-        ) : null}
-
-        {classification ? (
-          <AiEnrichmentSection
-            classification={classification}
-            entities={entities}
-            open={enrichmentOpen}
-            onOpenChange={setEnrichmentOpen}
-          />
-        ) : null}
-
-        {!loading && stats?.byRecordType?.length ? (
-          <Flex direction="column" gap="1">
-            <SubLabel>{t(`${K}.records.byType`)}</SubLabel>
-            <Flex direction="column">
-              {stats.byRecordType.map((rt) => (
-                <ListRow key={rt.recordType} text={formatSnakeCaseTitle(rt.recordType)} count={rt.total} />
-              ))}
-            </Flex>
-          </Flex>
-        ) : null}
         {recordsExtra}
+        {hasDetails ? (
+          <Button
+            size="1"
+            variant="ghost"
+            aria-expanded={details}
+            onClick={() => setDetails((v) => !v)}
+            style={{ alignSelf: 'start', minHeight: 44 }}
+          >
+            {details ? t(`${K}.records.hideDetails`) : t(`${K}.records.showDetails`)}
+          </Button>
+        ) : null}
+        {details ? (
+          <>
+            {notIndexedGroups.length ? (
+              <Flex direction="column" gap="1">
+                <SubLabel>{t(`${K}.notIndexed.title`)}</SubLabel>
+                <Flex direction="column">
+                  {notIndexedGroups.map((g) => (
+                    <ListRow
+                      key={`${g.indexingStatus}:${g.reason}`}
+                      text={[t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }), g.reason].filter(Boolean).join(': ')}
+                      count={g.count}
+                      action={viewButton([g.indexingStatus as IndexingStatus])}
+                    />
+                  ))}
+                </Flex>
+              </Flex>
+            ) : null}
+
+            {classification ? (
+              <AiEnrichmentSection
+                classification={classification}
+                entities={entities}
+                open={enrichmentOpen}
+                onOpenChange={setEnrichmentOpen}
+              />
+            ) : null}
+
+            {!loading && stats?.byRecordType?.length ? (
+              <Flex direction="column" gap="1">
+                <SubLabel>{t(`${K}.records.byType`)}</SubLabel>
+                <Flex direction="column">
+                  {stats.byRecordType.map((rt) => (
+                    <ListRow key={rt.recordType} text={formatSnakeCaseTitle(rt.recordType)} count={rt.total} />
+                  ))}
+                </Flex>
+              </Flex>
+            ) : null}
+          </>
+        ) : null}
       </Section>
       ) : null}
 
@@ -512,7 +548,7 @@ export function ConnectorOverview({
               {shownRuns.map((r, i) => (
                 <RunRow key={r.runId} run={r} source={source} details={i === 0 && !view?.run ? lastSyncDetails : undefined} />
               ))}
-              {runs.length > RUNS_SHOWN ? (
+              {runs.length > ROWS_SHOWN ? (
                 <Button
                   size="1"
                   variant="ghost"
@@ -520,7 +556,7 @@ export function ConnectorOverview({
                   onClick={() => setAllRuns((v) => !v)}
                   style={{ alignSelf: 'start', minHeight: 44 }}
                 >
-                  {allRuns ? t(`${K}.history.showFewer`) : t(`${K}.history.showAll`, { n: runs.length })}
+                  {allRuns ? t(`${K}.list.showFewer`) : t(`${K}.list.showAll`, { n: runs.length })}
                 </Button>
               ) : null}
             </Flex>

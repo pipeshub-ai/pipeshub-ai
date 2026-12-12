@@ -5068,8 +5068,8 @@
         },
         "attention": {
           "title": "需要處理",
-          "aiClassify": "可以搜尋，但無法加入 AI 摘要和主題",
-          "aiEntities": "可以搜尋，但無法擷取人物、組織和地點",
+          "aiClassify": "無法加入 AI 摘要和主題",
+          "aiEntities": "無法擷取人物、組織和地點",
           "permissions": "權限"
         },
         "records": {
@@ -5079,12 +5079,18 @@
           "ofTotal": "共 {{total, number}} 筆記錄",
           "indexing": "正在建立索引",
           "notIndexed": "未建立索引",
-          "byType": "依類型"
+          "byType": "依類型",
+          "showDetails": "顯示詳細資料",
+          "hideDetails": "隱藏詳細資料"
         },
         "actions": {
           "syncNow": "立即同步",
           "reindexFailed": "重新為失敗的記錄建立索引（{{n, number}}）",
           "manualIndex": "手動建立索引（{{n, number}}）"
+        },
+        "list": {
+          "showAll": "顯示全部 {{n, number}} 項",
+          "showFewer": "收合"
         },
         "notIndexed": {
           "title": "未建立索引（因設定或內容本身）"
@@ -5104,9 +5110,7 @@
           "full": "完整同步",
           "quick": "同步",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更 · 已移除 {{removed, number}} 個",
-          "showAll": "顯示全部 {{n, number}} 次",
-          "showFewer": "收合"
+          "counts": "已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更 · 已移除 {{removed, number}} 個"
         },
         "trigger": {
           "manual": "手動啟動",

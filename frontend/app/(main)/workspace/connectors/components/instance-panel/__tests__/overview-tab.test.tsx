@@ -195,22 +195,42 @@ describe('OverviewTab: one place for each thing', () => {
     // The reason is the row; the status is not repeated above each one.
     expect(attention.queryByText("Couldn't be indexed")).toBeNull();
     expect(attention.queryByText('Empty')).toBeNull();
+    // The breakdown of what is not indexed is a detail, shown on request.
+    expect(section('Records').queryByText('Empty')).toBeNull();
+    fireEvent.click(section('Records').getByRole('button', { name: 'Show details' }));
     expect(section('Records').getByText('Empty')).toBeTruthy();
     expect(screen.getAllByText('Needs attention')).toHaveLength(1);
   });
 
-  it('puts records that are searchable but lack their AI details under Needs attention, with the retry', async () => {
+  it('puts records that lack their AI details under Needs attention, with the retry', async () => {
     const data = stats({ COMPLETED: 9 });
     data.stats.extractionStatus = { COMPLETED: 2, FAILED: 7 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     getConnectorProgress.mockResolvedValue(idleProgress());
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
 
     const attention = section('Needs attention');
-    expect(attention.getByText("Searchable, but the AI summary and topics couldn't be added")).toBeTruthy();
+    expect(attention.getByText("The AI summary and topics couldn't be added")).toBeTruthy();
     expect(attention.getByRole('button', { name: /Retry failed classification \(7\)/ })).toBeTruthy();
     // No record failed to index, so there is nothing to reindex.
     expect(screen.queryByRole('button', { name: /Reindex failed/ })).toBeNull();
     expect(await screen.findByText(/7 without AI summary$/)).toBeTruthy();
+  });
+
+  it('starts with the three biggest problems and shows the rest on request', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 10 });
+    data.stats.extractionStatus = { FAILED: 50 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
+    data.byReason = [4, 3, 2, 1].map((count) => ({ indexingStatus: 'FAILED', reason: `Reason ${count}`, count }));
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const attention = section('Needs attention');
+    expect(attention.getByText("The AI summary and topics couldn't be added")).toBeTruthy();
+    expect(attention.getByText('Reason 4')).toBeTruthy();
+    expect(attention.getByText('Reason 3')).toBeTruthy();
+    expect(attention.queryByText('Reason 2')).toBeNull();
+
+    fireEvent.click(attention.getByRole('button', { name: 'Show all 5' }));
+    expect(attention.getByText('Reason 2')).toBeTruthy();
+    expect(attention.getByText('Reason 1')).toBeTruthy();
   });
 
   it('shows no section to attend to when nothing needs it', () => {

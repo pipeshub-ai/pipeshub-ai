@@ -4982,8 +4982,8 @@
         },
         "attention": {
           "title": "ध्यान देने की ज़रूरत है",
-          "aiClassify": "खोजा जा सकता है, लेकिन AI सारांश और विषय नहीं जोड़े जा सके",
-          "aiEntities": "खोजा जा सकता है, लेकिन लोग, संगठन और स्थान नहीं निकाले जा सके",
+          "aiClassify": "AI सारांश और विषय नहीं जोड़े जा सके",
+          "aiEntities": "लोग, संगठन और स्थान नहीं निकाले जा सके",
           "permissions": "अनुमतियाँ"
         },
         "records": {
@@ -4993,12 +4993,18 @@
           "ofTotal": "कुल {{total, number}} रिकॉर्ड में से",
           "indexing": "इंडेक्स हो रहे हैं",
           "notIndexed": "इंडेक्स नहीं हुए",
-          "byType": "प्रकार के अनुसार"
+          "byType": "प्रकार के अनुसार",
+          "showDetails": "विवरण दिखाएँ",
+          "hideDetails": "विवरण छिपाएँ"
         },
         "actions": {
           "syncNow": "अभी सिंक करें",
           "reindexFailed": "विफल रिकॉर्ड फिर से इंडेक्स करें ({{n, number}})",
           "manualIndex": "मैन्युअल रूप से इंडेक्स करें ({{n, number}})"
+        },
+        "list": {
+          "showAll": "सभी {{n, number}} दिखाएँ",
+          "showFewer": "कम दिखाएँ"
         },
         "notIndexed": {
           "title": "इंडेक्स नहीं हुए: सेटिंग के कारण या अपने प्रकार के कारण"
@@ -5018,9 +5024,7 @@
           "full": "पूर्ण सिंक",
           "quick": "सिंक",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "मिले: {{found, number}} · नए या बदले हुए: {{changed, number}} · हटाए गए: {{removed, number}}",
-          "showAll": "सभी {{n, number}} दिखाएँ",
-          "showFewer": "कम दिखाएँ"
+          "counts": "मिले: {{found, number}} · नए या बदले हुए: {{changed, number}} · हटाए गए: {{removed, number}}"
         },
         "trigger": {
           "manual": "मैन्युअल रूप से शुरू किया गया",

@@ -5045,8 +5045,8 @@
         },
         "attention": {
           "title": "Requiere atención",
-          "aiClassify": "Se puede buscar, pero no se han podido añadir el resumen de IA ni los temas",
-          "aiEntities": "Se puede buscar, pero no se han podido extraer personas, organizaciones ni lugares",
+          "aiClassify": "No se han podido añadir el resumen de IA ni los temas",
+          "aiEntities": "No se han podido extraer personas, organizaciones ni lugares",
           "permissions": "Permisos"
         },
         "records": {
@@ -5056,12 +5056,18 @@
           "ofTotal": "de {{total, number}} registros",
           "indexing": "Indexándose",
           "notIndexed": "Sin indexar",
-          "byType": "Por tipo"
+          "byType": "Por tipo",
+          "showDetails": "Mostrar detalles",
+          "hideDetails": "Ocultar detalles"
         },
         "actions": {
           "syncNow": "Sincronizar ahora",
           "reindexFailed": "Reindexar los fallidos ({{n, number}})",
           "manualIndex": "Indexar manualmente ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Mostrar todo ({{n, number}})",
+          "showFewer": "Mostrar menos"
         },
         "notIndexed": {
           "title": "Sin indexar, por configuración o por su naturaleza"
@@ -5081,9 +5087,7 @@
           "full": "Sincronización completa",
           "quick": "Sincronización",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}} · eliminados: {{removed, number}}",
-          "showAll": "Mostrar las {{n, number}}",
-          "showFewer": "Mostrar menos"
+          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}} · eliminados: {{removed, number}}"
         },
         "trigger": {
           "manual": "iniciada manualmente",

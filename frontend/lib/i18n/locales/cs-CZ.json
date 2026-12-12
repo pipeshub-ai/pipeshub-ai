@@ -5236,8 +5236,8 @@
         },
         "attention": {
           "title": "Vyžaduje pozornost",
-          "aiClassify": "Lze prohledávat, ale shrnutí AI a témata se nepodařilo přidat",
-          "aiEntities": "Lze prohledávat, ale osoby, organizace a místa se nepodařilo získat",
+          "aiClassify": "Shrnutí AI a témata se nepodařilo přidat",
+          "aiEntities": "Osoby, organizace a místa se nepodařilo získat",
           "permissions": "Oprávnění"
         },
         "records": {
@@ -5247,12 +5247,18 @@
           "ofTotal": "z celkem {{total, number}}",
           "indexing": "Indexuje se",
           "notIndexed": "Neindexováno",
-          "byType": "Podle typu"
+          "byType": "Podle typu",
+          "showDetails": "Zobrazit podrobnosti",
+          "hideDetails": "Skrýt podrobnosti"
         },
         "actions": {
           "syncNow": "Synchronizovat nyní",
           "reindexFailed": "Znovu indexovat neúspěšné ({{n, number}})",
           "manualIndex": "Indexovat ručně ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Zobrazit vše ({{n, number}})",
+          "showFewer": "Zobrazit méně"
         },
         "notIndexed": {
           "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
@@ -5272,9 +5278,7 @@
           "full": "Úplná synchronizace",
           "quick": "Synchronizace",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}} · odebráno: {{removed, number}}",
-          "showAll": "Zobrazit vše ({{n, number}})",
-          "showFewer": "Zobrazit méně"
+          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}} · odebráno: {{removed, number}}"
         },
         "trigger": {
           "manual": "spuštěno ručně",

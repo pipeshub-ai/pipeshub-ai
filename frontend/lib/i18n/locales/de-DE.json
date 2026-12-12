@@ -4992,8 +4992,8 @@
         },
         "attention": {
           "title": "Erfordert Aufmerksamkeit",
-          "aiClassify": "Durchsuchbar, aber KI-Zusammenfassung und Themen konnten nicht hinzugefügt werden",
-          "aiEntities": "Durchsuchbar, aber Personen, Organisationen und Orte konnten nicht extrahiert werden",
+          "aiClassify": "KI-Zusammenfassung und Themen konnten nicht hinzugefügt werden",
+          "aiEntities": "Personen, Organisationen und Orte konnten nicht extrahiert werden",
           "permissions": "Berechtigungen"
         },
         "records": {
@@ -5003,12 +5003,18 @@
           "ofTotal": "von {{total, number}} Datensätzen",
           "indexing": "Wird indiziert",
           "notIndexed": "Nicht indiziert",
-          "byType": "Nach Typ"
+          "byType": "Nach Typ",
+          "showDetails": "Details anzeigen",
+          "hideDetails": "Details ausblenden"
         },
         "actions": {
           "syncNow": "Jetzt synchronisieren",
           "reindexFailed": "Fehlgeschlagene neu indizieren ({{n, number}})",
           "manualIndex": "Manuell indizieren ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Alle {{n, number}} anzeigen",
+          "showFewer": "Weniger anzeigen"
         },
         "notIndexed": {
           "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
@@ -5028,9 +5034,7 @@
           "full": "Vollständige Synchronisierung",
           "quick": "Synchronisierung",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}} · entfernt: {{removed, number}}",
-          "showAll": "Alle {{n, number}} anzeigen",
-          "showFewer": "Weniger anzeigen"
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}} · entfernt: {{removed, number}}"
         },
         "trigger": {
           "manual": "manuell gestartet",

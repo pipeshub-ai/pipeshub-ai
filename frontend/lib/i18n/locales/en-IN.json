@@ -4978,8 +4978,8 @@
         },
         "attention": {
           "title": "Needs attention",
-          "aiClassify": "Searchable, but the AI summary and topics couldn't be added",
-          "aiEntities": "Searchable, but people, organisations and places couldn't be extracted",
+          "aiClassify": "The AI summary and topics couldn't be added",
+          "aiEntities": "People, organisations and places couldn't be extracted",
           "permissions": "Permissions"
         },
         "records": {
@@ -4989,12 +4989,18 @@
           "ofTotal": "of {{total, number}} records",
           "indexing": "Being indexed",
           "notIndexed": "Not indexed",
-          "byType": "By type"
+          "byType": "By type",
+          "showDetails": "Show details",
+          "hideDetails": "Hide details"
         },
         "actions": {
           "syncNow": "Sync now",
           "reindexFailed": "Reindex failed ({{n, number}})",
           "manualIndex": "Manual index ({{n, number}})"
+        },
+        "list": {
+          "showAll": "Show all {{n, number}}",
+          "showFewer": "Show fewer"
         },
         "notIndexed": {
           "title": "Not indexed, by setting or by nature"
@@ -5014,9 +5020,7 @@
           "full": "Full sync",
           "quick": "Sync",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}} found · {{changed, number}} new or changed · {{removed, number}} removed",
-          "showAll": "Show all {{n, number}}",
-          "showFewer": "Show fewer"
+          "counts": "{{found, number}} found · {{changed, number}} new or changed · {{removed, number}} removed"
         },
         "trigger": {
           "manual": "started by hand",
