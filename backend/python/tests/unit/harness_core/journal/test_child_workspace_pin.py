@@ -51,6 +51,20 @@ def test_cf8_the_workspace_a_run_writes() -> None:
     assert child_workspace(_spec()) is None
 
 
+def test_a_pinned_owners_run_merges_into_their_own_workspace_not_the_sessions() -> None:
+    """A run whose host pinned its history works in its asker's own workspace, the owner's too (Node's
+    ``principalWorkspaceId``): its children merge back there, never into ``ws:{session}``, which Node refuses it."""
+    actor = minimal_run_spec().principal_ref.removeprefix("p_")
+    assert run_workspace(_spec(history={"earlierTurns": "pinned"}), "s1") == f"ws:s1:p:{actor}"
+    assert run_workspace(_spec(history={"earlierTurns": "answers"}), "s1") == "ws:s1"
+    # A child's own pinned fork still wins.
+    child = _spec(
+        history={"earlierTurns": "pinned"},
+        workspace={"workspaceId": f"ws:s1:p:{actor}:fork:c1", "forkOf": {"workspaceId": f"ws:s1:p:{actor}", "revision": 1}},
+    )
+    assert run_workspace(child, "s1") == f"ws:s1:p:{actor}:fork:c1"
+
+
 async def _claimed(journal: InMemoryJournal, run_id: str) -> AttemptToken:
     claim = await journal.claim(run_id, worker_id="w")
     assert claim is not None
