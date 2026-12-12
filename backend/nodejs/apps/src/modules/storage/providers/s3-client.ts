@@ -140,11 +140,28 @@ function nonEmpty(value: string | undefined): string | undefined {
   return value;
 }
 
+/**
+ * Where the client sends requests: the endpoint of an S3-compatible store
+ * (`AWS_ENDPOINT_URL_S3`, unset on AWS) and whether the bucket goes in the
+ * path instead of the host name. The storage adapter builds and parses object
+ * URLs from the same values, so a URL it saves names the object the client
+ * reads.
+ */
+export function s3Addressing(forcePathStyle?: boolean): {
+  endpoint: string | undefined;
+  forcePathStyle: boolean;
+} {
+  return {
+    // Without its trailing slash: the SDK would put `<base>//<key>` in a
+    // virtual-hosted URL, a key the adapter's own URLs do not name.
+    endpoint: nonEmpty(process.env.AWS_ENDPOINT_URL_S3?.replace(/\/+$/, '')),
+    forcePathStyle:
+      forcePathStyle === true || process.env.AWS_S3_FORCE_PATH_STYLE === 'true',
+  };
+}
+
 export function createS3Service(config: S3ServiceConfig): S3Service {
-  const endpoint = nonEmpty(process.env.AWS_ENDPOINT_URL_S3);
-  const forcePathStyle =
-    config.forcePathStyle === true ||
-    process.env.AWS_S3_FORCE_PATH_STYLE === 'true';
+  const { endpoint, forcePathStyle } = s3Addressing(config.forcePathStyle);
   const accessKeyId = nonEmpty(config.accessKeyId);
   const secretAccessKey = nonEmpty(config.secretAccessKey);
   const client = new S3Client({

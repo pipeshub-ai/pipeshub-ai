@@ -1425,6 +1425,11 @@ disk failure is wrapped the same way. Only the S3 settings check reads `vendorTe
 carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- A document whose saved S3 URL names a host the store is not configured with (an endpoint since renamed or moved) is read
+  from the configured store. The first such read of each document in a process writes one WARNING `A stored S3 URL names a
+  host the store is not configured with; its key is read from the configured store` with `document_id` and the URL's `host`,
+  never the key. A saved URL the provider cannot read is a 400 `STORAGE_URL_UNPARSEABLE` whose metadata holds the URL's
+  origin and the document id, never its path.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
