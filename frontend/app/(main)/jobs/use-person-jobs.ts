@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useSWR from 'swr';
 import { isProcessedError } from '@/lib/api/api-error';
 import { describeFailure } from '@/lib/api/error-description';
@@ -36,9 +36,27 @@ export function usePersonJobs(): PersonJobs {
   // Set by the first Load more, even one that found no rows (a page past deleted chats' jobs), so a refresh of the
   // first page does not move the cursor back.
   const [paged, setPaged] = useState(false);
+  const firstPage = useRef<PersonRun[] | null>(null);
 
   useEffect(() => {
-    if (data && !paged) setCursor(data.nextCursor);
+    if (!data) return;
+    const before = firstPage.current;
+    firstPage.current = data.runs;
+    if (!paged) {
+      setCursor(data.nextCursor);
+      return;
+    }
+    // After Load more the cursor stays; a job a newer one pushed off the first page sits just before the older pages,
+    // or it would be in neither list. One gone from inside the page's range was removed, and stays gone.
+    const last = data.runs[data.runs.length - 1];
+    if (before === null || last === undefined) return;
+    const shown = new Set(data.runs.map((r) => r.runId));
+    const slid = before.filter((r) => !shown.has(r.runId) && r.createdAt <= last.createdAt);
+    if (slid.length === 0) return;
+    setOlder((rows) => {
+      const known = new Set(rows.map((r) => r.runId));
+      return [...slid.filter((r) => !known.has(r.runId)), ...rows];
+    });
   }, [data, paged]);
 
   const runs = useMemo(() => {

@@ -248,6 +248,25 @@ describe('the Jobs tab', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
+  it('keeps a job a newer one pushes off the first page after Load more, and the cursor Load more reached', async () => {
+    const page = (from: number) =>
+      Array.from({ length: 3 }, (_, i) => run({ runId: `job-${from + i}`, title: `Job ${from + i}`, createdAt: NOW - (from + i) * 1_000 }));
+    let first = { runs: page(1), nextCursor: 'deleted-stretch' as string | null };
+    const more = vi.fn(async (_cursor: string) => ({ runs: [], nextCursor: 'deeper' }));
+    api.personJobs.mockImplementation(async (o: { cursor?: string }) => (o.cursor ? more(o.cursor) : first));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(more).toHaveBeenCalledTimes(1));
+    first = { runs: page(0), nextCursor: 'deleted-stretch' };
+    await act(async () => {
+      await bound.mutate?.((key) => Array.isArray(key) && key[0] === 'harness-jobs');
+    });
+    await waitFor(() => expect(rowOf('job-0')).not.toBeNull());
+    expect(rowOf('job-3')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(more).toHaveBeenLastCalledWith('deeper'));
+  });
+
   it('has an empty state, a nothing-running line, a failed state with retry, and a 44 px row and controls on the phone', async () => {
     api.personJobs.mockResolvedValue({ runs: [], nextCursor: null });
     renderPage();
