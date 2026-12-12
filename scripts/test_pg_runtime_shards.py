@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -677,6 +678,17 @@ class PlanCoverageTest(unittest.TestCase):
         for step in steps:
             gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
+
+    def test_the_graph_step_selects_exactly_what_the_plan_collects(self) -> None:
+        """``SELECT`` is what ``check --collect`` collects with. The graph step's ``args`` must be exactly the suite, the same ``SELECT``, the plugin flags and
+        the shard option: a second ``-m`` (pytest takes the last), a ``-k``, a ``--deselect``, another path or another plugin changes what a shard runs
+        without the plan seeing it."""
+        steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "--pg-shard" in s.get("run", "")]
+        self.assertEqual(len(steps), 1, [s.get("name") for s in steps])
+        found = re.findall(r"^\s*args=\((.*)\)\s*$", steps[0]["run"], re.M)
+        self.assertEqual(len(found), 1, steps[0]["run"])
+        tokens = shlex.split(found[0].replace("${{ matrix.shard }}", "N"))
+        self.assertEqual(tokens, [shards.SUITE, *shards.SELECT, "-p", "no:cacheprovider", "-p", "pg_runtime_shards", "--pg-shard", "N"], found[0])
 
 
 if __name__ == "__main__":
