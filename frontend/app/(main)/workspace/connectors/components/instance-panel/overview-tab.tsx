@@ -3,7 +3,7 @@
 import { useState, useCallback, useEffect, useReducer } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
-import { Flex, Text, Box } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { ConnectorOverviewExtras } from '@/config';
 import { useConnectorsStore } from '../../store';
@@ -25,12 +25,10 @@ import type {
   ConnectorStatsResponse,
   LocalSyncStatus,
 } from '../../types';
-import { IndexingStatsPanel } from '@/app/components/indexing-stats/indexing-stats-panel';
 import { CodeGraphStatus } from './code-graph-status';
-import { LastRunSummary } from './last-run-summary';
 import { PermissionFreshness } from './permission-freshness';
 import { ActionItemsCallout } from './action-items-callout';
-import { ConnectorProgressPanel } from './connector-progress-panel';
+import { ConnectorOverview, type OverviewActions } from './connector-overview';
 import { useConnectorProgress } from '../../utils/use-connector-progress';
 import { AccessCheckDialog } from './access-check-dialog';
 import { ConnectedUsers } from '../user-access/connected-users';
@@ -282,94 +280,96 @@ export function OverviewTab({
     }
   }, [instance._key, instance.isActive, isRetryEntitiesBusy, addToast, refreshStatsAfterQueuedRetry, t]);
 
-  const progress = useConnectorProgress(instance._key, 'summary', `${instance.status}:${panelRefreshKey}`);
+  const progress = useConnectorProgress(
+    instance.supportsSync ? instance._key : undefined,
+    'summary',
+    `${instance.status}:${panelRefreshKey}`,
+  );
+  const syncRunning = isSyncRunning(instance.status);
+  const actions: OverviewActions | undefined = instance.isActive
+    ? {
+        onSync: syncRunning ? undefined : () => void handleOverviewResync(),
+        onStop: syncRunning ? () => setStopConfirmOpen(true) : undefined,
+        stopLabel: isFullSyncRunning
+          ? t('workspace.connectors.stopSync.labelFull', { defaultValue: 'Stop full sync' })
+          : t('workspace.connectors.stopSync.label', { defaultValue: 'Stop sync' }),
+        onRefresh: () => void handleOverviewRefreshStats(),
+        onReindexFailed: () => void handleReindexFailed(),
+        onManualIndex: () => void handleManualIndex(),
+        onRetryClassification: () => void handleRetryFailedClassification(),
+        onRetryEntities: () => void handleRetryFailedEntities(),
+        busy: {
+          refresh: isRefreshStatsBusy,
+          sync: isHeaderSyncBusy,
+          stop: isStopBusy,
+          reindexFailed: isReindexFailedBusy,
+          manualIndex: isManualIndexBusy,
+          retryClassification: isRetryClassificationBusy,
+          retryEntities: isRetryEntitiesBusy,
+        },
+      }
+    : undefined;
 
   return (
-    <Flex direction="column" gap="5" style={{ padding: '0' }}>
-      {progress && instance.supportsSync ? (
-        <ConnectorProgressPanel
-          view={progress}
-          source={instance.name?.trim() || instance.type}
-          byReason={stats?.byReason}
-          onViewRecords={navigateToRecords}
-        />
-      ) : null}
-
-      {/* Local watcher status */}
-      {localSyncStatus && (
-        <Flex align="center" justify="between" style={{ marginBottom: 4 }}>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.connectors.overview.localWatcherLabel')}
-          </Text>
-          <Text size="1" style={{ color: 'var(--gray-11)' }}>
-            {t('workspace.connectors.overview.localWatcherStatus', {
-              state: localSyncStatus.watcherState,
-              pending: localSyncStatus.pendingCount,
-              failed: localSyncStatus.failedCount,
-            })}
-          </Text>
-        </Flex>
-      )}
-
-      <ActionItemsCallout
+    <Flex direction="column" gap="6" style={{ padding: '0' }}>
+      <ConnectorOverview
         instance={instance}
-        onOpenAuthentication={() => {
-          closeInstancePanel();
-          openPanel(instance, instance._key, instance.scope === 'personal' ? 'personal' : 'team');
-          // openPanel picks Configure for an authenticated connector; the fix is on Authenticate.
-          setPanelActiveTab('authenticate');
-        }}
+        view={progress}
+        stats={stats}
+        statsLoading={statsLoading}
+        actions={actions}
+        onViewRecords={navigateToRecords}
+        notices={
+          <>
+            <ActionItemsCallout
+              instance={instance}
+              onOpenAuthentication={() => {
+                closeInstancePanel();
+                openPanel(instance, instance._key, instance.scope === 'personal' ? 'personal' : 'team');
+                // openPanel picks Configure for an authenticated connector; the fix is on Authenticate.
+                setPanelActiveTab('authenticate');
+              }}
+            />
+            {localSyncStatus && (
+              <Flex align="center" justify="between">
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  {t('workspace.connectors.overview.localWatcherLabel')}
+                </Text>
+                <Text size="1" style={{ color: 'var(--gray-11)' }}>
+                  {t('workspace.connectors.overview.localWatcherStatus', {
+                    state: localSyncStatus.watcherState,
+                    pending: localSyncStatus.pendingCount,
+                    failed: localSyncStatus.failedCount,
+                  })}
+                </Text>
+              </Flex>
+            )}
+          </>
+        }
+        recordsExtra={
+          stats?.byRecordType?.some((rt) => rt.recordType === 'CODE_FILE' && rt.total > 0) ? (
+            <CodeGraphStatus connectorId={instance._key} />
+          ) : null
+        }
       />
-
-      {stats?.byRecordType?.some((t) => t.recordType === 'CODE_FILE' && t.total > 0) && (
-        <CodeGraphStatus connectorId={instance._key} />
-      )}
-      <LastRunSummary instance={instance} />
 
       {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
       <PermissionFreshness
         key={instance._key}
         instance={instance}
-        onSyncNow={instance.isActive && !isSyncRunning(instance.status) ? handleOverviewResync : undefined}
+        onSyncNow={instance.isActive && !syncRunning ? handleOverviewResync : undefined}
         syncBusy={isHeaderSyncBusy}
+        showProblems={false}
       />
-
-      {/* Shared stats panel */}
-      <IndexingStatsPanel
-        stats={stats}
-        loading={statsLoading}
-        onRefresh={handleOverviewRefreshStats}
-        onReindexFailed={handleReindexFailed}
-        onManualIndex={handleManualIndex}
-        onRetryFailedClassification={handleRetryFailedClassification}
-        onRetryFailedEntities={handleRetryFailedEntities}
-        onNavigateToRecords={navigateToRecords}
-        onSync={
-          instance.isActive && !isSyncRunning(instance.status)
-            ? handleOverviewResync
-            : undefined
-        }
-        onStop={
-          instance.isActive && isSyncRunning(instance.status)
-            ? async () => setStopConfirmOpen(true)
-            : undefined
-        }
-        showSyncActions={instance.isActive}
-        isRefreshBusy={isRefreshStatsBusy}
-        isSyncBusy={isHeaderSyncBusy}
-        isStopBusy={isStopBusy}
-        stopLabel={
-          isFullSyncRunning
-            ? t('workspace.connectors.stopSync.labelFull', {
-                defaultValue: 'Stop full sync',
-              })
-            : t('workspace.connectors.stopSync.label', { defaultValue: 'Stop sync' })
-        }
-        isReindexFailedBusy={isReindexFailedBusy}
-        isManualIndexBusy={isManualIndexBusy}
-        isRetryClassificationBusy={isRetryClassificationBusy}
-        isRetryEntitiesBusy={isRetryEntitiesBusy}
-      />
+      {isAdmin === true && instance._key && instance.scope === 'team' ? (
+        <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
+      ) : null}
+      {isAdmin === true && instance._key ? (
+        <Flex>
+          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} />
+        </Flex>
+      ) : null}
+      <ConnectorOverviewExtras connectorId={instance._key ?? null} refreshKey={panelRefreshKey} />
 
       <ConfirmationDialog
         container={nestedModalHost}
@@ -402,15 +402,6 @@ export function OverviewTab({
         isLoading={isStopBusy}
         onConfirm={() => void handleConfirmStopSync()}
       />
-      {isAdmin === true && instance._key && instance.scope === 'team' ? (
-        <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
-      ) : null}
-      {isAdmin === true && instance._key ? (
-        <Flex>
-          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} />
-        </Flex>
-      ) : null}
-      <ConnectorOverviewExtras connectorId={instance._key ?? null} refreshKey={panelRefreshKey} />
     </Flex>
   );
 }

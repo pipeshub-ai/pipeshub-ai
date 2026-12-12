@@ -4990,6 +4990,7 @@
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步于 {{time}}",
         "withFailures": "{{base}} · {{n, number}} 项无法索引",
+        "withEnrichmentFailures": "{{base}} · {{n, number}} 项没有 AI 摘要",
         "lastFailed": "上次同步失败：{{reason}}",
         "skipped": "上次同步已跳过：桌面应用未连接",
         "stopped": "上次同步在完成前已停止",
@@ -5059,7 +5060,24 @@
           "item": "条目"
         },
         "attention": {
-          "title": "需要处理"
+          "title": "需要处理",
+          "aiClassify": "可以搜索，但未能添加 AI 摘要和主题",
+          "aiEntities": "可以搜索，但未能提取人物、组织和地点",
+          "permissions": "权限"
+        },
+        "records": {
+          "title": "记录",
+          "viewAll": "查看全部记录",
+          "searchable": "可搜索",
+          "ofTotal": "共 {{total, number}} 条记录",
+          "indexing": "正在索引",
+          "notIndexed": "未索引",
+          "byType": "按类型"
+        },
+        "actions": {
+          "syncNow": "立即同步",
+          "reindexFailed": "重新索引失败的记录（{{n, number}}）",
+          "manualIndex": "手动索引（{{n, number}}）"
         },
         "notIndexed": {
           "title": "未索引（因设置或内容本身）"
@@ -5079,7 +5097,9 @@
           "full": "完整同步",
           "quick": "同步",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改 · 已移除 {{removed, number}} 项"
+          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改 · 已移除 {{removed, number}} 项",
+          "showAll": "显示全部 {{n, number}} 次",
+          "showFewer": "收起"
         },
         "trigger": {
           "manual": "手动启动",

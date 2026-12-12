@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { SWRConfig } from 'swr';
 import '@/lib/__tests__/test-i18n';
 import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 import { processError } from '@/lib/api/api-error';
@@ -14,10 +15,12 @@ vi.mock('@/config', async (importOriginal) => ({
 
 const reindexConnector = vi.fn();
 const getConnectorProgress = vi.fn();
+const getPermissionStatus = vi.fn();
 vi.mock('../../../api', () => ({
   ConnectorsApi: {
     reindexConnector: (...args: unknown[]) => reindexConnector(...args),
     getConnectorProgress: (...args: unknown[]) => getConnectorProgress(...args),
+    getPermissionStatus: (...args: unknown[]) => getPermissionStatus(...args),
   },
 }));
 const fetchInstanceStats = vi.fn();
@@ -34,7 +37,8 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
-import type { ConnectorStatsResponse } from '../../../types';
+import type { ConnectorStatsResponse, PermissionStatus } from '../../../types';
+import type { ConnectorProgress, SyncRun } from '../../../utils/connector-progress';
 import {
   installDomShims,
   renderInTheme,
@@ -61,8 +65,35 @@ function stats(indexingStatus: Record<string, number>, total?: number): Connecto
 
 const toastTitles = () => toasts().map((t) => t.title);
 
-// Retries live inside the Data extraction with AI section, which starts collapsed.
-const openEnrichment = () => fireEvent.click(screen.getByRole('button', { name: /Data extraction with AI/ }));
+const section = (name: string) => within(screen.getByRole('region', { name }));
+
+const finishedRun = (n: number): SyncRun => ({
+  runId: `r${n}`,
+  trigger: 'schedule',
+  full: false,
+  startedAt: Date.now() - n * 3_600_000,
+  finishedAt: Date.now() - n * 3_600_000 + 60_000,
+  outcome: 'succeeded',
+  phase: 'content',
+  counts: { found: n, new: 0, changed: 0, unchanged: n, removed: 0, filtered: 0, containers: 0 },
+} as SyncRun);
+
+function idleProgress(over: Partial<ConnectorProgress> = {}): ConnectorProgress {
+  const runs = [1, 2, 3, 4, 5].map(finishedRun);
+  return {
+    connectorId: 'conn-1',
+    status: 'IDLE',
+    isActive: true,
+    run: null,
+    lastRun: runs[0],
+    recentRuns: runs,
+    lastError: null,
+    awaitingFirstSync: false,
+    hasSearchableContent: true,
+    indexing: { waiting: 0, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false },
+    ...over,
+  } as ConnectorProgress;
+}
 
 beforeEach(() => {
   installDomShims();
@@ -70,6 +101,7 @@ beforeEach(() => {
   clearToasts();
   reindexConnector.mockReset().mockResolvedValue({});
   getConnectorProgress.mockReset().mockRejectedValue(new Error('not in this test'));
+  getPermissionStatus.mockReset().mockRejectedValue(new Error('not in this test'));
   fetchInstanceStats.mockReset().mockResolvedValue(undefined);
   runConnectorResync.mockReset().mockResolvedValue({ kind: 'backend' });
   routerPush.mockReset();
@@ -88,10 +120,13 @@ describe('OverviewTab: record status', () => {
         stats={stats({ COMPLETED: 40, FAILED: 3, QUEUED: 2 }, 45)}
       />
     );
-    expect(screen.getByText('Records status')).toBeTruthy();
-    expect(screen.getByText('45')).toBeTruthy();
-    expect(screen.getByText('40')).toBeTruthy();
-    expect(screen.getByText('Errors (API / permission issues)')).toBeTruthy();
+    const records = section('Records');
+    expect(records.getByText('Searchable')).toBeTruthy();
+    expect(records.getByText('40')).toBeTruthy();
+    expect(records.getByText('of 45 records')).toBeTruthy();
+    expect(records.getByText('Being indexed')).toBeTruthy();
+    expect(records.getByText('2')).toBeTruthy();
+    expect(records.getByText('3')).toBeTruthy();
   });
 
   it('shows placeholders instead of numbers while stats load', () => {
@@ -99,7 +134,7 @@ describe('OverviewTab: record status', () => {
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />
     );
     expect(screen.queryByText('40')).toBeNull();
-    expect(screen.queryByText('Indexed and searchable')).toBeNull();
+    expect(screen.queryByText('Searchable')).toBeNull();
   });
 
   it('shows what a running sync has found so far', async () => {
@@ -127,7 +162,7 @@ describe('OverviewTab: record status', () => {
     useConnectorsStore.setState({ isInstancePanelOpen: true, selectedInstance: instance });
     renderInTheme(<OverviewTab instance={instance} stats={stats({ COMPLETED: 5, FAILED: 3 })} />);
 
-    fireEvent.click(screen.getByText('Errors (API / permission issues)'));
+    fireEvent.click(section('Needs attention').getByRole('button', { name: 'View records' }));
 
     expect(routerPush).toHaveBeenCalledWith(
       '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED'
@@ -141,6 +176,105 @@ describe('OverviewTab: record status', () => {
     );
     expect(screen.queryByRole('button', { name: /Sync now/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Reindex failed/ })).toBeNull();
+  });
+});
+
+describe('OverviewTab: one place for each thing', () => {
+  it('lists each failure by its reason, once, with the records behind it', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 3 });
+    data.byReason = [
+      { indexingStatus: 'FAILED', reason: 'Access to this item was denied by Jira.', count: 2 },
+      { indexingStatus: 'FAILED', reason: 'PipesHub had a temporary problem while indexing this file.', count: 1 },
+      { indexingStatus: 'EMPTY', reason: null, count: 4 },
+    ];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const attention = section('Needs attention');
+    expect(attention.getByText('Access to this item was denied by Jira.')).toBeTruthy();
+    expect(attention.getByText('PipesHub had a temporary problem while indexing this file.')).toBeTruthy();
+    // The reason is the row; the status is not repeated above each one.
+    expect(attention.queryByText("Couldn't be indexed")).toBeNull();
+    expect(attention.queryByText('Empty')).toBeNull();
+    expect(section('Records').getByText('Empty')).toBeTruthy();
+    expect(screen.getAllByText('Needs attention')).toHaveLength(1);
+  });
+
+  it('puts records that are searchable but lack their AI details under Needs attention, with the retry', async () => {
+    const data = stats({ COMPLETED: 9 });
+    data.stats.extractionStatus = { COMPLETED: 2, FAILED: 7 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const attention = section('Needs attention');
+    expect(attention.getByText("Searchable, but the AI summary and topics couldn't be added")).toBeTruthy();
+    expect(attention.getByRole('button', { name: /Retry failed classification \(7\)/ })).toBeTruthy();
+    // No record failed to index, so there is nothing to reindex.
+    expect(screen.queryByRole('button', { name: /Reindex failed/ })).toBeNull();
+    expect(await screen.findByText(/7 without AI summary$/)).toBeTruthy();
+  });
+
+  it('shows no section to attend to when nothing needs it', () => {
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+    expect(screen.queryByText('Needs attention')).toBeNull();
+  });
+
+  it('says how long indexing will take only while records are waiting', async () => {
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />
+    );
+    await screen.findByText('Recent syncs');
+    expect(screen.queryByText('Working it out')).toBeNull();
+    unmount();
+
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 4, inProgress: 1, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 9, QUEUED: 5 })} />);
+    expect(await section('Records').findByText('Working it out')).toBeTruthy();
+    expect(section('Records').getByText('5')).toBeTruthy();
+  });
+
+  it('shows the last three syncs and the rest on request', async () => {
+    getConnectorProgress.mockResolvedValue(idleProgress());
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 5 })} />);
+
+    await screen.findByText('Recent syncs');
+    const history = section('Recent syncs');
+    expect(history.getAllByText(/ found · /)).toHaveLength(3);
+
+    fireEvent.click(history.getByRole('button', { name: 'Show all 5' }));
+    expect(history.getAllByText(/ found · /)).toHaveLength(5);
+    fireEvent.click(history.getByRole('button', { name: 'Show fewer' }));
+    expect(history.getAllByText(/ found · /)).toHaveLength(3);
+  });
+
+  it('lists a permission problem under Needs attention and not again under Access', async () => {
+    signInAs('admin');
+    const permission: PermissionStatus = {
+      asOf: '2026-11-11T12:00:00+00:00',
+      state: 'healthy',
+      reachWithinMinutes: 60,
+      serving: { current: true, served: true },
+      lastPermissionSync: { finishedAt: '2026-11-11T11:02:09+00:00', outcome: 'succeeded' },
+      pending: { roots: 0, unreadable: false, oldestChangesAgo: null },
+      coverage: { records: 120, stale: 3 },
+      attention: ['stale_points'],
+      warnings: [],
+    };
+    getPermissionStatus.mockResolvedValue(permission);
+    renderInTheme(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <OverviewTab instance={makeInstance({ isActive: true, scope: 'team' })} stats={stats({ COMPLETED: 5 })} />
+      </SWRConfig>
+    );
+
+    const problem = 'Some items could not be checked by the faster search and are found by the classic search instead.';
+    await screen.findByText(problem);
+    expect(section('Needs attention').getByText(problem)).toBeTruthy();
+    expect(screen.getAllByText(problem)).toHaveLength(1);
+    expect(section('Access').queryByText(/Needs attention/)).toBeNull();
+    signOut();
   });
 });
 
@@ -186,7 +320,6 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -211,7 +344,6 @@ describe('OverviewTab: actions', () => {
 
     noFailedEntities.stats.entitiesStatus = { COMPLETED: 5, FAILED: 0 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={noFailedEntities} />);
-    openEnrichment();
 
     expect(screen.queryByRole('button', { name: /Retry failed entity extraction/ })).toBeNull();
   });
@@ -229,7 +361,6 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { COMPLETED: 1, FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -246,7 +377,6 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -267,7 +397,6 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -283,7 +412,6 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -297,7 +425,6 @@ describe('OverviewTab: actions', () => {
     withFailures.stats.extractionStatus = { FAILED: 2 };
     withFailures.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailures} />);
-    openEnrichment();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 

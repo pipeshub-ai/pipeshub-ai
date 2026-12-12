@@ -18,9 +18,17 @@ const TONE: Record<ProgressTone, { icon: string; color: string }> = {
 };
 
 /** A connector's state in one line, with a bar only when there is a real total. */
-export function ConnectorProgressLine({ view, source }: { view: ConnectorProgress; source: string }) {
+export function ConnectorProgressLine({
+  view,
+  source,
+  enrichmentFailed = 0,
+}: {
+  view: ConnectorProgress;
+  source: string;
+  enrichmentFailed?: number;
+}) {
   const { t } = useTranslation();
-  const line = describeConnectorProgress(t, view, source);
+  const line = describeConnectorProgress(t, view, source, undefined, enrichmentFailed);
   const tone = TONE[line.tone];
   return (
     <Flex direction="column" gap="1" style={{ minWidth: 0 }}>

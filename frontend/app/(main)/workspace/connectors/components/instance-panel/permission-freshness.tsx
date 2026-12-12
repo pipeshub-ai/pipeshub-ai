@@ -56,27 +56,81 @@ function useSpan() {
   };
 }
 
+/** A team connector's permission status, for an admin only; one request shared by everything that reads it. */
+export function usePermissionStatus(instance: ConnectorInstance) {
+  const isAdmin = useUserStore(selectIsAdmin) === true;
+  const id = isAdmin && instance.scope === 'team' ? instance._key : undefined;
+  const swr = useSWR<PermissionStatus>(
+    id ? ['connector-permission-status', id] : null,
+    () => ConnectorsApi.getPermissionStatus(id as string),
+    { refreshInterval: REFRESH_MS }
+  );
+  return { id, ...swr };
+}
+
+/** How many permission problems a status carries: what the list below shows. */
+export function permissionProblemCount(data: PermissionStatus | undefined): number {
+  return data ? data.attention.length + data.warnings.length : 0;
+}
+
+/** The permission problems that need a person, worded for the reader. */
+export function PermissionProblemList({ data }: { data: PermissionStatus }) {
+  const { t } = useTranslation();
+  const [showAll, setShowAll] = useState(false);
+  const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.access.${key}`, o);
+  const { attention, warnings } = data;
+  const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
+  return (
+    <>
+      <Flex asChild direction="column" gap="2" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        <ul>
+          {attention.map((code) => (
+            <li key={code}>
+              <Flex gap="2" align="start">
+                <Icon name="warning" color="var(--amber-11)" />
+                <Text size="2">{k(`attention.${ATTENTION_KEY[code] ?? 'other'}`)}</Text>
+              </Flex>
+            </li>
+          ))}
+          {shown.map((w, i) => (
+            <li key={`${w.code}-${i}`}>
+              <Flex gap="2" align="start">
+                <Icon name="warning" color="var(--amber-11)" />
+                <Text size="2">
+                  {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
+                  {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
+                </Text>
+              </Flex>
+            </li>
+          ))}
+        </ul>
+      </Flex>
+      {warnings.length > MAX_WARNINGS && !showAll && (
+        <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setShowAll(true)}>
+          {k('attention.showAll', { count: warnings.length - MAX_WARNINGS })}
+        </Button>
+      )}
+    </>
+  );
+}
+
 /** Admin-only card on a connector's Overview: how fast permission changes reach PipesHub, and what is waiting or needs a person. */
 export function PermissionFreshness({
   instance,
   onSyncNow,
   syncBusy = false,
+  showProblems = true,
 }: {
   instance: ConnectorInstance;
   onSyncNow?: () => void;
   syncBusy?: boolean;
+  /** False where the overview lists the problems with everything else that needs attention. */
+  showProblems?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const span = useSpan();
   const uid = useId();
-  const isAdmin = useUserStore(selectIsAdmin) === true;
-  const id = isAdmin && instance.scope === 'team' ? instance._key : undefined;
-  const { data, error, isLoading, mutate } = useSWR<PermissionStatus>(
-    id ? ['connector-permission-status', id] : null,
-    () => ConnectorsApi.getPermissionStatus(id as string),
-    { refreshInterval: REFRESH_MS }
-  );
-  const [showAll, setShowAll] = useState(false);
+  const { id, data, error, isLoading, mutate } = usePermissionStatus(instance);
   const [savingMode, setSavingMode] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   /** The server's reason and reference for a failed change; the call is quiet, so it is read only here. */
@@ -134,17 +188,16 @@ export function PermissionFreshness({
         </Flex>
       );
     }
-    const { lastPermissionSync: last, pending, warnings, attention, state } = data;
+    const { lastPermissionSync: last, pending, state } = data;
     const refresh =
       state === 'running' ? 'running'
         : state === 'never' ? 'never'
           : last.outcome === 'failed' ? 'failed'
             : last.outcome === 'stopped' || last.outcome === 'skipped' ? 'incomplete'
               : 'succeeded';
-    const shown = showAll ? warnings : warnings.slice(0, MAX_WARNINGS);
     const filter = data.filter;
     const blocked = (filter?.blockers.length ?? 0) > 0;
-    const problems = attention.length + warnings.length;
+    const problems = permissionProblemCount(data);
 
     return (
       <Flex direction="column" gap="4">
@@ -220,40 +273,11 @@ export function PermissionFreshness({
           </Flex>
         )}
 
-        <Row label={k('attention.label', { count: problems })}>
-          {problems === 0 ? (
-            <Text size="2">{k('attention.none')}</Text>
-          ) : (
-            <Flex asChild direction="column" gap="2" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
-              <ul>
-                {attention.map((code) => (
-                  <li key={code}>
-                    <Flex gap="2" align="start">
-                      <Icon name="warning" color="var(--amber-11)" />
-                      <Text size="2">{k(`attention.${ATTENTION_KEY[code] ?? 'other'}`)}</Text>
-                    </Flex>
-                  </li>
-                ))}
-                {shown.map((w, i) => (
-                  <li key={`${w.code}-${i}`}>
-                    <Flex gap="2" align="start">
-                      <Icon name="warning" color="var(--amber-11)" />
-                      <Text size="2">
-                        {w.container && w.items ? k('attention.warning', { items: w.items, container: w.container }) : k('attention.warningNoContainer')}
-                        {w.fix?.permission && w.fix?.vendor && ` ${k('attention.fix', { permission: w.fix.permission, vendor: w.fix.vendor })}`}
-                      </Text>
-                    </Flex>
-                  </li>
-                ))}
-              </ul>
-            </Flex>
-          )}
-          {warnings.length > MAX_WARNINGS && !showAll && (
-            <Button size="1" variant="ghost" style={{ alignSelf: 'start', minHeight: 44 }} onClick={() => setShowAll(true)}>
-              {k('attention.showAll', { count: warnings.length - MAX_WARNINGS })}
-            </Button>
-          )}
-        </Row>
+        {showProblems && (
+          <Row label={k('attention.label', { count: problems })}>
+            {problems === 0 ? <Text size="2">{k('attention.none')}</Text> : <PermissionProblemList data={data} />}
+          </Row>
+        )}
       </Flex>
     );
   };

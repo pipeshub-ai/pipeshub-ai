@@ -4967,6 +4967,7 @@
         "upToDate": "Actualizado",
         "upToDateAgo": "Actualizado · sincronizado {{time}}",
         "withFailures": "{{base}} · no se han podido indexar: {{n, number}}",
+        "withEnrichmentFailures": "{{base}} · sin resumen de IA: {{n, number}}",
         "lastFailed": "La última sincronización falló: {{reason}}",
         "skipped": "Se omitió la última sincronización: la aplicación de escritorio no estaba conectada",
         "stopped": "La última sincronización se detuvo antes de terminar",
@@ -5036,7 +5037,24 @@
           "item": "Elementos"
         },
         "attention": {
-          "title": "Requiere atención"
+          "title": "Requiere atención",
+          "aiClassify": "Se puede buscar, pero no se han podido añadir el resumen de IA ni los temas",
+          "aiEntities": "Se puede buscar, pero no se han podido extraer personas, organizaciones ni lugares",
+          "permissions": "Permisos"
+        },
+        "records": {
+          "title": "Registros",
+          "viewAll": "Ver todos los registros",
+          "searchable": "Se pueden buscar",
+          "ofTotal": "de {{total, number}} registros",
+          "indexing": "Indexándose",
+          "notIndexed": "Sin indexar",
+          "byType": "Por tipo"
+        },
+        "actions": {
+          "syncNow": "Sincronizar ahora",
+          "reindexFailed": "Reindexar los fallidos ({{n, number}})",
+          "manualIndex": "Indexar manualmente ({{n, number}})"
         },
         "notIndexed": {
           "title": "Sin indexar, por configuración o por su naturaleza"
@@ -5056,7 +5074,9 @@
           "full": "Sincronización completa",
           "quick": "Sincronización",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}} · eliminados: {{removed, number}}"
+          "counts": "encontrados: {{found, number}} · nuevos o modificados: {{changed, number}} · eliminados: {{removed, number}}",
+          "showAll": "Mostrar las {{n, number}}",
+          "showFewer": "Mostrar menos"
         },
         "trigger": {
           "manual": "iniciada manualmente",

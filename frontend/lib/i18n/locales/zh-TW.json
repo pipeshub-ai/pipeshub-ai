@@ -4990,6 +4990,7 @@
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步於 {{time}}",
         "withFailures": "{{base}} · {{n, number}} 個項目無法建立索引",
+        "withEnrichmentFailures": "{{base}} · {{n, number}} 個項目沒有 AI 摘要",
         "lastFailed": "上次同步失敗：{{reason}}",
         "skipped": "已略過上次同步：桌面應用程式未連線",
         "stopped": "上次同步在完成前已停止",
@@ -5059,7 +5060,24 @@
           "item": "項目"
         },
         "attention": {
-          "title": "需要處理"
+          "title": "需要處理",
+          "aiClassify": "可以搜尋，但無法加入 AI 摘要和主題",
+          "aiEntities": "可以搜尋，但無法擷取人物、組織和地點",
+          "permissions": "權限"
+        },
+        "records": {
+          "title": "記錄",
+          "viewAll": "檢視所有記錄",
+          "searchable": "可搜尋",
+          "ofTotal": "共 {{total, number}} 筆記錄",
+          "indexing": "正在建立索引",
+          "notIndexed": "未建立索引",
+          "byType": "依類型"
+        },
+        "actions": {
+          "syncNow": "立即同步",
+          "reindexFailed": "重新為失敗的記錄建立索引（{{n, number}}）",
+          "manualIndex": "手動建立索引（{{n, number}}）"
         },
         "notIndexed": {
           "title": "未建立索引（因設定或內容本身）"
@@ -5079,7 +5097,9 @@
           "full": "完整同步",
           "quick": "同步",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更 · 已移除 {{removed, number}} 個"
+          "counts": "已找到 {{found, number}} 個 · {{changed, number}} 個新增或變更 · 已移除 {{removed, number}} 個",
+          "showAll": "顯示全部 {{n, number}} 次",
+          "showFewer": "收合"
         },
         "trigger": {
           "manual": "手動啟動",

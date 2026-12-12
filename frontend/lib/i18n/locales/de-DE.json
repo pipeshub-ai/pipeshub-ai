@@ -4914,6 +4914,7 @@
         "upToDate": "Aktuell",
         "upToDateAgo": "Aktuell · synchronisiert {{time}}",
         "withFailures": "{{base}} · nicht indiziert: {{n, number}}",
+        "withEnrichmentFailures": "{{base}} · ohne KI-Zusammenfassung: {{n, number}}",
         "lastFailed": "Letzte Synchronisierung fehlgeschlagen: {{reason}}",
         "skipped": "Letzte Synchronisierung übersprungen: Die Desktop-App war nicht verbunden",
         "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
@@ -4983,7 +4984,24 @@
           "item": "Elemente"
         },
         "attention": {
-          "title": "Erfordert Aufmerksamkeit"
+          "title": "Erfordert Aufmerksamkeit",
+          "aiClassify": "Durchsuchbar, aber KI-Zusammenfassung und Themen konnten nicht hinzugefügt werden",
+          "aiEntities": "Durchsuchbar, aber Personen, Organisationen und Orte konnten nicht extrahiert werden",
+          "permissions": "Berechtigungen"
+        },
+        "records": {
+          "title": "Datensätze",
+          "viewAll": "Alle Datensätze anzeigen",
+          "searchable": "Durchsuchbar",
+          "ofTotal": "von {{total, number}} Datensätzen",
+          "indexing": "Wird indiziert",
+          "notIndexed": "Nicht indiziert",
+          "byType": "Nach Typ"
+        },
+        "actions": {
+          "syncNow": "Jetzt synchronisieren",
+          "reindexFailed": "Fehlgeschlagene neu indizieren ({{n, number}})",
+          "manualIndex": "Manuell indizieren ({{n, number}})"
         },
         "notIndexed": {
           "title": "Nicht indiziert – wegen Einstellungen oder der Art des Inhalts"
@@ -5003,7 +5021,9 @@
           "full": "Vollständige Synchronisierung",
           "quick": "Synchronisierung",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}} · entfernt: {{removed, number}}"
+          "counts": "gefunden: {{found, number}} · neu oder geändert: {{changed, number}} · entfernt: {{removed, number}}",
+          "showAll": "Alle {{n, number}} anzeigen",
+          "showFewer": "Weniger anzeigen"
         },
         "trigger": {
           "manual": "manuell gestartet",

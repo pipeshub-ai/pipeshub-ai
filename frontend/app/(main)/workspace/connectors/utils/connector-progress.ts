@@ -203,6 +203,8 @@ export function describeConnectorProgress(
   view: ConnectorProgress,
   source: string,
   now: number = Date.now(),
+  /** Searchable records whose summary and topics could not be added; only the overview knows it. */
+  enrichmentFailed = 0,
 ): ProgressLine {
   if (view.status === 'DELETING') return { tone: 'off', text: t(`${K}.removing`), percent: null, moving: true };
   if (!view.isActive) return { tone: 'off', text: t(`${K}.off`), percent: null, moving: false };
@@ -256,9 +258,10 @@ export function describeConnectorProgress(
   const base = lastRun.finishedAt
     ? t(`${K}.upToDateAgo`, { time: formatRelativeTime(lastRun.finishedAt) })
     : t(`${K}.upToDate`);
+  const withFailures = indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base;
   return {
-    tone: indexing.failed > 0 ? 'warn' : 'ok',
-    text: indexing.failed > 0 ? t(`${K}.withFailures`, { base, n: indexing.failed }) : base,
+    tone: indexing.failed > 0 || enrichmentFailed > 0 ? 'warn' : 'ok',
+    text: enrichmentFailed > 0 ? t(`${K}.withEnrichmentFailures`, { base: withFailures, n: enrichmentFailed }) : withFailures,
     percent: null,
     moving: false,
   };

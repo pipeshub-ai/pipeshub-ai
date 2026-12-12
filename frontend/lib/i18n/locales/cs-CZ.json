@@ -5158,6 +5158,7 @@
         "upToDate": "Aktuální",
         "upToDateAgo": "Aktuální · synchronizováno {{time}}",
         "withFailures": "{{base}} · nelze indexovat: {{n, number}}",
+        "withEnrichmentFailures": "{{base}} · bez shrnutí AI: {{n, number}}",
         "lastFailed": "Poslední synchronizace selhala: {{reason}}",
         "skipped": "Poslední synchronizace byla přeskočena: desktopová aplikace nebyla připojena",
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
@@ -5227,7 +5228,24 @@
           "item": "Položky"
         },
         "attention": {
-          "title": "Vyžaduje pozornost"
+          "title": "Vyžaduje pozornost",
+          "aiClassify": "Lze prohledávat, ale shrnutí AI a témata se nepodařilo přidat",
+          "aiEntities": "Lze prohledávat, ale osoby, organizace a místa se nepodařilo získat",
+          "permissions": "Oprávnění"
+        },
+        "records": {
+          "title": "Záznamy",
+          "viewAll": "Zobrazit všechny záznamy",
+          "searchable": "Prohledávatelné",
+          "ofTotal": "z celkem {{total, number}}",
+          "indexing": "Indexuje se",
+          "notIndexed": "Neindexováno",
+          "byType": "Podle typu"
+        },
+        "actions": {
+          "syncNow": "Synchronizovat nyní",
+          "reindexFailed": "Znovu indexovat neúspěšné ({{n, number}})",
+          "manualIndex": "Indexovat ručně ({{n, number}})"
         },
         "notIndexed": {
           "title": "Neindexováno – kvůli nastavení nebo povaze obsahu"
@@ -5247,7 +5265,9 @@
           "full": "Úplná synchronizace",
           "quick": "Synchronizace",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}} · odebráno: {{removed, number}}"
+          "counts": "nalezeno: {{found, number}} · nové nebo změněné: {{changed, number}} · odebráno: {{removed, number}}",
+          "showAll": "Zobrazit vše ({{n, number}})",
+          "showFewer": "Zobrazit méně"
         },
         "trigger": {
           "manual": "spuštěno ručně",

@@ -4900,6 +4900,7 @@
         "upToDate": "Up to date",
         "upToDateAgo": "Up to date · synced {{time}}",
         "withFailures": "{{base}} · {{n, number}} couldn't be indexed",
+        "withEnrichmentFailures": "{{base}} · {{n, number}} without AI summary",
         "lastFailed": "Last sync failed: {{reason}}",
         "skipped": "Last sync was skipped: the desktop app wasn't connected",
         "stopped": "Last sync was stopped before it finished",
@@ -4969,7 +4970,24 @@
           "item": "Items"
         },
         "attention": {
-          "title": "Needs attention"
+          "title": "Needs attention",
+          "aiClassify": "Searchable, but the AI summary and topics couldn't be added",
+          "aiEntities": "Searchable, but people, organisations and places couldn't be extracted",
+          "permissions": "Permissions"
+        },
+        "records": {
+          "title": "Records",
+          "viewAll": "View all records",
+          "searchable": "Searchable",
+          "ofTotal": "of {{total, number}} records",
+          "indexing": "Being indexed",
+          "notIndexed": "Not indexed",
+          "byType": "By type"
+        },
+        "actions": {
+          "syncNow": "Sync now",
+          "reindexFailed": "Reindex failed ({{n, number}})",
+          "manualIndex": "Manual index ({{n, number}})"
         },
         "notIndexed": {
           "title": "Not indexed, by setting or by nature"
@@ -4989,7 +5007,9 @@
           "full": "Full sync",
           "quick": "Sync",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "{{found, number}} found · {{changed, number}} new or changed · {{removed, number}} removed"
+          "counts": "{{found, number}} found · {{changed, number}} new or changed · {{removed, number}} removed",
+          "showAll": "Show all {{n, number}}",
+          "showFewer": "Show fewer"
         },
         "trigger": {
           "manual": "started by hand",
