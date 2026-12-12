@@ -218,9 +218,8 @@ class TestAnActiveListing:
         assert listing.prepared_with == ["1"]
         assert scopes_seen == [True]
         kwargs = service.get_nodes.await_args.kwargs
-        # the ext is the listing's (prepared with it); the service is given none, so its own cursor carries no age limit
-        assert kwargs["listing"] is listing and kwargs["ext"] is None and kwargs["outer_ext"] is None
-        assert listing.prepared_with == ["1"]
+        assert kwargs["listing"] is listing and kwargs["ext"] == "1" and kwargs["outer_ext"] is None
+        assert kwargs["ext_age_by_caller"] is True and listing.prepared_with == ["1"]
 
     async def test_the_prepared_scope_never_reaches_the_service(self) -> None:
         service = _ok_service()
@@ -280,7 +279,7 @@ class TestAnActiveListing:
         with _with_listing(listing) as factory:
             await _call(service, request=_request(), cursor=token)
         assert factory.await_args.kwargs["cursor_ext"] == "7"
-        assert service.get_nodes.await_args.kwargs["outer_ext"] is None and listing.prepared_with == ["7"]
+        assert service.get_nodes.await_args.kwargs["outer_ext"] == "7"
         service.cursor_ext.assert_not_awaited()
 
     async def test_a_limited_root_is_read_through_the_refill_and_the_cursor_it_issues_carries_the_ext(self) -> None:
@@ -449,15 +448,27 @@ class TestExtInTheServiceCursor:
         fresh = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE - 60) * 1000), SECRET)
         assert (await _page(service, listing=StubListing(), cursor=fresh)).success
 
-    async def test_a_page_read_without_an_ext_has_a_cursor_that_does_not_age_out_under_an_active_listing(
-        self, service: KnowledgeHubService,
-    ) -> None:
-        # The refill reads without an ext: its own (bounded) cursor carries the ext and the age limit.
-        first = await _page(service, listing=StubListing())
+    async def test_the_refill_flag_skips_only_the_age_check_of_an_ext_cursor(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
         issued = decode(first.pagination.nextCursor, SECRET)
-        assert "ext" not in issued.filters
         old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE + 500) * 1000), SECRET)
-        assert (await _page(service, listing=StubListing(), cursor=old)).success
+        # a client's request (no flag) is refused by the age check
+        refused = await _page(service, listing=StubListing(), cursor=old)
+        assert (refused.success, refused.errorCode) == (False, 400)
+        # the refill's read (it keeps the age on its own cursor) resumes it
+        assert (await _page(service, listing=StubListing(), cursor=old, ext_age_by_caller=True)).success
+        # the flag skips nothing else: another ext, no listing, or an inactive listing are still 400s
+        other = await _page(service, listing=StubListing(), ext="e2", cursor=old, ext_age_by_caller=True)
+        assert (other.errorCode, other.error) == (400, DIFFERENT_LISTING)
+        none = await _page(service, cursor=old, ext_age_by_caller=True)
+        assert (none.errorCode, none.error) == (400, DIFFERENT_LISTING)
+
+    def test_no_route_takes_the_flag_from_a_request(self) -> None:
+        import inspect
+
+        names = {name for route in knowledge_hub_router.knowledge_hub_router.routes for name in inspect.signature(route.endpoint).parameters}
+        assert "ext_age_by_caller" not in names and "ext" not in names
+        assert "ext_age_by_caller" not in inspect.signature(knowledge_hub_router._handle_get_nodes).parameters
 
     async def test_a_plain_cursor_never_ages_out_by_this_rule(self, service: KnowledgeHubService) -> None:
         first = await _page(service)
@@ -689,7 +700,7 @@ class TestResolvingAnActiveListing:
         service = _ok_service()
         with _with_listing(StubListing()):
             await _call(service, request=_request({"k": "1"}), cursor=token)
-        assert service.get_nodes.await_args.kwargs["outer_ext"] is None
+        assert service.get_nodes.await_args.kwargs["outer_ext"] == "1"
 
 
 class TestExtReachesNoProvider:

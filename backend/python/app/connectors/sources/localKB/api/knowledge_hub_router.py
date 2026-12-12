@@ -1097,10 +1097,10 @@ async def _listing_refill(
     async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
         nonlocal scanned, preparing
         response = await service.get_nodes(
-            # No ext: it only stamps the service's own cursor, which would then age out (900 s) before the bounded cursor
-            # that carries it does; the request's listing is what the bounded cursor, its age and the admits enforce.
+            # The service's cursor keeps the ext (so it is refused outside this listing); its own 900 s age check is left to
+            # the bounded cursor, which carries the age and is checked on every request.
             **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
-               "flattened": True, "include": extras if first else None, "ext": None, "outer_ext": None},
+               "flattened": True, "include": extras if first else None, "ext_age_by_caller": True},
             **({"within_app_ids": within} if within is not None else {}),
         )
         if response.success:

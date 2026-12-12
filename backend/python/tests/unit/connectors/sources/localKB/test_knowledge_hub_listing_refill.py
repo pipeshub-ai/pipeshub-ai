@@ -94,7 +94,7 @@ class Source:
     async def get_nodes(self, **kw: Any) -> KnowledgeHubNodesResponse:  # noqa: ANN401
         self.calls.append(kw)
         cursor = kw.get("cursor")
-        if self.expires_with_ext and cursor and (kw.get("ext") is not None or kw.get("outer_ext") is not None):
+        if self.expires_with_ext and cursor and (kw.get("ext") is not None or kw.get("outer_ext") is not None) and not kw.get("ext_age_by_caller"):
             raise HTTPException(status_code=400, detail="Invalid cursor: expired")      # a service cursor that carries an ext ages out
         # a cursor that is not one of ours (the raw token of a bounded cursor) reads from the start
         offset = int(cursor[1:]) if cursor and cursor[:1] == "c" and cursor[1:].isdigit() else 0
@@ -437,11 +437,11 @@ class TestRefill:
         assert source.calls[0]["include"] == ["breadcrumbs"]
         assert all(call["include"] is None for call in source.calls[1:])
 
-    async def test_the_internal_read_forwards_no_ext_and_a_service_cursor_that_would_age_out_is_never_made(self) -> None:
+    async def test_the_internal_read_keeps_the_ext_and_leaves_the_age_to_the_bounded_cursor(self) -> None:
         source = Source(1000, expires_with_ext=True)
         ids, pages = await self._walk(source, Listing(lambda item: int(item.id[1:]) % 100 == 0))
         assert ids == [f"r{i}" for i in range(0, 1000, 100)]
-        assert all(call.get("ext") is None and call.get("outer_ext") is None and "listing" in call for call in source.calls)
+        assert all(call["ext"] == "1" and call["ext_age_by_caller"] is True and "listing" in call for call in source.calls)
 
     async def test_the_bounded_cursors_own_age_still_applies(self) -> None:
         source = Source(1000, expires_with_ext=True)
@@ -720,8 +720,10 @@ async def _walk_keyset(
         if position is None:
             break
         position = decode_bounded_cursor(encode_bounded_cursor("search", 0, position, {"listing_ext": "1"})).position
-        if remove == "the anchor row":
-            if position.anchor in source.rows and rng.random() < 0.7:
+        if remove == "both":
+            if position.skip and position.anchor in source.rows and rng.random() < 0.7:
+                base = 0 if not position.cursor else source.rows.index(position.cursor) + 1
+                gone.add(source.rows.pop(base + rng.randrange(0, position.skip)))
                 source.rows.remove(position.anchor)
                 gone.add(position.anchor)
         elif position.skip and rng.random() < 0.5:
@@ -840,13 +842,13 @@ class TestAnchor:
         assert lost_with == 0
         assert lost_without > 0          # control: without the anchor the same walks lose rows
 
-    async def test_the_anchor_row_itself_removed_loses_no_row(self) -> None:
+    async def test_a_row_before_the_skip_point_and_the_anchor_row_both_removed_lose_no_row(self) -> None:
         lost = 0
         for trial in range(60):
             rng = random.Random(77100 + trial)
             rows = ["n%05d" % i for i in range(rng.randint(200, 3000))]
             match = {r for r in rows if rng.random() < 0.3}
-            got, gone = await _walk_keyset(rows, match, trial, anchored=True, remove="the anchor row")
+            got, gone = await _walk_keyset(rows, match, trial, anchored=True, remove="both")
             lost += bool(match - set(got) - gone)
         assert lost == 0
 

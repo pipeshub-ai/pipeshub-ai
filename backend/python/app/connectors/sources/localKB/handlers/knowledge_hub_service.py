@@ -576,6 +576,7 @@ class KnowledgeHubService:
         listing: KnowledgeHubListing = NO_LISTING,
         ext: str | None = None,
         outer_ext: str | None = None,
+        ext_age_by_caller: bool = False,
     ) -> tuple[SearchPage, dict[str, Any] | None]:
         """One page of a listing or search, plus the `scope` a scoped request carries.
 
@@ -607,7 +608,7 @@ class KnowledgeHubService:
             if issued.limit_apps != limit_apps:
                 raise BrowseRequestError("Invalid cursor: issued for a different listing", 400)
             flatten = _flatten_for_cursor(issued.mode, request_flatten=flatten)
-            if (issued_filters.get("ext") is not None):
+            if issued_filters.get("ext") is not None and not ext_age_by_caller:
                 try:
                     # A cursor of an extended listing is short-lived: its scope is read again on every page.
                     decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
@@ -890,13 +891,17 @@ class KnowledgeHubService:
         listing: KnowledgeHubListing = NO_LISTING,
         ext: str | None = None,
         outer_ext: str | None = None,
+        *,
+        ext_age_by_caller: bool = False,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
 
         ``listing``, ``ext`` and ``outer_ext`` belong to an edition's listing extension (``kh_listing_ext``): ``ext`` is the
         request's own, ``outer_ext`` the one a limited root's cursor carried; the page's ``ext`` is them reconciled with the
-        cursor's. Without an active listing none of them is used.
+        cursor's. Without an active listing none of them is used. ``ext_age_by_caller`` is set only by the router's own
+        refill, which resumes by a cursor of its own that carries the age limit: it skips this service's re-check of the age
+        of a cursor that carries an ``ext`` (the cursor is still verified and still refused outside its listing).
 
         `is_org_admin` is the caller's org role from the auth token; the root
         permissions block needs it because graph User nodes carry no role.
@@ -1028,6 +1033,7 @@ class KnowledgeHubService:
                     within=within,
                     limit_apps=limit_apps,
                     **({"listing": listing, "ext": ext, "outer_ext": outer_ext} if listing.active or ext or outer_ext else {}),
+                    **({"ext_age_by_caller": True} if ext_age_by_caller else {}),
                 )
             except KnowledgeHubListingTooLarge as too_large:
                 # 422: the request is fine, the view is too wide; the message says to open a folder.
