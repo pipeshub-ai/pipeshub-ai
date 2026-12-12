@@ -400,6 +400,10 @@ class FakeConfig:
         self.values[key] = value
         return True
 
+    async def update_config(self, key, mutate, **kw) -> bool:
+        # edition.save_config_record's path in a build whose store refuses a set_config overwrite.
+        return await self.set_config(key, mutate(self.values.get(key)), **kw)
+
 
 async def test_the_config_store_keeps_the_place_and_loses_only_the_place_when_it_fails(caplog: pytest.LogCaptureFixture) -> None:
     config = FakeConfig()
