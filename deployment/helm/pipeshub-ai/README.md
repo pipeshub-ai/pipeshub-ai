@@ -162,6 +162,29 @@ Provider-specific values for the storage classes:
 The chart **refuses to install** when `replicaCount > 1` and persistence is not
 `ReadWriteMany` — to avoid silently leaving replicas stuck on `Multi-Attach`.
 
+With `persistence.enabled`, files kept with Local storage (the default storage
+type) are on this volume (`PIPESHUB_LOCAL_STORAGE_DIR=/data/pipeshub/local-storage`)
+and survive pod restarts. Without it they live in the pod and are lost when it
+restarts, so choose S3 or Azure Blob storage in the app's storage settings.
+
+With more than one app replica the app refuses Local storage, since each pod
+would keep its own files, unless `persistence.accessModes` includes
+`ReadWriteMany`: every pod then mounts the same volume, and the chart tells the
+app so (`PIPESHUB_LOCAL_STORAGE_SHARED=true`). The files are then the same on
+every pod, but moving or deleting a folder is not coordinated across pods, so
+the app keeps warning (start-up log and the health report) that two pods doing
+it at once can leave records pointing at missing files. S3 or Azure Blob
+storage avoids this.
+
+**Upgrading.** Before this change Local storage kept its files under the pod's
+home directory (`/home/user/.local/<mountName>`). If you mounted your own volume
+there (`extraVolumeMounts` / `volumeMounts` at `/home/user/.local`), the app no
+longer reads that folder once `persistence.enabled` is on. Before upgrading, copy
+`<old volume>/<mountName>` to `/data/pipeshub/local-storage/<mountName>` on the
+data volume (the mount name is in the storage settings, `PipesHub` by default),
+or set `PIPESHUB_LOCAL_STORAGE_DIR` yourself in `extraEnv` to the folder of your
+volume.
+
 ## MongoDB topology
 
 Every preset runs MongoDB as a replica set, so multi-document transactions work

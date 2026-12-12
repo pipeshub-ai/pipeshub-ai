@@ -164,13 +164,20 @@ if [[ -f "$OUT/hardened-dind.yaml" ]]; then
   expect hardened-dind 'INTERNAL:SASL_PLAINTEXT,EXTERNAL:SASL_PLAINTEXT' present
   expect hardened-dind 'chown 999:999 /keyfile/keyfile' absent
 fi
-# Pushed repository mirrors sit on the data volume when there is one, and stay in HOME (an emptyDir) when there is not.
+# Pushed repository mirrors and Local storage files sit on the data volume when there is one, and stay in HOME (an
+# emptyDir) when there is not.
 if [[ -f "$OUT/local-metrics.yaml" ]]; then
   expect local-metrics 'value: /data/pipeshub/local-repos' present 'name: PIPESHUB_LOCAL_REPO_STORE'
+  expect local-metrics 'value: /data/pipeshub/local-storage' present 'name: PIPESHUB_LOCAL_STORAGE_DIR'
+  expect local-metrics 'PIPESHUB_LOCAL_STORAGE_SHARED' absent
 fi
 if [[ -f "$OUT/local-no-persistence.yaml" ]]; then
   expect local-no-persistence 'PIPESHUB_LOCAL_REPO_STORE' absent
+  expect local-no-persistence 'PIPESHUB_LOCAL_STORAGE_DIR' absent
+  expect local-no-persistence 'PIPESHUB_LOCAL_STORAGE_SHARED' absent
 fi
+# Every replica sees the same Local storage files only on a ReadWriteMany volume (values-local.yaml's is ReadWriteOnce).
+[[ -f "$OUT/defaults-dind.yaml" ]] && expect defaults-dind 'name: PIPESHUB_LOCAL_STORAGE_SHARED' present
 # An image older than ai.pipeshub.capabilities (image.capabilities=none) gets what the upstream chart rendered for it:
 # SECRET_KEY as a variable, docker code execution and no broker even when hardened, the harness off.
 if [[ -f "$OUT/old-image-local.yaml" ]]; then
