@@ -189,20 +189,24 @@ async def test_a_failing_batch_is_retried_then_skipped_with_one_notice() -> None
     assert h.state()["bad"] == [[1, 2]]           # reset to 2 at the pass end: retried once at the next pass start
 
 
-async def test_a_full_retry_list_stops_the_sweep_without_dropping_entries() -> None:
+async def test_lookups_that_keep_failing_do_not_hold_the_sweep() -> None:
+    """200 lookups wait to be retried and keep failing: each is dropped after its retry (the sweep reaches it again),
+    so the sweep goes on and a deleted item further on still gets its first 404. A failed lookup removes nothing."""
     h = stored_world(250)
-    h.world.faults["get_issue"] = [fail(500)] * 400
+    h.world.delete(240)
+    h.world.fault_when.append(lambda name, kw: fail(500) if name == "get_issue" and kw["iid"] <= 200 else None)
     h.edit_state(retry=list(range(1, 201)))
     await h.run()
-    assert h.world.n_calls("work_item_rows") == 0          # no sweep while 200 lookups wait
-    assert h.state()["retry"] == list(range(1, 201)) and h.store.removed == []
+    assert h.world.n_calls("get_issue") == 201                 # each retry once, then 240's first 404
+    assert h.state()["retry"] == [] and [i for i, _ in h.state()["confirm"]] == [240] and h.store.removed == []
+    h.clock.advance(3600)
+    await h.run()
+    assert h.store.removed == [240] and h.world.n_calls("get_issue") == 202
     stale = stored_world(30)
     stale.edit_state(retry=list(range(1000, 1200)))        # entries that are no longer stored are dropped
     await stale.run()
     assert stale.state()["retry"] == []
 
-
-# --------------------------------------------------------------------------- first 404s and the 15 minutes
 
 async def test_removals_are_capped_per_run() -> None:
     """At most 100 first 404s wait at a time, so a run removes at most 100; a full list stops the sweep with its cursor
@@ -1303,14 +1307,12 @@ async def test_a_second_lookup_that_finds_the_item_drops_its_first_404() -> None
 
 
 async def test_a_retry_entry_beside_a_waiting_first_404_is_not_looked_up_again() -> None:
-    """A lookup failed twice and the D batch's own lookup then got the first 404: the item sits in both lists. The
-    retry entry is not looked up again, so the first 404 keeps its time and the item goes 15 minutes after it."""
+    """A merge of two runs left the item in both lists: a first 404 and a failed lookup. The retry entry is not
+    looked up again, so the first 404 keeps its time and the item goes 15 minutes after it."""
     h = stored_world(5)
     h.world.delete(2)
-    h.world.faults["get_issue"] = [fail(500), fail(500)]
-    await h.run()
-    h.clock.advance(3600)
-    await h.run()                                       # step 4's lookup fails again; the D batch's gets the 404
+    await h.run()                                       # the D batch's lookup gets the first 404
+    h.edit_state(retry=[2])
     s = h.state()
     assert s["retry"] == [2] and [i for i, _ in s["confirm"]] == [2]
     gets = h.world.n_calls("get_issue")
@@ -1546,15 +1548,16 @@ async def test_the_release_is_reported_when_the_first_run_past_24_hours_is_cut_s
     assert len(_released(h)) == 1
 
 
-async def test_the_retry_queue_never_grows_past_its_bound() -> None:
-    """199 lookups wait to be retried and a batch holds 100 items whose lookups fail: the queue stops at its bound,
-    the cursor stays before that batch, and a merge of two runs' queues keeps the bound too."""
+async def test_the_retry_queue_never_grows_past_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch holds 100 items whose lookups fail and the queue's bound is 50: the queue stops at its bound, the
+    cursor stays before that batch, and a merge of two runs' queues keeps the bound too."""
     h = stored_world(400)
-    h.edit_state(retry=list(range(201, 400)))
     h.world.delete(*range(1, 101))
     h.world.fault_when.append(lambda name, kw: fail(500) if name == "get_issue" else None)
-    await h.run()
-    assert len(h.state()["retry"]) <= dwi.DELETION_RETRY_MAX and h.state()["dcur"] == 0
+    with monkeypatch.context() as m:
+        m.setattr(dwi, "DELETION_RETRY_MAX", 50)
+        await h.run()
+    assert len(h.state()["retry"]) == 50 and h.state()["dcur"] == 0
     s = default_state()
     merged = merge_states({**s, "retry": list(range(200))}, {**s, "retry": list(range(200, 400))}, s)
     assert len(merged["retry"]) == dwi.DELETION_RETRY_MAX

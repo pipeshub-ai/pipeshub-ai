@@ -185,6 +185,38 @@ async def test_an_item_the_scan_brings_back_is_not_stored_without_its_attachment
     assert ids(1, 2, 3) <= set(db.by_type(record_type))
 
 
+async def test_a_come_back_whose_reads_reach_the_deadline_stops_the_check_and_is_left_for_later(
+    harness, gitlab, db, monkeypatch,
+) -> None:
+    """The check's deadline passes while it builds an item its scan brought back: the item's next read does not
+    start, nothing of that batch is stored, the run is neither marked rate-limited nor incomplete, and a later sync
+    stores the item."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+    from app.connectors.sources.gitlab.issues import IssuesSync
+
+    build_acme(gitlab)
+    _issues(gitlab, 1, 2)
+    await harness.sync()
+    gitlab.add_issue(WEB, 3, "Came back", OLD, created_at=OLD)
+    real = IssuesSync._issue_attachment_records
+
+    with monkeypatch.context() as m:
+        def past_the_deadline(self, run, res) -> None:
+            raise deletions.CheckStopped("deadline")
+
+        async def late(self, item, record) -> object:
+            if getattr(item, "iid", None) == 3:
+                m.setattr(deletions.DeletedWorkItems, "_check_stop", past_the_deadline)
+            return await real(self, item, record)
+
+        m.setattr(IssuesSync, "_issue_attachment_records", late)
+        connector = await harness.sync()
+    assert not web_issue_ids(3) & set(db.by_type("TICKET"))
+    assert connector.run_state.rate_limited is False and connector.sync_problems == []
+    await harness.sync()
+    assert web_issue_ids(1, 2, 3) <= set(db.by_type("TICKET"))
+
+
 async def test_a_check_an_earlier_sync_queued_does_not_run_in_the_next(harness, gitlab) -> None:
     """A sync was stopped after a listing queued its check; the next sync's listing fails, so it queues none: the old
     check (with the old sync's listing and bounds) must not run."""

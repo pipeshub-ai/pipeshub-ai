@@ -18,6 +18,9 @@ import asyncio
 import inspect
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from gitlab.exceptions import GitlabAuthenticationError
@@ -37,7 +40,39 @@ from .constants import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.connectors.sources.gitlab.connector import GitLabConnector
+
+
+class CallsStopped(BaseException):
+    """Raised instead of a call made under a ``CallPolicy`` whose ``stop`` gives a reason. A ``BaseException``, as a
+    cancellation is, so the record builders' ``except Exception`` cannot turn it into one failed item and go on."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
+@dataclass(frozen=True)
+class CallPolicy:
+    """Rules for every call made inside ``call_policy``: at most ``timeout`` seconds an attempt, the run's
+    rate-limit mark left alone, and no call once ``stop()`` gives a reason."""
+
+    timeout: float
+    stop: Callable[[], str | None]
+
+
+_CALL_POLICY: ContextVar[CallPolicy | None] = ContextVar("gitlab_call_policy", default=None)
+
+
+@contextmanager
+def call_policy(policy: CallPolicy) -> Iterator[None]:
+    token = _CALL_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _CALL_POLICY.reset(token)
 
 
 class RuntimeHelper:
@@ -366,7 +401,15 @@ class RuntimeHelper:
         A 429 marks the run rate-limited, so it sends no notice for what the limit cut off.
         ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
         and must not silence the run's notices.
+        Inside ``call_policy`` the policy's budget and stop rule apply, and the mark is left alone.
         """
+        policy = _CALL_POLICY.get()
+        if policy is not None:
+            cause = policy.stop()
+            if cause:
+                raise CallsStopped(cause)
+            timeout = policy.timeout if timeout is None else min(timeout, policy.timeout)
+            flag_rate_limit = False
         response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=flag_rate_limit)
         if flag_rate_limit and response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             self.c.run_state.rate_limited = True

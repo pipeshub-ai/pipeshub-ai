@@ -17,7 +17,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from gitlab.exceptions import GitlabAuthenticationError
 
-from app.connectors.sources.gitlab.runtime import RuntimeHelper
+from app.connectors.sources.gitlab.runtime import (
+    CallPolicy,
+    CallsStopped,
+    RuntimeHelper,
+    call_policy,
+)
 from app.sources.client.gitlab.gitlab import GitLabResponse
 
 from .conftest import make_mock_connector
@@ -628,6 +633,27 @@ class TestRunOutcome:
         result = await runtime.paged_list(MagicMock(), progress_label="members")
         assert result.success is False
         assert c.run_state.rate_limited is True
+
+    async def test_a_call_under_a_policy_gets_its_budget_and_leaves_the_rate_limit_mark_alone(self) -> None:
+        c, runtime = _make_runtime()
+        limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
+        inner = AsyncMock(return_value=limited)
+        runtime._call_with_auth_retry = inner
+        with call_policy(CallPolicy(60.0, lambda: None)):
+            await runtime.call_with_auth_retry(MagicMock(return_value=limited))
+            await runtime.call_with_auth_retry(MagicMock(return_value=limited), timeout=20.0)
+        assert [call.kwargs["timeout"] for call in inner.call_args_list] == [60.0, 20.0]
+        assert all(call.kwargs["flag_rate_limit"] is False for call in inner.call_args_list)
+        assert c.run_state.rate_limited is False
+        await runtime.call_with_auth_retry(MagicMock(return_value=limited))       # outside the policy: as before
+        assert inner.call_args_list[-1].kwargs["timeout"] is None and c.run_state.rate_limited is True
+
+    async def test_no_call_starts_under_a_policy_that_says_stop(self) -> None:
+        _, runtime = _make_runtime()
+        op = MagicMock()
+        with call_policy(CallPolicy(60.0, lambda: "deadline")), pytest.raises(CallsStopped) as stopped:
+            await runtime.call_with_auth_retry(op)
+        assert stopped.value.cause == "deadline" and op.call_count == 0
 
     def _signed_out(self, confirm: object) -> tuple[MagicMock, object]:
         c, runtime = _make_runtime()

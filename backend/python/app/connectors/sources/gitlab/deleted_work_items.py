@@ -91,6 +91,7 @@ from .deletion_index import (
     touch,
 )
 from .deletion_state import DeletionStateStore, LoadedState, StateTooLarge
+from .runtime import CallPolicy, CallsStopped, call_policy
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable
@@ -393,6 +394,23 @@ class DeletedWorkItems:
             waits += 1
             await self.clock.sleep(wait + random.uniform(1.0, 2.0))
 
+    async def _ingest(self, run: _Run, items: list[Any]) -> bool:
+        """``run.ingest`` under the check's rules: each read the record builders make (notes, uploads) gets the
+        check's budget, leaves the run's rate-limit mark alone and starts only before the deadline. A stop drops
+        the batch being built, so its items stay missing and a later pass takes them."""
+        def stop() -> str | None:
+            try:
+                self._check_stop(run, None)
+            except CheckStopped as e:
+                return e.cause
+            return None
+
+        try:
+            with call_policy(CallPolicy(DELETION_CALL_TIMEOUT_S, stop)):
+                return await run.ingest(items)
+        except CallsStopped as e:
+            raise CheckStopped(e.cause) from None
+
     def _check_stop(self, run: _Run, res: object) -> None:
         reason = _rate_stop(self.c, res)
         if reason:
@@ -683,7 +701,7 @@ class DeletedWorkItems:
 
     async def _retries(self, run: _Run) -> None:
         """The items with a first 404 (``confirm``, removed by a second one at least 15 minutes later) and those whose
-        lookup failed (``retry``, where a 404 is a first one), first."""
+        lookup failed (``retry``, where a 404 is a first one; one more failed lookup drops it), first."""
         s, now, lag = run.s, run.now, DELETION_LAG_S * 1000
         entries = [(iid, at) for iid, at in s["confirm"]] + [(iid, None) for iid in s["retry"]]
         confirm: dict[int, int] = {}
@@ -717,10 +735,14 @@ class DeletedWorkItems:
                 elif outcome == "gone" and len(confirm) < DELETION_CONFIRM_MAX:
                     confirm[iid] = self.clock.now_ms()   # the GET's time, not the run's start
                     run.first_404s += 1
+                elif outcome == "gone":      # a first 404 with ``confirm`` full: it waits as a retry
+                    keep(iid, at)
                 elif outcome == "there":
                     run.found += 1
-                elif outcome != "there":     # a failed lookup keeps the entry as it was; "there" drops it
+                elif at is not None:         # a failed second lookup keeps the first 404 (``confirm`` is bounded)
                     keep(iid, at)
+                # a retry whose lookup fails again is dropped: the D pass reaches it again, and a queue of lookups
+                # that keep failing would hold every later batch
         finally:
             for iid, at in entries[pos:]:    # a stop: what was not reached stays queued
                 keep(iid, at)
@@ -882,7 +904,7 @@ class DeletedWorkItems:
                                    iids=missing, state="all", per_page=DELETION_BATCH,
                                    created_after=run.created_dt[0], created_before=run.created_dt[1],
                                    updated_after=run.modified_dt[0], updated_before=run.modified_dt[1])
-            if not res.success or not await run.ingest(list(res.data or [])):
+            if not res.success or not await self._ingest(run, list(res.data or [])):
                 return False
         if page.rows:
             last = page.rows[-1]
@@ -944,7 +966,7 @@ class DeletedWorkItems:
             await run.on_rows(self.kind.label, rows)
         keep = set(self._missing(run, rows))
         todo = [i for i in items if int(i.iid) in keep]
-        if todo and not await run.ingest(todo):
+        if todo and not await self._ingest(run, todo):
             return False
         s["rfb"] = start + DELETION_BATCH
         return True
@@ -1035,7 +1057,7 @@ class DeletedWorkItems:
         self._seen(run, {r.iid for r in rows})
         keep = set(self._missing(run, rows))
         todo = [i for i in stretch if int(i.iid) in keep]
-        if todo and not await run.ingest(todo):
+        if todo and not await self._ingest(run, todo):
             return False
         s["rafter"] = poison_ms + 1
         s["rcur"] = ""
