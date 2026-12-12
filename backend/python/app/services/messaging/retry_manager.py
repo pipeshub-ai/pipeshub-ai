@@ -53,7 +53,8 @@ def _text(value: object) -> str:
 
 # One attempt's start, on the record's two keys (KEYS[1] the legacy count, KEYS[2] the epoch entries; the second is named so that both
 # hash to one cluster slot). ARGV: epoch, token, ttl. Counts the attempt, gives it the record's next sequence number (a field of the
-# entries hash, so there is no key of its own to leave behind) and writes its entry. Returns {count before, the entries before}.
+# entries hash, so there is no key of its own to leave behind), writes its entry and, for a token, the attempt's own sequence under '~<token>' (its
+# registration: it survives the replacement of the entry by a newer attempt of the same epoch). Returns {count before, the entries before}.
 _START_SCRIPT = """
 local count = redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
@@ -68,54 +69,64 @@ local sequence = redis.call('HINCRBY', KEYS[2], '_seq', 1)
 local value = tostring(sequence)
 if ARGV[2] ~= '' then value = value .. ':' .. ARGV[2] end
 redis.call('HSET', KEYS[2], ARGV[1], value)
+if ARGV[2] ~= '' then redis.call('HSET', KEYS[2], '~' .. ARGV[2], sequence) end
 redis.call('EXPIRE', KEYS[2], ARGV[3])
 return {before, entries}
 """
 
-# One attempt's finish, on the same two keys. ARGV: epoch, token, settled (1 or 0), ttl. The token is compared, the entry taken back and the
+# One attempt's finish, on the same two keys. ARGV: epoch, token, settled (1 or 0), ttl. The token is compared, the entries taken back and the
 # count updated in one step, so no other attempt's start can come between them and no failure can leave half of it done.
-#   * Not settled: the attempt's own entry and count are taken back; an entry a newer attempt of the same record in the same epoch has
-#     written is left alone.
-#   * Settled (the record succeeded, so its crash history goes; with no entry of its own, all of it): every entry with a sequence number at or below the attempt's own goes. An entry
-#     with a higher one belongs to an attempt that started later (a newer attempt of the same epoch, or one in another process) and stays;
-#     the count becomes the number of entries kept, so a crash of such an attempt is scored as a first attempt. With none kept, both keys go.
+#   * A token with no registration ('~<token>' absent: its start never reached the script, or it was finished or settled over already) takes back
+#     nothing at all, and the call returns 0.
+#   * Not settled: the attempt's registration, its own entry (when no newer attempt of the same epoch has replaced it) and its count go.
+#   * Settled (the record succeeded, so its crash history goes): every entry with a sequence number at or below the attempt's own (the one it
+#     registered at its start, whatever has replaced its entry since) goes. An entry with a higher one belongs to an attempt that started
+#     later (a newer attempt of the same epoch, or one in another process) and stays; the count becomes the number of entries kept, so a crash
+#     of such an attempt is scored as a first attempt. With none kept, both keys go.
 # Returns 1 when the entry was this attempt's, else 0.
 _FINISH_SCRIPT = """
-local current = 1
+local registered = nil
+if ARGV[2] ~= '' then
+  registered = redis.call('HGET', KEYS[2], '~' .. ARGV[2])
+  if not registered then return 0 end
+end
 local stored = redis.call('HGET', KEYS[2], ARGV[1])
-local own = 0
-if not stored then
-  own = 9007199254740991
-elseif ARGV[2] ~= '' then
+local current = 0
+local own = 9007199254740991
+if ARGV[2] ~= '' then
+  own = tonumber(registered) or 0
+  redis.call('HDEL', KEYS[2], '~' .. ARGV[2])
   if stored and (stored == ARGV[2] or string.sub(stored, -(#ARGV[2] + 1)) == ':' .. ARGV[2]) then
-    own = tonumber(string.match(stored, '^(%d+)')) or 0
+    current = 1
     redis.call('HDEL', KEYS[2], ARGV[1])
-  else
-    current = 0
-    own = (tonumber(string.match(stored, '^(%d+)')) or 1) - 1
   end
 else
-  own = tonumber(string.match(stored, '^(%d+)')) or 0
-  redis.call('HDEL', KEYS[2], ARGV[1])
+  current = 1
+  if stored then
+    own = tonumber(string.match(stored, '^(%d+)')) or 0
+    redis.call('HDEL', KEYS[2], ARGV[1])
+  end
 end
 if ARGV[3] == '1' then
   local all = redis.call('HGETALL', KEYS[2])
   local sequence = redis.call('HGET', KEYS[2], '_seq')
   local keep = {}
+  local entries = 0
   for i = 1, #all, 2 do
     if all[i] ~= '_seq' and (tonumber(string.match(all[i + 1], '^(%d+)')) or 0) > own then
       keep[#keep + 1] = all[i]
       keep[#keep + 1] = all[i + 1]
+      if string.sub(all[i], 1, 1) ~= '~' then entries = entries + 1 end
     end
   end
   redis.call('DEL', KEYS[2])
-  if #keep == 0 then
+  if entries == 0 then
     redis.call('DEL', KEYS[1])
   else
     if sequence then redis.call('HSET', KEYS[2], '_seq', sequence) end
     for i = 1, #keep, 2 do redis.call('HSET', KEYS[2], keep[i], keep[i + 1]) end
     redis.call('EXPIRE', KEYS[2], ARGV[4])
-    redis.call('SET', KEYS[1], #keep / 2, 'EX', ARGV[4])
+    redis.call('SET', KEYS[1], entries, 'EX', ARGV[4])
   end
 else
   local count = redis.call('DECR', KEYS[1])
@@ -391,7 +402,7 @@ class RetryManager(IRetryTracker):
 
     async def _entries(self, work_key: str) -> dict[str, int]:
         raw = await self._client().hgetall(self._entries_key(work_key))
-        return {_text(field): _sequence(value) for field, value in raw.items() if _text(field) != _SEQUENCE_FIELD}
+        return {_text(field): _sequence(value) for field, value in raw.items() if not _text(field).startswith((_SEQUENCE_FIELD, "~"))}
 
     async def unfinished_score(self, work_key: str) -> int:
         """What *work_key*'s unfinished attempts are charged, by the company each found when its process died."""
@@ -421,8 +432,12 @@ class RetryManager(IRetryTracker):
             args=[epoch, token, self.ttl_seconds],
         )
         pairs = [(_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2)]
-        entries = {epoch_name: _sequence(value) for epoch_name, value in pairs if epoch_name != _SEQUENCE_FIELD}
-        score_before, named = await self._charge(entries, int(before)) if int(before) > 0 else (0, [])
+        entries = {epoch_name: _sequence(value) for epoch_name, value in pairs if not epoch_name.startswith((_SEQUENCE_FIELD, "~"))}
+        # An entry of this very epoch is an attempt of this process that is still running (a process that crashed never starts again under its
+        # epoch): it is not a crash, so neither it nor its count is part of what this start is judged by.
+        live = 1 if entries.pop(epoch, None) is not None else 0
+        crashed = int(before) - live
+        score_before, named = await self._charge(entries, crashed) if crashed > 0 else (0, [])
         # The hash just lived on, and an older epoch it names still needs the set that says who that process was running: keep each such set
         # at least as long as the entry that points at it. Housekeeping: a failure here costs only the older set's earlier expiry (the floor
         # is then charged), so it never fails the start.

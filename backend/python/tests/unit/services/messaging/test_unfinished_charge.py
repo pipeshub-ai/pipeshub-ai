@@ -26,6 +26,8 @@ from app.services.distributed.interface import (
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.fail_safe_retry_tracker import FailSafeRetryTracker
 from app.services.messaging.retry_manager import RetryManager
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 from tests.unit.services.messaging.test_indexing_consumer_delivery import (
     InMemoryRetryTracker,
 )
@@ -498,15 +500,18 @@ class TestSettle:
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="old")
         assert await tracker.unfinished_attempts("r") == 1  # the history (p0) is gone; the newer attempt is counted once
         entries = await tracker._client().hgetall(tracker._entries_key("r"))
-        assert sorted(k.decode() for k in entries) == ["_seq", "p1"] and entries[b"p1"].endswith(b":new")
+        assert sorted(k.decode() for k in entries) == ["_seq", "p1", "~new"] and entries[b"p1"].endswith(b":new")
         # the newer attempt crashes now: scored as a first attempt, alone in its process
         assert await tracker.unfinished_score("r") == attempt_charge(0, first=True)
 
-    async def test_a_settle_whose_entry_is_gone_leaves_no_key(self, tracker) -> None:
+    async def test_a_finish_whose_registration_is_gone_takes_back_nothing(self, tracker) -> None:
+        await _die_running(tracker, ["r", "a"], "p0")
         await tracker.start_charged_attempt("r", "p1", "t1")
-        await tracker._client().delete(tracker._entries_key("r"))
+        await tracker._client().hdel(tracker._entries_key("r"), "~t1")  # the registration is lost (a failover, an expiry)
+        before = await tracker._client().hgetall(tracker._entries_key("r"))
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="t1")
-        assert await tracker.unfinished_attempts("r") == 0
+        assert await tracker._client().hgetall(tracker._entries_key("r")) == before
+        assert await tracker.unfinished_attempts("r") == 2
 
 
 class TestScripts:
@@ -542,15 +547,16 @@ class TestHousekeeping:
             score = await tracker.start_charged_attempt("r", "p2")
         client.expire = real_expire  # type: ignore[method-assign]
         assert score == attempt_charge(1, first=True) + attempt_charge(0, first=False)  # company of two, then alone
-        assert [r for r in caplog.records if r.getMessage() == "retry.running_set_ttl_refresh_failed"]
+        line = logged_line(caplog.records, logging.WARNING, "retry.running_set_ttl_refresh_failed")
+        assert (log_record_fields(line)["outcome"], log_record_fields(line)["error_class"]) == ("failure", "unavailable")
 
     async def test_an_unreadable_company_is_logged_through_the_failure_logger_and_charges_the_floor(self, tracker, caplog) -> None:
         await tracker.start_charged_attempt("r", "p0")
         await tracker._client().set(tracker._build_key("p0", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "not a hash")
         with caplog.at_level(logging.WARNING):
             assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
-        lines = [r for r in caplog.records if r.getMessage() == "retry.running_set_unreadable"]
-        assert len(lines) == 1 and lines[0].outcome == "failure" and lines[0].error_class
+        line = logged_line(caplog.records, logging.WARNING, "retry.running_set_unreadable")
+        assert (log_record_fields(line)["outcome"], log_record_fields(line)["error_class"]) == ("failure", "internal")
 
 
 class TestSettleKeepsLaterAttempts:
@@ -569,3 +575,37 @@ class TestSettleKeepsLaterAttempts:
         await tracker.finish_charged_attempt("r", settled=True, epoch="pA", token="tA")
         assert await tracker.unfinished_attempts("r") == 0
         assert await tracker._client().exists(tracker._entries_key("r")) == 0
+
+
+class TestReviewRound9:
+    async def test_an_attempt_that_never_registered_cannot_erase_other_attempts(self, tracker) -> None:
+        """The running-set write failed before the start script, so the attempt has no registration: its settle deletes nothing."""
+        await tracker.start_charged_attempt("r", "pQ", "tQ")
+        await tracker.start_charged_attempt("r", "pR", "tR")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="pX", token="never-registered")
+        assert await tracker.unfinished_attempts("r") == 2
+        assert sorted(k.decode() for k in await tracker._client().hkeys(tracker._entries_key("r"))) == ["_seq", "pQ", "pR", "~tQ", "~tR"]
+
+    async def test_a_stale_settle_keeps_an_attempt_that_started_after_it_in_another_process(self, tracker) -> None:
+        """A starts in epoch P (sequence 1), Q in another process (2), P's replacement (3). A settles with its stale token: its boundary is its
+        own sequence, so Q (started after A) stays and charges when it crashes."""
+        await tracker.start_charged_attempt("r", "P", "A")
+        await tracker.start_charged_attempt("r", "Q", "tQ")
+        await tracker.start_charged_attempt("r", "P", "A2")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="P", token="A")
+        assert sorted(k.decode() for k in await tracker._client().hkeys(tracker._entries_key("r"))) == ["P", "Q", "_seq", "~A2", "~tQ"]
+        assert await tracker.unfinished_attempts("r") == 2
+        assert await tracker.unfinished_score("r") == 2 * ATTEMPT_UNIT  # both later attempts, each alone in its process, crashed
+
+    async def test_a_live_attempt_of_this_process_is_not_part_of_what_a_waiting_delivery_is_judged_by(self, tracker) -> None:
+        """Four crashes in company of six, then attempt A (running, in this process), then a delivery of the same record that started while
+        A is still unfinished (distributed concurrency off: the in-process claim is the only lock). Its score is the four crashes
+        (10200, under the limit), not the crashes plus A (which would be 13200 or more and give the record up)."""
+        for crash in range(4):
+            await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], f"p{crash}")
+        history = await tracker.unfinished_score("r")
+        assert history == FIRST_CHARGE_FLOOR + 3 * LATER_CHARGE_FLOOR < LIMIT
+        assert await tracker.start_charged_attempt("r", "live", "tA") == history  # A starts
+        assert await tracker.start_charged_attempt("r", "live", "tB") == history  # the waiting delivery
+        await tracker.finish_charged_attempt("r", settled=True, epoch="live", token="tA")  # A succeeded
+        assert await tracker.unfinished_attempts("r") == 1  # B still counts: a crash of it is a first attempt
