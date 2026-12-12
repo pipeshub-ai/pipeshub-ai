@@ -66,4 +66,15 @@ describe('ChatResponse: a question card typed past in the chat', () => {
     slot({ isStreaming: false });
     expect(steps().getAttribute('aria-expanded')).toBe('false');
   });
+
+  it('folds at once when the reply comes in after its run ended, as from another tab', () => {
+    slot({ pendingAskUserQuestion: { assistantMessageId: 'reply-1', payload: PAYLOAD, answers: {}, status: 'pending' } });
+    const { rerender } = render(row({ isLastMessage: true }));
+    expect(steps().getAttribute('aria-expanded')).toBe('true');
+
+    // A history refresh with no run in this chat: the card arrives already replied.
+    slot({ pendingAskUserQuestion: null });
+    rerender(row({ isLastMessage: false, persistedAskUserQuestion: { ...PAYLOAD, repliedInChat: true } }));
+    expect(steps().getAttribute('aria-expanded')).toBe('false');
+  });
 });
