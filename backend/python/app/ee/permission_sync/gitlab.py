@@ -422,8 +422,10 @@ class GitLabProjectsPermissionsMixin:
         another user (the creator), whose grant is not hers. Nothing is created; a failed read raises."""
         c = self.c
         if user_id in (c.retired_token_ids() or set()):
-            # Not an address a current token id shows now: the grant on it is that account's own.
-            taken = c._gitlab_user_addresses | c._token_account_addresses
+            # Not an address a current token id shows now: the grant on it is that account's own. The start-up
+            # account's addresses count only while it is still the token's: after a re-authorisation they are hers.
+            startup = c._gitlab_user_addresses if str(c._gitlab_user_id) in c.current_token_ids() else set()
+            taken = startup | c._token_account_addresses
             return [Permission(email=address, type=PermissionType.OWNER, entity_type=EntityType.USER)
                     for address in sorted(c.retired_token_addresses(user_id) - taken)]
         processor = c.data_entities_processor
