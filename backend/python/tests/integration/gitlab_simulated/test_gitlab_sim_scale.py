@@ -98,7 +98,6 @@ async def _scale_sync(world, size: str, *, trace: bool) -> None:
     with Measurement(gl, "incremental", trace=trace) as again:
         await world.sync()
     runs.append(again.result)
-    _RUNS[(world.backend, size)] = runs, sw.digest()
     _record(size, runs, sw.digest(), counts)
     assert len(await world.by_type("TICKET")) == shape.issues
     assert len(await world.by_type("PULL_REQUEST")) == shape.mrs
@@ -106,6 +105,7 @@ async def _scale_sync(world, size: str, *, trace: bool) -> None:
     assert diff.clean(), diff
     over = [msg for r in runs for msg in _within(size, r)]
     assert not over, "\n".join(over)
+    _RUNS[(world.backend, size)] = runs, sw.digest()  # only a run that passed is reused by the cost checks
 
 
 
