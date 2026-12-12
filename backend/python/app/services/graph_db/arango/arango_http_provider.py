@@ -25347,23 +25347,37 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FILTER u != null
             FOR ref IN @refs
                 {window}
-                LET hits = (
-                    FOR pos IN (LENGTH(win) > 0 ? 0..(LENGTH(win) - 1) : [])
+                LET positions = LENGTH(win) > 0 ? 0..(LENGTH(win) - 1) : []
+                // Rows an app-level grant admits, and the rows that need the role check, are two subqueries beside each
+                // other. The role subquery sits one subquery deep, not two: ArangoDB's planning time grows with how
+                // deep the subqueries nest (the same role subquery planned in 18 ms flat and 35 ms in a second subquery).
+                // Domain, "anyone" and link shares grant no access, as in every other access check.
+                LET app_hits = (
+                    FOR pos IN positions
                         LET rec = win[pos]
-                        LET app_granted = rec.connectorId IN @app_level_connector_ids
-                        // Domain, "anyone" and link shares grant no access, as in
-                        // every other access check.
-                        LET checked = (
-                            FOR needed IN (app_granted ? [] : [1])
-                                {record_role}
-                                LET role = IS_ARRAY(permission_role)
-                                    ? (LENGTH(permission_role) > 0 ? permission_role[0] : null)
-                                    : permission_role
-                                RETURN role != null AND role != ""
-                        )
-                        FILTER app_granted OR checked[0] == true
+                        FILTER rec.connectorId IN @app_level_connector_ids
                         LIMIT @limit
                         RETURN {{pos: pos, row: {projection}}}
+                )
+                LET checked_hits = (
+                    FOR pos IN positions
+                        LET rec = win[pos]
+                        FILTER NOT (rec.connectorId IN @app_level_connector_ids)
+                        {record_role}
+                        LET role = IS_ARRAY(permission_role)
+                            ? (LENGTH(permission_role) > 0 ? permission_role[0] : null)
+                            : permission_role
+                        FILTER role != null AND role != ""
+                        LIMIT @limit
+                        RETURN {{pos: pos, row: {projection}}}
+                )
+                // Each part is already the first @limit of its kind in window order, so the first @limit of both are the
+                // first @limit of the window.
+                LET hits = (
+                    FOR hit IN APPEND(app_hits, checked_hits)
+                        SORT hit.pos
+                        LIMIT @limit
+                        RETURN hit
                 )
                 RETURN {{id: ref.id, hits: hits, window_size: LENGTH(win), capped: capped,
                          last: LENGTH(win) > 0 ? LAST(win)._key : null}}
@@ -28868,62 +28882,36 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         RETURN perm.role
             )
 
-            // Path 3: User -> Group -> target (MIN of user->group and group->target roles)
-            LET path3_roles = (
-                FOR user_group_perm IN permission
-                    FILTER user_group_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
-                    AND user_group_perm.type == "USER"
-                    AND STARTS_WITH(user_group_perm._to, "groups/")
-                    AND DOCUMENT(user_group_perm._to) != null
-                    AND user_group_perm.role != null
-                    AND user_group_perm.role != ""
-                    FOR group_target_perm IN permission
-                        FILTER group_target_perm._from == user_group_perm._to
-                        AND group_target_perm._to IN permission_targets
+            // Paths 3 and 5, one loop: User -> Group or Role -> target (MIN of the user's and the target grant's roles).
+            // A group's grant on the target is a GROUP or ROLE grant, a role's only a ROLE grant. Two loops that differ
+            // in that one test cost ArangoDB's planner a second copy of the whole walk.
+            LET path35_roles = (
+                FOR user_member_perm IN permission
+                    FILTER user_member_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
+                    AND user_member_perm.type == "USER"
+                    AND (STARTS_WITH(user_member_perm._to, "groups/") OR STARTS_WITH(user_member_perm._to, "roles/"))
+                    AND DOCUMENT(user_member_perm._to) != null
+                    AND user_member_perm.role != null
+                    AND user_member_perm.role != ""
+                    FOR member_target_perm IN permission
+                        FILTER member_target_perm._from == user_member_perm._to
+                        AND member_target_perm._to IN permission_targets
                         // a grant held through the link counts only on a target in the link's connector
-                        AND user_group_perm._from IN (group_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
-                        AND (group_target_perm.type == "GROUP" OR group_target_perm.type == "ROLE")
-                        AND group_target_perm.role != null
-                        AND group_target_perm.role != ""
+                        AND user_member_perm._from IN (member_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
+                        AND (member_target_perm.type == "ROLE"
+                             OR (member_target_perm.type == "GROUP" AND STARTS_WITH(user_member_perm._to, "groups/")))
+                        AND member_target_perm.role != null
+                        AND member_target_perm.role != ""
                         // Only a principal of the target's own organization counts. The two documents are read into
                         // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
                         // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
-                        LET org_member_doc = DOCUMENT(user_group_perm._to)
-                        LET org_target_doc = DOCUMENT(group_target_perm._to)
+                        LET org_member_doc = DOCUMENT(user_member_perm._to)
+                        LET org_target_doc = DOCUMENT(member_target_perm._to)
                         FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        // MIN of user->group role and group->target role
-                        RETURN (role_priority[user_group_perm.role] < role_priority[group_target_perm.role])
-                            ? user_group_perm.role
-                            : group_target_perm.role
-            )
-
-            // Path 5: User -> Role -> target (MIN of user->role and role->target roles)
-            LET path5_roles = (
-                FOR user_role_perm IN permission
-                    FILTER user_role_perm._from IN APPEND(principal_ids, [{user_var}._id], true)
-                    AND user_role_perm.type == "USER"
-                    AND STARTS_WITH(user_role_perm._to, "roles/")
-                    AND DOCUMENT(user_role_perm._to) != null
-                    AND user_role_perm.role != null
-                    AND user_role_perm.role != ""
-                    FOR role_target_perm IN permission
-                        FILTER role_target_perm._from == user_role_perm._to
-                        AND role_target_perm._to IN permission_targets
-                        // a grant held through the link counts only on a target in the link's connector
-                        AND user_role_perm._from IN (role_target_perm._to IN kh_in_connector ? principal_ids : [{user_var}._id])
-                        AND role_target_perm.type == "ROLE"
-                        AND role_target_perm.role != null
-                        AND role_target_perm.role != ""
-                        // Only a principal of the target's own organization counts. The two documents are read into
-                        // variables: compared in place, ArangoDB's propagate-constant-attributes rule rewrites
-                        // DOCUMENT(..).orgId on both sides once the target's org is pinned by another filter.
-                        LET org_member_doc = DOCUMENT(user_role_perm._to)
-                        LET org_target_doc = DOCUMENT(role_target_perm._to)
-                        FILTER {aql_group_or_role_of_org("org_member_doc", "org_target_doc.orgId")}
-                        // MIN of user->role and role->target roles
-                        RETURN (role_priority[user_role_perm.role] < role_priority[role_target_perm.role])
-                            ? user_role_perm.role
-                            : role_target_perm.role
+                        // MIN of the user's role and the target grant's role
+                        RETURN (role_priority[user_member_perm.role] < role_priority[member_target_perm.role])
+                            ? user_member_perm.role
+                            : member_target_perm.role
             )
 
             // Path 7: User -> Team -> target, the role the team's grant gives
@@ -28968,8 +28956,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Combine all roles from all paths
             LET all_roles = UNION(
                 NOT_NULL(path1_roles, []),
-                NOT_NULL(path3_roles, []),
-                NOT_NULL(path5_roles, []),
+                NOT_NULL(path35_roles, []),
                 NOT_NULL(path7_roles, []),
                 NOT_NULL(path9_roles, [])
             )
