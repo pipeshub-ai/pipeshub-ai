@@ -764,6 +764,49 @@ REDIS_MODE=standalone, and the client then connected to localhost.
 {{- end -}}
 
 {{/*
+The message broker is Redis Streams, Kafka or PostgreSQL (the app's PIPESHUB_STORE=postgres runtime); anything else (a
+typo) is refused. The app reads MESSAGE_BROKER case-insensitively, so the chart accepts any case and renders it
+lowercase (pipeshub-ai.brokerType); anything else (a would render no broker and take the other checks' branches silently.
+*/}}
+{{- define "pipeshub-ai.brokerType" -}}
+{{- .Values.messageBroker.type | default "redis" | toString | trim | lower -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.validateMessageBroker" -}}
+{{- $type := include "pipeshub-ai.brokerType" . -}}
+{{- if not (has $type (list "redis" "kafka" "postgres")) -}}
+{{- fail (printf "messageBroker.type is %q: use \"redis\" (Redis Streams, the default), \"kafka\" or \"postgres\"." $type) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The live Kafka StatefulSet of this release as JSON ("{}" when there is none, and always under `helm template`).
+A named define so a test can hand the check a chosen answer.
+*/}}
+{{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
+{{- lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-kafka" (include "pipeshub-ai.fullname" .)) | toJson -}}
+{{- end -}}
+
+{{/*
+Refuses moving a release off Kafka while its Kafka StatefulSet (.statefulSet, or empty) exists: events still queued in
+Kafka would never be read, and nothing here drains them. .type is messageBroker.type. The cause is the live StatefulSet,
+not the values: the usual way to meet this is an upgrade that no longer sets messageBroker.type=kafka (an older
+values file, or a preset that now defaults to Redis).
+*/}}
+{{- define "pipeshub-ai.brokerSwitchCheck" -}}
+{{- if and .statefulSet (ne (toString .type) "kafka") -}}
+{{- fail (printf "messageBroker.type is %q, but this release runs Kafka (StatefulSet %s): events still queued in Kafka would never be read, and moving an existing release from Kafka to Redis Streams is not supported yet. To keep Kafka, add --set messageBroker.type=kafka to the upgrade (--reuse-values and --reset-then-reuse-values keep a type=kafka the release was installed with; a new values file such as this chart's values-local.yaml needs the flag). Nothing was changed." (toString .type) (.statefulSet.metadata.name | default "kafka")) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* On an upgrade, the Kafka check against the release's Kafka StatefulSet. lookup reads nothing under `helm template`. */}}
+{{- define "pipeshub-ai.brokerUpgradeCheck" -}}
+{{- if .Release.IsUpgrade -}}
+{{- include "pipeshub-ai.brokerSwitchCheck" (dict "statefulSet" (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) "type" (include "pipeshub-ai.brokerType" .)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Validate that each store the app is told to use is actually deployed.
 
 The services default DATA_STORE to arangodb and read KV_STORE_TYPE as given,
@@ -1949,7 +1992,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             
             # Message broker config
             - name: MESSAGE_BROKER
-              value: {{ .Values.messageBroker.type | default "redis" | quote }}
+              value: {{ include "pipeshub-ai.brokerType" . | quote }}
             - name: REDIS_STREAMS_MAXLEN
               value: {{ .Values.messageBroker.redisStreamsMaxLen | default "500000" | quote }}
             - name: REDIS_STREAMS_RETENTION_MODE
@@ -1959,7 +2002,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FAIR_SCHEDULING_LANE_ASSIGNMENT
               value: {{ .Values.messageBroker.laneAssignment | default "assigned" | quote }}
 
-            {{- if eq .Values.messageBroker.type "kafka" }}
+            {{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
             - name: KAFKA_BROKERS
               value: "{{ include "pipeshub-ai.fullname" . }}-kafka:9092"
             {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}

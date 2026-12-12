@@ -19,7 +19,7 @@ your own values file layered on top).
 
 | Preset | File | Use for | Footprint |
 |--------|------|---------|-----------|
-| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app, single-node Mongo replica set, 1× Kafka/Redis/Qdrant/Neo4j, RWO storage |
+| Local  | `values-local.yaml` | kind, minikube, k3d, k3s, Docker Desktop | 1× app, single-node Mongo replica set, 1× Redis (also the message broker, Redis Streams)/Qdrant/Neo4j, RWO storage. No Kafka or ZooKeeper unless `--set messageBroker.type=kafka` |
 | AWS EKS | `values-eks.yaml` | Amazon EKS. No NFS. One command: `deployment/helm/aws/deploy.sh --domain HOST --region REGION`. Guide: [docs/deployment/aws-eks.md](../../../docs/deployment/aws-eks.md) | gp3 per database, MongoDB ×3, Redis master+replica, Qdrant ×3, Neo4j ×1 |
 | Cloud HA | `values-cloud.yaml` | GKE, AKS, any cluster that already has RWX storage | 2× app + HPA, Bitnami Mongo ×3 data members (no arbiter), Kafka. Not for EKS |
 
@@ -239,6 +239,29 @@ limit: its mongod runs on the node's soft limit. Check what a pod really has, fo
 ```bash
 kubectl exec <pod> -- sh -c 'grep "open files" /proc/1/limits'
 ```
+
+## Message broker: Redis Streams or Kafka
+
+`messageBroker.type` is `redis` (Redis Streams on the Redis store, the default) or `kafka` (a Kafka StatefulSet and
+ZooKeeper), or `postgres` for the app's PostgreSQL runtime (nothing is deployed for it by this value); any other value is refused. The local preset (`values-local.yaml`, what
+`deployment/helm/local-setup-kind-cluster.sh` installs) uses Redis, so a local install runs no Kafka or ZooKeeper
+pods. To run Kafka there: `--set messageBroker.type=kafka` (the `kafka` and `zookeeper` sections of the preset then
+apply, and the kind script waits for them as well).
+
+Redis then holds queued work, not a cache. The preset's Redis sets `maxmemory-policy noeviction` and a `maxmemory`
+(768mb) below its memory limit (1536Mi), so a backlog makes Redis refuse writes instead of dropping queued events or
+being OOM-killed. If you override `redis.commonConfiguration`, keep those two lines and keep `maxmemory` below
+`redis.master.resources.limits.memory`.
+
+**Upgrading a release that runs Kafka.** An upgrade whose values now say `redis` is refused while the release's Kafka
+StatefulSet exists: events still queued in Kafka would never be read, and moving an existing release from Kafka to
+Redis Streams is not supported yet. Keep Kafka by adding `--set messageBroker.type=kafka` to the upgrade. Nothing is
+changed when the upgrade is refused. `--reuse-values` and `--reset-then-reuse-values` (Helm 3.14 or later) keep a `type=kafka` the release was installed with; a new values file, such as this chart's `values-local.yaml`, needs the flag. `messageBroker.type` is read in any case (`Redis`, `KAFKA`) and rendered lowercase.
+
+The check reads the live StatefulSet with Helm's `lookup`, which works on `helm install`/`helm upgrade` (and
+`--dry-run=server`) but returns nothing under `helm template`, `helm install --dry-run=client`, and tools that
+render with `helm template` such as Argo CD. In those the chart cannot see the release, so the check does not run:
+set `messageBroker.type=kafka` in your values for a release that runs Kafka, and do not rely on the render to refuse.
 
 ## Redis: standalone, self-hosted cluster, or AWS MemoryDB
 
