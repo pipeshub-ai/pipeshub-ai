@@ -210,22 +210,46 @@ def _is_connectivity_error(exc: BaseException) -> bool:
 
 
 _NAME_RESOLUTION_TOKENS = (
-    # The wording of the guarded dialer in model_egress, which not every lookup failure chains a gaierror to.
+    # The wording of the guarded dialers (model_egress, ai_mode.guard), which not every lookup failure chains a gaierror to.
     "does not resolve",
-    "looking up model endpoint",
     "name or service not known",
     "nameresolutionerror",
-    "temporary failure in name resolution",
     "getaddrinfo",
     "nodename nor servname provided",
 )
+# A lookup that ran out of time (both guarded dialers' wording) or that the resolver failed for now (EAI_AGAIN).
+_LOOKUP_UNFINISHED_TOKENS = (
+    "timed out looking up",
+    "temporary dns failure",
+    "temporary failure in name resolution",
+)
+_LOOKUP_UNFINISHED_DETAIL = (
+    "The hostname in these settings could not be looked up just now, so no connection was attempted. "
+    "The name may be right: check that DNS answers where PipesHub runs, then try again."
+)
+
+
+def _name_lookup_unfinished(exc: BaseException) -> bool:
+    """Whether the hostname's lookup timed out or failed for now. The name may be right, so advice about its
+    spelling is wrong, and no port was dialled, so advice about a firewall or the server is wrong too."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror) and current.errno == socket.EAI_AGAIN:
+            return True
+        if any(token in str(current).lower() for token in _LOOKUP_UNFINISHED_TOKENS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _name_resolution_failed(exc: BaseException) -> bool:
     """Whether the endpoint's hostname never resolved, as opposed to resolving and then refusing the connection.
 
     The two have different fixes: a name that is wrong or unknown here, versus a server that is down or
-    firewalled off at an address that is fine.
+    firewalled off at an address that is fine. Also true of a lookup that only failed for now, so ask
+    ``_name_lookup_unfinished`` first.
     """
     seen: set[int] = set()
     current: BaseException | None = exc
@@ -631,17 +655,29 @@ async def _model_setup_failed_response(
         )
     # A model on this machine or network that never accepted the connection is unreachable, not slow:
     # "try again" cannot help, so it is answered below with what blocks a connection instead.
-    never_connected = _connect_timed_out(e) and not _llm_health_check_needs_outbound(provider or "", configuration)
+    # A lookup that timed out is a connect timeout too, but it never dialled the port: it stays a timeout.
+    lookup_unfinished = _name_lookup_unfinished(e)
+    never_connected = (
+        _connect_timed_out(e)
+        and not lookup_unfinished
+        and not _llm_health_check_needs_outbound(provider or "", configuration)
+    )
     if _timed_out(e) and not never_connected:
+        if lookup_unfinished:
+            timeout_message = (
+                f"Couldn't reach {_provider_display_name(provider)} at the endpoint in these settings. "
+                f"{_LOOKUP_UNFINISHED_DETAIL}"
+            )
+        else:
+            timeout_message = (
+                f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
+                "The settings may be fine: try again, and check that the endpoint is up and not overloaded."
+            )
         return JSONResponse(
             status_code=504,
             content={
                 "status": "error",
-                "message": _with_provider_reason(
-                    f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
-                    "The settings may be fine: try again, and check that the endpoint is up and not overloaded.",
-                    provider, reason,
-                ),
+                "message": _with_provider_reason(timeout_message, provider, reason),
                 "details": {"provider": provider, "model": model, "error_code": "timeout", "reason": shown},
             },
         )
@@ -652,7 +688,9 @@ async def _model_setup_failed_response(
             return _outbound_connectivity_error_response(provider or "", model)
         provider_name = _provider_display_name(provider)
         # Which step of connecting failed decides what the admin should go and change.
-        if _name_resolution_failed(e):
+        if lookup_unfinished:
+            detail = _LOOKUP_UNFINISHED_DETAIL
+        elif _name_resolution_failed(e):
             detail = (
                 "The hostname in these settings did not resolve, so no connection was attempted. "
                 "Check its spelling, and that the name resolves where PipesHub runs."

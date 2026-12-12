@@ -477,7 +477,7 @@ async def _unreachable(config: dict, error: BaseException) -> tuple[int, dict]:
 async def test_a_hostname_that_does_not_resolve_is_named_as_the_fault() -> None:
     status, body = await _unreachable(_ON_THE_HOST, _unresolved())
     assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
-    assert "did not resolve" in body["message"]
+    assert "did not resolve" in body["message"] and "spelling" in body["message"]
     assert "firewall" not in body["message"] and "127.0.0.1" not in body["message"]
 
 
@@ -510,3 +510,36 @@ async def test_a_hosted_provider_that_never_connected_still_times_out_and_gets_n
 async def test_a_local_model_that_connected_and_then_ran_out_of_time_is_still_a_slow_model() -> None:
     status, body = await _unreachable(_ON_THE_HOST, httpx.ReadTimeout(""))
     assert (status, body["details"]["error_code"]) == (504, "timeout")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Timed out looking up model endpoint 'ollama.internal'",  # app.utils.model_egress
+        "timed out looking up a local model endpoint",  # app.ai_mode.guard
+    ],
+)
+async def test_a_hostname_lookup_that_timed_out_is_neither_a_wrong_name_nor_a_firewall(text: str) -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _chained(httpx.ConnectTimeout(text), TimeoutError()))
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
+    message = body["message"]
+    assert "could not be looked up" in message
+    assert "did not resolve" not in message and "spelling" not in message and "firewall" not in message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Temporary DNS failure looking up model endpoint 'ollama.internal'",  # app.utils.model_egress
+        "a local model endpoint does not resolve",  # app.ai_mode.guard, which words every lookup failure alike
+    ],
+)
+async def test_a_lookup_the_resolver_failed_for_now_is_not_a_wrong_name(text: str) -> None:
+    import socket
+
+    error = _chained(httpx.ConnectError(text), socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"))
+    status, body = await _unreachable(_ON_THE_HOST, error)
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    message = body["message"]
+    assert "could not be looked up" in message
+    assert "did not resolve" not in message and "spelling" not in message and "firewall" not in message
