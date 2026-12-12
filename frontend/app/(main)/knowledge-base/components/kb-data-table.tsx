@@ -62,6 +62,8 @@ interface KbDataTableProps {
   showSourceColumn?: boolean;
   showCheckbox?: boolean;
   hasActiveFilters?: boolean;
+  /** An Author filter is set: the empty state says nothing you can access is by them. */
+  hasAuthorFilter?: boolean;
   hasSearchQuery?: boolean;
   /** Clears the search; shown as a button on the no-results state. */
   onClearSearch?: () => void;
@@ -103,6 +105,7 @@ export function KbDataTable({
   showSourceColumn = false,
   showCheckbox = true,
   hasActiveFilters = false,
+  hasAuthorFilter = false,
   hasSearchQuery = false,
   onClearSearch,
   hasCollections = false,
@@ -372,6 +375,8 @@ export function KbDataTable({
               <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center', maxWidth: 420, padding: `0 ${PAGE_PADDING_X}` }}>
                 {hasSearchQuery
                   ? t('kb.searchEmptyHint')
+                  : hasActiveFilters && hasAuthorFilter
+                    ? t('kb.authorFilterEmptyHint')
                   : hasActiveFilters
                     ? t('kb.adjustFiltersHint')
                     : pageViewMode === 'all-records'

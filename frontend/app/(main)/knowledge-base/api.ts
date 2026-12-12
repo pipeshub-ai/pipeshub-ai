@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from 'axios';
 import { parseRetryAfter } from '@/lib/api/api-error';
 import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
 import { asArray } from '@/lib/utils/safe';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
@@ -251,6 +252,7 @@ export const KnowledgeHubApi = {
    * The Author filter's options: people whose name starts with `q` who authored a record the caller can read in
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
    * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
+   * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
    */
   async searchAuthors(
     params: { q: string; connectorIds?: string[] },
@@ -260,14 +262,15 @@ export const KnowledgeHubApi = {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
-        limit: 20,
+        limit: PEOPLE_LOOKUP_LIMIT,
+        members: true,
       },
       signal,
       suppressErrorToast: true,
     });
     return asArray(Array.isArray(data) ? (data as Array<Partial<KnowledgeHubPerson> | null>) : null).flatMap((row) => {
       if (!row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string') return [];
-      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true }];
+      return [{ id: row.id, name: row.name, isCurrentUser: row.isCurrentUser === true, linked: row.linked !== false }];
     });
   },
 

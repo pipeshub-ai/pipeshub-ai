@@ -438,7 +438,7 @@ async def test_the_route_on_a_store_that_does_not_serve_the_scan_answers_the_cal
     world = World(users=[ADA, PRIYA], links={"u-priya": authored("a1")}, readable={"a1"})
     with _Route(world) as route:
         route.graph.serves = MagicMock(side_effect=lambda m: m != "get_recent_record_keys")
-        assert [p.id for p in await route.call(q="")] == [ME_KEY]
+        assert [(p.id, p.linked) for p in await route.call(q="")] == [(ME_KEY, True), ("u-priya", False)]
 
 
 async def test_every_read_names_the_context_org() -> None:
@@ -504,7 +504,7 @@ class _Route:
         request = MagicMock()
         request.state.user = {"orgId": ORG, "userId": USER, "email": "ada@acme.test"}
         request.app.container.logger.return_value = MagicMock()
-        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, **params}
+        args = {"q": "", "agentKey": None, "role": "author", "limit": 20, "connectorIds": None, "members": True, **params}
         return await et.search_people(request, graph_provider=self.graph, **args)
 
 
@@ -516,8 +516,9 @@ def _world() -> World:
 async def test_route_lists_the_caller_then_recent_readable_authors() -> None:
     with _Route(_world()) as route:
         got = [p.model_dump() for p in await route.call(q="")]
-    assert got == [{"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True},
-                   {"id": "u-priya", "name": "Priya Shah", "isCurrentUser": False}]
+    assert got == [{"id": ME_KEY, "name": "Ada Lovelace", "isCurrentUser": True, "linked": True},
+                   {"id": "u-priya", "name": "Priya Shah", "isCurrentUser": False, "linked": True},
+                   {"id": "u-pradeep", "name": "Pradeep Rao", "isCurrentUser": False, "linked": False}]
 
 
 async def test_route_limit_one_is_the_caller_alone() -> None:
@@ -528,8 +529,8 @@ async def test_route_limit_one_is_the_caller_alone() -> None:
 async def test_route_editor_role_reads_the_editor_edge_only() -> None:
     world = World(users=[ADA, PRIYA], links={"u-priya": [("a0", "LAST_MODIFIED_BY")]}, readable={"a0"})
     with _Route(world) as route:
-        assert [p.id for p in await route.call(q="")] == [ME_KEY]
-        assert [p.id for p in await route.call(q="", role="editor")] == [ME_KEY, "u-priya"]
+        assert [(p.id, p.linked) for p in await route.call(q="")] == [(ME_KEY, True), ("u-priya", False)]
+        assert [(p.id, p.linked) for p in await route.call(q="", role="editor")] == [(ME_KEY, True), ("u-priya", True)]
 
 
 @pytest.mark.parametrize("doc", [{**ME, "isActive": False}, {**ME, "kind": "service"}])

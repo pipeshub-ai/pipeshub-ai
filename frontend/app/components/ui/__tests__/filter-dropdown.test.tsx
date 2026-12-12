@@ -73,3 +73,35 @@ describe('FilterDropdown with values chosen (accessibility)', () => {
     expect(screen.queryByText('is any of')).toBeNull();
   });
 });
+
+describe('FilterDropdown groups', () => {
+  it('heads a run of grouped options once, with its note, and leaves ungrouped options unheaded', () => {
+    render(
+      <Theme>
+        <FilterDropdown
+          label="Author"
+          options={[
+            { value: 'a', label: 'Ana' },
+            { value: 'b', label: 'Bo', group: 'Other members', groupNote: 'Nothing by them here.' },
+            { value: 'c', label: 'Cy', group: 'Other members', groupNote: 'Nothing by them here.' },
+          ]}
+          selectedValues={[]}
+          onSelectionChange={vi.fn()}
+        />
+      </Theme>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Author/ }));
+    expect(screen.getAllByText('Other members')).toHaveLength(1);
+    expect(screen.getAllByText('Nothing by them here.')).toHaveLength(1);
+    const [ana, head, bo] = ['Ana', 'Other members', 'Bo'].map((text) => screen.getByText(text));
+    expect(ana!.compareDocumentPosition(head!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(head!.compareDocumentPosition(bo!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // A screen reader hears the heading and note with each grouped option, and nothing extra with the others.
+    const described = (name: string) =>
+      (screen.getByRole('checkbox', { name }).getAttribute('aria-describedby') ?? '')
+        .split(' ').filter(Boolean).map((id) => document.getElementById(id)?.textContent);
+    expect(described('Bo')).toEqual(['Other members', 'Nothing by them here.']);
+    expect(described('Cy')).toEqual(['Other members', 'Nothing by them here.']);
+    expect(described('Ana')).toEqual([]);
+  });
+});

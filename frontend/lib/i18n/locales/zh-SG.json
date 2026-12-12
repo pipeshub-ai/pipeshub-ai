@@ -586,7 +586,10 @@
     "applyFilters": "应用筛选",
     "sort": "排序",
     "sortAscending": "升序",
-    "sortDescending": "降序"
+    "sortDescending": "降序",
+    "otherMembers": "其他成员",
+    "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
+    "authorsMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
   },
   "form": {
     "leaveBlankToKeep": "留空则保留现有值。",
@@ -957,7 +960,8 @@
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
     "uploadExtrasNotice": "优先索引这些文件",
     "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
-    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。"
+    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。",
+    "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2298,7 +2302,10 @@
       "cleared": "筛选已清除",
       "clearedDescription": "您的下一个问题不再受作者限制。",
       "removeChip": "移除 {{name}}",
-      "selectedCount_other": "已选择 {{count}} 项"
+      "selectedCount_other": "已选择 {{count}} 项",
+      "groupOtherMembers": "其他成员",
+      "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
+      "peopleMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
     },
     "quickFilters": {
       "tab": "快速筛选",

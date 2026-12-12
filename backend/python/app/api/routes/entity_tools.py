@@ -83,6 +83,7 @@ from app.api.routes.search import (
     _retrieve_fetch_limit,
 )
 from app.config.constants.arangodb import CollectionNames
+from app.config.constants.service import OAuthScopes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.mentions import MAX_MENTIONS, parse_mentions
@@ -98,6 +99,7 @@ from app.modules.retrieval.people_lookup import (
     MIN_QUERY_CHARS as PEOPLE_MIN_QUERY_CHARS,
 )
 from app.modules.retrieval.people_lookup import (
+    add_org_members,
     lookup_readable_people,
     lookup_recent_people,
     narrowed,
@@ -295,6 +297,15 @@ class PersonOption(BaseModel):
     id: str
     name: str
     isCurrentUser: bool
+    # False for an org member listed without a readable record by them in this scope: picking them matches nothing.
+    linked: bool = True
+
+
+def _may_list_members(request: Request) -> bool:
+    """Whether the org's member list may be added: always for a sign-in, and for an OAuth app or token only with the
+    scope ``GET /users`` asks for, so a search-only token lists no one it could not list before."""
+    user = getattr(request.state, "user", None) or {}
+    return not user.get("isOAuth", False) or OAuthScopes.USER_READ.value in (user.get("oauthScopes") or [])
 
 
 async def _agent_filters(
@@ -376,6 +387,7 @@ async def search_people(
     role: Literal["author", "editor"] = "author",
     limit: int = Query(PEOPLE_MAX_LIMIT, ge=1, le=PEOPLE_MAX_LIMIT),
     connectorIds: str | None = Query(None, max_length=PEOPLE_CONNECTOR_IDS_MAX_LENGTH, pattern=_CONNECTOR_IDS_PATTERN),
+    members: bool = Query(False),  # noqa: FBT001 - a query parameter
     graph_provider: IGraphDBProvider = Depends(_graph_provider),
 ) -> list[PersonOption]:
     """People to pick in an Author (or, with ``role=editor``, a Last modified by) filter: those whose name starts with
@@ -383,7 +395,8 @@ async def search_people(
     agent's knowledge when ``agentKey`` is given and inside ``connectorIds`` (apps or collections) when given. An empty
     ``q`` lists the caller first, then the people linked by that role to the caller's most recent searchable (indexed)
     readable records (up to ``RECENT_RECORD_SCAN`` of them), newest first by the record's source last-modified time,
-    else its update time. A listed person is named by their name; an exact-email search may not find them."""
+    else its update time. A listed person is named by their name; an exact-email search may not find them.
+    ``members`` also lists the org's other members after them (``add_org_members``), marked ``linked`` false."""
     org_id, user_id = _user(request)
     asked = " ".join(q.split())
     if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:
@@ -414,10 +427,12 @@ async def search_people(
                 graph_provider, context, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
                 caller={"id": me_key, "name": name, "isCurrentUser": True} if name else None,
             )
-            return [PersonOption(**p) for p in people]
-        people = await lookup_readable_people(
-            graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
-        )
+        else:
+            people = await lookup_readable_people(
+                graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+            )
+        if members and _may_list_members(request):
+            people = await add_org_members(graph_provider, org_id, people, q=asked, limit=limit, caller_nodes=mine)
     except PermissionVerificationUnavailableError as exc:
         logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
         raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc

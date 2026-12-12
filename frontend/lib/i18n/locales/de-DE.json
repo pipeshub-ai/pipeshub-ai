@@ -570,7 +570,10 @@
     "applyFilters": "Filter anwenden",
     "sort": "Sortieren",
     "sortAscending": "Aufsteigend",
-    "sortDescending": "Absteigend"
+    "sortDescending": "Absteigend",
+    "otherMembers": "Weitere Mitglieder",
+    "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
+    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
   },
   "form": {
     "leaveBlankToKeep": "Leer lassen, um den vorhandenen Wert zu behalten.",
@@ -939,7 +942,8 @@
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",
     "uploadExtrasNotice": "Diese Dateien zuerst indexieren",
     "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition.",
-    "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen."
+    "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen.",
+    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2297,7 +2301,10 @@
       "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
       "removeChip": "{{name}} entfernen",
       "selectedCount_one": "{{count}} ausgewählt",
-      "selectedCount_other": "{{count}} ausgewählt"
+      "selectedCount_other": "{{count}} ausgewählt",
+      "groupOtherMembers": "Weitere Mitglieder",
+      "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
+      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
     },
     "quickFilters": {
       "tab": "Schnellfilter",

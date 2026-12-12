@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
-import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType } from '@/app/components/ui';
+import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType, type FilterOption } from '@/app/components/ui';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -27,6 +27,7 @@ import { KbSortMenu } from './kb-sort-menu';
 import { MAX_AUTHOR_IDS, PARAM_AUTHOR_IDS, authorIdsOverCap } from '../url-params';
 import { KnowledgeHubApi } from '../api';
 import { authorScopeConnectorIds } from '../utils/author-scope';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 
 interface KBFilterBarProps {
   pageViewMode: PageViewMode;
@@ -79,7 +80,8 @@ const MIN_AUTHOR_QUERY = 2;
 function useAuthorOptions(connectorIds: string[] | undefined) {
   const { t } = useTranslation();
   const [people, setPeople] = useState<KnowledgeHubPerson[]>([]);
-  const [named, setNamed] = useState<Record<string, KnowledgeHubPerson>>({});
+  // Each row with the scope it was looked up in: a name holds everywhere, `linked` only in that scope.
+  const [seen, setSeen] = useState<Record<string, { row: KnowledgeHubPerson; scope: string }>>({});
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | undefined>(undefined);
   const latest = useRef<AbortController | null>(null);
@@ -104,7 +106,7 @@ function useAuthorOptions(connectorIds: string[] | undefined) {
         .then((rows) => {
           if (latest.current !== controller) return;
           setPeople(rows);
-          setNamed((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, row])) }));
+          setSeen((known) => ({ ...known, ...Object.fromEntries(rows.map((row) => [row.id, { row, scope: scopeKey }])) }));
           setMessage(rows.length === 0 ? t('filter.authorsNone') : undefined);
         })
         .catch(() => {
@@ -120,6 +122,12 @@ function useAuthorOptions(connectorIds: string[] | undefined) {
   );
 
   useEffect(() => () => latest.current?.abort(), []);
+
+  const named = useMemo(
+    () => Object.fromEntries(Object.entries(seen).map(([id, { row, scope }]) =>
+      [id, scope === scopeKey ? row : { ...row, linked: undefined }])) as Record<string, KnowledgeHubPerson>,
+    [seen, scopeKey],
+  );
 
   return { people, named, loading, message, search };
 }
@@ -315,22 +323,26 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
     const label = (person: KnowledgeHubPerson) =>
       person.isCurrentUser ? t('filter.authorYou', { name: person.name }) : (person.name as string);
     const chosen = [...new Set([...(draftAuthorIds ?? []), ...(appliedAuthorIds ?? [])])];
-    const seen = new Set<string>();
-    const options: { value: string; label: string; customIcon?: React.ReactNode }[] = [];
-    // Chosen people stay listed (and named) whatever the current lookup returns.
-    for (const id of chosen) {
-      seen.add(id);
-      const person = namedAuthors[id] ?? listedAuthors[id];
-      options.push(person?.name?.trim()
-        ? { value: id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> }
-        : { value: id, label: t('filter.authorUnlisted') });
-    }
-    for (const person of authorPeople) {
-      if (seen.has(person.id) || !person.name?.trim()) continue;
-      seen.add(person.id);
-      options.push({ value: person.id, label: label(person), customIcon: <PersonMark name={person.name} size={16} /> });
-    }
-    return options;
+    const seen = new Set<string>(chosen);
+    const option = (id: string, person: KnowledgeHubPerson | undefined): FilterOption =>
+      person?.name?.trim()
+        ? {
+            value: id,
+            label: label(person),
+            customIcon: <PersonMark name={person.name} size={16} />,
+            ...(person.linked === false
+              ? { group: t('filter.otherMembers'), groupNote: t('filter.otherMembersNote') }
+              : {}),
+          }
+        : { value: id, label: t('filter.authorUnlisted') };
+    // Chosen people stay listed (and named) whatever the current lookup returns, first in their group.
+    const chosenOptions = chosen.map((id) => option(id, namedAuthors[id] ?? listedAuthors[id]));
+    const listed = authorPeople
+      .filter((person) => !seen.has(person.id) && person.name?.trim())
+      .map((person) => option(person.id, person));
+    const options = [...chosenOptions, ...listed];
+    // Members with nothing you can read here come after the authors, under their own heading.
+    return [...options.filter((o) => !o.group), ...options.filter((o) => o.group)];
   }, [authorPeople, namedAuthors, listedAuthors, draftAuthorIds, appliedAuthorIds, t]);
 
   // A link that names more authors than the filter keeps: say that only the first ones apply.
@@ -530,6 +542,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         }}
         isLoadingOptions={authorsLoading}
         emptyMessage={authorsMessage}
+        listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
         pluralLabel={t('filter.authors')}
       />
 
