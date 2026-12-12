@@ -779,7 +779,9 @@ class ResourceGovernor:
 
         The look only lowers the registry. The limits the pools had before it are kept, and the first full sample decides
         from them as if no look had happened, so the looks hold new admissions down for a third of an interval or two and
-        never change what the policy decides afterwards.
+        change what the policy decides afterwards in one case only: ``report_memory_incident`` for the heavy-parse pool
+        discards that pool's saved limit (the incident is newer evidence than the limit it had before the looks), so the
+        first full sample decides that pool from the registry's limit, which the incident halved.
         """
         now = self._clock()
         # A peek commits nothing (no CPU counter, no baseline calibration): the first full sample reads exactly what it would have without the looks.

@@ -820,8 +820,9 @@ def startup_brake(
     interval says little) and no host yield, and no pool is raised. Only the limits come back. The caller holds them
     down until the first full sample and then decides from the limits it had before the looks (see
     ``ResourceGovernor._startup_brake_once``), so the looks change no state and the full sample decides exactly as it
-    would have without them: no pool is ever wider than today's loop would have left it, and a pool a look shrank is
-    never grown from a lower base than the policy itself has.
+    would have without them, with one exception: a memory incident reported for the heavy-parse pool in between discards
+    that pool's saved limit (newer evidence wins). Otherwise no pool is ever wider than today's loop would have left it,
+    and a pool a look shrank is never grown from a lower base than the policy itself has.
     """
     sterile = replace(snap, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None)
     state = ControllerState.initial()

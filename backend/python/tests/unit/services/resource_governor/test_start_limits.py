@@ -40,6 +40,8 @@ from app.services.resource_governor.policy import (
     startup_brake,
     warm_start_limits,
 )
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from app.services.resource_governor.probe import SystemResourceProbe
@@ -554,10 +556,12 @@ async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_
     with caplog.at_level(logging.DEBUG, logger="test.start_limits"):
         await governor.run()
     assert ran == ["full"]
+    # one line per look, each through log_failure: a bare logger.error or logger.exception carries none of these fields
     lines = [r for r in caplog.records if r.getMessage() == "governor.startup_look"]
-    assert len(lines) == 2  # one per look
-    # through log_failure: it adds the failure fields, which a bare logger.error or logger.exception does not
-    assert all(r.outcome == "failure" and r.error_type == "OSError" and r.error_class for r in lines)
+    assert len(lines) == STARTUP_BRAKE_STEPS
+    for line in lines:
+        fields = log_record_fields(line)
+        assert (line.levelno, fields["outcome"], fields["error_type"], fields["error_class"]) == (logging.ERROR, "failure", "OSError", "internal")
 
 
 def test_a_failing_peek_is_logged_through_the_failure_logger(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -570,8 +574,9 @@ def test_a_failing_peek_is_logged_through_the_failure_logger(monkeypatch: pytest
     with caplog.at_level(logging.DEBUG):
         peeked = probe_module.SystemResourceProbe().peek()
     assert peeked.source == "error"
-    lines = [r for r in caplog.records if r.getMessage() == "probe.peek_failed"]
-    assert len(lines) == 1 and lines[0].outcome == "failure" and lines[0].error_type == "OSError"
+    line = logged_line(caplog.records, logging.ERROR, "probe.peek_failed")
+    fields = log_record_fields(line)
+    assert (fields["outcome"], fields["error_type"], fields["error_class"]) == ("failure", "OSError", "internal")
 
 
 @pytest.mark.parametrize(("pressure", "cpus", "limit_gib"), [(0.78, 4.0, 6.5), (0.71, 3.0, 2.0), (0.90, 8.0, 6.5)])
