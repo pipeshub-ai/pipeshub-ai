@@ -11,6 +11,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from tests.integration.graph_db import people_lookup_support as cases
@@ -38,12 +39,18 @@ class Store:
         mapped = with_org_ids(world, self.org_ids)
         await seed_into(self.provider, mapped, org_scope=self.org_ctx)
         await cases.write_names(self.provider, mapped, org_scope=self.org_ctx)
-        # A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
-        # every record; a served database has them.
-        with self.org_ctx(next(iter(self.org_ids.values()))):
+        await self.analyze()
+
+    async def analyze(self) -> None:
+        """A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
+        every record; a served database has them. Run as the admin, outside the store's transaction: ANALYZE run inside one
+        that is rolled back leaves the statistics as they were."""
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
             for table in ("graph.nodes", "graph.edges"):
-                await self.provider._q(
-                    lambda tx, table=table: tx.execute(f"/* pipeshub:test.analyze */ ANALYZE {table}"), None)
+                await admin.execute(f"ANALYZE {table}")
+        finally:
+            await admin.close()
 
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""

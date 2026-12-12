@@ -791,6 +791,9 @@ async def _load_in_chunks(store: Store, world: World) -> None:
             records={k: world.records[k] for k in part}, edges=[e for e in world.edges if e.src in part],
             grants=[g for g in world.grants if g.get("record") in part],
         ))
+    # The planner's statistics, once the whole world is in (a store with a planner to inform names ``analyze``).
+    if (analyze := getattr(store, "analyze", None)) is not None:
+        await analyze()
 
 
 async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10) -> list[dict]:
