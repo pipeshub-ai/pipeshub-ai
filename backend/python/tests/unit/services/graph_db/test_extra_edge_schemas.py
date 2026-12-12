@@ -52,14 +52,20 @@ def _probe(mode: str) -> dict:
     return json.loads(done.stdout.splitlines()[-1])
 
 
+# The edge the probe adds; a build that owned it would hide the addition, so the tests check it is not one of the build's own.
+PROBE_EDGE = "extraEdge"
+
+
 def test_the_default_adds_no_edge_collection() -> None:
     assert set(edition.extra_edge_schemas()) == extra_edge_collections()
+    assert PROBE_EDGE not in extra_edge_collections()
     base = _probe("none")
     assert base["registry"] is False
     assert base["collections"] is False
 
 
 def test_an_added_edge_collection_joins_the_registry_and_the_collections_ensure_schema_creates() -> None:
+    assert PROBE_EDGE not in extra_edge_collections()
     base, extra = _probe("none"), _probe("extra")
     assert extra["registry"] is True
     assert extra["collections"] is True
