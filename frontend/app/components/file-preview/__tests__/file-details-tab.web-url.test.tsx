@@ -4,6 +4,7 @@ import { render, cleanup } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { FileDetailsTab } from '../file-details-tab';
 
 const WEB_URL = 'https://jira.acme-demo.example/browse/INC-2031';
@@ -40,5 +41,22 @@ describe('FileDetailsTab web URL', () => {
   it('hides it when the record says its link cannot be opened', () => {
     const { container } = render(<Theme><FileDetailsTab recordDetails={details(true)} /></Theme>);
     expect(sourceLink(container)).toBeNull();
+  });
+});
+
+describe('FileDetailsTab graph link', () => {
+  const graphLink = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('a')).find((a) => a.getAttribute('href') === '/graph/?tab=knowledge&node=record%3Arec-1') ?? null;
+
+  it('opens the record in the graph while Labs has the graph on', () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } });
+    const { container } = render(<Theme><FileDetailsTab recordDetails={details(false)} /></Theme>);
+    expect(graphLink(container)).not.toBeNull();
+  });
+
+  it('has no graph link while it is off', () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    const { container } = render(<Theme><FileDetailsTab recordDetails={details(false)} /></Theme>);
+    expect(graphLink(container)).toBeNull();
   });
 });

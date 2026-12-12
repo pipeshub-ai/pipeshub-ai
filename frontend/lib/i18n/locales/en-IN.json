@@ -8712,10 +8712,6 @@
       "apps": "Start from an app",
       "none": "Nothing you can read matches.",
       "searchFailed": "Search could not be completed.",
-      "related": "Related",
-      "relatedLoading": "Looking up neighbours…",
-      "relatedFailed": "Neighbours could not be loaded.",
-      "relatedEmpty": "Nothing else you can read is one step away.",
       "open": "Open in graph",
       "group": {
         "in": "Links in",
@@ -8741,8 +8737,7 @@
         "team": "team",
         "group": "group",
         "role": "role"
-      },
-      "retry": "Try again"
+      }
     }
   },
   "accessNotice": {

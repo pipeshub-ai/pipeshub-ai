@@ -2,9 +2,11 @@
 
 import { useTranslation } from 'react-i18next';
 
-import { Flex, Text, Box } from '@radix-ui/themes';
+import { Flex, Text, Box, Link } from '@radix-ui/themes';
 import { formatDate } from '@/lib/utils/formatters';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { GRAPH_EXPLORER_ACTIVE } from '@/app/(main)/graph/active';
+import { selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 
 interface FileDetailsTabProps {
@@ -109,6 +111,7 @@ function LinkRow({ label, href }: LinkRowProps) {
 
 export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
   const { t } = useTranslation();
+  const graphEnabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled) && GRAPH_EXPLORER_ACTIVE;
   if (!recordDetails) {
     return (
       <Flex
@@ -176,6 +179,12 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
           <DetailRow label={t('recordView.labels.collection')} value={knowledgeBase?.name} />
           <DetailRow label={t('recordView.labels.permissions')} value={permissions?.[0]?.relationship || t('recordView.permissionOwner')} />
         </Flex>
+
+        {graphEnabled && record.id ? (
+          <Link href={`/graph/?tab=knowledge&node=${encodeURIComponent(`record:${record.id}`)}`} size="2">
+            {t('graph.knowledge.open')}
+          </Link>
+        ) : null}
       </Flex>
 
       {/* Record Information Section */}
