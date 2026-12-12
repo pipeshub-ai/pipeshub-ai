@@ -47,21 +47,69 @@ def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
 
 
-# Deletes ``ARGV[1]`` from the hash ``KEYS[1]`` only when its value ends with the attempt token ``ARGV[2]`` (after a ``:``, or is the
-# whole value); an empty token deletes unconditionally. Returns 1 when it deleted, 0 when a newer attempt had replaced the entry.
+# One attempt's start, on the record's two keys (KEYS[1] the legacy count, KEYS[2] the epoch entries; the second is named so that both
+# hash to one cluster slot). ARGV: epoch, token, ttl. Counts the attempt, gives it the record's next sequence number (a field of the
+# entries hash, so there is no key of its own to leave behind) and writes its entry. Returns {count before, the entries before}.
+_START_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+local before = count - 1
+local entries = {}
+if before <= 0 then
+  redis.call('DEL', KEYS[2])
+else
+  entries = redis.call('HGETALL', KEYS[2])
+end
+local sequence = redis.call('HINCRBY', KEYS[2], '_seq', 1)
+local value = tostring(sequence)
+if ARGV[2] ~= '' then value = value .. ':' .. ARGV[2] end
+redis.call('HSET', KEYS[2], ARGV[1], value)
+redis.call('EXPIRE', KEYS[2], ARGV[3])
+return {before, entries}
+"""
+
+# One attempt's finish, on the same two keys. ARGV: epoch, token, settled (1 or 0). The token is compared, the entry taken back and the
+# count updated in one step, so no other attempt's start can come between them and no failure can leave half of it done. A finish whose
+# entry a newer attempt of the same record in the same epoch has replaced leaves the entry alone and settles nothing: it only takes back
+# its own count. Returns 1 when the entry was this attempt's, else 0.
+_FINISH_SCRIPT = """
+local current = 1
+local stored = redis.call('HGET', KEYS[2], ARGV[1])
+if ARGV[2] ~= '' then
+  if stored and (stored == ARGV[2] or string.sub(stored, -(#ARGV[2] + 1)) == ':' .. ARGV[2]) then
+    redis.call('HDEL', KEYS[2], ARGV[1])
+  else
+    current = 0
+  end
+else
+  redis.call('HDEL', KEYS[2], ARGV[1])
+end
+if ARGV[3] == '1' and current == 1 then
+  redis.call('DEL', KEYS[1])
+  redis.call('DEL', KEYS[2])
+else
+  local count = redis.call('DECR', KEYS[1])
+  if count <= 0 then redis.call('DEL', KEYS[1]) end
+  if redis.call('HLEN', KEYS[2]) == 1 and redis.call('HEXISTS', KEYS[2], '_seq') == 1 then redis.call('DEL', KEYS[2]) end
+end
+return current
+"""
+
+# Takes ``ARGV[1]`` out of the hash ``KEYS[1]`` when its value is the attempt token ``ARGV[2]`` (or any value, for an empty token).
 _HDEL_IF_TOKEN_SCRIPT = """
 local v = redis.call('HGET', KEYS[1], ARGV[1])
 if not v then return 0 end
-if ARGV[2] == '' or v == ARGV[2] or string.sub(v, -(#ARGV[2] + 1)) == ':' .. ARGV[2] then
+if ARGV[2] == '' or v == ARGV[2] then
   redis.call('HDEL', KEYS[1], ARGV[1])
   return 1
 end
 return 0
 """
 
-# What a charge reads for a record whose process's running set is gone (expired or never written): the company is unknown, so the
-# floor applies, not a whole attempt.
+# What a charge reads for a record whose process's running set is gone or cannot be read: the company is unknown, so the floor
+# applies, not a whole attempt.
 _COMPANY_LOST = 10 ** 6
+_SEQUENCE_FIELD = "_seq"
 
 
 class RetryManager(IRetryTracker):
@@ -84,10 +132,9 @@ class RetryManager(IRetryTracker):
     # Which process (epoch) started each unfinished attempt, when (a hash per work key), and which work keys each epoch is
     # running (a set per epoch): the company a crash found a record in is the size of its epoch's set, read when the next
     # process meets the attempt. The count above stays what an image that does not weight reads.
-    UNFINISHED_EPOCHS_KEY_PREFIX = "messaging:unfinished_e"
-    # A per-record counter whose value orders the record's epoch entries (never the clock of whichever client wrote them).
-    UNFINISHED_SEQ_KEY_PREFIX = "messaging:unfinished_n"
-    EPOCH_RUNNING_KEY_PREFIX = "messaging:running"
+    # (the record's entries live under a key named from its count key, see ``_entries_key``)
+    # A new name: an earlier build kept this as a set under ``messaging:running``, and a key must not change type under one name.
+    EPOCH_RUNNING_KEY_PREFIX = "messaging:running_h"
     _COUNTER_PREFIXES = (KEY_PREFIX, DELIVERY_KEY_PREFIX, HANDBACK_KEY_PREFIX)
     DEFAULT_TTL_SECONDS = 86400  # 24 hours
 
@@ -281,50 +328,61 @@ class RetryManager(IRetryTracker):
         else:
             await self._client().eval(_DECR_OR_DELETE_SCRIPT, 1, key)
 
+    def _entries_key(self, work_key: str) -> str:
+        """The record's epoch entries: a hash of epoch -> ``<sequence>[:<token>]`` (and the sequence counter), named with the count key as its
+        hash tag so that both fall in one cluster slot and one script can update them together."""
+        return "{" + self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX) + "}:e"
+
+    async def _running(self, epoch: str) -> int:
+        """How many records the epoch was running; 0 when the set is gone, and when it cannot be read (the floor is charged then)."""
+        try:
+            return int(await self._client().hlen(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)))
+        except Exception:
+            self.logger.warning("Could not read the records a process was running; charging a crash at its floor", exc_info=True)
+            return 0
+
+    async def _charge(self, entries: dict[str, int], count: int) -> tuple[int, list[str]]:
+        """The charge of *count* unfinished attempts, and the epochs they name.
+
+        Entries are ordered by the record's own sequence number. Each entry's charge is by the number of records its epoch was
+        running (a running set that is gone or unreadable: the floor). Attempts an image that does not record epochs started are
+        counted as whole attempts and are taken to be the earliest, so every epoch after one is charged at the later floor.
+        """
+        started = sorted(entries.items(), key=lambda e: e[1])
+        started = started[max(0, len(started) - count):]  # a count that fell below the entries: the oldest are stale
+        unmatched = max(0, count - len(started))
+        total = unmatched * ATTEMPT_UNIT
+        for index, (epoch, _) in enumerate(started):
+            running = await self._running(epoch)
+            company = max(1, running) - 1 if running > 0 else _COMPANY_LOST
+            total += attempt_charge(company, first=unmatched == 0 and index == 0)
+        return total, [epoch for epoch, _ in started]
+
+    async def _entries(self, work_key: str) -> dict[str, int]:
+        raw = await self._client().hgetall(self._entries_key(work_key))
+        return {_text(field): _sequence(value) for field, value in raw.items() if _text(field) != _SEQUENCE_FIELD}
+
     async def unfinished_score(self, work_key: str) -> int:
         """What *work_key*'s unfinished attempts are charged, by the company each found when its process died."""
         if self._redis is None and self._registry is None:
             raise RuntimeError("RetryManager not initialized. Call initialize() first.")
         count = await self.unfinished_attempts(work_key)
-        return (await self._score(work_key, count))[0] if count > 0 else 0
-
-    async def _score(self, work_key: str, count: int) -> tuple[int, list[str]]:
-        """The charge of *count* unfinished attempts, and the epochs they name.
-
-        Entries are ordered by the record's own sequence number. Each entry's charge is by the number of records its epoch was
-        running (a running set that is gone: the floor). Attempts an image that does not record epochs started are counted as
-        whole attempts and are taken to be the earliest, so every epoch after one is charged at the later floor.
-        """
-        entries = await self._client().hgetall(self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX))
-        started = sorted(((_text(epoch), _sequence(value)) for epoch, value in entries.items()), key=lambda e: e[1])
-        started = started[max(0, len(started) - count):]  # a count that fell below the entries: the oldest are stale
-        unmatched = max(0, count - len(started))
-        total = unmatched * ATTEMPT_UNIT
-        for index, (epoch, _) in enumerate(started):
-            running = int(await self._client().hlen(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)))
-            company = max(1, running) - 1 if running > 0 else _COMPANY_LOST
-            total += attempt_charge(company, first=unmatched == 0 and index == 0)
-        return total, [epoch for epoch, _ in started]
+        return (await self._charge(await self._entries(work_key), count))[0] if count > 0 else 0
 
     @override
     async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
         """Count the attempt as started by *epoch*; see ``IRetryTracker``."""
-        unfinished = await self.start_attempt(work_key)
-        epochs_key = self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX)
         running_key = self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)
-        named: list[str] = []
-        if unfinished <= 0:
-            score_before = 0
-            # Nothing is unfinished, so what an image that does not record epochs left when it settled the record is stale.
-            await self._client().delete(epochs_key)
-        else:
-            score_before, named = await self._score(work_key, unfinished)
-        sequence = await self._incr_with_ttl(self._build_key(work_key, prefix=self.UNFINISHED_SEQ_KEY_PREFIX))
-        # The running set is written before the record's entry, so an entry never names a set that was not yet written.
-        await self._client().hset(running_key, work_key, token or str(sequence))
+        # The running set first: an entry then never names a set that was not yet written.
+        await self._client().hset(running_key, work_key, token or "-")
         await self._client().expire(running_key, self.ttl_seconds)
-        await self._client().hset(epochs_key, epoch, f"{sequence}:{token}" if token else str(sequence))
-        await self._client().expire(epochs_key, self.ttl_seconds)
+        before, flat = await self._client().eval(
+            _START_SCRIPT, 2, self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key),
+            epoch, token, self.ttl_seconds,
+        )
+        pairs = [(_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2)]
+        entries = {epoch_name: _sequence(value) for epoch_name, value in pairs if epoch_name != _SEQUENCE_FIELD}
+        score_before, named = await self._charge(entries, int(before)) if int(before) > 0 else (0, [])
         # The hash just lived on, and an older epoch it names still needs the set that says who that process was running:
         # keep each such set at least as long as the entry that points at it.
         for earlier in named:
@@ -335,23 +393,18 @@ class RetryManager(IRetryTracker):
     async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         """Count the attempt as finished; *epoch* is no longer running it. See ``IRetryTracker``.
 
-        With a *token* the entries are taken back only while they are still this attempt's: a newer attempt of the same record in
-        the same epoch (a delivery that started during this one's cleanup) has replaced them, and a finish that finds them
-        replaced leaves them alone and settles nothing (the newer attempt's count must stand).
+        The count and the record's entry are updated by one script (``_FINISH_SCRIPT``). With a *token* the entry is taken back only while
+        it is still this attempt's: a newer attempt of the same record in the same epoch (a delivery that started during this one's cleanup)
+        has replaced it, and a finish that finds it replaced leaves it alone and settles nothing (the newer attempt's count stands). The epoch's
+        running set is then released for this attempt only; a failure between the two leaves a member that only expires.
         """
-        epochs_key = self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX)
-        running_key = self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)
-        current = True
-        if token:
-            current = bool(await self._client().eval(_HDEL_IF_TOKEN_SCRIPT, 1, epochs_key, epoch, token))
-            await self._client().eval(_HDEL_IF_TOKEN_SCRIPT, 1, running_key, work_key, token)
-        await self.finish_attempt(work_key, settled=settled and current)
-        if not token:
-            await self._client().hdel(running_key, work_key)
-            if not settled:
-                await self._client().hdel(epochs_key, epoch)
-        if settled and current:
-            await self._client().delete(epochs_key)
+        await self._client().eval(
+            _FINISH_SCRIPT, 2, self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key),
+            epoch, token, 1 if settled else 0,
+        )
+        await self._client().eval(
+            _HDEL_IF_TOKEN_SCRIPT, 1, self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX), work_key, token or "",
+        )
 
     async def _incr_with_ttl(self, key: str) -> int:
         """INCR *key* and (re)set its TTL atomically; returns the new count.

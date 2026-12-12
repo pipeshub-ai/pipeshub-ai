@@ -118,9 +118,8 @@ class TestCharge:
 
     async def test_the_company_expires_like_the_count(self, tracker) -> None:
         await _die_running(tracker, ["r1"], "p0")
-        for prefix, key in ((RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX, "r1"), (RetryManager.EPOCH_RUNNING_KEY_PREFIX, "p0")):
-            ttl = await tracker._client().ttl(tracker._build_key(key, prefix=prefix))
-            assert 0 < ttl <= tracker.ttl_seconds
+        for key in (tracker._entries_key("r1"), tracker._build_key("p0", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)):
+            assert 0 < await tracker._client().ttl(key) <= tracker.ttl_seconds
 
 
 class TestMixedFleet:
@@ -344,17 +343,20 @@ class TestReviewPoints:
         assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT + 2 * LATER_CHARGE_FLOOR == LIMIT
 
     async def test_epochs_are_ordered_by_the_records_own_sequence_not_by_a_clock(self, tracker, monkeypatch) -> None:
-        """Company sizes 6, 1, 6 charge 1200 + 6000 + 3000 whatever the writers' clocks said (a failover to a host with an earlier
-        clock must not put the solo crash first)."""
+        """Company sizes 6, 1, 6 charge 1200 + 6000 + 3000 = 10200 in the order they happened. Written by clients whose clocks read 10000,
+        9000, 11000 (a failover to a host with an earlier clock), a clock order would put the solo crash first and score 12000."""
         import itertools
-        import time as time_module
+        from types import SimpleNamespace
 
-        clock = itertools.count(0, -1000)  # every writer reads an earlier time than the one before it
-        monkeypatch.setattr(time_module, "time", lambda: 1_000_000.0 + next(clock))
+        import app.services.messaging.retry_manager as manager
+
+        stamps = itertools.cycle([10_000.0, 9_000.0, 11_000.0])
+        # What a clock-ordered build would read: the module's own ``time``. This build reads no clock, so the stub is never called.
+        monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: next(stamps)), raising=False)
         await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p0")
         await _die_running(tracker, ["r"], "p1")
         await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p2")
-        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + ATTEMPT_UNIT + LATER_CHARGE_FLOOR
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + ATTEMPT_UNIT + LATER_CHARGE_FLOOR == 10_200
 
     async def test_an_old_finish_does_not_take_back_a_newer_attempts_entries(self, tracker) -> None:
         """Distributed concurrency off: a delivery of the same record starts in the same epoch while the previous one is still
@@ -363,7 +365,7 @@ class TestReviewPoints:
         await tracker.start_charged_attempt("r", "p1", "new")  # a second delivery, same epoch
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="old")  # the old one ends, even settled
         assert await tracker.unfinished_attempts("r") == 1  # the newer attempt is still counted
-        entry = await tracker._client().hget(tracker._build_key("r", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX), "p1")
+        entry = await tracker._client().hget(tracker._entries_key("r"), "p1")
         assert entry is not None and entry.decode().endswith(":new")
         assert await tracker._client().hget(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "r") == b"new"
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="new")
@@ -374,7 +376,7 @@ class TestReviewPoints:
         await tracker.finish_charged_attempt("r", settled=False, epoch="p1", token="t1")
         assert await tracker.unfinished_attempts("r") == 0
         assert await tracker._client().hlen(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
-        assert await tracker._client().hlen(tracker._build_key("r", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX)) == 0
+        assert await tracker._client().exists(tracker._entries_key("r")) == 0
 
     async def test_a_running_set_that_is_gone_charges_the_floor_not_a_whole_attempt(self, tracker) -> None:
         for crash in range(2):
@@ -395,3 +397,71 @@ class TestReviewPoints:
             await _die_running(tracker, ["r2", "a", "b", "c", "d", "e"], f"q{crash}")
         assert await _run(_kafka_consumer(tracker, kafka_sink, kafka_indexer), "r2") is False
         assert kafka_sink.abandoned == [("r2", 5)]
+
+
+class TestAtomicFinish:
+    """One script settles a finish, so no interleaving of another attempt's start can lose its count or its entry, and a failure
+    cannot leave half a cleanup (QA-S3P-14, QA-S3P-18)."""
+
+    async def test_a_start_between_the_compare_and_the_deletes_cannot_lose_its_count_or_entry(self, tracker) -> None:
+        """A starts, A's finish begins, B (same record, same epoch) starts before A's writes: with one script B starts before or after
+        the whole finish. Before: A's token does not match, so only A's own count is taken back. After: B counts afresh."""
+        await tracker.start_charged_attempt("r", "p1", "tokA")
+        original = tracker._client().eval
+        interleaved: list[bool] = []
+
+        async def eval_then_start(script: str, *args: object, **kwargs: object) -> object:  # B starts right before A's finish script runs
+            if not interleaved and "HDEL" in script and "DECR" in script:
+                interleaved.append(True)
+                await tracker.start_charged_attempt("r", "p1", "tokB")
+            return await original(script, *args, **kwargs)
+
+        tracker._client().eval = eval_then_start  # type: ignore[method-assign]
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="tokA")
+        tracker._client().eval = original  # type: ignore[method-assign]
+        assert interleaved
+        assert await tracker.unfinished_attempts("r") == 1  # B's attempt is still counted
+        assert await tracker._client().hget(tracker._entries_key("r"), "p1") == b"2:tokB"
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # B, alone, if the process dies now
+
+    async def test_an_unsettled_finish_leaves_the_history_it_found(self, tracker) -> None:
+        """History p0 (company 6) and p1 (alone), then p2 runs and finishes unsettled: the score is the history, and nothing else."""
+        await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p0")
+        await _die_running(tracker, ["r"], "p1")
+        history = await tracker.unfinished_score("r")
+        await tracker.start_charged_attempt("r", "p2", "t2")
+        await tracker.finish_charged_attempt("r", settled=False, epoch="p2", token="t2")
+        assert await tracker.unfinished_score("r") == history == FIRST_CHARGE_FLOOR + ATTEMPT_UNIT
+        assert await tracker.unfinished_attempts("r") == 2
+
+    async def test_a_settle_leaves_no_key_behind(self, tracker) -> None:
+        for crash in range(3):
+            await _die_running(tracker, ["r", "a", "b"], f"p{crash}")
+        for record in ("r", "a", "b"):
+            await tracker.start_charged_attempt(record, "p9", f"t-{record}")
+            await tracker.finish_charged_attempt(record, settled=True, epoch="p9", token=f"t-{record}")
+        keys = [key async for key in tracker._client().scan_iter("*")]
+        # the running sets of the three dead processes are what remains: they expire, and they name records that no longer have entries
+        assert sorted(k.decode() for k in keys) == sorted(
+            tracker._build_key(f"p{crash}", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX) for crash in range(3)
+        )
+
+    async def test_an_unsettled_finish_of_the_only_attempt_leaves_no_sequence_key(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        await tracker.finish_charged_attempt("r", settled=False, epoch="p1", token="t1")
+        assert [key async for key in tracker._client().scan_iter("*")] == []
+
+
+class TestUnreadableCompany:
+    async def test_a_set_left_under_the_old_name_is_not_read(self, tracker) -> None:
+        """An earlier build kept the running records as a SET under ``messaging:running:<epoch>``; the hash has a name of its own."""
+        await tracker._client().sadd(tracker._build_key("p0", prefix="messaging:running"), "r", "a", "b", "c", "d", "e")
+        await tracker.start_charged_attempt("r", "p0")
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # the hash says alone; the stale set is ignored, never WRONGTYPE
+
+    async def test_a_company_that_cannot_be_read_charges_the_floor(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p0")
+        await tracker._client().set(tracker._build_key("p0", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "not a hash")  # WRONGTYPE
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
+        await tracker.start_charged_attempt("r", "p1")  # the next start does not raise either
+        assert await tracker.unfinished_score("r") < LIMIT
