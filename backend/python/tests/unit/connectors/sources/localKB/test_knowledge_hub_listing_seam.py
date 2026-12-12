@@ -164,7 +164,8 @@ class TestNoListingChangesNothing:
         assert isinstance(NO_LISTING, KnowledgeHubListing)
 
     async def test_the_edition_factory_returns_it_without_reading_anything(self) -> None:
-        listing = await edition_services.knowledge_hub_listing(MagicMock(), "u", "o", MagicMock(), MagicMock(), cursor_ext="x")
+        config = MagicMock(get_config=AsyncMock(return_value={}))        # nothing saved
+        listing = await edition_services.knowledge_hub_listing(MagicMock(), "u", "o", MagicMock(), config, cursor_ext="x")
         assert listing is NO_LISTING
 
     async def test_the_service_gets_exactly_the_kwargs_it_got_before(self) -> None:

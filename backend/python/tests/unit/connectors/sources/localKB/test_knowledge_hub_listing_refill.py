@@ -86,6 +86,7 @@ class Source:
         self.crumbs = crumbs
         self.preparing, self.not_ready = preparing, not_ready
         self.cursor_ext = AsyncMock(return_value=None)
+        self.config_service = MagicMock(get_config=AsyncMock(return_value={}))     # nothing saved
 
     def _says_preparing(self) -> bool:
         return len(self.calls) in self.preparing if isinstance(self.preparing, set) else bool(self.preparing)
