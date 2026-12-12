@@ -295,6 +295,14 @@ describe('validation.utils', () => {
       expect(schema.safeParse({ n: 1e21 }).success).to.equal(true)
     })
 
+    it('says "greater than" or "less than" for a bound the value may not equal', () => {
+      const schema = z.object({ size: z.number().positive(), ratio: z.number().lt(1) })
+      expect(messagesFor(schema, { size: 0, ratio: 1 })).to.have.members([
+        'Size must be greater than 0.',
+        'Ratio must be less than 1.',
+      ])
+    })
+
     it('names records and whole numbers in plain words', () => {
       const schema = z.object({ tools: z.record(z.string(), z.string()), count: z.number().int() })
       expect(messagesFor(schema, { tools: 'x', count: 'y' })).to.have.members(['Tools must be a group of fields.', 'Count must be a number.'])

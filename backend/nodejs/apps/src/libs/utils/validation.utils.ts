@@ -212,12 +212,19 @@ export class ValidationUtils {
         if (issue.origin === 'array' || issue.origin === 'set') {
           return `Add at least ${String(issue.minimum)} ${Number(issue.minimum) === 1 ? 'item' : 'items'} to ${label.toLowerCase()}.`;
         }
+        // `.positive()` is a minimum of 0 the value may not equal.
+        if (issue.inclusive === false) {
+          return `${label} must be greater than ${String(issue.minimum)}.`;
+        }
         return `${label} must be at least ${String(issue.minimum)}.`;
       case 'too_big':
         if (issue.origin === 'string')
           return `${label} must be at most ${String(issue.maximum)} characters.`;
         if (issue.origin === 'array' || issue.origin === 'set') {
           return `${label} can have at most ${String(issue.maximum)} ${Number(issue.maximum) === 1 ? 'item' : 'items'}.`;
+        }
+        if (issue.inclusive === false) {
+          return `${label} must be less than ${String(issue.maximum)}.`;
         }
         return `${label} must be at most ${String(issue.maximum)}.`;
       case 'invalid_format':

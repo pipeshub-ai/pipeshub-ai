@@ -182,6 +182,28 @@ describe('OrgController', () => {
       expect(created?.message).to.include('Please specify a correct domain name');
       expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
     });
+
+    it('a removed or erased organisation (its tombstone) is not counted, so a new one can be made', async () => {
+      // One tombstone: counted only by a count that does not leave removed organisations out.
+      const count = sinon
+        .stub(Org, 'countDocuments')
+        .callsFake(((filter?: { isDeleted?: { $ne?: unknown } }) =>
+          Promise.resolve(filter?.isDeleted?.$ne === true ? 0 : 1)) as never);
+
+      await controller.checkOrgExistence(res);
+      // The answer also says whether the sign-up page shows telemetry (upstream); only `exists` is checked here.
+      expect(res.json.firstCall.args[0].exists).to.equal(false);
+
+      // An address with no domain stops the create right after the check.
+      req.container = { get: sinon.stub() };
+      req.body = { contactEmail: 'invalid-email', adminFullName: 'Admin User', password: 'ValidPass1!' };
+      const created = await controller.createOrg(req, res).then(
+        () => null,
+        (error: Error) => error,
+      );
+      expect(created?.message).to.include('Please specify a correct domain name');
+      expect(count.secondCall.args[0]).to.deep.equal({ isDeleted: { $ne: true } });
+    });
   });
 
   describe('getOrganizationById', () => {
@@ -1939,6 +1961,184 @@ describe('OrgController - additional coverage', () => {
       const svgBuffer = Buffer.from('<svg><rect width="100" height="100" fill="red"/></svg>')
       ;(controller as any).validateSVG(svgBuffer)
       // No error thrown means validation passed
+    })
+
+    const refusal = (svg: string): string => {
+      try {
+        ;(controller as any).validateSVG(Buffer.from(svg))
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        return error.message
+      }
+      return expect.fail(`accepted ${svg.slice(0, 120)}`)
+    }
+
+    const nestedSvg = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
+    ).toString('base64')
+
+    for (const [label, svg] of [
+      ['a hex character reference', '<svg><a href="java&#x73;cript:alert(1)"><text>x</text></a></svg>'],
+      ['a decimal character reference', '<svg><a href="&#106;avascript:alert(1)"/></svg>'],
+      ['a tab inside the scheme', '<svg><a href="java\tscript:alert(1)"/></svg>'],
+      ['an encoded newline inside the scheme', '<svg><a href="java&#10;script:alert(1)"/></svg>'],
+      ['a declared entity', '<!DOCTYPE svg [<!ENTITY js "javascript">]><svg><a href="&js;:alert(1)"/></svg>'],
+      ['a reference with leading zeroes', '<svg><a href="java&#x0000073;cript:alert(1)"/></svg>'],
+      ['a decimal reference with leading zeroes', '<svg><a href="&#00000106;avascript:alert(1)"/></svg>'],
+    ] as const) {
+      it(`refuses a javascript: link hidden behind ${label}`, () => {
+        expect(refusal(svg)).to.include('javascript:')
+      })
+    }
+
+    it('refuses an SVG embedded as a data: URL', () => {
+      const message = refusal(
+        `<svg><use href="data:image/svg+xml;base64,${nestedSvg}#x"/></svg>`,
+      )
+      expect(message).to.include('data:')
+    })
+
+    it('refuses a data: URL in a CSS url()', () => {
+      expect(
+        refusal('<svg><rect style="fill: url( \'data:image/svg+xml,x\')"/></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an entity declared from other entities', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('refuses an entity that names another one through a character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY a "java"><!ENTITY b "&#38;a;script">]><svg><a href="&b;:x"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    it('refuses a data: URL in a CSS @import', () => {
+      expect(
+        refusal('<svg><style>@import "data:text/css,rect{fill:red}";</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses an SVG whose entities expand past the limit', () => {
+      const svg =
+        `<!DOCTYPE svg [<!ENTITY a "${'x'.repeat(10000)}">]>` +
+        `<svg><g id="${'&a;'.repeat(300)}"/></svg>`
+      expect(refusal(svg)).to.include('expands')
+    })
+
+    it('refuses an SVG longer than the checked length instead of checking only its start', () => {
+      const svg = `<svg><!--${'x'.repeat(1_000_001)}--><script>alert(1)</script></svg>`
+      expect(refusal(svg)).to.include('too large')
+    })
+
+    for (const [label, svg, scheme] of [
+      ['a CSS comment before an @import', '<svg><style>@import/**/"data:text/css,x";</style></svg>', 'data:'],
+      ['a CSS escape inside url()', '<svg><style>rect{fill:url(j\\61 vascript:x)}</style></svg>', 'javascript:'],
+      ['a CSS escape in a style attribute', '<svg><rect style="fill:url(\\64 ata:image/svg+xml,x)"/></svg>', 'data:'],
+      ['a comment holding a stray =" before the link', '<svg><!-- a=" --><a href="javascript:alert(1)"/></svg>', 'javascript:'],
+      ['a later duplicate entity declaration', '<!DOCTYPE svg [<!ENTITY js "javascript"><!ENTITY js "safe">]><svg><a href="&js;:x"/></svg>', 'javascript:'],
+    ] as const) {
+      it(`refuses a hidden scheme behind ${label}`, () => {
+        expect(refusal(svg)).to.include(scheme)
+      })
+    }
+
+    it('refuses an entity whose value expands to another character reference', () => {
+      expect(
+        refusal(
+          '<!DOCTYPE svg [<!ENTITY js "&#38;#106;avascript">]><svg><a href="&js;:alert(1)"/></svg>',
+        ),
+      ).to.include('entity')
+    })
+
+    for (const [label, svg] of [
+      ['one inside a comment, bound before the real one', '<!DOCTYPE svg [<!-- <!ENTITY js "safe"> --><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'],
+      ['a value too long to read', `<!DOCTYPE svg [<!ENTITY js "javascript${' '.repeat(10001)}">]><svg><a href="&js;:x"/></svg>`],
+      ['a parameter entity that declares another', `<!DOCTYPE svg [<!ENTITY % p "<!ENTITY js 'javascript'>"> %p;]><svg><a href="&js;:x"/></svg>`],
+      ['a value that expands to markup', '<!DOCTYPE svg [<!ENTITY s "&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;">]><svg>&s;</svg>'],
+    ] as const) {
+      it(`refuses an entity declaration with ${label}`, () => {
+        expect(refusal(svg)).to.match(/entity|javascript:/)
+      })
+    }
+
+    it('refuses an SVG in UTF-16, whose bytes would read as text with NULs', () => {
+      const svgBuffer = Buffer.from('﻿<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 'utf16le')
+      try {
+        ;(controller as any).validateSVG(svgBuffer)
+        expect.fail('accepted a UTF-16 SVG')
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error.message).to.include('UTF-8')
+      }
+    })
+
+    it('refuses an SVG that declares an encoding other than UTF-8', () => {
+      expect(refusal('<?xml version="1.0" encoding="ISO-2022-JP"?><svg/>')).to.include('UTF-8')
+    })
+
+    for (const [label, svg] of [
+      ['an svg: prefix', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>'],
+      ['another prefix bound to SVG', '<svg xmlns:foo="http://www.w3.org/2000/svg"><foo:script>alert(1)</foo:script></svg>'],
+      ['an XHTML prefix inside foreignObject', '<svg><foreignObject><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script></foreignObject></svg>'],
+    ] as const) {
+      it(`refuses a script element with ${label}`, () => {
+        expect(refusal(svg)).to.match(/script|foreignObject/)
+      })
+    }
+
+    it('refuses a prefixed iframe and any foreignObject', () => {
+      expect(refusal('<svg><h:iframe xmlns:h="http://www.w3.org/1999/xhtml" src="https://example.com"/></svg>')).to.include('iframe')
+      expect(refusal('<svg><foreignObject><p xmlns="http://www.w3.org/1999/xhtml">hi</p></foreignObject></svg>')).to.include('foreignObject')
+    })
+
+    it('accepts a UTF-8 BOM, a UTF-8 declaration and an editor DOCTYPE with a comment', () => {
+      const svg =
+        '﻿<?xml version="1.0" encoding="UTF-8"?>' +
+        '<!DOCTYPE svg [<!-- exported --><!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><desc>No script; onload is just a word</desc></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg, 'utf8'))
+    })
+
+    it('refuses a data: URL split by a CSS line continuation in a quoted string', () => {
+      expect(
+        refusal('<svg><style>rect{fill:url("da\\\nta:image/svg+xml,%3Csvg%2F%3E")}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('binds the first of two entity declarations, so a safe first one keeps the link safe', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY js "safe"><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts CSS in CDATA and text that looks like markup or a CSS url()', () => {
+      const svg =
+        '<svg><style><![CDATA[rect{fill:url(#g)} /* url(data:x) */]]></style>' +
+        '<a href="#x"><text>a="b" url(data:image/svg+xml,x)</text></a></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts character references in an entity value and visible text that names a scheme', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY label "A &amp; B &#169;">]>' +
+        '<svg><title>&label;</title><text>Java Script: training</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    it('accepts a PNG embedded as a data: URL, an editor DOCTYPE and text that says data:', () => {
+      const svg =
+        '<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><image href="data:image/png;base64,iVBORw0KGgo="/>' +
+        '<text>data: 5 &amp; javascript</text></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
     it('should throw BadRequestError for oversized SVG', () => {
