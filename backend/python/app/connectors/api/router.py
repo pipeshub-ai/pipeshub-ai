@@ -223,6 +223,7 @@ from app.edition_config import (
     forbid_inherited_oauth_mutation,
     mask_oauth_config_for_response,
     oauth_create_extra_fields,
+    prepare_oauth_app_delete,
     resolve_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,
@@ -7740,6 +7741,20 @@ async def _find_oauth_config_in_list(
     return None, None
 
 
+def _own_oauth_app_index(
+    oauth_configs: list[dict[str, Any]],
+    config_id: str,
+    org_id: str,
+    user_id: str | None,
+) -> int | None:
+    """Where the caller's own personal app with this id is in the list; None when it is not theirs."""
+    for idx, config in enumerate(oauth_configs):
+        owner = oauth_app_owner(config)
+        if config.get("_id") == config_id and config.get("orgId") == org_id and owner is not None and owner == user_id:
+            return idx
+    return None
+
+
 def _check_oauth_name_conflict(
     oauth_configs: list[dict[str, Any]],
     name: str,
@@ -10731,10 +10746,16 @@ async def get_all_oauth_configs(
                 logger.warning(f"Error fetching OAuth configs for {connector_type}: {e}")
                 return []
 
+        # Types whose names differ only in case or spaces (a connector's "Github", an action's "GitHub")
+        # share one stored list: read each list once, or its apps are listed once per type.
+        types_by_path: dict[str, str] = {}
+        for connector_type in oauth_connector_names:
+            types_by_path.setdefault(_get_oauth_config_path(connector_type), connector_type)
+
         # Execute all etcd fetches in parallel
         results = await asyncio.gather(*[
             fetch_configs_for_type(connector_type)
-            for connector_type in oauth_connector_names
+            for connector_type in types_by_path.values()
         ], return_exceptions=True)
 
         # Flatten results efficiently - filter out exceptions and extend in one pass
@@ -11756,17 +11777,19 @@ async def delete_oauth_config(
     logger = container.logger()
 
     try:
-        # Get and validate user context (admin only)
+        # The org's apps are an admin's to delete; a person's own app (from a personal connector) is theirs.
         user_context = _get_user_context(request)
-        _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
 
         # Get OAuth configs for this connector type
         oauth_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
 
-        # Find and remove the config with matching ID (admin can delete any config in their org)
-        oauth_config, config_index = await _find_oauth_config_in_list(
-            oauth_configs, config_id, user_context["org_id"], logger
-        )
+        config_index = _own_oauth_app_index(oauth_configs, config_id, user_context["org_id"], user_context["user_id"])
+        oauth_config = oauth_configs[config_index] if config_index is not None else None
+        if oauth_config is None:
+            _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
+            oauth_config, config_index = await _find_oauth_config_in_list(
+                oauth_configs, config_id, user_context["org_id"], logger
+            )
 
         if not oauth_config or config_index is None:
             await forbid_inherited_oauth_mutation(
@@ -11781,6 +11804,9 @@ async def delete_oauth_config(
                 detail="OAuth config not found or access denied"
             )
 
+        # Refuses while connectors use the app, where the edition checks; what it returns runs once the app is gone.
+        after_delete = await prepare_oauth_app_delete(container, request, user_context["org_id"], config_id)
+
         # Remove from array
         oauth_configs.pop(config_index)
 
@@ -11794,6 +11820,9 @@ async def delete_oauth_config(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to delete OAuth configuration"
             )
+
+        if after_delete is not None:
+            await after_delete()
 
         logger.info(f"Deleted OAuth config {config_id} for {connector_type}")
 

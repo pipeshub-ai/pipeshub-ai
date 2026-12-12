@@ -137,7 +137,8 @@ describe('OAuthDeviceService', () => {
         setIdentityLookup()
         setOAuthTokenRepository()
       }
-      expect(calls).to.deep.equal(['adopt ABCDEFGH', 'find ABCDEFGH'])
+      const key = sha256Hex('ABCDEFGH')
+      expect(calls).to.deep.equal([`adopt ${key}`, `find ${key}`, 'find ABCDEFGH'])
     })
   }
 
@@ -554,7 +555,7 @@ describe('OAuthDeviceService', () => {
     })
   }
 
-  it('should store a SHA-256 of device_code and a hyphen-free userCode', async () => {
+  it('should store a SHA-256 of device_code and of the hyphen-free user_code', async () => {
     const create = sinon.stub(OAuthDeviceCode, 'create').resolves({} as any)
     const result = await service.createAuthorization(
       'cid',
@@ -567,9 +568,9 @@ describe('OAuthDeviceService', () => {
     }
     expect(stored.deviceCodeHash).to.equal(sha256Hex(result.device_code))
     expect(stored.deviceCodeHash).to.not.equal(result.device_code)
-    expect(stored.userCode).to.not.include('-')
     expect(result.user_code).to.match(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
-    expect(stored.userCode).to.equal(result.user_code.replace('-', ''))
+    expect(stored.userCode).to.equal(sha256Hex(result.user_code.replace('-', '')))
+    expect(stored.userCode).to.not.include(result.user_code.replace('-', ''))
   })
 
   it('should not log device_code or user_code', async () => {
@@ -752,12 +753,34 @@ describe('OAuthDeviceService', () => {
     } as any)
     mockOAuthAppService.getAppByClientId.resolves(app)
     await service.getConsentData('ab-cd-efgh')
-    expect(findOne.firstCall.args[0]).to.deep.equal({ userCode: 'ABCDEFGH' })
+    expect(findOne.firstCall.args[0]).to.deep.equal({ userCode: sha256Hex('ABCDEFGH') })
+  })
+
+  it('still finds a pending code stored in plain text before codes were hashed', async () => {
+    const legacy = {
+      status: OAuthDeviceCodeStatus.PENDING,
+      expiresAt: new Date(Date.now() + 60_000),
+      clientId: 'cid',
+      scopes: ['user:read'],
+    }
+    const findOne = sinon
+      .stub(OAuthDeviceCode, 'findOne')
+      .callsFake(((query: { userCode: string }) =>
+        Promise.resolve(query.userCode === 'ABCDEFGH' ? legacy : null)) as any)
+    mockOAuthAppService.getAppByClientId.resolves(app)
+    const data = await service.getConsentData('abcd-efgh')
+    expect(data.app.name).to.equal('CLI')
+    expect(findOne.args.map((a) => a[0])).to.deep.equal([
+      { userCode: sha256Hex('ABCDEFGH') },
+      { userCode: 'ABCDEFGH' },
+    ])
   })
 
   it('should reject unknown, expired, and already-used user_code', async () => {
     const findOne = sinon.stub(OAuthDeviceCode, 'findOne')
-    findOne.onFirstCall().resolves(null)
+    // An unknown code is looked up twice: hashed, then as a code stored before codes were hashed.
+    findOne.onCall(0).resolves(null)
+    findOne.onCall(1).resolves(null)
     try {
       await service.getConsentData('ABCD-EFGH')
       expect.fail('should have thrown')
@@ -765,7 +788,7 @@ describe('OAuthDeviceService', () => {
       expect(err).to.be.instanceOf(NotFoundError)
     }
 
-    findOne.onSecondCall().resolves({
+    findOne.onCall(2).resolves({
       status: OAuthDeviceCodeStatus.PENDING,
       expiresAt: new Date(Date.now() - 1000),
     } as any)
@@ -777,7 +800,7 @@ describe('OAuthDeviceService', () => {
       expect((err as DeviceGrantError).oauthError).to.equal('expired_token')
     }
 
-    findOne.onThirdCall().resolves({
+    findOne.onCall(3).resolves({
       status: OAuthDeviceCodeStatus.APPROVED,
       expiresAt: new Date(Date.now() + 60_000),
     } as any)

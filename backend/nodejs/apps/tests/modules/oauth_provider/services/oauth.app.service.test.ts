@@ -887,6 +887,70 @@ describe('OAuthAppService', () => {
     })
   })
 
+  // RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+  describe('client_credentials is for confidential clients only', () => {
+    it('refuses to create a public client that allows client_credentials', async () => {
+      const createStub = sinon.stub(OAuthApp, 'create')
+
+      const error = await service
+        .createApp(fakeOrgId, fakeUserId, true, {
+          name: 'Nightly export',
+          allowedScopes: ['org:read'],
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+          tokenIdentityUserId: new Types.ObjectId().toString(),
+          isConfidential: false,
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(createStub.called).to.equal(false)
+    })
+
+    it('still creates a public authorization_code client', async () => {
+      const createStub = sinon
+        .stub(OAuthApp, 'create')
+        .resolves({ _id: new Types.ObjectId(), slug: 'x', allowedScopes: ['org:read'] } as any)
+
+      await service.createApp(fakeOrgId, fakeUserId, false, {
+        name: 'A CLI',
+        allowedScopes: ['org:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        redirectUris: ['https://example.com/cb'],
+        isConfidential: false,
+      })
+
+      expect((createStub.firstCall.args[0] as any).isConfidential).to.equal(false)
+    })
+
+    it('refuses to add client_credentials to a public client', async () => {
+      const app = {
+        _id: fakeAppId,
+        isConfidential: false,
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE],
+        allowedScopes: ['org:read'],
+        tokenIdentityUserId: new Types.ObjectId(),
+        save: sinon.stub().resolves(),
+      }
+      sinon.stub(OAuthApp, 'findOne').resolves(app as any)
+      sinon.stub(Users, 'findOne').returns({
+        select: sinon.stub().returns({
+          lean: sinon.stub().returns({ exec: sinon.stub().resolves({ isDisabled: false }) }),
+        }),
+      } as any)
+
+      const error = await service
+        .updateApp(fakeAppId, fakeOrgId, fakeUserId, true, {
+          allowedGrantTypes: [OAuthGrantType.CLIENT_CREDENTIALS],
+        })
+        .then(() => expect.fail('Should have thrown'), (e: unknown) => e)
+
+      expect(error).to.be.instanceOf(BadRequestError)
+      expect((error as Error).message).to.contain('confidential')
+      expect(app.save.called).to.equal(false)
+    })
+  })
+
   describe('updateApp', () => {
 
     /**
