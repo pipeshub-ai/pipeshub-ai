@@ -18,6 +18,7 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
 )
 from tests.support.fake_github_git import FakeGitRepo
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -235,7 +236,7 @@ class TestPinnedRuns:
         git.refs["tags/v1b"] = ("commit", A)
         c = _connector(
             git, _filters(pins=["acme/widgets@v1b"], includes=["acme/widgets:chrome/"]),
-            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1"},
+            checkpoint={"last_commit_sha": A, "default_branch": "pin:v1", "included": ["chrome/"]},
         )
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
@@ -334,16 +335,17 @@ class TestIncludeRuns:
         assert sync._policy.include_specs == ("src/",)
         assert _checkpoint(c)["included"] == ["src/"]
 
-    async def test_a_vanished_include_list_never_widens_to_the_whole_repository(self) -> None:
+    async def test_a_removed_include_list_widens_the_repository_by_one_guarded_listing(self) -> None:
+        """The admin removed the entries: the repository returns to its whole file set. Saving does not delete the checkpoint, so this
+        is what a removal looks like to the run, and the checkpoint stops naming entries once the listing ends clean."""
         git = _git()
-        c = _connector(git, _filters(), checkpoint={"last_commit_sha": A, "default_branch": "main", "included": ["src/"]})
+        c = _connector(git, _filters(), checkpoint={"last_commit_sha": A, "default_branch": "main", "included": ["src/"], "exclude_meaning": EXCLUDE_MEANING_VERSION})
         sync = _sync(c)
 
-        assert await sync.run(make_repo()) is False
+        assert await sync.run(make_repo()) is True
 
-        sync._full_sync.assert_not_awaited()
-        sync._incremental_sync.assert_not_awaited()
-        assert "Include paths" in _refusals(c)
+        sync._full_sync.assert_awaited_once()
+        assert _checkpoint(c)["included"] is None
 
 
 def _tree(*paths: str) -> SimpleNamespace:
@@ -946,7 +948,7 @@ class TestAMoveUnderFiltersMarksTheCheckpointBeforeTheListingWrites:
 
     async def test_a_listing_that_succeeds_clears_the_marker(self) -> None:
         git = _git()
-        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION}
+        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         assert await sync.run(make_repo()) is True
@@ -1064,7 +1066,7 @@ class TestARefusalIsHeldOnlyToAFullListing:
 
     async def test_a_difference_sync_of_a_commit_refused_as_a_listing_still_runs(self) -> None:
         git = _git()
-        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION}
+        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         await sync._refuse(make_repo(), C, "Include path 'src/' selects no file")  # an earlier guarded listing of C was refused (policy as in the run)
@@ -1075,7 +1077,7 @@ class TestARefusalIsHeldOnlyToAFullListing:
 
     async def test_a_guarded_listing_of_that_commit_is_still_refused_from_the_cache(self) -> None:
         git = _git()
-        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION}
+        base = {"last_commit_sha": A, "default_branch": "pin:v1", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(pins=["acme/widgets@v2"], includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         sync._filters_hash = lambda: "same"  # type: ignore[method-assign]
@@ -1085,10 +1087,67 @@ class TestARefusalIsHeldOnlyToAFullListing:
         sync._full_sync.assert_not_awaited()
 
 
+class TestAnIncludeChangeIsActedOnByTheRepositoryItChanged:
+    """Saving an Include entry owes no full sync of the connector: each repository compares the entries its checkpoint remembers with the saved ones."""
+
+    @staticmethod
+    def _checkpoint(repo_id: int, included: list[str] | None) -> dict:
+        return {"last_commit_sha": C, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": included}
+
+    async def _two_repositories(self, filters: FilterCollection | None, stored: dict[int, list[str] | None]) -> tuple[MagicMock, ReposSync]:
+        c = _connector(_git(), filters)
+        c.record_sync_point.read_sync_point = AsyncMock(
+            side_effect=lambda key: next((self._checkpoint(i, inc) for i, inc in stored.items() if f"{i}-code-repository" in key), None)
+            if "-code-repository" in key else None)
+        c.record_sync_point.update_sync_point = AsyncMock()
+        c.data_source.get_branch = AsyncMock(return_value=ok_response(SimpleNamespace(commit=SimpleNamespace(sha=C))))
+        return c, _sync(c)
+
+    async def test_editing_one_repositorys_include_lists_only_that_repository(self) -> None:
+        filters = _filters(includes=["acme/widgets:src/", "acme/other#1002:docs/"])
+        c, sync = await self._two_repositories(filters, {1001: ["src/", "lib/"], 1002: ["docs/"]})
+        assert await sync.run(make_repo(repo_id=1001)) is True      # its entries were src/ and lib/, now src/
+        assert sync._full_sync.await_count == 1
+        assert await sync.run(make_repo(repo_id=1002, name="other")) is True      # unchanged: nothing to list
+        assert sync._full_sync.await_count == 1
+        assert sync._incremental_sync.await_count == 0      # and nothing is difference-synced either: the commit has not moved
+
+    async def test_a_removed_entry_returns_the_repository_to_its_whole_file_set(self) -> None:
+        c, sync = await self._two_repositories(_filters(pins=["acme/widgets@v1"]), {1001: ["src/"]})
+        assert await sync.run(make_repo(repo_id=1001)) is True
+        sync._full_sync.assert_awaited_once()      # listed again with no entry: the files it had left out are added
+        written = [call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list]
+        assert any("included" in w and w["included"] is None for w in written)      # and the checkpoint no longer names entries
+
+    async def test_the_include_change_is_logged_once_by_repository_id_and_counts_only(self) -> None:
+        c, sync = await self._two_repositories(_filters(includes=["acme/widgets:src/"]), {1001: ["docs/", "lib/"]})
+        assert await sync.run(make_repo(repo_id=1001)) is True
+        records = c._log_records.records
+        line = logged_line(records, logging.INFO, "Include paths of repository 1001 changed")
+        assert line.getMessage() == "Include paths of repository 1001 changed (2 entries -> 1); checking them on a full listing"
+        assert_not_logged(records, "No code checkpoint")      # that line says there is none; this one has a checkpoint
+
+    async def test_a_repository_listed_under_the_saved_entries_is_not_listed_again(self) -> None:
+        c, sync = await self._two_repositories(_filters(includes=["acme/widgets:src/"]), {1001: ["src/"]})
+        assert await sync.run(make_repo(repo_id=1001)) is True
+        sync._full_sync.assert_not_awaited()
+
+    async def test_a_run_cut_short_leaves_the_change_to_the_next_run(self) -> None:
+        """A crash (or a failed listing) between saving the filters and finishing the listing: the checkpoint still names the old entries."""
+        c, sync = await self._two_repositories(_filters(includes=["acme/widgets:src/"]), {1001: ["docs/"]})
+        sync._full_sync = AsyncMock(side_effect=[False, True])
+        assert await sync.run(make_repo(repo_id=1001)) is False
+        written = [call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list]
+        assert not any(w.get("included") for w in written)      # the new entries were not remembered
+        assert await sync.run(make_repo(repo_id=1001)) is True      # the next run lists again and now finishes
+        assert sync._full_sync.await_count == 2
+        assert any(w.get("included") == ["src/"] for w in [call.args[1] for call in c.record_sync_point.update_sync_point.await_args_list])
+
+
 class TestAFailedDifferenceFallsBackToTheRefusalCache:
     async def test_a_commit_refused_as_a_listing_is_not_listed_again_after_a_failed_difference_sync(self) -> None:
         git = _git()
-        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION}
+        base = {"last_commit_sha": B, "default_branch": "main", "exclude_meaning": EXCLUDE_MEANING_VERSION, "included": ["src/"]}
         c = _connector(git, _filters(includes=["acme/widgets:src/"]), checkpoint=base)
         sync = _sync(c)
         sync._incremental_sync = AsyncMock(return_value=False)  # the difference B -> C cannot be applied: the run falls back to a listing

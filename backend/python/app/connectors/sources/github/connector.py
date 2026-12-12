@@ -315,8 +315,10 @@ class GithubConnector(GitHubTeamsConnector):
             await self.repos.timestamps.cancel()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitHub Personal sync")
+            # Strict, as the team connector's: a saved row the lenient read skips (an Include row, say) reads as removed entries and would widen
+            # the repository to every file. An unreadable row stops the run.
             self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "github", self.connector_id, self.logger
+                self.config_service, "github", self.connector_id, self.logger, strict=True,
             )
             self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
             self._require_scope_filter()

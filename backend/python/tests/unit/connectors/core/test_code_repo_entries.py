@@ -329,3 +329,50 @@ def test_a_nested_file_with_no_dot_is_among_the_probes() -> None:
     assert not excludes_every_probe(["*.*"])  # lib/Makefile and the root's Makefile stay
     assert not excludes_every_probe(["**/", "/*.*"])  # the root's Makefile stays
     assert excludes_every_probe(["*.*", "**/*"])
+
+
+CATCH_ALL_LISTS = [
+    ["*"], ["**/**"], ["/**/*"], ["?*"], ["**/", "/*.*", "/[!.]*"], ["**/", "/*.*", "/?*"], ["*.*", "**/*", "/*"], ["/*", "*/"], ["**"],
+]
+LEGITIMATE_LISTS = [
+    ["*.py", "*.md", "*.y*ml", "Makefile"],      # index a TypeScript codebase
+    ["*.py", "docs/", ".github/", "Makefile"],
+    ["**/*.py", "*.md", "*.yml", "Makefile"],
+    ["/*.*", "src/", "docs/", "a/", "lib/", ".github/"],
+]
+
+
+@pytest.mark.parametrize("entries", CATCH_ALL_LISTS)
+def test_every_catch_all_list_is_refused(entries: list[str]) -> None:
+    assert _problems(entries, [])
+
+
+@pytest.mark.parametrize("entries", LEGITIMATE_LISTS)
+def test_a_list_that_names_real_extensions_is_accepted(entries: list[str]) -> None:
+    assert _problems(entries, []) == []
+
+
+def test_the_exemption_holds_a_save_only_to_what_it_adds() -> None:
+    # stored `["**/", "/*.*", "/[!.]*"]` kept nothing before: adding `docs/` to it does not make the save the cause
+    assert _problems(["**/", "/*.*", "/[!.]*", "docs/"], ["**/", "/*.*", "/[!.]*"]) == []
+
+
+def test_a_stored_legacy_entry_counts_on_the_stored_side_as_well() -> None:
+    # `**.*` (the grammar refuses it now, the sync applies it) keeps files with no dot: the stored list kept something, and the addition empties it
+    assert _problems(["**.*", "/[!.]*"], ["**.*"])
+    # and the stored list that already left everything out, legacy entry included, is not held against a save that adds `docs/`
+    assert _problems(["**.*", "/[!.]*", "docs/"], ["**.*", "/[!.]*"]) == []
+
+
+def test_the_nested_dot_less_file_is_a_probe_of_its_own() -> None:
+    from app.connectors.core.registry.code_indexing_flags import excludes_every_probe
+
+    assert not excludes_every_probe(["*.*", "/Makefile"])      # only lib/Makefile stays: the dotted files and the root's Makefile go
+
+
+def test_a_list_that_leaves_only_a_root_file_with_an_unknown_extension_is_accepted() -> None:
+    assert _problems(["*.py", "Makefile", "*/", "*.md"], []) == []      # only q.zz9 stays
+
+
+def test_a_list_that_leaves_only_a_nested_file_with_an_unknown_extension_is_accepted() -> None:
+    assert _problems(["*.py", "*.md", "*.y*ml", "Makefile", "/*.*"], []) == []      # only zz9/q.zz9 stays

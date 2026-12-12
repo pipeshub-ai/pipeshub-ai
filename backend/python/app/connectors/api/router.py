@@ -163,13 +163,20 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterCollection,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     SyncFilterKey,
     sync_filter_selection_problems,
 )
 from app.connectors.core.registry.folder_scope import (
     folder_path_problems,
     saved_folder_values,
+)
+from app.connectors.core.registry.strict_filter_rows import (
+    CODE_ENTRY_ROWS,
+    STRICT_FILTER_CONNECTORS,
+    refusal_of,
 )
 from app.connectors.core.registry.sync_field_validation import (
     sync_custom_field_problems,
@@ -1736,7 +1743,7 @@ def _require_auth_is_object(auth: object, *, allow_null: bool = False) -> None:
         )
 
 
-def _require_filter_sections_are_objects(filters: object) -> None:
+def _require_filter_sections_are_objects(filters: object, connector_type: str | None = None) -> None:
     """400 when ``filters.sync`` / ``filters.indexing`` or its ``values`` is present but not an object.
 
     The merge below stores the section verbatim, and a stored ``null`` section or
@@ -1756,6 +1763,61 @@ def _require_filter_sections_are_objects(filters: object) -> None:
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key}.values must be an object",
             )
+        if isinstance(values, dict):
+            _require_filter_rows_are_readable(values, key, connector_type)
+
+
+_CODE_ENTRY_ROWS = CODE_ENTRY_ROWS
+# Connectors whose run reads every saved filter strictly (an unreadable row stops the run): what is saved must be what the run can read.
+_STRICT_FILTER_CONNECTORS = STRICT_FILTER_CONNECTORS
+
+
+def _require_filter_rows_are_readable(values: dict, section: str, connector_type: str | None) -> None:
+    """400 when a pin or an Include row is one the sync would not read: an empty operator over values, no type, an unknown operator, a null row.
+
+    A lenient read skips such a row, and an Include row that reads as absent reads as removed entries. The connectors that read strictly
+    (``_STRICT_FILTER_CONNECTORS``) are held to the same for every row by ``_settle_filter_rows``, which knows the stored rows."""
+    if connector_type in _STRICT_FILTER_CONNECTORS or section != "sync":
+        return
+    rows = {key: values[key] for key in _CODE_ENTRY_ROWS if key in values}
+    try:
+        FilterCollection.from_dict(rows, logger, strict=True)
+    except FilterSettingsUnavailableError as why:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"{why}. Send the row as the dashboard does, with its operator and type.",
+        ) from why
+
+
+def _settle_filter_rows(new_config: dict[str, Any], existing_config: object, connector_type: str | None) -> None:
+    """For a connector whose run reads every saved filter strictly: 400 for a row it would refuse, so what is saved is what the run can read.
+
+    A refused row identical to the stored one is not the sender's doing (the dashboard sends the stored rows back unchanged, and a save of anything
+    else would be refused for it): it is left as it is, and the run keeps stopping on it until it is saved again, as it does for a row stored today.
+    Nothing is dropped here: dropping a row widens what the connector syncs, and changes what the save stamps."""
+    if connector_type not in _STRICT_FILTER_CONNECTORS:
+        return
+    filters = new_config.get("filters")
+    if not isinstance(filters, dict):
+        return
+    stored_filters = (existing_config.get("filters") if isinstance(existing_config, dict) else None) or {}
+    for section in ("sync", "indexing"):
+        values = (filters.get(section) or {}).get("values") if isinstance(filters.get(section), dict) else None
+        if not isinstance(values, dict):
+            continue
+        stored_section = stored_filters.get(section) if isinstance(stored_filters, dict) else None
+        stored_values = (stored_section.get("values") if isinstance(stored_section, dict) else None) or {}
+        for key, row in values.items():
+            why = refusal_of(key, row)
+            if why is None:
+                continue
+            if isinstance(stored_values, dict) and key in stored_values and stored_values[key] == row:
+                logger.warning("connector.filters.stored_row_unreadable section=%s key=%s", section, key)
+                continue
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"{why}. Send the row as the dashboard does, with its operator and type.",
+            ) from why
 
 
 def _saved_sync_values(config: object) -> dict[str, Any]:
@@ -5924,6 +5986,8 @@ async def create_connector_instance(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="Create the connector and sign in before adding pinned revisions or include paths: the repositories are looked up when they are saved.",
                 )
+            _require_filter_sections_are_objects(config.get("filters"), connector_type)
+            _settle_filter_rows(config, None, connector_type)      # every row must be one the run can read
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -6857,7 +6921,7 @@ async def update_connector_instance_filters_sync_config(
 
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
-        _require_filter_sections_are_objects(body.get("filters"))
+        _require_filter_sections_are_objects(body.get("filters"), instance.get("type"))
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
@@ -6900,6 +6964,7 @@ async def update_connector_instance_filters_sync_config(
                     new_config["filters"][key] = body["filters"][key]
 
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
+        _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
                 connector_registry, instance.get("type", ""), new_config, "saving",
@@ -7035,7 +7100,7 @@ async def update_connector_instance_config(
 
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
-        _require_filter_sections_are_objects(body.get("filters"))
+        _require_filter_sections_are_objects(body.get("filters"), connector_type)
         if "auth" in body:
             _require_auth_is_object(body["auth"])
         secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
@@ -7129,6 +7194,7 @@ async def update_connector_instance_config(
                 instance.get("authType"),
             )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
+        _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
                 connector_registry, instance.get("type", ""), new_config, "saving",

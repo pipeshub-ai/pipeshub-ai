@@ -9,10 +9,12 @@ from app.connectors.api.router import update_connector_instance_filters_sync_con
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.code_indexing_flags import indexing_filters_changed
 from tests.unit.connectors.api.test_router_config_response_hides_tokens import (
+    _CONFIG_PATH,
     _ROUTER,
     _config_service,
     _instance,
     _request,
+    _stored_config,
 )
 
 
@@ -69,3 +71,35 @@ def test_indexing_filters_changed_compares_values() -> None:
     assert not indexing_filters_changed({"values": {"pdfs": row}}, {"pdfs": dict(row)})
     assert indexing_filters_changed({"values": {"pdfs": row}}, {"values": {"pdfs": {**row, "value": False}}})
     assert not indexing_filters_changed(None, {})
+
+
+async def _save_over(existing_sync: dict, body_sync: dict) -> dict:
+    existing = {**_stored_config(), "filters": {"sync": {"values": existing_sync}}}
+    service = _config_service()
+    service.get_config = AsyncMock(side_effect=lambda path, **kwargs: existing if path == _CONFIG_PATH else kwargs.get("default", {}))
+    request = _request(service, {"filters": {"sync": {"values": body_sync}}})
+    with patch(f"{_ROUTER}._canonicalise_code_entries", new_callable=AsyncMock):      # the entries are already canonical; no repository lookup
+        await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
+    calls = request.app.state.connector_registry.update_connector_instance.await_args_list
+    updates = dict(calls[-1].kwargs["updates"])
+    if any(c.kwargs["updates"].get(ConnectorStateKeys.PENDING_FULL_SYNC) for c in calls[:-1]):
+        updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True
+    return updates
+
+
+async def test_an_include_only_save_owes_no_full_sync_and_stamps_no_scope_change() -> None:
+    """The repository whose entries changed lists itself; a stamp would relax the unseen-record delete ceiling of a later, unrelated full sync."""
+    spaces = {"spaces": _row(["S1"])}
+    updates = await _save_over(
+        {**spaces, "include_paths": _row(["acme/app#1:src/"])}, {**spaces, "include_paths": _row(["acme/app#1:src/", "acme/app#1:docs/"])},
+    )
+    assert ConnectorStateKeys.PENDING_FULL_SYNC not in updates
+    assert ConnectorStateKeys.SCOPE_CHANGED_AT not in updates
+
+
+async def test_an_include_change_with_an_exclude_change_still_owes_the_full_sync_and_stamps() -> None:
+    old = {"include_paths": _row(["acme/app#1:src/"]), "exclude_paths": _row(["a/"])}
+    new = {"include_paths": _row(["acme/app#1:src/", "acme/app#1:docs/"]), "exclude_paths": _row(["a/", "b/"])}
+    updates = await _save_over(old, new)
+    assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+    assert updates[ConnectorStateKeys.SCOPE_CHANGED_AT] == updates["updatedAtTimestamp"]

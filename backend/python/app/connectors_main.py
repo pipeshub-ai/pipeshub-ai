@@ -1156,6 +1156,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         logger.error(f"❌ S3 created date filter migration failed: {e}", exc_info=True)
 
+    # Before syncs resume: GitHub, GitHub Teams, Box and SharePoint Online read their saved filters strictly, so a row an older release's lenient
+    # read ignored would stop their runs. For GitHub and GitHub Teams such a row moves to `legacyIgnoredFilters` (a date the old read kept stays
+    # active as that read had it) and a null row is dropped; Box, SharePoint Online and any pin or Include row are left and logged by connector id and key.
+    try:
+        from app.migrations.strict_filter_rows_migration import (
+            run_strict_filter_rows_migration,
+        )
+
+        await run_strict_filter_rows_migration(app_container.config_service(), graph_provider, logger)
+    except Exception as e:
+        logger.error(f"Strict filter rows migration failed: {e}", exc_info=True)
+
     # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
     try:
         from app.migrations.nextcloud_user_app_edges_migration import (

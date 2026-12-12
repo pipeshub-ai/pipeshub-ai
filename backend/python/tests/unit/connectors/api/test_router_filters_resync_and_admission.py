@@ -71,9 +71,18 @@ class TestOneRuleForTheNextSync:
         assert not code_filters_need_full_sync({}, pins("o/r@v1"))
         assert code_filters_need_full_sync({}, {"filters": {"sync": _values("a/")}})
 
-    def test_an_include_change_does(self) -> None:
+    def test_an_include_change_alone_does_not_because_each_repository_acts_on_its_own_entries(self) -> None:
         inc = lambda *e: {"filters": {"sync": {"values": {"include_paths": {"operator": "in", "value": list(e)}}}}}  # noqa: E731
-        assert code_filters_need_full_sync(inc("o/r:src/"), inc("o/r:src/", "o/r:docs/"))
+        assert not code_filters_need_full_sync(inc("o/r:src/"), inc("o/r:src/", "o/r:docs/"))
+        assert not code_filters_need_full_sync(inc("o/r:src/"), inc())      # the entries removed
+        assert not code_filters_need_full_sync({}, inc("o/r:src/"))        # a first save of nothing but entries
+
+    def test_an_include_change_with_a_change_of_anything_else_does(self) -> None:
+        def both(include: list[str], exclude: list[str]) -> dict:
+            return {"filters": {"sync": {"values": {
+                "include_paths": {"operator": "in", "value": include}, "exclude_paths": {"operator": "in", "value": exclude}}}}}
+        assert code_filters_need_full_sync(both(["o/r:src/"], ["a/"]), both(["o/r:src/", "o/r:docs/"], ["a/", "b/"]))
+        assert code_filters_need_full_sync(both(["o/r:src/"], ["a/"]), both(["o/r:src/"], ["b/"]))      # an Exclude alone is the connector's
 
     def test_a_code_indexing_switch_does(self) -> None:
         # The payload a save stores: ``filters.indexing.values.<key>`` holds the operator, the type and the value.
@@ -252,6 +261,29 @@ class TestTheOtherWaysToSaveAFilter:
         registry.create_connector_instance_on_configuration.assert_not_awaited()
 
 
+    @pytest.mark.asyncio
+    async def test_creating_a_github_connector_with_a_row_the_run_would_refuse_is_refused(self) -> None:
+        registry = AsyncMock()
+        registry.get_connector_metadata = AsyncMock(return_value={
+            "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["OAUTH_ADMIN_CONSENT"],
+        })
+        registry._normalize_connector_name = MagicMock(return_value="githubteams")
+        registry._get_beta_connector_names = MagicMock(return_value=set())
+        registry.create_connector_instance_on_configuration = AsyncMock(return_value={"_key": "c1"})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("test"))
+        request, _ = check_request({
+            "connectorType": "GitHub Teams", "instanceName": "GH", "scope": "team", "authType": "OAUTH_ADMIN_CONSENT",
+            "config": {"filters": {"sync": {"values": {"exclude_paths": {"operator": "in", "value": ["docs/"]}}}}},      # no type
+        })
+        request.app.container = container
+        request.app.state.connector_registry = registry
+        with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
+            await create_connector_instance(request, graph_provider=AsyncMock())
+        assert refused.value.status_code == 400 and "no operator or type" in refused.value.detail
+        registry.create_connector_instance_on_configuration.assert_not_awaited()
+
+
 class TestTheFullSyncOwedSurvivesAFailedWrite:
     """The marker is written before the filters, so a refused save leaves the change visible to the retry (nothing is stored without its sync)."""
 
@@ -291,3 +323,248 @@ class TestTheFullSyncOwedSurvivesAFailedWrite:
         await update_connector_instance_config("conn1", request)
         assert order[0:2] == ["registry", "config"]
         assert registry.update_connector_instance.call_args_list[0].kwargs["updates"] == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+
+
+@pytest.mark.parametrize("key", ["include_paths", "pinned_revisions"])
+@pytest.mark.parametrize("row", [
+    {"operator": "", "type": "list", "value": ["acme/app:src/"]},
+    {"operator": "in", "value": ["acme/app:src/"]},
+    {"operator": "contains", "type": "list", "value": ["acme/app:src/"]},
+], ids=["empty-operator", "no-type", "unknown-operator"])
+def test_a_code_entry_row_the_sync_would_not_read_is_refused_on_save(key: str, row: dict) -> None:
+    from fastapi import HTTPException
+
+    from app.connectors.api.router import _require_filter_sections_are_objects
+
+    with pytest.raises(HTTPException) as caught:
+        _require_filter_sections_are_objects({"sync": {"values": {key: row}}})
+    assert caught.value.status_code == 400 and key in str(caught.value.detail)
+
+
+def test_the_rows_the_dashboard_sends_for_unset_filters_and_set_entries_are_accepted() -> None:
+    from app.connectors.api.router import _require_filter_sections_are_objects
+
+    _require_filter_sections_are_objects({"sync": {"values": {
+        "include_paths": {"operator": "in", "type": "list", "value": ["acme/app:src/"]},
+        "exclude_paths": {"operator": "", "type": "list", "value": []},      # a row never configured
+    }}})
+
+
+_GITHUB_BAD_ROWS = {
+    "no-type": ("sync", {"exclude_paths": {"operator": "in", "value": ["docs/"]}}),
+    "null-row": ("sync", {"exclude_paths": None}),
+    "select-with-is": ("sync", {"branch": {"operator": "is", "type": "select", "value": "main"}}),
+    "date-not-a-range": ("sync", {"modified": {"operator": "is_after", "type": "datetime", "value": 1700000000000}}),
+    "empty-operator-over-values": ("sync", {"repo_ids": {"operator": "", "type": "multiselect", "value": ["acme/app"]}}),
+    "indexing-no-type": ("indexing", {"code_files": {"operator": "is", "value": True}}),
+}
+_STRICT_TYPES = ["Github", "GitHub Teams", "Box", "SharePoint Online"]
+
+
+def _cfg(section: str, values: dict) -> dict:
+    return {"filters": {section: {"values": values}}}
+
+
+@pytest.mark.parametrize("connector_type", _STRICT_TYPES)
+@pytest.mark.parametrize("shape", list(_GITHUB_BAD_ROWS))
+def test_a_filter_row_the_strict_run_would_refuse_is_refused_on_save(shape: str, connector_type: str) -> None:
+    """The run of these connectors reads every saved row strictly, so one such row stops every later run until it is saved again."""
+    from fastapi import HTTPException
+
+    from app.connectors.api.router import _settle_filter_rows
+
+    section, row = _GITHUB_BAD_ROWS[shape]
+    with pytest.raises(HTTPException) as caught:
+        _settle_filter_rows(_cfg(section, dict(row)), {}, connector_type)
+    assert caught.value.status_code == 400
+
+
+@pytest.mark.parametrize("shape", list(_GITHUB_BAD_ROWS))
+def test_the_same_rows_are_not_this_checks_business_on_a_connector_that_reads_leniently(shape: str) -> None:
+    from app.connectors.api.router import (
+        _require_filter_sections_are_objects,
+        _settle_filter_rows,
+    )
+
+    section, row = _GITHUB_BAD_ROWS[shape]
+    _require_filter_sections_are_objects({section: {"values": row}}, "jira")      # unchanged: only pins and Include rows are held to it
+    _settle_filter_rows(_cfg(section, dict(row)), {}, "jira")
+
+
+@pytest.mark.parametrize("connector_type", _STRICT_TYPES)
+@pytest.mark.parametrize("shape", list(_GITHUB_BAD_ROWS))
+def test_a_stored_row_the_dashboard_sends_back_unchanged_does_not_lock_the_save_and_is_not_dropped(shape: str, connector_type: str) -> None:
+    """The dashboard re-sends stored rows. Refusing them would lock the connector's settings; dropping them would widen what it syncs (a Box folder row) and
+    change what the save stamps. The row stays and the run keeps stopping on it until it is saved again; the start-up migration removes only a null row."""
+    from app.connectors.api.router import _settle_filter_rows
+
+    section, row = _GITHUB_BAD_ROWS[shape]
+    stored = _cfg(section, dict(row))
+    new = _cfg(section, dict(row))
+    _settle_filter_rows(new, stored, connector_type)
+    assert new["filters"][section]["values"] == row
+
+
+def test_a_legacy_row_that_the_sender_changed_is_still_refused() -> None:
+    from fastapi import HTTPException
+
+    from app.connectors.api.router import _settle_filter_rows
+
+    stored = _cfg("sync", {"exclude_paths": {"operator": "in", "value": ["docs/"]}})
+    changed = _cfg("sync", {"exclude_paths": {"operator": "in", "value": ["docs/", "lib/"]}})
+    with pytest.raises(HTTPException):
+        _settle_filter_rows(changed, stored, "GitHub Teams")
+
+
+@pytest.mark.parametrize("key", ["include_paths", "pinned_revisions"])
+def test_an_unreadable_pin_or_include_row_stays_as_stored_and_a_changed_one_is_refused(key: str) -> None:
+    from fastapi import HTTPException
+
+    from app.connectors.api.router import _settle_filter_rows
+
+    row = {"operator": "", "type": "list", "value": ["acme/app:src/"]}
+    same = _cfg("sync", {key: dict(row)})
+    _settle_filter_rows(same, _cfg("sync", {key: dict(row)}), "GitHub Teams")
+    assert same["filters"]["sync"]["values"][key] == row      # left: the run stops on it, which keeps a repository from widening
+    with pytest.raises(HTTPException):
+        _settle_filter_rows(_cfg("sync", {key: {**row, "value": ["acme/app:docs/"]}}), _cfg("sync", {key: dict(row)}), "GitHub Teams")
+
+
+def test_the_rows_the_dashboard_sends_are_accepted() -> None:
+    from app.connectors.api.router import (
+        _require_filter_sections_are_objects,
+        _settle_filter_rows,
+    )
+
+    cfg = {"filters": {
+        "sync": {"values": {
+            "repo_ids": {"operator": "in", "type": "multiselect", "value": ["acme/app"]},
+            "exclude_paths": {"operator": "in", "type": "list", "value": ["docs/"]},
+            "modified": {"operator": "is_after", "type": "datetime", "value": {"start": 1700000000000, "end": None}},
+            "branch": {"operator": "in", "type": "select", "value": ["main"]},
+        }},
+        "indexing": {"values": {"code_files": {"operator": "is", "type": "boolean", "value": True}}},
+    }}
+    _require_filter_sections_are_objects(cfg["filters"], "GitHub Teams")
+    before = {k: dict(v) for k, v in cfg["filters"]["sync"]["values"].items()}
+    _settle_filter_rows(cfg, cfg, "GitHub Teams")
+    assert cfg["filters"]["sync"]["values"] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_name", ["update_connector_instance_filters_sync_config", "update_connector_instance_config"])
+@pytest.mark.parametrize("connector_type", ["Github", "GitHub Teams"])
+async def test_both_save_routes_pass_the_instance_type_to_the_row_check(route_name: str, connector_type: str) -> None:
+    """Dropping the type from either call would let a personal save store a row that stops every later run."""
+    from app.connectors.api import router
+
+    inst = _instance(auth_type="NONE")
+    inst["type"] = connector_type
+    config_service, _, request = _put(_config("a/"), {"filters": {"sync": {"values": {"exclude_paths": {"operator": "in", "value": ["docs/"]}}}}})
+    with patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1), \
+         patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock, return_value=inst), \
+         patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x), \
+         pytest.raises(HTTPException) as refused:
+        route = getattr(router, route_name)
+        if route_name == "update_connector_instance_filters_sync_config":
+            await route("conn1", request, graph_provider=AsyncMock())
+        else:
+            await route("conn1", request)
+    assert refused.value.status_code == 400 and "no operator or type" in refused.value.detail
+    config_service.set_config.assert_not_awaited()
+
+
+def test_every_connector_whose_run_reads_its_filters_strictly_is_held_to_the_row_check_on_save() -> None:
+    """The set is the registered names of the sources that call ``load_connector_filters(..., strict=True)``: a name that is not registered (``GitHub`` for
+    ``Github``) or a connector left out lets a row be saved that stops every later run."""
+    import re
+    from pathlib import Path
+
+    from app.connectors.api.router import _STRICT_FILTER_CONNECTORS
+
+    sources = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
+    strict_readers: set[str] = set()
+    for path in sources.rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"load_connector_filters\([^)]*strict=True", text, re.DOTALL):
+            strict_readers.update(re.findall(r'(?m)^\s*@?ConnectorBuilder\("([^"]+)"\)', text))
+    assert strict_readers, "no source reads its filters strictly: the scan found nothing"
+    assert strict_readers == set(_STRICT_FILTER_CONNECTORS)
+
+
+def _declared_filter_fields() -> dict[str, dict[str, list[dict]]]:
+    """``{connector name: {section: its declared filter fields}}`` for each connector that reads its filters strictly, from the registered metadata."""
+    import importlib
+
+    from app.connectors.api.router import _STRICT_FILTER_CONNECTORS
+
+    declared: dict[str, dict[str, list[dict]]] = {}
+    for module in (
+        "app.connectors.sources.github.connector", "app.connectors.sources.github_teams.connector",
+        "app.connectors.sources.box.connector", "app.connectors.sources.microsoft.sharepoint_online.connector",
+    ):
+        mod = importlib.import_module(module)
+        for value in vars(mod).values():
+            meta = getattr(value, "_connector_metadata", None) if isinstance(value, type) else None
+            if meta and meta.get("name") in _STRICT_FILTER_CONNECTORS:
+                filters = meta["config"]["filters"]
+                declared[meta["name"]] = {sec: filters.get(sec, {}).get("schema", {}).get("fields", []) for sec in ("sync", "indexing")}
+    return declared
+
+
+def _dashboard_rows(field: dict) -> list[dict]:
+    """The rows the dashboard sends for one declared field: each operator it offers with the value shape of its type, and the row of a field left unset."""
+    kind = field.get("filterType")
+    operators = field.get("operators") or ([field["defaultOperator"]] if field.get("defaultOperator") else [])
+    samples = {
+        "list": [["x"]], "multiselect": [["pdf"]], "select": [["x"]], "boolean": [True],
+        "datetime": [None, {"start": 1700000000000, "end": None}, {"start": 1700000000000, "end": 1700086400000}, {"start": None, "end": None}],
+    }[kind]
+    rows = [{"operator": op, "type": kind, "value": value} for op in operators for value in samples]
+    rows.append({"operator": "", "type": kind, "value": {"start": None, "end": None} if kind == "datetime" else ([] if kind != "boolean" else None)})
+    return rows
+
+
+@pytest.mark.parametrize("name", sorted(_declared_filter_fields()))
+def test_every_row_the_dashboard_sends_for_a_declared_filter_is_one_the_strict_read_takes(name: str) -> None:
+    """Box and SharePoint Online were added to the save check with GitHub: nothing their dashboard sends may be refused."""
+    from app.connectors.api.router import _settle_filter_rows
+
+    declared = _declared_filter_fields()[name]
+    assert declared["sync"], f"{name} declares no sync filters: the registered metadata was not found"
+    for section, fields in declared.items():
+        for field in fields:
+            for row in _dashboard_rows(field):
+                config = {"filters": {section: {"values": {field["name"]: dict(row)}}}}
+                try:
+                    _settle_filter_rows(config, {}, name)
+                except HTTPException as refused:
+                    raise AssertionError(f"{name} {section}.{field['name']} {row!r} is refused: {refused.detail}") from refused
+                assert field["name"] in config["filters"][section]["values"] or row["operator"] == "", "a readable row was dropped"
+
+
+class TestTheRowsTheMigrationMovedStayWhereTheyAre:
+    """``legacyIgnoredFilters`` is read by nothing: a save keeps it, and the response carries it for the dashboard, which reads only auth, sync and filters."""
+
+    @pytest.mark.asyncio
+    @patch(f"{_ROUTER}.get_epoch_timestamp_in_ms", return_value=1)
+    @patch(f"{_ROUTER}.get_validated_connector_instance", new_callable=AsyncMock)
+    @pytest.mark.parametrize("route_name", ["update_connector_instance_filters_sync_config", "update_connector_instance_config"])
+    async def test_a_save_keeps_the_field(self, mock_get_inst: AsyncMock, _ts: object, route_name: str) -> None:
+        from app.connectors.api import router
+        from app.connectors.core.registry.strict_filter_rows import LEGACY_FIELD
+
+        inst = _instance(auth_type="NONE")
+        inst["type"] = "GitHub Teams"
+        mock_get_inst.return_value = inst
+        moved = {"sync": {"exclude_paths": {"operator": "not_in", "value": ["docs/"]}}}
+        typed = {"values": {"exclude_paths": {"operator": "in", "type": "list", "value": ["web_tests"]}}}
+        existing = {"auth": {"connectorScope": "personal"}, "filters": {"sync": {"values": {}}}, LEGACY_FIELD: moved}
+        config_service, _, request = _put(existing, {"filters": {"sync": typed}})
+        route = getattr(router, route_name)
+        with patch(f"{_ROUTER}._trim_connector_config", side_effect=lambda x: x):
+            if route_name == "update_connector_instance_filters_sync_config":
+                await route("conn1", request, graph_provider=AsyncMock())
+            else:
+                await route("conn1", request)
+        assert config_service.set_config.await_args.args[1][LEGACY_FIELD] == moved
