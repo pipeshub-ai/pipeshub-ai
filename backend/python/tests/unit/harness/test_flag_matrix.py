@@ -394,10 +394,10 @@ async def test_p28_hub_off_is_todays_path_and_on_refuses_what_the_matrix_says(
 # P2.2: instance-scoped tool ids (feature instance_tool_ids)
 
 
-def test_p22_off_keys_toolsets_by_type_as_today_and_on_keeps_instances(
+def test_p22_off_refuses_two_instances_of_one_type_and_on_keeps_instances(
     monkeypatch: pytest.MonkeyPatch, all_off: None
 ) -> None:
-    from app.api.routes.agent import _parse_toolsets
+    from app.api.routes.agent import InvalidRequestError, _parse_toolsets
 
     two = [
         {"name": "jira", "instanceId": "a", "tools": [{"name": "search_issues"}]},
@@ -405,6 +405,8 @@ def test_p22_off_keys_toolsets_by_type_as_today_and_on_keeps_instances(
     ]
     assert FEATURES["instance_tool_ids"]["whenOff"] == "legacy"
     assert not instance_tool_ids_enabled()
-    assert list(_parse_toolsets(two)) == ["jira"], reason("instance_tool_ids", "INSTANCE_TOOL_IDS")
+    # Keyed by type, one instance's tools would run with the other's credentials.
+    with pytest.raises(InvalidRequestError):
+        _parse_toolsets(two)
     monkeypatch.setenv("INSTANCE_TOOL_IDS", "true")
     assert len(_parse_toolsets(two)) == 2

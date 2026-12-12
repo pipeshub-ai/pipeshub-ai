@@ -2086,6 +2086,17 @@ async def handle_oauth_callback(
     return {"success": True, "instanceId": instance_id}
 
 
+def _refresh_refusal(error: mcp_token_refresh.MCPTokenRefreshError) -> str:
+    """What the caller is told when their sign-in to a server cannot be renewed."""
+    if error.refresh_reason == "lock_contention":
+        return "The sign-in to this MCP server is being renewed. Try again in a moment."
+    if error.refresh_reason == "no_credential":
+        return "You aren't signed in to this MCP server. Sign in to it first."
+    if error.refresh_reason == "config_missing":
+        return "This MCP server has no OAuth app set up. Ask an administrator to set one up."
+    return "This MCP server's sign-in can't be renewed. Sign in to it again."
+
+
 @router.post(
     "/instances/{instance_id}/oauth/refresh",
     dependencies=[Depends(require_scopes(OAuthScopes.MCP_WRITE))],
@@ -2106,7 +2117,8 @@ async def refresh_oauth_token(request: Request, instance_id: str) -> dict[str, A
         # Covers "no credential record", "no refresh token", "no tokenUrl", and "no
         # resolvable OAuth client" — all mean the caller must re-authenticate or an admin
         # must configure OAuth, not that the token endpoint itself rejected anything.
-        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e
+        # The error's own text names the credential's storage path: for the logs only.
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=_refresh_refusal(e)) from e
     except oauth_client_module.MCPRefreshTokenInvalidError as e:
         # The shared refresh counts the rejection toward signing the credential out (token_refresh).
         # Both `MCPRefreshTokenInvalidError` and `MCPOAuthError` embed the token endpoint's

@@ -13,6 +13,12 @@ SAME `InProcessRunCancellationRegistry.cancel()` owner check before
 touching the local token — a non-owning worker has no `RunOwner` to
 validate against, so publishing must never be mistaken for an
 authoritative decision; only the owning worker's watcher can make one.
+
+`register()` also marks the run live at `chat:run:{run_id}:live` (renewed by
+the watcher, removed by `unregister()`), so a cancel for a run that already
+finished, or never existed, answers "not_found". The cancel is published all
+the same: a worker that writes no marker (an older version during a rolling
+upgrade) or whose marker write failed still acts on it.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
 from app.agents.agent_loop.cancellation.policy import CancelRequester
+from app.utils import error_class
 from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
@@ -42,13 +49,21 @@ _KEY_SUFFIX = ":cancel"
 # Bounds a leaked key if a producer's `finally` never runs (process killed
 # mid-run) — not the normal cleanup path, `unregister()` deletes it.
 _TTL_SECONDS = 600
+_LIVE_SUFFIX = ":live"
+# Well inside the TTL, so a run longer than the TTL is never read as finished.
+_LIVE_RENEW_SECONDS = _TTL_SECONDS / 3
 _POLL_INTERVAL_SECONDS = 2.0
 _POLL_WARNING_KEY = "cancellation:kv_poll_failed"
 _POLL_WARNING_INTERVAL_SECONDS = 60.0
+_MARK_WARNING_KEY = "cancellation:kv_mark_live_failed"
 
 
 def _key(run_id: str) -> str:
     return f"{_KEY_PREFIX}{run_id}{_KEY_SUFFIX}"
+
+
+def _live_key(run_id: str) -> str:
+    return f"{_KEY_PREFIX}{run_id}{_LIVE_SUFFIX}"
 
 
 class KVBackedRunCancellationRegistry:
@@ -62,8 +77,11 @@ class KVBackedRunCancellationRegistry:
         return await self._local.is_active(run_id)
 
     async def register(self, run_id: str, token: "CancellationToken", owner: RunOwner) -> None:
+        # Marked before the local entry: a caller cancelled at this await leaves no local entry
+        # behind without a watcher (the caller's cleanup only runs once register returns).
+        marked = await self._mark_live(run_id)
         await self._local.register(run_id, token, owner)
-        self._watchers[run_id] = asyncio.create_task(self._watch(run_id, token))
+        self._watchers[run_id] = asyncio.create_task(self._watch(run_id, token, marked=marked))
 
     async def cancel(self, run_id: str, requester: CancelRequester) -> CancelOutcome:
         outcome = await self._local.cancel(run_id, requester)
@@ -72,20 +90,28 @@ class KVBackedRunCancellationRegistry:
             # authoritative; no cross-process write needed either way.
             return outcome
         try:
+            live = bool(await self._store.get_key(_live_key(run_id)))
+        except Exception as e:
+            # Unknown is not "finished".
+            error_class.log_failure(
+                self._log, "cancellation.live_marker_read_failed", e,
+                level=logging.WARNING, include_error_text=False, run_id=run_id,
+            )
+            live = True
+        try:
+            # Published even without a marker: an owner that writes none still acts on it.
             await self._store.create_key(
                 _key(run_id), requester.model_dump_json(), overwrite=True, ttl=_TTL_SECONDS,
             )
-        except Exception:
-            self._log.warning(
-                "KVBackedRunCancellationRegistry: failed to publish cancel for run_id=%s",
-                run_id, exc_info=True,
+        except Exception as e:
+            error_class.log_failure(
+                self._log, "cancellation.publish_failed", e,
+                level=logging.WARNING, include_error_text=False, run_id=run_id,
             )
             return "not_found"
-        # "Delivered", not "confirmed" — the owning worker's watcher (if any
-        # actually owns this run_id) re-validates `requester` itself before
-        # touching its local token. A run_id nobody owns anywhere leaves an
-        # inert key that expires via TTL.
-        return "cancelled"
+        # "Delivered", not "confirmed" — the owning worker's watcher
+        # re-validates `requester` itself before touching its local token.
+        return "cancelled" if live else "not_found"
 
     async def unregister(self, run_id: str) -> None:
         await self._local.unregister(run_id)
@@ -94,18 +120,37 @@ class KVBackedRunCancellationRegistry:
             watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watcher
-        try:
-            await self._store.delete_key(_key(run_id))
-        except Exception:
-            self._log.debug(
-                "KVBackedRunCancellationRegistry: failed to delete cancel key for run_id=%s",
-                run_id, exc_info=True,
-            )
+        for key in (_live_key(run_id), _key(run_id)):
+            try:
+                await self._store.delete_key(key)
+            except Exception as e:
+                error_class.log_failure(
+                    self._log, "cancellation.key_delete_failed", e,
+                    level=logging.DEBUG, include_error_text=False, run_id=run_id,
+                )
 
-    async def _watch(self, run_id: str, token: "CancellationToken") -> None:
+    async def _mark_live(self, run_id: str) -> bool:
+        try:
+            await self._store.create_key(_live_key(run_id), "1", overwrite=True, ttl=_TTL_SECONDS)
+        except Exception as e:
+            # The run goes on; the watcher writes the marker again on its next tick.
+            level = logging.WARNING if log_once(_MARK_WARNING_KEY, _POLL_WARNING_INTERVAL_SECONDS) else logging.DEBUG
+            error_class.log_failure(
+                self._log, "cancellation.mark_live_failed", e, level=level, include_error_text=False, run_id=run_id,
+            )
+            return False
+        return True
+
+    async def _watch(self, run_id: str, token: "CancellationToken", *, marked: bool = True) -> None:
+        loop = asyncio.get_running_loop()
+        marked_at: float | None = loop.time() if marked else None
         try:
             while not token.is_cancelled:
                 await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                # A failed write is retried on the next tick, not at the next renewal, so a cancel on
+                # another worker finds the run soon after the store recovers.
+                if (marked_at is None or loop.time() - marked_at >= _LIVE_RENEW_SECONDS) and await self._mark_live(run_id):
+                    marked_at = loop.time()
                 try:
                     raw = await self._store.get_key(_key(run_id))
                 except Exception:
