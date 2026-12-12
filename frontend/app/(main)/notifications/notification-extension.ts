@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { NotificationListItem } from './api';
 
 /** How a row shows one notification; absent fields keep the defaults. */
@@ -30,6 +31,10 @@ export interface NotificationPanelRowsOptions {
 export interface NotificationPanelRows {
   decorate(n: NotificationListItem): NotificationRowDecoration | null;
   extraAction(n: NotificationListItem): NotificationRowExtraAction | null;
+  /** Shown above the list, outside Archived: what waits on the reader (Needs you). */
+  top?: ReactNode;
+  /** A row `top` already stands for: left out of the list, so it shows once. */
+  hidden?(n: NotificationListItem): boolean;
 }
 
 export interface NotificationSocketOptions {
