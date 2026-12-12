@@ -64,6 +64,22 @@ def is_fragment(service: dict[str, Any]) -> bool:
     return not any(key in service for key in ("image", "build", "extends"))
 
 
+# What a service sets when it only swaps the image or the build of the base file's service (the e2e smoke's local
+# image). A file whose every service is like that is merged over the base file, though its entries name an image or a
+# build and so are not fragments; one complete service among them makes the file a standalone stack.
+_IMAGE_SWAP_KEYS = {"image", "pull_policy", "build", "platform"}
+
+
+def _swaps_image_only(service: dict[str, Any]) -> bool:
+    build = service.get("build")
+    dockerfile = build.get("dockerfile") if isinstance(build, dict) else None  # `build: ./dir` is a context alone
+    return set(service) <= _IMAGE_SWAP_KEYS and not dockerfile
+
+
+def _is_overlay_file(services: dict[str, dict[str, Any]]) -> bool:
+    return any(is_fragment(s) for s in services.values()) or (bool(services) and all(_swaps_image_only(s) for s in services.values()))
+
+
 def effective_service(path: Path, name: str) -> dict[str, Any]:
     """The service as Compose runs it: over what it ``extends`` and, in an overlay file, over the base file's.
 
@@ -75,7 +91,7 @@ def effective_service(path: Path, name: str) -> dict[str, Any]:
     if isinstance(extended, dict):
         parent = (path.parent / extended["file"]).resolve() if "file" in extended else path
         return {**effective_service(parent, extended["service"]), **service}
-    overlay = path != BASE and any(is_fragment(other) for other in services.values())
+    overlay = path != BASE and _is_overlay_file(services)
     if overlay and name in compose_services(BASE):
         return {**effective_service(BASE, name), **service}
     return service

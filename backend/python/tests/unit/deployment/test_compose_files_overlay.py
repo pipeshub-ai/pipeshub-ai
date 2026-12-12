@@ -1,0 +1,55 @@
+"""tests/cohesion/compose_files.py reads a compose file the way Compose runs it: a file that only swaps the image or
+build of the base file's service is merged over it; a standalone stack is read as it stands."""
+
+from __future__ import annotations
+
+import textwrap
+from pathlib import Path
+
+from tests.cohesion import compose_files as cf
+
+APP = "pipeshub-ai"
+
+
+def _write(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "docker-compose.test.yml"
+    path.write_text(textwrap.dedent(body))
+    return path
+
+
+def test_a_file_that_only_swaps_the_image_inherits_the_base_apps_settings(tmp_path: Path) -> None:
+    path = _write(tmp_path, f"""
+        services:
+          {APP}:
+            image: local/app:run
+            pull_policy: never
+            build:
+              args:
+                X: "1"
+    """)
+    assert cf.effective_service(path, APP).get("stop_grace_period") == cf.effective_service(cf.BASE, APP).get("stop_grace_period")
+    assert cf.effective_service(path, APP).get("stop_grace_period") is not None
+
+
+def test_a_standalone_file_with_a_pull_only_helper_does_not_inherit_the_base_app(tmp_path: Path) -> None:
+    path = _write(tmp_path, f"""
+        services:
+          {APP}:
+            image: org/app:latest
+            restart: always
+          helper:
+            image: org/helper:latest
+    """)
+    assert cf.effective_service(path, APP).get("stop_grace_period") is None
+
+
+def test_a_string_build_is_read_as_a_context(tmp_path: Path) -> None:
+    path = _write(tmp_path, f"""
+        services:
+          helper:
+            build: ./helper
+          {APP}:
+            image: org/app:latest
+            stop_grace_period: 60s
+    """)
+    assert cf.effective_service(path, APP)["stop_grace_period"] == "60s"
