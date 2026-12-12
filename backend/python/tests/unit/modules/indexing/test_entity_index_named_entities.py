@@ -9,16 +9,24 @@ again so the points come back.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import gc
 import logging
+import time
+from collections import Counter
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.core.org_context import bound_org_id
 from app.models.entities import EntityType, EntityTypeCategory
 from app.modules.indexing.entity_index_rebuild import (
     MAX_ATTEMPTS,
+    NAMED_SETTINGS_RECHECK_MS,
     ORG_PASS_VERSION,
     TAXONOMY_PAGE_SIZE,
     EntityIndexRebuilder,
@@ -27,6 +35,7 @@ from app.modules.indexing.entity_index_rebuild import (
 )
 from app.modules.indexing.entity_projection import project_taxonomy_nodes
 from app.utils.logger import log_record_fields
+from tests.support.embedding_config import config_service
 from tests.support.entity_vector_db import recreate_lock_redis
 from tests.support.log_capture import assert_text_free
 from tests.unit.modules.indexing.test_entity_index_rebuild import (
@@ -46,6 +55,8 @@ from tests.unit.modules.indexing.test_entity_index_rebuild import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from app.config.configuration_service import ConfigurationService
 
 NAMED = CollectionNames.NAMED_ENTITIES.value
 NAMED_MARKER = f"v{ORG_PASS_VERSION}n:{FP}"
@@ -217,6 +228,59 @@ async def test_turning_named_entities_on_runs_a_finished_org_pass_again_and_off_
     assert await _named_rebuilder(graph, store, on=False).tick() == "idle"
 
 
+class _OrgSettings:
+    """Each org's named-entities setting, answered for the org bound when it is read, as a per-org settings store does."""
+
+    def __init__(self, *on: str) -> None:
+        self.on = set(on)
+        self.reads: list[str | None] = []
+
+    async def __call__(self) -> bool:
+        org = bound_org_id()
+        self.reads.append(org)
+        return org in self.on
+
+
+def _two_orgs_world() -> _Graph:
+    graph = _named_world()
+    graph.docs[ORGS]["org-1"] = _done_org()
+    graph.docs[ORGS]["org-2"] = _done_org("org-2")
+    return graph
+
+
+async def test_each_orgs_own_setting_decides_whether_its_pass_projects_named_entities() -> None:
+    graph, store, settings = _two_orgs_world(), FakeStore(), _OrgSettings("org-1")
+
+    await _run_until_idle(_rebuilder(graph, store, page_size=PAGE, named_entities_enabled=settings))
+
+    assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == NAMED_MARKER
+    assert graph.docs[ORGS]["org-2"][EntityIndexState.STATE] == ORG_MARKER
+    assert [e.entity_id for e in _named(store)] == ["n-acme"]
+    assert None not in settings.reads
+    # Both orgs are done under their own setting: neither is picked again.
+    assert await _rebuilder(graph, store, page_size=PAGE, named_entities_enabled=_OrgSettings("org-1")).tick() == "idle"
+
+
+async def test_a_flipped_setting_reruns_only_that_orgs_pass_once_the_settings_are_read_again() -> None:
+    graph, store, settings = _two_orgs_world(), FakeStore(), _OrgSettings()
+    now = [NOW]
+    rebuilder = EntityIndexRebuilder(
+        logger=logging.getLogger("entity-index-test"), graph_provider=graph, store=store, lock=FakeLock(),
+        page_size=PAGE, now_ms=lambda: now[0], extra_swept_collections={}, named_entities_enabled=settings,
+    )
+    assert await rebuilder.tick() == "idle"
+    reads = len(settings.reads)
+
+    settings.on.add("org-2")
+    assert await rebuilder.tick() == "idle"
+    assert len(settings.reads) == reads
+
+    now[0] += NAMED_SETTINGS_RECHECK_MS
+    assert "taxonomy" in await _run_until_idle(rebuilder)
+    assert graph.docs[ORGS]["org-2"][EntityIndexState.STATE] == NAMED_MARKER
+    assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == ORG_MARKER
+
+
 def _config(get_config: AsyncMock) -> AsyncMock:
     config = AsyncMock()
     config.get_config = get_config
@@ -291,3 +355,288 @@ async def test_the_sweep_removes_named_entity_points_whose_node_is_gone_merged_o
 
     assert "named_entity" in store.page_calls[0][1]
     assert store.deletes == [("org-1", "named_entity", ["n-gone", "n-merged", "n-other"])]
+
+
+class _FeedWorld:
+    """Orgs whose named-entities setting is a key of their own (``/<org>/named``), read in that org through a
+    configuration service whose change feed delivers: every write and heartbeat is announced to its listeners, as
+    Redis Pub/Sub does. Store reads and graph calls are counted and can each take ``latency_s``."""
+
+    def __init__(self, n_orgs: int, on: set[str], *, latency_s: float = 0.0, done: bool = True) -> None:
+        self.config: ConfigurationService = config_service()
+        self.store_reads: Counter[str] = Counter()
+        self.graph_calls: Counter[str] = Counter()
+        self.latency_s = latency_s
+        self.now = [NOW]
+        store = self.config.store
+        real_get_key = store.get_key
+
+        async def get_key(key: str, **kwargs: object) -> object:
+            self.store_reads[key] += 1
+            if latency_s:
+                await asyncio.sleep(latency_s)
+            return await real_get_key(key, **kwargs)
+
+        async def publish_change(key: str) -> None:
+            self.config._invalidation_callback(key)
+
+        store.get_key = get_key  # type: ignore[method-assign]
+        store.publish_change = publish_change  # type: ignore[method-assign]
+        self.graph = _named_world()
+        for i in range(n_orgs):
+            key = f"org-{i:05d}"
+            marker = NAMED_MARKER if key in on else ORG_MARKER
+            self.graph.docs[ORGS][key] = _done_org(key, **{EntityIndexState.STATE: marker}) if done else _org(key)
+            if key in on:
+                store.store[f"/{key}/named"] = _key_data(True)
+        for name in ("get_all_orgs", "get_entity_index_candidate", "get_document"):
+            self._count(name)
+
+    def _count(self, name: str) -> None:
+        real = getattr(self.graph, name)
+
+        async def counted(*args: object, **kwargs: object) -> object:
+            self.graph_calls[name] += 1
+            if self.latency_s:
+                await asyncio.sleep(self.latency_s)
+            return await real(*args, **kwargs)
+
+        setattr(self.graph, name, counted)
+
+    async def named(self) -> bool:
+        return bool(await self.config.get_config(f"/{bound_org_id()}/named", default=False, raise_on_error=True))
+
+    def rebuilder(self, store: FakeStore | None = None) -> EntityIndexRebuilder:
+        return EntityIndexRebuilder(
+            logger=logging.getLogger("entity-index-test"), graph_provider=self.graph, store=store or FakeStore(),
+            lock=FakeLock(), page_size=PAGE, config_service=self.config, now_ms=lambda: self.now[0],
+            extra_swept_collections={}, named_entities_enabled=self.named,
+        )
+
+    def settings_reads(self) -> int:
+        return sum(n for key, n in self.store_reads.items() if key.endswith("/named"))
+
+
+def _key_data(value: object) -> object:
+    from app.config.providers.in_memory_store import KeyData
+
+    return KeyData(value)
+
+
+@contextlib.contextmanager
+def _no_collection() -> Iterator[None]:
+    """A full collection of a 10,000-org test world takes about half a second on its own: not the tick's cost."""
+    gc.collect()
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.enable()
+
+
+async def _settled(world: _FeedWorld, rebuilder: EntityIndexRebuilder) -> None:
+    """Past the first window, so the heartbeat published then has come back: the feed is known to deliver."""
+    await _run_until_idle(rebuilder)
+    world.now[0] += NAMED_SETTINGS_RECHECK_MS
+    await _run_until_idle(rebuilder)
+
+
+async def test_with_a_live_change_feed_a_flip_is_read_on_the_next_tick_and_no_other_setting_is_read() -> None:
+    world = _FeedWorld(3, set())
+    rebuilder = world.rebuilder()
+    await _settled(world, rebuilder)
+    world.store_reads.clear()
+
+    for _ in range(3):  # windows pass: no setting is read again while nothing is announced
+        world.now[0] += NAMED_SETTINGS_RECHECK_MS
+        assert await rebuilder.tick() == "idle"
+    assert world.settings_reads() == 0
+
+    await world.config.set_config("/org-00001/named", True)
+    assert await rebuilder.tick() == "taxonomy"
+    assert world.settings_reads() == 1
+    await _run_until_idle(rebuilder)
+    assert world.graph.docs[ORGS]["org-00001"][EntityIndexState.STATE] == NAMED_MARKER
+    assert {world.graph.docs[ORGS][k][EntityIndexState.STATE] for k in ("org-00000", "org-00002")} == {ORG_MARKER}
+    assert world.settings_reads() == 1
+
+
+async def test_while_the_feed_is_not_shown_to_deliver_every_setting_is_read_again_each_window() -> None:
+    world = _FeedWorld(3, set())
+    world.config.store.publish_change = AsyncMock()  # type: ignore[method-assign]  # nothing is delivered
+    rebuilder = world.rebuilder()
+    await _settled(world, rebuilder)
+
+    world.config.store.store["/org-00002/named"] = _key_data(True)  # changed with no announcement
+    world.now[0] += NAMED_SETTINGS_RECHECK_MS
+    assert "taxonomy" in await _run_until_idle(rebuilder)
+    assert world.graph.docs[ORGS]["org-00002"][EntityIndexState.STATE] == NAMED_MARKER
+
+
+async def test_a_new_org_whose_setting_differs_is_read_once_and_holds_back_no_other_due_org() -> None:
+    graph, store = _named_world(), FakeStore()
+    for key in ("org-1", "org-2", "org-3"):
+        graph.docs[ORGS][key] = _done_org(key)
+    settings = _OrgSettings("org-0")
+    rebuilder = _rebuilder(graph, store, page_size=PAGE, named_entities_enabled=settings)
+    assert await rebuilder.tick() == "idle"
+
+    graph.docs[ORGS]["org-0"] = _org("org-0")  # created since the orgs were listed, sorting first
+    graph.docs[ORGS]["org-3"].pop(EntityIndexState.STATE)  # due again
+    await _run_until_idle(rebuilder)
+
+    assert graph.docs[ORGS]["org-0"][EntityIndexState.STATE] == NAMED_MARKER
+    assert graph.docs[ORGS]["org-3"][EntityIndexState.STATE] == ORG_MARKER
+    assert settings.reads.count("org-0") == 1
+
+
+@pytest.mark.parametrize("mixed", [True, False])
+async def test_ten_thousand_orgs_cost_no_setting_reads_and_no_slow_tick_once_settled(mixed: bool) -> None:
+    """1 ms per store read and graph call. Before: every org's setting read one after another each minute (a 46 s
+    tick at 10,000 orgs) and, with mixed settings, every org listed on every tick."""
+    n = 10_000
+    on = {f"org-{i:05d}" for i in range(0, n, 3)} if mixed else set()
+    world = _FeedWorld(n, on, latency_s=0.001)
+    rebuilder = world.rebuilder()
+    await _settled(world, rebuilder)
+    world.store_reads.clear()
+    world.graph_calls.clear()
+
+    slowest = 0.0
+    with _no_collection():
+        for _ in range(60):  # two minutes of busy-interval ticks
+            world.now[0] += 2000
+            started = time.perf_counter()
+            assert await rebuilder.tick() == "idle"
+            slowest = max(slowest, time.perf_counter() - started)
+    assert slowest <= 1.0
+    assert world.settings_reads() == 0
+    assert world.graph_calls["get_all_orgs"] <= 2  # once a window
+
+    flipped = ["org-00001", "org-00002", "org-00004"]
+    for key in flipped:
+        await world.config.set_config(f"/{key}/named", key not in on)
+    await _run_until_idle(rebuilder)
+    assert world.settings_reads() == len(flipped)
+
+
+async def test_without_a_feed_ten_thousand_orgs_are_read_once_a_window_a_bounded_number_a_tick() -> None:
+    n = 10_000
+    world = _FeedWorld(n, set(), latency_s=0.001)
+    world.config.store.publish_change = AsyncMock()  # type: ignore[method-assign]  # a store that notifies no one
+    rebuilder = world.rebuilder()
+
+    slowest, outcomes, most_reads = 0.0, Counter(), 0
+    with _no_collection():
+        for _ in range(90):  # three minutes of busy-interval ticks, the first start included
+            world.now[0] += 2000
+            reads_before = world.settings_reads()
+            started = time.perf_counter()
+            outcomes[await rebuilder.tick()] += 1
+            slowest = max(slowest, time.perf_counter() - started)
+            most_reads = max(most_reads, world.settings_reads() - reads_before)
+    assert slowest <= 1.0
+    assert most_reads == 500  # the bound itself: a start reads 10,000 settings over 20 ticks, not in one
+    assert world.settings_reads() <= 4 * n  # once at the start, then once a window
+    assert outcomes["settings"] >= n // 500
+
+    world.config.store.store["/org-00001/named"] = _key_data(True)  # changed with no announcement
+    for _ in range(45):  # within a window and the ticks that read it
+        world.now[0] += 2000
+        await rebuilder.tick()
+    assert world.graph.docs[ORGS]["org-00001"][EntityIndexState.STATE] == NAMED_MARKER
+
+
+class _PubSubLink:
+    """One Redis Pub/Sub channel: a connection gets what is published while it is subscribed, and ``drop()`` cuts it,
+    as a lost connection does; what is published until the subscriber reconnects reaches no one."""
+
+    def __init__(self) -> None:
+        self.live: asyncio.Queue[object] | None = None
+        self.connections = 0
+
+    def client(self) -> SimpleNamespace:
+        return SimpleNamespace(pubsub=self._pubsub, aclose=AsyncMock())
+
+    def _pubsub(self) -> SimpleNamespace:
+        queue: asyncio.Queue[object] = asyncio.Queue()
+
+        async def subscribe(_channel: str) -> None:
+            self.live = queue
+            self.connections += 1
+            queue.put_nowait({"type": "subscribe", "data": 1})
+
+        async def listen() -> Any:  # noqa: ANN401
+            while True:
+                event = await queue.get()
+                if isinstance(event, Exception):
+                    raise event
+                yield event
+
+        return SimpleNamespace(subscribe=subscribe, listen=listen, unsubscribe=AsyncMock(), close=AsyncMock())
+
+    async def publish(self, key: str) -> None:
+        if self.live is not None:
+            self.live.put_nowait({"type": "message", "data": key.encode()})
+
+    def drop(self) -> None:
+        queue, self.live = self.live, None
+        assert queue is not None
+        queue.put_nowait(ConnectionError("connection lost"))
+
+
+async def _until(condition: Any, seconds: float = 2.0) -> bool:  # noqa: ANN401
+    for _ in range(int(seconds / 0.005)):
+        if condition():
+            return True
+        await asyncio.sleep(0.005)
+    return condition()
+
+
+async def test_a_flip_lost_while_redis_pubsub_reconnects_is_read_again_by_the_cache_and_the_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config.providers.redis import redis_store
+    from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
+
+    monkeypatch.setattr(redis_store, "RETRY_BASE_DELAY", 0.01)
+    world = _FeedWorld(3, {"org-00001"})
+    link = _PubSubLink()
+    world.config.store.publish_change = link.publish  # type: ignore[method-assign]
+    redis = RedisDistributedKeyValueStore(
+        serializer=str.encode, deserializer=bytes.decode, host="localhost", port=6379, password=None, db=0,
+        key_prefix="t:",
+    )
+    redis._provider = SimpleNamespace(create_pubsub_client=link.client)
+    announced: list[str] = []
+    world.config.add_change_listener(announced.append)
+    listening = await redis.subscribe_cache_invalidation(world.config._invalidation_callback)
+    try:
+        assert await _until(lambda: link.live is not None)
+        rebuilder = world.rebuilder()
+        for _ in range(3):  # three windows: the heartbeat of each is delivered before the next
+            await _run_until_idle(rebuilder)
+            await asyncio.sleep(0.02)
+            world.now[0] += NAMED_SETTINGS_RECHECK_MS
+        await _run_until_idle(rebuilder)
+        assert await _until(rebuilder._feed_live)
+        assert "__CLEAR_ALL__" not in announced  # subscribing the first time is not a resync
+        assert world.config.cached_at("/org-00001/named") is not None
+
+        link.drop()
+        world.config.store.store["/org-00001/named"] = _key_data(False)
+        await world.config.store.publish_change("/org-00001/named")  # lost: no connection is subscribed
+        assert await _until(lambda: "__CLEAR_ALL__" in announced)
+        assert link.connections == 2
+
+        assert world.config.cached_at("/org-00001/named") is None
+        world.store_reads.clear()
+        world.now[0] += 2000
+        await _run_until_idle(rebuilder)
+        assert world.store_reads["/org-00001/named"] >= 1
+        assert world.graph.docs[ORGS]["org-00001"][EntityIndexState.STATE] == ORG_MARKER
+    finally:
+        redis._is_closing = True
+        listening.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await listening

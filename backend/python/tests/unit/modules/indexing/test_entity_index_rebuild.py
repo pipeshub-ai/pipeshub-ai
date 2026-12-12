@@ -77,6 +77,14 @@ class FakeGraph:
         # Organisations not listed are CRM accounts a connector knows.
         self.org_reach: dict[str, dict[str, Any]] = {}
 
+    async def get_all_orgs(
+        self, *, active: bool = True, is_external: bool = False, transaction: str | None = None, raise_on_error: bool = False,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[ORGS].values()
+            if bool(doc.get("isExternal")) == is_external and (not active or doc.get("isActive"))
+        ]
+
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
         transaction: str | None = None, state_field: str = EntityIndexState.STATE,
@@ -1030,6 +1038,55 @@ class TestLoop:
         assert busy == mod.BUSY_INTERVAL_SECONDS
         assert busy < idle
         assert store.version_reads > 0
+
+    async def test_failed_ticks_leave_one_change_listener_and_none_once_the_loop_ends(self) -> None:
+        """A failed tick makes the loop build a new rebuilder; the one it drops stops following the change feed, so
+        listeners (and the rebuilders they would keep alive) do not pile up while the store keeps failing."""
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        listening: list[int] = []
+        ticks = 0
+
+        async def _tick(self: EntityIndexRebuilder) -> str:
+            nonlocal ticks
+            ticks += 1
+            listening.append(len(config._change_listeners) - before)
+            raise RuntimeError("db down")
+
+        async def _sleep(_seconds: float) -> None:
+            if ticks >= 6:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=FakeStore())
+        container.config_service = MagicMock(return_value=config)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(EntityIndexRebuilder, "tick", _tick), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, FakeGraph())
+
+        assert listening == [1] * 6
+        assert len(config._change_listeners) == before
+
+    async def test_a_rebuilder_dropped_without_close_stops_listening_when_it_is_collected(self) -> None:
+        import gc
+
+        from tests.support.embedding_config import config_service
+
+        config = config_service()
+        before = len(config._change_listeners)
+        for _ in range(5):
+            EntityIndexRebuilder(
+                logger=logging.getLogger("entity-index-test"), graph_provider=FakeGraph(), store=FakeStore(),
+                lock=FakeLock(), config_service=config, extra_swept_collections={},
+            )
+        gc.collect()
+        assert len(config._change_listeners) == before
 
     async def test_a_model_switch_ends_the_wait_early(self) -> None:
         """Recreating the collection promptly shortens the time every other
