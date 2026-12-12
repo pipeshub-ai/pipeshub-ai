@@ -17,6 +17,7 @@ import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
   closureFromStored,
@@ -54,8 +55,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     }
   });
 
+  // Each call runs as a request of its org does, as on PostgreSQL: methods that name no org act for the bound one.
+  const ledger = new OrgLedger();
   describeConversationContract({
-    repo: new MongoConversationRepository(),
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    unbound: new MongoConversationRepository(),
     uow: new MongoUnitOfWork(rsAvailable),
     transactional: rsAvailable,
     editionPolicies: true,
@@ -113,7 +117,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const scope = { kind: 'chat' } as const;
     await ChatSession.updateOne({ _id: s._id }, { $set: { shareLink: 'https://x/chat/1', isShared: true } });
 
-    const cleared = await repo.setSharing(scope, s._id, { isShared: false, sharedWith: [], clearShareLink: true });
+    const cleared = await inOrg(org, () => repo.setSharing(scope, s._id, { isShared: false, sharedWith: [], clearShareLink: true }));
 
     expect(cleared).to.not.have.property('shareLink');
     const stored = await ChatSession.findById(s._id).lean();
@@ -148,7 +152,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       return query;
     }) as never);
     try {
-      const unlinked = await repo.unlinkProject(String(project));
+      const unlinked = await inOrg(String(org), () => repo.unlinkProject(String(project)));
       expect(find.callCount, 'more than one batch').to.be.greaterThan(2);
       expect(unlinked).to.have.length(all.length - 2);
       expect(unlinked).to.have.members(all.filter((id) => id !== moved && id !== removed));

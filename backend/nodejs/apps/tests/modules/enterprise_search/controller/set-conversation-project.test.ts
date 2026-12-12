@@ -3,7 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
 import { NextFunction, Response } from 'express'
-import { setConversationProject } from '../../../../src/modules/enterprise_search/controller/es_controller'
+import { setConversationProject as setConversationProjectHandler } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
@@ -12,6 +12,9 @@ import { withOwnerGrant } from '../helpers/conversation-grant'
 import { IProjectDocument, ProjectAccess } from '../../../../src/modules/projects/types/project.interfaces'
 import { testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
+import { inRequestOrg } from '../../../helpers/request-org-context'
+
+const setConversationProject = inRequestOrg(setConversationProjectHandler)
 
 const USER_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ORG_ID = 'bbbbbbbbbbbbbbbbbbbbbbbb'

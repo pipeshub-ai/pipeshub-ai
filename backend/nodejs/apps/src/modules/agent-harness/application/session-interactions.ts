@@ -1,3 +1,5 @@
+import { APPROVAL_NOT_POSSIBLE_MESSAGE } from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
   pastedSecretKindsIn,
   redactPastedSecrets,
@@ -224,13 +226,20 @@ export class SessionInteractionService {
     scope: SessionExecutionScope,
     runId: string,
   ): Promise<DecisionAuthority> {
-    const { decider, rules } = await this.decider(scope, runId);
+    const { decider, rules, run } = await this.decider(scope, runId);
     // AP-06: only the person the run acts for may edit what it sends; the card offers Edit to them alone.
-    return {
+    const authority: DecisionAuthority = {
       ...authorityOf(decider),
       ...(rules !== null ? await rules.authority(decider) : {}),
       edit: decider.isRunActor,
     };
+    // 8f: the asks approving can't make run, and why, for whoever may otherwise approve them; read afresh each time.
+    const notApprovable = authority.approve
+      ? await this.executions.notApprovableAsks(run)
+      : new Map<string, NotApprovableReason>();
+    return notApprovable.size > 0
+      ? { ...authority, notApprovable: Object.fromEntries(notApprovable) }
+      : authority;
   }
 
   async decide(command: DecideInteraction): Promise<DecidedInteraction> {
@@ -307,6 +316,34 @@ export class SessionInteractionService {
         }),
       );
       throw refusedError(refusal);
+    }
+    // 8f: an approval of an ask approving can't make run is refused before anything counts it or saves a rule from
+    // it, by the worker's reason as journaled now; the decision route refuses it again where it resolves the ask.
+    if (command.decision === 'approved') {
+      const notApprovable = await this.executions.notApprovableAsks(subject);
+      const blocked = command.interactionIds.find((id) =>
+        notApprovable.has(id),
+      );
+      if (blocked !== undefined) {
+        this.logger.warn(
+          'interaction.refused',
+          harnessLogMeta('interaction.refused', {
+            orgId: command.orgId,
+            sessionId: command.sessionId,
+            runId: command.runId,
+            interactionId: blocked,
+            decision: command.decision,
+            reason: 'APPROVAL_NOT_POSSIBLE',
+            notApprovable: notApprovable.get(blocked) ?? null,
+            role,
+          }),
+        );
+        throw new HarnessConflictError(
+          'APPROVAL_NOT_POSSIBLE',
+          APPROVAL_NOT_POSSIBLE_MESSAGE,
+          notApprovable.get(blocked),
+        );
+      }
     }
     // AP-06: what a run sends is its actor's; an approver approves or denies it as asked.
     if (command.edits !== undefined && !decider.isRunActor) {
@@ -808,6 +845,11 @@ export interface DecisionAuthority {
   deny: boolean;
   /** AP-06: the viewer may edit a call's arguments before approving it (the run's actor); only on the run's own read. */
   edit?: boolean;
+  /**
+   * 8f: the open asks approving can't make run, by interaction id, with why (never a source or a person): the card
+   * offers no Allow for them, and the decision route refuses one. Only on the run's own read, for whoever may approve.
+   */
+  notApprovable?: Record<string, NotApprovableReason>;
   /** What the rules some of the run's asks carry add (`ViewerApprovalRules.authority`). */
   [field: string]: unknown;
 }

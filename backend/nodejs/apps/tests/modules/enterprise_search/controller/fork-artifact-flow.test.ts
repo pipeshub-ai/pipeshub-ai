@@ -15,6 +15,7 @@ import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-har
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 /**
  * What the fork route does with the artifacts of a chat, from the caller's side:
@@ -78,10 +79,13 @@ describe('fork route: the artifacts of a forked chat', () => {
       user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
       context: { requestId: 'req-fork-artifacts' },
     } as never
-    await behindGuard(realGuards(), 'fork', controller.forkConversation(appConfig) as (req: never, res: never, next: never) => Promise<unknown>)(
-      req,
-      res as never,
-      next as never,
+    // As the auth middleware runs it: in the org of the signed-in owner.
+    await asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, () =>
+      behindGuard(realGuards(), 'fork', controller.forkConversation(appConfig) as (req: never, res: never, next: never) => Promise<unknown>)(
+        req,
+        res as never,
+        next as never,
+      ),
     )
     await settle()
     return {

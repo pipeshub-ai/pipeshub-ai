@@ -101999,8 +101999,17 @@ paths:
         caller cannot read both give an empty list. With `connectorIds`, only records
         in those apps or collections count.
 
-        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
-        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
@@ -102054,7 +102063,9 @@ paths:
             pattern: '^[A-Za-z0-9_\-:.,]*$'
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:

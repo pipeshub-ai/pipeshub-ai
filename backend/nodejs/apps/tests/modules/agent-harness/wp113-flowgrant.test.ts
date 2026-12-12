@@ -513,6 +513,7 @@ describe('WP-113 FLOWGRANT: a conversation grant reaches the conversation', () =
     const service = new SessionInteractionService({
       executions: {
         get: sinon.stub().resolves(subject),
+        notApprovableAsks: sinon.stub().resolves(new Map()),
       } as never,
       interactions: {
         resolve: sinon.stub().resolves({ commandId: 'c', run: subject }),

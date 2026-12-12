@@ -2,6 +2,7 @@
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -85,6 +86,51 @@ class ComponentMapTest(unittest.TestCase):
             for dep in c["depends"]:
                 self.assertIn(dep, ids, f"{c['id']} depends on unknown {dep}")
             self.assertIn(c["owner"], data["owners"])
+
+
+class ExtraComponentsTest(unittest.TestCase):
+    """docs/test-plan/data/extra-components.json, when a build has one, adds globs to components of the map."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        data = self.root / "docs/test-plan/data"
+        data.mkdir(parents=True)
+        (data / "components.json").write_text(json.dumps({"owners": {}, "components": [
+            {"id": "RTE", "source": ["a/routes.ts"], "tests": ["t/test_routes.py"]},
+            {"id": "WRK", "source": ["a/worker.py"], "tests": []},
+        ]}))
+        self.extra = data / "extra-components.json"
+
+    def test_without_an_extra_map_the_map_is_read_as_it_is(self) -> None:
+        comps = {c["id"]: c for c in inv.load_components(self.root)["components"]}
+
+        self.assertEqual(comps["RTE"]["source"], ["a/routes.ts"])
+
+    def test_extra_globs_are_added_to_the_component_of_their_id(self) -> None:
+        self.extra.write_text(json.dumps({"components": [
+            {"id": "RTE", "source": ["b/guards.ts", "a/routes.ts"]},
+            {"id": "WRK", "tests": ["t/test_skill_files.py"]},
+        ]}))
+
+        comps = {c["id"]: c for c in inv.load_components(self.root)["components"]}
+
+        self.assertEqual(comps["RTE"]["source"], ["a/routes.ts", "b/guards.ts"])
+        self.assertEqual(comps["RTE"]["tests"], ["t/test_routes.py"])
+        self.assertEqual(comps["WRK"]["tests"], ["t/test_skill_files.py"])
+
+    def test_an_unknown_component_id_stops_the_run(self) -> None:
+        self.extra.write_text(json.dumps({"components": [{"id": "GONE", "source": ["b/guards.ts"]}]}))
+
+        with self.assertRaisesRegex(SystemExit, "unknown component id 'GONE'"):
+            inv.load_components(self.root)
+
+    def test_an_entry_can_only_add_globs(self) -> None:
+        self.extra.write_text(json.dumps({"components": [{"id": "RTE", "owner": "someone-else"}]}))
+
+        with self.assertRaisesRegex(SystemExit, "fields other than source and tests"):
+            inv.load_components(self.root)
 
 
 if __name__ == "__main__":

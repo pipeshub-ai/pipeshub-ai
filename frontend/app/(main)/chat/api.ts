@@ -54,6 +54,7 @@ import { durableStreamLog, followDurableRun, isRootTerminalFrame } from './durab
 import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
 import { MAX_DENY_REASON_CHARS } from './approval-preview';
+import { notApprovableAsksOf } from './not-approvable';
 import { countedApprovals, type CountedApprovals } from './interactions';
 import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
 import { toFollowups, toStepDetail } from './activity';
@@ -768,7 +769,13 @@ export const ChatApi = {
       const { data } = await apiClient.get<DecisionAuthority>(
         `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/interactions/authority`,
       );
-      return { approve: data.approve === true, deny: data.deny === true, ...(data.edit === true ? { edit: true } : {}) };
+      const notApprovable = notApprovableAsksOf(data.notApprovable);
+      return {
+        approve: data.approve === true,
+        deny: data.deny === true,
+        ...(data.edit === true ? { edit: true } : {}),
+        ...(notApprovable ? { notApprovable } : {}),
+      };
     } catch {
       return { approve: true, deny: true };
     }
@@ -1384,7 +1391,7 @@ export const ChatApi = {
   /**
    * People the composer's Author picker offers: only authors of records the caller can read (inside
    * the agent's knowledge when `agentKey` is set), never the org directory. An empty `q` returns the
-   * caller only. Errors reach the picker, which says so.
+   * caller, then people linked by `role` (author by default, last editor for `editor`) to the caller's most recent readable records. Errors reach the picker, which says so.
    */
   async searchPeople(
     params: { q: string; agentKey?: string | null; role?: 'author' | 'editor' },

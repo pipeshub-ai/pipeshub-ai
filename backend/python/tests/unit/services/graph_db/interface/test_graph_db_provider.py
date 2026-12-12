@@ -364,6 +364,7 @@ class TestAbstractMethodInventory:
         "find_people_linked_to_records",
         "get_person_nodes",
         "get_record_query_candidates",
+        "get_recent_record_keys",
         "get_record_query_rows",
         "get_role_carriers",
         "backfill_role_carriers",
