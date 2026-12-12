@@ -9,7 +9,9 @@ Filesystem watching is not implemented: a scheduled rescan is cheap with the man
 """
 
 import asyncio
+import contextlib
 import json
+import logging
 import mimetypes
 import os
 import unicodedata
@@ -54,6 +56,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.local_folder import scan
+from app.core.org_context import spawn_in_request
 from app.models.entities import (
     AppUser,
     CodeFileRecord,
@@ -74,6 +77,7 @@ from app.modules.parsers.code_parser.lang_config import (
     detect_language,
 )
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 IGNORE_KEY = "ignore_patterns"
@@ -189,6 +193,7 @@ class FolderConnector(BaseConnector):
     subclass is the Local Repository connector, whose root is the server's mirror of the files a person pushed.
     """
     MAX_LINKS = 1  # hard links a file may have: one, unless the root is the server's own
+    DEFAULT_MAX_MB = 5  # the largest file read when the config sets no ``max_file_size_mb``; a lower setting always applies
     CONNECTOR = Connectors.LOCAL_REPO
     FILTER_KEY = "localrepository"
     DEFAULT_IGNORES = scan.DEFAULT_IGNORES
@@ -236,9 +241,9 @@ class FolderConnector(BaseConnector):
         self.user_patterns = _patterns(_cfg(sync_cfg, IGNORE_KEY, ""))
         self.use_gitignore = _as_bool(_cfg(sync_cfg, GITIGNORE_KEY, True), True)
         try:
-            mb = float(_cfg(sync_cfg, MAX_MB_KEY, 5))
+            mb = float(_cfg(sync_cfg, MAX_MB_KEY, self.DEFAULT_MAX_MB))
         except (TypeError, ValueError):
-            mb = 5
+            mb = self.DEFAULT_MAX_MB
         self.max_bytes = int(max(1, min(mb, 100)) * 1024 * 1024)
         try:
             self.batch_size = max(1, int(_cfg(sync_cfg, "batchSize", _cfg(sync_cfg, "batch_size", 50))))
@@ -253,18 +258,22 @@ class FolderConnector(BaseConnector):
             await self._load_config()
         except scan.PathRefused as exc:
             # Saving config before choosing a folder is normal; sync reports it.
-            self.logger.info("Folder: no usable root yet (%s)", exc)
-        except Exception:
-            self.logger.error("Folder init failed", exc_info=True)
+            self._log_failure("local_folder.no_usable_root", exc, logging.INFO)
+        except Exception as exc:
+            self._log_failure("local_folder.init_failed", exc, logging.ERROR)
             return False
         return True
+
+    def _log_failure(self, event: str, exc: BaseException, level: int, **fields: object) -> None:
+        """One failure line with the class and the ids in fields: no error text (a path or a driver's message names the org and the user, or echoes a query)."""
+        log_failure(self.logger, event, exc, include_error_text=False, level=level, stacklevel=2, **fields)
 
     async def test_connection_and_access(self) -> bool:
         try:
             await self._load_config()
             return bool(self.root and os.access(self.root, os.R_OK | os.X_OK))
         except scan.PathRefused as exc:
-            self.logger.warning("Folder: %s", exc)
+            self._log_failure("local_folder.root_refused", exc, logging.WARNING)
             return False
 
     async def get_signed_url(self, record: Record) -> str | None:
@@ -419,9 +428,37 @@ class FolderConnector(BaseConnector):
     def _sync_key(self) -> str:
         return generate_record_sync_point_key(RecordType.FILE.value, "folder", self.connector_id)
 
+    def _list_entries(self, sync_filters: FilterCollection, skipped: dict[str, str] | None = None) -> list[scan.Entry]:
+        """The files this sync is about (blocking; run in a thread): the walk of the root, less what the extension filter leaves out. With
+        ``skipped``, the files only a ``.gitignore`` leaves out are put there with their reason, to be reported and not indexed."""
+        return [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS,
+                                     skipped=skipped)
+                if _ext_allowed(e.rel, sync_filters)]
+
+    def _open_fd(self, rel: str) -> int:
+        """An open descriptor of the file at ``rel`` (``scan.PathRefused`` when it cannot be read); a connector that does not read a tree overrides it."""
+        return scan.safe_open(self.root, rel, self.MAX_LINKS)
+
+    def _open_for_reading(self, rel: str) -> int:
+        """The descriptor a content read gets."""
+        return self._open_fd(rel)
+
+    def _stream_info(self, fd: int) -> tuple[Any, dict[str, str]]:
+        """For a content read just opened as ``fd``: something with ``update(bytes)`` and ``finish()`` that checks the read as it goes (``finish`` raises when
+        the bytes are not the right ones), or None, and headers that let the receiver check it too (a length and a digest). A connector that holds a
+        record of what a file must contain overrides it."""
+        return None, {}
+
+    def _force_reindex(self, rel: str) -> bool:
+        """Whether this file's record is sent again even though nothing about the file changed (its stored bytes were made again, say)."""
+        return False
+
+    async def _before_delete(self) -> None:
+        """Called before the sync retires any record; raising stops the sync with nothing deleted (a connector that reads a snapshot checks its lease)."""
+
     def _inspect(self, entry: scan.Entry) -> tuple[str, bool]:
         """sha256 of the file and whether it looks binary (blocking; run in a thread)."""
-        fd = scan.safe_open(self.root, entry.rel, self.MAX_LINKS)
+        fd = self._open_fd(entry.rel)
         try:
             binary = scan.looks_binary(fd)
         except BaseException:
@@ -440,7 +477,7 @@ class FolderConnector(BaseConnector):
         try:
             await self._load_config()
         except scan.PathRefused as exc:
-            self.logger.error("Folder sync refused: %s", exc)
+            self._log_failure("local_folder.sync_refused", exc, logging.ERROR)
             raise ValueError(f"Folder: {exc}. Choose one of the allowed folders in the connector settings.") from exc
         sync_filters, indexing_filters = await load_connector_filters(
             self.config_service, self.FILTER_KEY, self.connector_id, self.logger
@@ -452,9 +489,17 @@ class FolderConnector(BaseConnector):
         # Rows, not a dict: a sync point update merges nested objects and would never drop a key.
         prev = {r[0]: (r[1], r[2], r[3]) for r in _decode_rows(point.get("files"))}
         prev_dirs = set(point.get("dirs") or [])
+        # The files left out whose old record no sync has ruled out yet, with why (a JSON string, like ``files``): a sync that cannot list the stored
+        # records, or whose delete or prune failed, withholds them. A sync point written before this field existed says nothing either way, so
+        # every file left out is unconfirmed until a sync can list.
+        unconfirmed_known = "unconfirmed" in point
+        try:
+            unconfirmed: dict[str, str] = dict(json.loads(point.get("unconfirmed") or "{}"))
+        except (TypeError, ValueError):
+            unconfirmed, unconfirmed_known = {}, False
         if point.get("root") != self._root_identity():
             # A different root (or a sync point from before roots were recorded): the manifest is not about this tree.
-            prev, prev_dirs = {}, set()
+            prev, prev_dirs, unconfirmed, unconfirmed_known = {}, set(), {}, True
         kinds: dict[str, tuple[str, str | None]] = {}
         stored = await self._stored_ids(kinds)
         candidates = await asyncio.to_thread(self._refile_candidates, prev, kinds) if stored is not None else set()
@@ -465,11 +510,9 @@ class FolderConnector(BaseConnector):
         started = get_epoch_timestamp_in_ms()
 
         gitignored: dict[str, str] = {}  # files only a .gitignore leaves out: reported (_left_out), never indexed
-        entries = await asyncio.to_thread(
-            lambda: [e for e in scan.walk(self.root, self.user_patterns, self.max_bytes, self.use_gitignore, self.DEFAULT_IGNORES, self.MAX_LINKS,
-                                          skipped=gitignored)
-                     if _ext_allowed(e.rel, sync_filters)]
-        )
+        await asyncio.to_thread(self._assert_root_present)
+        entries = await asyncio.to_thread(self._list_entries, sync_filters, gitignored)
+        await asyncio.to_thread(self._assert_root_present)  # a root that went during the walk read as an empty tree: nothing is reconciled against it
         for rel, why in gitignored.items():
             self._left_out(rel, why)
         self._repos = await asyncio.to_thread(self._find_repos, entries)
@@ -501,7 +544,9 @@ class FolderConnector(BaseConnector):
                 left_out += 1
                 continue
             old = prev.get(e.rel)
-            if old and old[0] == e.mtime_ns and old[1] == e.size:
+            # Unchanged: the same stamp and size, or (where the row's sha is known) the same sha; a known different sha is a change whatever the stamp says.
+            forced = self._force_reindex(e.rel)  # a file the connector knows must be sent again whatever the stamp, the size or the sha say
+            if old and not forced and ((e.sha and old[2] and old[2] == e.sha) or (old[0] == e.mtime_ns and old[1] == e.size and not (e.sha and old[2] and old[2] != e.sha))):
                 manifest[e.rel] = old
                 if e.rel in candidates and await self._reader_changed(e, old[2], kinds[external_id(e.rel)], manual_only):
                     pending.append((e, old[2]))
@@ -511,7 +556,7 @@ class FolderConnector(BaseConnector):
             except (scan.PathRefused, OSError) as exc:
                 failed += 1
                 unreadable.add(e.rel)
-                self.logger.warning("Folder: cannot read %s: %s", e.rel, exc)
+                self._log_failure("local_folder.file_unreadable", exc, logging.WARNING, rel=e.rel)
                 if old:
                     manifest[e.rel] = old  # keep it; do not delete on a read error
                 continue
@@ -522,7 +567,7 @@ class FolderConnector(BaseConnector):
                 manifest[e.rel] = (e.mtime_ns, e.size, "")  # known skip
                 continue
             manifest[e.rel] = (e.mtime_ns, e.size, sha)
-            if old and old[2] == sha:
+            if old and old[2] == sha and not forced:
                 # Touched, content identical: filed again only when the registry gives it another reader now.
                 if e.rel in candidates and await self._reader_changed(e, sha, kinds[external_id(e.rel)], manual_only):
                     pending.append((e, sha))
@@ -544,7 +589,7 @@ class FolderConnector(BaseConnector):
                 # and the file is classified again at the next sync, whether or not it changed.
                 failed += 1
                 unreadable.add(e.rel)
-                self.logger.warning("Folder: cannot classify %s: %s", e.rel, exc)
+                self._log_failure("local_folder.file_unclassified", exc, logging.WARNING, rel=e.rel)
                 old = prev.get(e.rel)
                 if old:
                     manifest[e.rel] = old
@@ -585,17 +630,36 @@ class FolderConnector(BaseConnector):
             self._sync_incomplete = True
 
         self.logger.info(
-            "Folder sync of %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
-            self.root, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
+            "Folder sync of connector %s: %d walked, %d changed, %d removed, %d unreadable, %d delete failures, %d files left out by path rules",
+            self.connector_id, len(entries), changed, len(gone) + len(gone_dirs) - deleted_fail, failed, deleted_fail, left_out,
         )
         # A path whose record could not be retired still has it: not reported as left out until the retry removes it.
         # Without the stored-record listing nothing was pruned and a gitignored file's old record cannot be ruled out,
         # so gitignored files wait for a sync that could list them.
         still_held = {external_id(x) for x in (*undeleted, *unpruned)}
         reportable = gitignored if stored is not None else {}
-        # Likewise a file left out by any rule: unless the previous sync already knew it as left out (a row with no hash, so it has no record), its
-        # old record cannot be ruled out without the stored listing, so it is reported by the first sync that can list.
-        unlisted = set() if stored is not None else {r for r in getattr(self, "_excluded", {}) if not (r in prev and not prev[r][2])}
+        # Likewise a file left out by any rule: its old record cannot be ruled out without the stored listing. It is withheld unless the previous sync
+        # already knew it as left out (a row with no hash that no earlier sync left unconfirmed), and reported by the first sync that can list.
+        excluded_now = dict(getattr(self, "_excluded", {}))
+        unlisted: dict[str, str] = {}
+        if stored is None:
+            unlisted = {
+                r: why for r, why in excluded_now.items()
+                if not (unconfirmed_known and r in prev and not prev[r][2] and r not in unconfirmed)
+            }
+            unlisted |= {r: why for r, why in unconfirmed.items() if r not in excluded_now}
+        else:
+            # A sync that could list reports what it has ruled out: the paths an earlier sync withheld, whose record is gone and whose row is
+            # still a left-out row (an unchanged file is not decided again, so it is not in this sync's own list).
+            for r, why in unconfirmed.items():
+                if r not in excluded_now and r in manifest and not manifest[r][2] and external_id(r) not in still_held:
+                    self._left_out(r, why)
+            excluded_now = dict(getattr(self, "_excluded", {}))
+        # What stays unconfirmed: in a sync that cannot list, what it withheld; in one that can, what it could not retire (its row is a left-out row
+        # and the delete or the prune of its record failed).
+        still_unconfirmed = unlisted if stored is None else {
+            r: excluded_now.get(r) or unconfirmed.get(r) or "left_out" for r, v in manifest.items() if not v[2] and external_id(r) in still_held
+        }
         await self._sync_finished({r: manifest[r][1] for r in live if r in manifest},
                                   {r for r in (*manifest, *reportable) if external_id(r) not in still_held and r not in unlisted})
         await self.record_sync_point.update_sync_point(self._sync_key(), {
@@ -603,6 +667,7 @@ class FolderConnector(BaseConnector):
             "files": json.dumps([[r, *v] for r, v in manifest.items()]),
             "dirs": sorted(dirs | {d for d in prev_dirs if d in undeleted}),
             "root": self._root_identity(),
+            "unconfirmed": json.dumps(still_unconfirmed, sort_keys=True),
             "last_sync_time": started,
         })
 
@@ -632,6 +697,8 @@ class FolderConnector(BaseConnector):
 
     async def _delete(self, ext_ids: list[str]) -> list[str]:
         """Retire records by external id; return the ids that failed."""
+        if ext_ids:
+            await self._before_delete()  # a sync that can no longer vouch for what it read deletes nothing
         failed = []
         for x in ext_ids:
             try:
@@ -642,10 +709,14 @@ class FolderConnector(BaseConnector):
                     await self.data_entities_processor.on_record_deleted(record_id=rec.id)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 failed.append(x)
-                self.logger.error("Folder: could not delete record for %s", x, exc_info=True)
+                self._log_failure("local_folder.record_delete_failed", exc, logging.ERROR, rel=x)
         return failed
+
+    def _assert_root_present(self) -> None:
+        """A hook for a root that can go away while a sync reads it (the Local Repository's pinned generation): the walk reads a missing folder as an
+        empty tree, and reconciliation would then retire every stored record. The Folder's own root is not checked, as before."""
 
     def _refile_candidates(self, prev: dict[str, tuple[int, int, str]], kinds: dict[str, tuple[str, str | None]]) -> set[str]:
         """Paths whose stored record is read differently from the one the name would get now (a type the indexer
@@ -658,9 +729,13 @@ class FolderConnector(BaseConnector):
             name = rel.rsplit("/", 1)[-1]
             ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
             want = RecordType.CODE_FILE.value if detect_language(name) else RecordType.FILE.value
-            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext) \
-                    and not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]:
-                want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
+            if want == RecordType.CODE_FILE.value and kept[0] == RecordType.FILE.value and not config_for_extension(ext):
+                try:
+                    settled = not self._may_index_code(scan.Entry(rel, 0, 0), name)[0]
+                except HeadUnreadable:
+                    continue  # gone or unreadable now: a deletion is the walk's to find, an unreadable one is looked at again at the next sync
+                if settled:
+                    want = RecordType.FILE.value  # source with no grammar that the code rule leaves out: settled as a plain file
             new_mime = _mime(name, ext)
             if file_types.keeps_stored_mime(kept[1], new_mime, name) and kept[0] == want:
                 continue  # a .log/.cfg stored as text/plain keeps being read as text
@@ -670,7 +745,10 @@ class FolderConnector(BaseConnector):
 
     async def _reader_changed(self, entry: scan.Entry, sha: str, kept: tuple[str, str | None], manual_only: bool) -> bool:  # noqa: FBT001
         """Whether the record this file gets now is read by another reader than the stored one."""
-        rec = await asyncio.to_thread(self._file_record, entry, sha, manual_only)
+        try:
+            rec = await asyncio.to_thread(self._file_record, entry, sha, manual_only)
+        except HeadUnreadable:
+            return True  # not decided: the file goes to the pending pass, which keeps its stored state and classifies it again at the next sync
         if rec is None:
             return False
         name = entry.rel.rsplit("/", 1)[-1]
@@ -697,8 +775,8 @@ class FolderConnector(BaseConnector):
             return ids
         except asyncio.CancelledError:
             raise
-        except Exception:
-            self.logger.warning("Folder: could not list stored records; skipping reconcile", exc_info=True)
+        except Exception as exc:
+            self._log_failure("local_folder.records_not_listed", exc, logging.WARNING)  # the reconcile is skipped
             return None
 
     async def _prune_unseen(self, seen: set[str], stored: dict[str, str] | None) -> list[str]:
@@ -707,6 +785,24 @@ class FolderConnector(BaseConnector):
         return await self._delete([x for x in (stored or ()) if x not in seen_ids])
 
     # ---------------------------------------------------------- content
+    async def _open_off_loop(self, rel: str) -> int:
+        """``_open_for_reading`` in a worker thread. A request cancelled while the thread works still gets the descriptor it opens, and it is closed
+        there: nothing is left to close it."""
+        opening = spawn_in_request(asyncio.to_thread(self._open_for_reading, rel), name="local-folder-open")
+        try:
+            return await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            def discard(done: asyncio.Future[int]) -> None:
+                if done.cancelled() or done.exception() is not None:
+                    return
+                fd = done.result()
+                getattr(self, "_opened", {}).pop(fd, None)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+            opening.add_done_callback(discard)
+            raise
+
     async def stream_record(
         self, record: Record, user_id: str | None = None, convertTo: str | None = None
     ) -> StreamingResponse:
@@ -719,7 +815,7 @@ class FolderConnector(BaseConnector):
         # The id is NFC; the disk name may be NFD (macOS-created files on Linux).
         for cand in (rel, unicodedata.normalize("NFD", rel)):
             try:
-                fd = scan.safe_open(self.root, cand, self.MAX_LINKS)
+                fd = await self._open_off_loop(cand)  # it may read repository state: not on the shared loop
                 break
             except scan.PathRefused as exc:
                 last = exc
@@ -727,14 +823,27 @@ class FolderConnector(BaseConnector):
             raise HTTPException(HttpStatusCode.NOT_FOUND.value, f"File unavailable: {last}")
         name = rel.rsplit("/", 1)[-1]
 
+        verifier, extra_headers = self._stream_info(fd)
+
+        def read_next(f: Any) -> bytes:  # noqa: ANN401
+            chunk = f.read(CHUNK)
+            if chunk and verifier is not None:
+                verifier.update(chunk)  # hashed in the reading thread, off the event loop
+            return chunk
+
         async def body() -> AsyncGenerator[bytes, None]:
             with os.fdopen(fd, "rb") as f:
-                while chunk := await asyncio.to_thread(f.read, CHUNK):
+                chunk = await asyncio.to_thread(read_next, f)
+                while chunk:
+                    following = await asyncio.to_thread(read_next, f)
+                    if verifier is not None and not following:
+                        await asyncio.to_thread(verifier.finish)  # at the end of the file, before its last chunk goes out (off the loop: a mismatch hands the object to repair): a mismatch fails the read
                     yield chunk
+                    chunk = following
 
         return StreamingResponse(
             body(), media_type=record.mime_type or "application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"'},
+            headers={"Content-Disposition": f'attachment; filename="{name.encode("ascii", "replace").decode().replace(chr(34), "_")}"', **extra_headers},
         )
 
     # -------------------------------------------------------- lifecycle

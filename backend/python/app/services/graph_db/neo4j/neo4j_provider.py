@@ -12736,7 +12736,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # The lock comes first so the conditions read a write that committed while
         # this waited, instead of overwriting it (Neo4j's lost-update pattern).
         query = f"""
-        MATCH (sp:{label} {{syncPointKey: $key}})
+        MATCH (sp:{label  # vocabulary: closed (collection_to_label of the sync points collection, the only one every provider caller passes; the same-named SyncPoint and data store methods take no collection)
+        } {{syncPointKey: $key}})
         WITH sp LIMIT 1
         SET sp.{_MATCH_LOCK} = true
         REMOVE sp.{_MATCH_LOCK}
