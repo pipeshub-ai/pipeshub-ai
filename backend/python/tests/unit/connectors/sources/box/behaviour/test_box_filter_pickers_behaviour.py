@@ -10,10 +10,12 @@ import asyncio
 import time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 from box_behaviour_fakes import (
     CONNECTOR_ID,
+    SERVICE_ACCOUNT_ID,
     FakeBoxApi,
     FakeBoxRecordsDb,
     FakeCheckpointStore,
@@ -22,6 +24,7 @@ from box_behaviour_fakes import (
 
 from app.config.constants.arangodb import Connectors
 from app.connectors.core.registry.filters import FilterCollection, SyncFilterKey
+from app.connectors.sources.box import connector as box_connector_module
 from app.connectors.sources.box import pickers
 from app.connectors.sources.box.pickers import (
     NOT_A_FOLDER_LINK,
@@ -743,6 +746,94 @@ async def test_a_folder_owned_outside_the_enterprise_is_offered(
     got = await connector.get_filter_options(FOLDERS, search="", limit=50)
 
     assert "8888" in [o.id for o in got.options]
+
+
+async def test_the_owner_each_listed_folder_is_offered_from_is_kept_for_the_sync(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    """The browser offers a folder from the user who owns it: that owner is kept, so a sync that does not find a chosen
+    folder reads it as them alone. One owned by an outside user, offered by a reader who does not own it, is not."""
+    world.add_user("x1", "guest@partner.test", "Guest")
+    world.add_folder("8888", "Partner share", owner="x1")
+    world.collaborate("8888", "7")
+    world.external_users.add("x1")
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="", limit=50)
+
+    assert {"101", "201", "8888"} <= {o.id for o in got.options}
+    assert await connector._read_browsed_owners() == {"101": "7", "201": "8"}
+
+
+async def test_the_owner_of_each_folder_a_search_offers_is_kept_for_the_sync(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="fin")
+
+    assert _options(got) == [("101", "Finance — ann@acme.test")]
+    assert await connector._read_browsed_owners() == {"101": "7"}
+
+
+@pytest.mark.parametrize("enterprise_search", [True, False], ids=["enterprise_search", "each_user_read"])
+async def test_a_folder_the_service_account_owns_is_offered_but_its_owner_is_not_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, enterprise_search: bool,
+) -> None:
+    """No walk reads the service account's own content, so a folder it owns is offered, but kept as its owner a sync
+    would tell it as waiting for that account to sign in to PipesHub, which it never does. It is not kept: a sync that
+    does not find the folder tells it as not found."""
+    world.add_folder("900", "App files", owner=SERVICE_ACCOUNT_ID)
+    world.enterprise_search = enterprise_search
+    connector = await _connector(db, checkpoints)
+
+    got = await connector.get_filter_options(FOLDERS, search="App files", limit=50)
+
+    assert "900" in [o.id for o in got.options]
+    assert "900" not in await connector._read_browsed_owners()
+
+
+async def test_while_the_service_account_is_unknown_no_owner_is_kept(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Box does not say who the service account is: an owner offered may be it, so the listing keeps none (only a
+    shortcut), and still answers."""
+    world.add_folder("900", "App files", owner=SERVICE_ACCOUNT_ID)
+    connector = await _connector(db, checkpoints)
+    monkeypatch.setattr(connector.data_source, "service_account_id", AsyncMock(return_value=None))
+
+    got = await connector.get_filter_options(FOLDERS, search="App files", limit=50)
+
+    assert "900" in [o.id for o in got.options]
+    assert await connector._read_browsed_owners() == {}
+
+
+async def test_a_folder_offered_again_is_kept_as_the_most_recent(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kept owners are bounded, the least recently offered dropped first: a folder offered again with the same owner
+    is the most recent, so a folder offered after it drops one offered less recently, never it."""
+    monkeypatch.setattr(box_connector_module, "_MAX_BROWSED_OWNERS", 3)
+    connector = await _connector(db, checkpoints)
+    for folder_id in ("a", "b", "c", "a", "d"):
+        await connector.remember_browsed_owners({folder_id: "7"})
+
+    assert list(await connector._read_browsed_owners()) == ["c", "a", "d"]
+
+
+async def test_a_listing_whose_owners_cannot_be_kept_still_answers(
+    world: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector = await _connector(db, checkpoints)
+
+    async def refused(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("graph unavailable")
+
+    monkeypatch.setattr(connector.box_cursor_sync_point, "update_sync_point", refused)
+
+    got = await connector.get_filter_options(FOLDERS, search="")
+
+    assert _options(got) == [("101", "Finance — ann@acme.test"), ("201", "Legal — bo@acme.test")]
 
 
 async def test_a_page_that_stops_inside_one_users_search_resumes_there(
