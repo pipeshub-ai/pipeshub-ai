@@ -201,7 +201,7 @@ _PIP_INSTALL_SCRIPT = (
     "trap 'rm -rf \"$TMPDIR\"' EXIT; "
     'need=$(python3 -c "$filter" "$@") || exit $?; '
     '[ -z "$need" ] && exit 0; '
-    'pip install --quiet --no-cache-dir --target /deps --index-url "$index" $need'
+    'pip install --quiet --no-cache-dir --only-binary=:all: --target /deps --index-url "$index" $need'
 )
 
 _NETWORK_UNAVAILABLE_NOTE = (
@@ -1400,7 +1400,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
         auth = f"{proxied.npm_auth_flag()} " if proxied is not None else ""
         cmd = [
             "sh", "-c",
-            "mkdir -p /install && npm install --prefix /install --no-save "
+            "mkdir -p /install && npm install --ignore-scripts --prefix /install --no-save "
             f"--loglevel=error --registry={self._npm.url} {auth}"
             + _shell_words(to_install),
         ]
