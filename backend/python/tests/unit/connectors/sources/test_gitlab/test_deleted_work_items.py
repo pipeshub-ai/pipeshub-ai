@@ -1855,8 +1855,13 @@ async def test_a_first_404_from_a_retried_lookup_is_stamped_at_that_lookup() -> 
     assert h.store.removed == [150]
 
 
-def test_only_the_gitlab_com_host_gets_the_gitlab_com_pace() -> None:
+async def test_only_the_gitlab_com_host_gets_the_gitlab_com_pace() -> None:
     assert dwi._is_gitlab_com("https://gitlab.com") and dwi._is_gitlab_com("https://GitLab.com:443/")
+    assert dwi._is_gitlab_com("https://gitlab.com./")
     assert not dwi._is_gitlab_com("https://gitlab.company.com")
     assert not dwi._is_gitlab_com("https://example.com/?next=https://gitlab.com")
     assert not dwi._is_gitlab_com("http://[bad") and not dwi._is_gitlab_com("")
+    h = stored_world(250)
+    h.c._gitlab_base_url = "https://gitlab.company.com"
+    await h.run()
+    assert dwi.DELETION_PACE_OTHER_S - 1e-5 <= min(_gaps(h.world.times)) < dwi.DELETION_PACE_GITLAB_COM_S

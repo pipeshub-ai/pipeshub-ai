@@ -190,9 +190,9 @@ _PACERS: dict[tuple[str, str], _Pacer] = {}
 
 
 def _is_gitlab_com(base: str) -> bool:
-    """Whether ``base`` is gitlab.com itself: by host, so ``gitlab.company.com`` is not."""
+    """Whether ``base`` is gitlab.com itself: by host, so ``gitlab.company.com`` is not. A trailing dot is the same host."""
     try:
-        return urlsplit(base).hostname == "gitlab.com"
+        return (urlsplit(base).hostname or "").rstrip(".") == "gitlab.com"
     except ValueError:
         return False
 
