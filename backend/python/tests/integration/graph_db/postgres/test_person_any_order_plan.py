@@ -14,7 +14,10 @@ import uuid
 
 import pytest
 
-from app.services.graph_db.postgres.entity_access import _PERSON_ANY_ORDER_LISTED_SQL, _PERSON_ANY_ORDER_SQL
+from app.services.graph_db.postgres.entity_access import (
+    _PERSON_ANY_ORDER_LISTED_SQL,
+    _PERSON_ANY_ORDER_SQL,
+)
 
 from .test_grants import in_org
 
