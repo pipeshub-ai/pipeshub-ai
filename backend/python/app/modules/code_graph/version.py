@@ -40,7 +40,15 @@ __all__ = ["EDGE_RULES_VERSION", "EMBED_UNITS_VERSION", "PARSER_VERSION"]
 # 2026.11.25: Python and JS/TS INDIRECT_CALL facts for functions passed as values; accessors carry isAccessor.
 # 2026.12.9: a Python name's plain qualified name is the definition it is bound to (not an @overload stub
 # or a property setter).
-PARSER_VERSION = "2026.12.9"
+# 2026.12.11: Python attribute reads and assignments on `self` or a typed receiver are CALLS facts (read/write),
+# except a closed same-file class's own plain `self` attributes and builtin-typed receivers;
+# a Python decorator's CALLS fact has context "decorator".
+# A Python property's setter/deleter/`.getter` methods carry the modifier "setter"/"deleter"/"getter".
+# `@Base.x.setter` (a role decorator naming a class) also carries "copies:Base".
+# A Python class field's facts in a lambda or comprehension body carry nestedScope.
+# A chained receiver (`self.engine.power`) is typed as a call on it is; a property decorator imported under an
+# alias (`cached_property as fcp`) makes an accessor.
+PARSER_VERSION = "2026.12.11"
 
 # 2026.10.20: EXTENDS merged into INHERITS (an interface extending one stays
 # INHERITS); the full rebuild this forces replaces stored EXTENDS edges.
@@ -54,7 +62,11 @@ PARSER_VERSION = "2026.12.9"
 # 2026.11.25: INDIRECT_CALL edges to functions and methods passed as values (never to an accessor).
 # 2026.12.9: Python bases through a bound module's re-exports (`models.Model`); a name's shadowed definitions
 # are no targets.
-EDGE_RULES_VERSION = "2026.12.9"
+# 2026.12.12: a Python bare call in a function is never a method (a module function of a method's own name);
+# class-body code (field values, decorators) reads the class's own earlier definitions first.
+# A qualified base through a module's aliased re-export (`pkg.B` for `from .x import A as B`).
+# A Python property read or assignment calls its getter or setter.
+EDGE_RULES_VERSION = "2026.12.12"
 
 # What a code record embeds besides its blocks (class header units, the residue unit). It is folded into code
 # groups' content hashes only, so a bump re-indexes each class while unchanged blocks keep their vectors.

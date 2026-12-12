@@ -40,11 +40,15 @@ from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUD
 from app.modules.parsers.code_parser.models import (
     CONSTRUCT,
     DECLARATION,
+    DECORATOR,
     FIXTURE_MARK,
     INITIALIZER,
+    PROPERTY_DONOR,
+    READ,
     RETURNS,
     STAR_EXPORTS_MARK,
     STATIC,
+    WRITE,
 )
 from app.utils.env_config import env_int
 
@@ -561,6 +565,10 @@ class _Builder:
                     held.append(block_id)
                 else:
                     names[row.name] = [held, block_id]
+        # Names some property has: a Python attribute read or write of any other name runs nothing.
+        self._accessor_names = {row.name for row in index.rows.values() if row.is_accessor and row.name}
+        # (class, property name) -> (getter, setter) the class ends up with.
+        self._property_cache: dict[tuple[str, str], tuple[str | None, str | None]] = {}
 
     def forget_per_file_lookups(self) -> None:
         """Drop the lookups worked out for one calling file at a time, rebuilt when asked again.
@@ -978,6 +986,26 @@ class _Builder:
                     self.result.unresolved += 1
                 continue
 
+            if fact.get("context") in (READ, WRITE):
+                # `obj.name` / `obj.name = v` runs a property's getter / setter; a plain attribute runs nothing, and
+                # a property found only by its name is no evidence. Neither counts as an unresolved call.
+                if name not in self._accessor_names:
+                    continue
+                counts = self.result.unresolved, self.result.ambiguous_skipped, self.result.external_refs
+                target, confidence, resolution = self._resolve_member_call(block_id, fact, record_id)
+                self.result.unresolved, self.result.ambiguous_skipped, self.result.external_refs = counts
+                for one in (target if isinstance(target, list) else [target] if target else []):
+                    if resolution == RESOLUTION_NAME or not self.index.rows[one].is_accessor:
+                        continue
+                    owner = self.index.rows[one].parent_block_id
+                    getter, setter = self._property_roles(owner, name) if owner else (one, None)
+                    accessor = setter if fact["context"] == WRITE else getter
+                    if accessor and self.index.rows[accessor].is_accessor:
+                        self._add_edge(self._source_key(block_id, fact), self._block_key(accessor), relation,
+                                       confidence=confidence, line=fact.get("line"), resolution=resolution,
+                                       context=fact["context"])
+                continue
+
             if fact.get("isMemberCall"):
                 target, confidence, resolution = self._resolve_member_call(block_id, fact, record_id)
                 if not target and not _is_external(resolution) and relation == RecordRelations.CALLS.value:
@@ -1032,6 +1060,13 @@ class _Builder:
                         confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
                         resolution=RESOLUTION_TYPE,
                     )
+                    continue
+            if family == "py" and relation in _CALL_RELATIONS and not fact.get("qualifiedPrefix"):
+                target = self._class_body_name(block_id, name, fact)
+                if target:
+                    self._add_edge(self._source_key(block_id, fact), self._block_key(target), relation,
+                                   confidence=CONFIDENCE_EXTRACTED, line=fact.get("line"),
+                                   resolution=RESOLUTION_SAME_FILE, context=fact.get("context"))
                     continue
             source = self._source_key(block_id, fact)
             if (relation in _TYPE_RELATIONS and rules_for(family).enclosing_type
@@ -1201,6 +1236,67 @@ class _Builder:
                                confidence=CONFIDENCE_EXTRACTED, line=None, resolution=RESOLUTION_TYPE)
         self.resolving = None
 
+    def _class_body_name(self, block_id: str, name: str, fact: dict) -> str | None:
+        """A bare name in a Python class body (a field's value, a decorator of a method) reads the class namespace
+        first, top-down: the class's own definition of *name* above the use. A method body never sees it."""
+        row = self.index.rows.get(block_id)
+        if row is None or not row.parent_block_id or row.parent_block_id not in self.index.type_blocks \
+                or (row.kind in CALLABLE_KINDS and fact.get("context") != DECORATOR) or fact.get("nestedScope"):
+            return None
+        line = fact.get("line") or 0
+        indirect = fact.get("relation") == _INDIRECT
+        # Every definition of *name*, a later-rebound one too (`C.f#2`): the use sees the one above it.
+        rows = self.index.rows
+        above = [(rows[cid].start_line or 0, cid) for cid in self.index.blocks_by_record.get(row.record_id, ())
+                 if rows[cid].name == name and cid != block_id and rows[cid].parent_block_id == row.parent_block_id
+                 and (cid in self.index.callable_blocks or not indirect and cid in self.index.type_blocks)
+                 and (rows[cid].start_line or 0) < line]
+        if not above:
+            return None
+        above.sort()
+        found = above[-1][1]
+        if rows[found].is_accessor:   # `left = left_expr` after `@left_expr.setter` names the property: its getter
+            found = next((cid for _, cid in reversed(above)
+                          if "setter" not in (mods := rows[cid].modifiers) and "deleter" not in mods), found)
+        return found
+
+    def _property_roles(self, owner: str, name: str, seen: frozenset[str] = frozenset()) -> tuple[str | None, str | None]:
+        """(getter, setter) of the property *name* class *owner* ends up with, from its same-named definitions in
+        order: `@property` starts one, `@x.getter` / `@x.setter` replace a part, `@Base.x.setter` copies Base's first
+        (`.deleter` keeps both)."""
+        if (owner, name) in self._property_cache:
+            return self._property_cache[owner, name]
+        rows = self.index.rows
+        getter = setter = None
+        if owner not in seen and owner in rows:
+            defs = sorted((rows[b].start_line or 0, b) for b in self.index.blocks_by_record.get(rows[owner].record_id, ())
+                          if rows[b].parent_block_id == owner and rows[b].name == name)
+            for _, block_id in defs:
+                mods = rows[block_id].modifiers
+                donor = next((m[len(PROPERTY_DONOR):] for m in mods if m.startswith(PROPERTY_DONOR)), None)
+                if donor is not None:
+                    getter, setter = self._donor_roles(owner, donor, name, seen | {owner})
+                elif "getter" not in mods and "setter" not in mods and "deleter" not in mods:
+                    getter, setter = block_id, None   # a new binding
+                if "getter" in mods:
+                    getter = block_id
+                elif "setter" in mods:
+                    setter = block_id
+        if not seen:
+            self._property_cache[owner, name] = getter, setter
+        return getter, setter
+
+    def _donor_roles(self, owner: str, donor: str, name: str, seen: frozenset[str]) -> tuple[str | None, str | None]:
+        """The (getter, setter) `@<donor>.x.setter` copies: the base named *donor*'s property, else the nearest
+        base's."""
+        bases = [base for base, _ in self._type_chain(owner) if base != owner]
+        last = donor.rpartition(".")[2]
+        named = [base for base in bases if (row := self.index.rows.get(base)) and row.name == last]
+        found = next((found for base in (*named, *bases)
+                      if (found := self._resolve_self_method(base, name, prefer_body=False))), None)
+        parent = self.index.rows[found].parent_block_id if found else None
+        return self._property_roles(parent, name, seen) if parent else (None, None)
+
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
         for block_id in self.index.blocks_by_record.get(record_id, ()):
             row = self.index.rows.get(block_id)
@@ -1324,6 +1420,14 @@ class _Builder:
                 return inline, CONFIDENCE_EXTRACTED, RESOLUTION_SAME_FILE
             return self._qualified_path_target(f"{qualified_prefix}{rules.qualified_path_separator}{name}",
                                                name, call_file, family, relation)
+
+        if qualified_prefix and relation in _TYPE_RELATIONS:
+            # `class C(pkg.B)` with `from .x import A as B` in pkg: the re-export names A, and nothing is called B.
+            # Read as `_resolve_type_name` reads the base chain, so INHERITS and inherited calls agree.
+            module = self._module_binding(call_file, qualified_prefix, caller)
+            hit = self._defined_or_reexported(module, name) if module else None
+            if hit in self.index.type_blocks:
+                return hit, CONFIDENCE_EXTRACTED, RESOLUTION_QUALIFIER
 
         if not self.index.candidates(name):
             # Nothing in the repo defines this name at all: a third-party or
