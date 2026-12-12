@@ -12,6 +12,7 @@ import {
   currentOrgContextOrSystem,
   runWithOrgContext,
   forOrg,
+  inAccountOrg,
   system,
   spawnDetached,
   detachedInterval,
@@ -47,6 +48,16 @@ describe('orgContext', () => {
   it('only the system kind may lack an org', () => {
     expect(() => makeOrgContext({ orgId: null, userId: null, kind: 'user', source: 'jwt' })).to.throw()
     expect(() => makeOrgContext({ orgId: 'o', userId: null, kind: 'system', source: 'boot' })).to.throw()
+  })
+
+  it('inAccountOrg runs as the account when nothing is bound, keeps a bound request, and refuses an account with no org', () => {
+    expect(inAccountOrg('org_a', 'u2', 'sign-in', () => currentOrgContext())).to.include({ orgId: 'org_a', userId: 'u2' })
+    runWithOrgContext(user('org_a'), () => {
+      expect(inAccountOrg('org_a', 'u2', 'sign-in', () => currentOrgContext().userId)).to.equal('u1')
+    })
+    for (const orgId of ['', undefined as unknown as string]) {
+      expect(() => inAccountOrg(orgId, 'u2', 'sign-in', () => undefined)).to.throw(MissingOrgContext)
+    }
   })
 
   it('refuses a system context in currentOrgContext', () => {

@@ -11,6 +11,7 @@ import {
 import { OAuthAccessToken } from '../../../../src/modules/oauth_provider/schema/oauth.access_token.schema'
 import { OAuthRefreshToken } from '../../../../src/modules/oauth_provider/schema/oauth.refresh_token.schema'
 import { InvalidGrantError } from '../../../../src/libs/errors/oauth.errors'
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext'
 import { createSnakeCaseLogKeyGuard } from '../../../helpers/mock-logger'
 
 describe('AuthorizationCodeService', () => {
@@ -249,11 +250,16 @@ describe('AuthorizationCodeService', () => {
         code: 'expired-code',
         clientId: 'client-1',
         userId: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         expiresAt: new Date(Date.now() - 1000),
         isUsed: false,
       }
       sinon.stub(AuthorizationCode, 'findOne').resolves(mockCode as any)
-      sinon.stub(AuthorizationCode, 'deleteOne').resolves({} as any)
+      const deletedAs: Array<string | undefined> = []
+      sinon.stub(AuthorizationCode, 'deleteOne').callsFake((() => {
+        deletedAs.push(getCurrentOrgId())
+        return Promise.resolve({})
+      }) as any)
 
       try {
         await service.exchangeCode('expired-code', 'client-1', 'https://example.com/cb')
@@ -262,6 +268,8 @@ describe('AuthorizationCodeService', () => {
         expect(error).to.be.instanceOf(InvalidGrantError)
         expect((error as InvalidGrantError).message).to.include('expired')
       }
+      // the token endpoint has no session: the code is deleted as the org it names
+      expect(deletedAs).to.deep.equal([String(mockCode.orgId)])
     })
 
     it('should throw InvalidGrantError for redirect URI mismatch', async () => {

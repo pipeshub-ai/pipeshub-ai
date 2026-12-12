@@ -64,6 +64,7 @@ import { requestContextMiddleware } from '../../../../src/libs/middlewares/reque
 import { useCommunitySignInLists } from '../../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 import { withTokenOrg } from '../../../helpers/request-org-context';
+import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
 
 // The account-locked email is sent in the background; this lets it run.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -2021,18 +2022,32 @@ describe('UserAccountController', () => {
     });
 
     it('should update email on target with _id and update DB', async () => {
-      sinon.stub(Users, 'updateOne').resolves({} as any);
+      const boundOrg: Array<string | undefined> = [];
+      sinon.stub(Users, 'updateOne').callsFake((() => {
+        boundOrg.push(getCurrentOrgId());
+        return Promise.resolve({});
+      }) as any);
 
-      const target = { _id: 'user-id', email: 'upn@test.com' };
+      const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
       expect(target.email).to.equal('mail@test.com');
       expect((Users.updateOne as sinon.SinonStub).calledOnce).to.be.true;
+      // the sign-in has none bound yet: the account is written as its own org
+      expect(boundOrg).to.deep.equal(['org-1']);
+    });
+
+    it('leaves the stored address of an account that names no org, and keeps the sign-in one', async () => {
+      const update = sinon.stub(Users, 'updateOne').resolves({} as any);
+      const target = { _id: 'user-id', email: 'upn@test.com' };
+      await correct({ email: 'mail@test.com', preferred_username: 'UPN@test.com' }, target);
+      expect(update.called).to.be.false;
+      expect(target.email).to.equal('upn@test.com');
     });
 
     it('should handle DB update failure gracefully', async () => {
       sinon.stub(Users, 'updateOne').rejects(new Error('Duplicate key'));
 
-      const target = { _id: 'user-id', email: 'upn@test.com' };
+      const target = { _id: 'user-id', orgId: 'org-1', email: 'upn@test.com' };
       await correct({ email: 'mail@test.com', upn: 'upn@test.com' }, target);
       // Email should NOT be updated when DB fails
       expect(target.email).to.equal('upn@test.com');
