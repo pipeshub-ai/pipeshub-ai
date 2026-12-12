@@ -217,6 +217,7 @@ describe("SYNC4 S5: a scope that cannot be searched ends the run with main's wor
     'selection_too_large',
     'selection_not_ready',
     'selection_empty',
+    'code_vector_scope_not_ready',
     'accessible_records_not_found',
   ]) {
     it(`${code}: RUN_ERROR alone, under the code, with the worker's (main's) message`, () => {

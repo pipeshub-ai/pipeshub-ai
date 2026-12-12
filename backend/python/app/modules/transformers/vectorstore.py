@@ -115,6 +115,7 @@ from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
+    SYMBOL_UNIT_KIND,
     _pieces,
     class_header_unit,
     code_units,
@@ -1721,6 +1722,7 @@ def _build_code_documents(
             "orgId": org_id,
             "isBlockGroup": False,
             "isBlock": unit.whole,
+            "unitKind": SYMBOL_UNIT_KIND,
         }
         if unit.sparse_extra:
             metadata[_SPARSE_EXTRA] = unit.sparse_extra

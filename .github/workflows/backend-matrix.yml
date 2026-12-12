@@ -614,8 +614,9 @@ jobs:
           # shellcheck disable=SC2086
           # redis_restart tests restart their own AOF container; they are run by hand (see the marker in pytest.ini).
           # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
+          # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
-          pytest $TESTS -m "integration and not redis_restart" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
+          pytest $TESTS -m "integration and not redis_restart and not stress" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped
         if: env.SUITE_RUNS == 'true'

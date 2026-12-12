@@ -76,6 +76,17 @@ export interface RunListServiceDeps {
   names?: { agents?: AgentNameReader | null; chats?: ChatTitleReader | null };
   /** Opens a job's sealed goal for its title (UI-B5, UIP2-FU-1); absent: jobs list without titles. */
   inputs?: Pick<RunInputSeal, 'open'>;
+  /**
+   * Whether the caller may watch another person's run live, as its stream decides it (`maySharedWatch`). A run they may
+   * not watch is not named in their chat list. Absent: every participant may, as a shared view. A rule that fails says no.
+   */
+  mayWatch?: (watch: {
+    orgId: string;
+    sessionId: string;
+    runId: string;
+    viewerId: string;
+    actorId: string;
+  }) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -179,7 +190,34 @@ export class RunListService {
       this.deps.runs.lastEndedRuns(caller.orgId, caller.actorId, ids),
       this.deps.seen.read(caller.orgId, caller.actorId, ids),
     ]);
-    return conversationRunStates(caller.actorId, ids, open, ended, seen);
+    const states = conversationRunStates(
+      caller.actorId,
+      ids,
+      open,
+      ended,
+      seen,
+    );
+    const mayWatch = this.deps.mayWatch;
+    if (mayWatch === undefined) return states;
+    const byId = new Map(open.map((run) => [run.runId, run]));
+    return Promise.all(
+      states.map(async (state) => {
+        const root =
+          state.activeRun === null
+            ? undefined
+            : byId.get(state.activeRun.runId);
+        if (root === undefined || root.actorId === caller.actorId) return state;
+        const watches = await mayWatch({
+          orgId: caller.orgId,
+          sessionId: root.sessionId,
+          runId: root.runId,
+          viewerId: caller.actorId,
+          actorId: root.actorId,
+        }).catch(() => false);
+        // Still working, as the chat shows it; the run is not named to someone kept from watching it.
+        return watches ? state : { ...state, activeRun: null };
+      }),
+    );
   }
 
   /**

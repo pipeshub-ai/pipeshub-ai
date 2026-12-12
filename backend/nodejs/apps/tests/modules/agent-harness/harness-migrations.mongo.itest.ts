@@ -134,7 +134,8 @@ async function seed(db: Db): Promise<number> {
       version: i,
       revision: i,
       status: 'completed',
-      createdAt: new Date(0),
+      // Now, not the epoch: up builds TTL indexes, and the TTL monitor would delete an epoch-dated document mid-test.
+      createdAt: new Date(),
     });
   }
   return seededCollections().length;

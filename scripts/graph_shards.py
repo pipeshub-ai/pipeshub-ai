@@ -34,17 +34,31 @@ GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost")
 
-# Neo4j / ArangoDB minutes per shard: 1: 8.6 / 8.0, 2: 9.0 / 2.2, 3: 9.4 / 3.6, 4 (the rest): 9.2 / 9.3.
+# Neo4j, run 48704325468 (2026-12-11): jobs 1 to 3 took 20, 15 and 14 min; shard 4, which takes every file not named, was cancelled at 45 min with 70% of its cases run.
+# A job adds about 8 min of set-up to its tests and is cancelled at 45 min, so keep a shard's tests below about 30 min on the slowest runner.
 NAMED: dict[int, tuple[str, ...]] = {
     1: (
         "tests/integration/github_teams",  # 7.8 / 7.8
         "tests/integration/graph_db/test_jira_dc_issue_security_real_backends.py",  # 0.8 / 0.3
+        # Moved out of the last shard with the author-filter files below (Neo4j seconds in run 148867016976, 2026-12-10).
+        "tests/integration/graph_db/test_kh_parent_node_real_backends.py",  # 91 s
+        "tests/integration/test_connector_resume_requeue_e2e.py",  # 77 s
+        "tests/integration/graph_db/test_access_live_group_real_backends.py",  # 64 s
+        "tests/integration/graph_db/test_code_path_scope_real_backends.py",  # 53 s
+        "tests/integration/graph_db/test_knowledge_publications.py",  # 52 s
+        "tests/integration/graph_db/test_inactive_sweep_cost_real_backends.py",  # 46 s
     ),
     2: (
         "tests/integration/graph_db/test_partial_write_failures_real_backends.py",  # 5.2 / 0.3
         "tests/integration/test_tool_bounds_unplaced_members_neo4j_e2e.py",  # 1.9 / 0
         "tests/integration/graph_db/test_graph_view_paging_real_backends.py",  # 1.3 / 1.1
         "tests/integration/graph_db/test_kb_delete_real_backends.py",  # 0.6 / 0.9
+        # The author-filter suites #7203 added (4d325ebe0d); in the last shard, which takes every file not named, they took it past the 45-min limit.
+        "tests/integration/graph_db/test_people_candidates_real_backends.py",  # 217 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # 153 s on Neo4j
+        "tests/integration/graph_db/test_records_matching_real_backends.py",  # 80 s on Neo4j
+        "tests/integration/graph_db/test_kh_author_filter_real_backends.py",  # 75 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # 71 s on Neo4j
     ),
     3: (
         "tests/integration/test_tool_bounds_neo4j_e2e.py",  # 5.1 / 0
@@ -54,6 +68,9 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_kh_declared_group_cross_connector_real_backends.py",  # 0.7 / 0.1
         "tests/integration/graph_db/test_jira_issue_security_real_backends.py",  # 0.6 / 0.4
         "tests/integration/graph_db/test_permitted_entity_records_differential.py",  # 0.1 / 1.9
+        "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 103 s on Neo4j
+        "tests/integration/graph_db/test_people_lookup_real_backends.py",  # 96 s on Neo4j
+        "tests/integration/graph_db/test_people_filter_real_backends.py",  # 65 s on Neo4j
     ),
 }
 
