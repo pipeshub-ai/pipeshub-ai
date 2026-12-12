@@ -7,6 +7,7 @@ import { indexingReasonFor } from '@/app/(main)/knowledge-base/utils/indexing-re
 import { useIndexingReasonReader } from '@/app/(main)/knowledge-base/hooks/use-indexing-reason-reader';
 import { formatDate } from '@/lib/utils/formatters';
 import { formatFileSize } from '@/app/components/file-preview/utils';
+import { OpenInGraphLink } from '@/app/components/file-preview/open-in-graph-link';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
@@ -674,6 +675,7 @@ export function RecordMetadataPanel({ recordDetails }: RecordMetadataPanelProps)
               <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} isLast />
             </Box>
 
+            <OpenInGraphLink recordId={record.id} />
           </Flex>
         </Tabs.Content>
 

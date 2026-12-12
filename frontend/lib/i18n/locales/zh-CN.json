@@ -8652,10 +8652,6 @@
       "apps": "从应用开始",
       "none": "没有你可以查看的匹配项。",
       "searchFailed": "无法完成搜索。",
-      "related": "相关",
-      "relatedLoading": "正在查找相邻项…",
-      "relatedFailed": "无法加载相邻项。",
-      "relatedEmpty": "一步之内没有其他你可以查看的内容。",
       "open": "在图中打开",
       "group": {
         "in": "入链",
@@ -8681,8 +8677,7 @@
         "team": "团队",
         "group": "群组",
         "role": "角色"
-      },
-      "retry": "重试"
+      }
     }
   },
   "accessNotice": {

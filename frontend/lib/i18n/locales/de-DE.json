@@ -8712,10 +8712,6 @@
       "apps": "Mit einer App beginnen",
       "none": "Nichts, was Sie lesen dürfen, passt dazu.",
       "searchFailed": "Die Suche konnte nicht abgeschlossen werden.",
-      "related": "Verwandt",
-      "relatedLoading": "Nachbarn werden gesucht…",
-      "relatedFailed": "Die Nachbarn konnten nicht geladen werden.",
-      "relatedEmpty": "Nichts weiter, was Sie lesen dürfen, ist einen Schritt entfernt.",
       "open": "Im Graph öffnen",
       "group": {
         "in": "Eingehende Verknüpfungen",
@@ -8741,8 +8737,7 @@
         "team": "Team",
         "group": "Gruppe",
         "role": "Rolle"
-      },
-      "retry": "Erneut versuchen"
+      }
     }
   },
   "accessNotice": {

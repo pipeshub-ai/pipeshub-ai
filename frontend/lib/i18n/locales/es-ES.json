@@ -8810,10 +8810,6 @@
       "apps": "Empezar desde una app",
       "none": "No hay coincidencias que puedas leer.",
       "searchFailed": "No se pudo completar la búsqueda.",
-      "related": "Relacionado",
-      "relatedLoading": "Buscando elementos vecinos…",
-      "relatedFailed": "No se pudieron cargar los elementos vecinos.",
-      "relatedEmpty": "No hay nada más que puedas leer a un paso de distancia.",
       "open": "Abrir en el grafo",
       "group": {
         "in": "Enlaces entrantes",
@@ -8839,8 +8835,7 @@
         "team": "equipo",
         "group": "grupo",
         "role": "rol"
-      },
-      "retry": "Reintentar"
+      }
     }
   },
   "accessNotice": {

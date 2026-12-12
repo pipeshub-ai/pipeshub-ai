@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
@@ -48,7 +47,6 @@ export function FilePreviewMobile({
   onVersionChange,
   isSwitchingVersion,
   defaultTab,
-  relatedRecordId,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -248,12 +246,6 @@ export function FilePreviewMobile({
           </IconButton>
         </Flex>
       </Flex>
-
-      {relatedRecordId ? (
-        <Box px="4" py="2">
-          <RelatedRecords recordId={relatedRecordId} />
-        </Box>
-      ) : null}
 
       {/* Content */}
       <Flex direction="column" style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}>

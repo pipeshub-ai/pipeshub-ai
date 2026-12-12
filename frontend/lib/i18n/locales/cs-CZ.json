@@ -8908,10 +8908,6 @@
       "apps": "Začít v aplikaci",
       "none": "Nic, co smíte číst, neodpovídá.",
       "searchFailed": "Hledání se nepodařilo dokončit.",
-      "related": "Související",
-      "relatedLoading": "Vyhledávání sousedů…",
-      "relatedFailed": "Sousedy se nepodařilo načíst.",
-      "relatedEmpty": "Nic dalšího, co smíte číst, není na jeden krok.",
       "open": "Otevřít v grafu",
       "group": {
         "in": "Příchozí vazby",
@@ -8937,8 +8933,7 @@
         "team": "tým",
         "group": "skupina",
         "role": "role"
-      },
-      "retry": "Zkusit znovu"
+      }
     }
   },
   "accessNotice": {
