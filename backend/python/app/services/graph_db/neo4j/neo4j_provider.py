@@ -316,6 +316,7 @@ from app.services.graph_db.dated_scope import (
     bounded_vrids,
     copies_of,
     frozen_filters,
+    keep_smallest,
     read_within,
     rows_within,
     scope_for,
@@ -1511,12 +1512,11 @@ _BYTE_UNITS = {"": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**
 
 def _virtual_id_map(rows: list[dict[str, Any]]) -> dict[str, str]:
     """virtualRecordId -> recordId from a ``collect([vid, rid]) AS pairs`` row,
-    first seen winning. One row, not one per record: the driver builds and
+    the smallest record id winning (``keep_smallest``). One row, not one per record: the driver builds and
     converts a record object per row, which dominated these maps' cost."""
     out: dict[str, str] = {}
     for vid, rid in (rows[0].get("pairs") or []) if rows else ():
-        if vid and rid and vid not in out:
-            out[vid] = rid
+        keep_smallest(out, vid, rid)
     return out
 
 
@@ -10570,11 +10570,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 rows = [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
                 return rows if limit is None else rows[:limit]
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
             virtual_id_to_record_id: dict[str, str] = {}
             for payload in found:
-                if payload[0] and payload[1]:
-                    virtual_id_to_record_id.setdefault(payload[0], payload[1])
+                keep_smallest(virtual_id_to_record_id, payload[0], payload[1])
 
             elapsed_time = time.time() - start_time
             self.logger.debug(
@@ -10700,7 +10699,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return _dated_rows(await self.client.execute_query(query, parameters=parameters))
             results = await self.client.execute_query(query, parameters=parameters, plain=True)
 
-            # Build virtualRecordId -> recordId map (first seen wins for dedup)
+            # Build virtualRecordId -> recordId map (the smallest record id wins for dedup)
             virtual_id_to_record_id = _virtual_id_map(results)
 
             elapsed_time = time.time() - start_time
@@ -11091,15 +11090,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return_exceptions=True,
             )
 
-            # Iterated in `targets` order so the merge stays first-seen-wins,
-            # matching what the single uncached query returns.
+            # The smallest record id wins, as in the single uncached query.
             merged: dict[str, str] = {}
             for result in maps:
                 if isinstance(result, Exception):
                     raise result
                 for vid, rid in result.items():
-                    if vid not in merged:
-                        merged[vid] = rid
+                    keep_smallest(merged, vid, rid)
             return merged
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
@@ -11601,8 +11598,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 tasks.extend(connector_task(cid) for cid in connector_app_ids_set)
                 tasks.append(kb_task(None))
             else:
-                # Scope order, so a virtualRecordId shared by two scoped apps
-                # resolves to the one named first.
+                # Scope order only orders the queries: a virtualRecordId shared by two scoped apps
+                # resolves to the smallest record id, whichever app is named first.
                 connectors_to_query = [cid for cid in scope if cid in connector_app_ids_set]
                 tasks.extend(connector_task(cid) for cid in connectors_to_query)
                 # Every other id may be a Collection. The KB query matches only
@@ -11646,7 +11643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if copies:
                 return copies_of([r for r in results if not isinstance(r, Exception)])
 
-            # Step 6: Merge all virtualRecordId -> recordId dicts (first seen wins)
+            # Step 6: Merge all virtualRecordId -> recordId dicts (the smallest record id wins)
             virtual_id_to_record_id: dict[str, str] = {}
             for i, result in enumerate(results):
                 if isinstance(result, Exception):
@@ -11654,8 +11651,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     continue
                 if result:
                     for vid, rid in result.items():
-                        if vid not in virtual_id_to_record_id:
-                            virtual_id_to_record_id[vid] = rid
+                        keep_smallest(virtual_id_to_record_id, vid, rid)
 
             total_time = time.time() - start_time
 
