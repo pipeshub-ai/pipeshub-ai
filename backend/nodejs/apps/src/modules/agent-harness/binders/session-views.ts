@@ -18,6 +18,7 @@ import type {
 import type { WaitingRunNotices } from '../ports/approval-links';
 import { QuestionInboxService } from '../application/question-inbox';
 import { ExecutionService } from '../application/execution-service';
+import { ApprovalSourceCheck } from '../application/approval-source-check';
 import { ConversationGrantReach } from '../application/conversation-grant-reach';
 import { InteractionService } from '../application/interaction-service';
 import { RunActivityService } from '../application/run-activity-service';
@@ -182,6 +183,17 @@ export const bindInteractions: HarnessBinder = ({
           dependencies.wakeup ?? undefined,
           logger,
         );
+        // W-04: an approval, a person's or a conversation grant's, is checked against what its run used, with the run
+        // actor's access now.
+        const sources =
+          dependencies.recordAccess !== undefined
+            ? new ApprovalSourceCheck(
+                executions,
+                dependencies.recordAccess,
+                dependencies.schedules?.actors,
+                logger,
+              )
+            : undefined;
         return new SessionInteractionService({
           executions,
           interactions,
@@ -192,6 +204,7 @@ export const bindInteractions: HarnessBinder = ({
             journal.service,
             inDurableTransaction,
             logger,
+            sources,
           ),
           sessions: dependencies.sessions,
           roles: dependencies.roles,
@@ -201,6 +214,7 @@ export const bindInteractions: HarnessBinder = ({
           logger,
           ...rulesOf(context.container),
           ...toolRulesOf(context.container, dependencies.toolRules),
+          ...(sources !== undefined ? { sources } : {}),
         });
       })
       .inSingletonScope();

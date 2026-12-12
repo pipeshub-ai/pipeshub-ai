@@ -2093,6 +2093,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/dont-ask-again.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp39-followups.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/decide409-session-decisions.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/w04-approval-sources.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/not-approvable-card.test.ts",
         "backend/python/tests/unit/harness/test_not_approvable_asks.py",
         "frontend/app/(main)/chat/components/message-area/__tests__/not-approvable-card.test.tsx",
