@@ -136,9 +136,11 @@ export class RunListService {
           ),
         ),
       ]) ?? new Map<string, string>(),
-      this.deps.names?.chats?.titles(caller.orgId, [
-        ...new Set(runs.map((run) => run.sessionId)),
-      ]) ?? new Map<string, string>(),
+      this.deps.names?.chats?.titles(
+        caller.orgId,
+        [...new Set(runs.map((run) => run.sessionId))],
+        caller.actorId,
+      ) ?? new Map<string, string>(),
       this.jobTitles(runs),
     ]);
     return {

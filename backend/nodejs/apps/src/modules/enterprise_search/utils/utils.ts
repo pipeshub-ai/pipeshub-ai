@@ -1884,6 +1884,8 @@ export const addComputedFields = <
     ...('title' in cleaned && {
       title: conversationExtensions().views.displayTitle(
         cleaned.title as string | undefined,
+        conversation,
+        userId,
       ),
     }),
     ...viewerAccess(conversation, userId),
@@ -2562,7 +2564,11 @@ export const buildConversationResponse = (
 
   return {
     id: conversation._id,
-    title: conversationExtensions().views.displayTitle(conversation.title),
+    title: conversationExtensions().views.displayTitle(
+      conversation.title,
+      conversation,
+      userId,
+    ),
     initiator: conversation.initiator,
     createdAt: conversation.createdAt,
     isShared: conversation.isShared,

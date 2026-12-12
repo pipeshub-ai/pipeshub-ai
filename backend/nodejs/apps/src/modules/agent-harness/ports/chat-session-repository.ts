@@ -22,6 +22,7 @@ export interface SessionExecutionBinding extends SessionExecutionScope {
  */
 export interface SessionStreamAccess {
   audience: 'owner' | 'shared';
+  /** The owner's alone: a member's view of the title may differ ("From now on"), and their app already has it. */
   title?: string;
 }
 

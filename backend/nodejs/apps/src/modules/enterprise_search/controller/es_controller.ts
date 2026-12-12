@@ -3906,6 +3906,7 @@ export const updateTitle = async (
     if (!conversation) {
       throw new NotFoundError('Conversation not found');
     }
+    await conversationExtensions().events.conversationRenamed(req);
 
     const response = {
       conversation: {

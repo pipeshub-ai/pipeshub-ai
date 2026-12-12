@@ -102,9 +102,10 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
     ) {
       return null;
     }
+    const owner = sessionIs.owner(row, scope.actorId);
     return {
-      audience: sessionIs.owner(row, scope.actorId) ? 'owner' : 'shared',
-      ...(typeof row.session.title === 'string'
+      audience: owner ? 'owner' : 'shared',
+      ...(owner && typeof row.session.title === 'string'
         ? { title: row.session.title }
         : {}),
     };

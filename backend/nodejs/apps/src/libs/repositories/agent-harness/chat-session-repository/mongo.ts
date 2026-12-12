@@ -68,9 +68,12 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
       .select('+sessionType +harnessVersion userId title')
       .lean();
     if (session === null) return null;
+    const owner = String(session.userId) === scope.actorId;
     return {
-      audience: String(session.userId) === scope.actorId ? 'owner' : 'shared',
-      ...(typeof session.title === 'string' ? { title: session.title } : {}),
+      audience: owner ? 'owner' : 'shared',
+      ...(owner && typeof session.title === 'string'
+        ? { title: session.title }
+        : {}),
     };
   }
 
