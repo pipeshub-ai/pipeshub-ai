@@ -185,6 +185,7 @@ function conversation(
           );
         return { streamId: batch.runId, firstSeq: 1, lastSeq: 1, ts: '' };
       },
+      lastSeq: async () => ({}),
     },
     { prepare: async (append: never) => append as never },
     async (work) => work(undefined),

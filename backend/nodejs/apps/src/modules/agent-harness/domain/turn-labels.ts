@@ -182,3 +182,33 @@ export function spawnedChildren(
     .filter((child): child is string => typeof child === 'string');
   return [...new Set(children)];
 }
+
+/**
+ * W-04: the labels of the agent-written skills and recalled memories `runId` loaded (`skillLabels` on its citations
+ * events): what reached its model through them, which its own tool reads never name. `unread`: an entry whose label
+ * does not parse, so what it named is unknown.
+ */
+export function skillLabelsOfRun(
+  events: readonly RunEvent[],
+  runId: string,
+): { labels: TurnLabel[]; unread: boolean } {
+  const labels: TurnLabel[] = [];
+  let unread = false;
+  for (const event of events) {
+    if (event.type !== CITATIONS_EVENT || event.runId !== runId) continue;
+    const entries = event.data?.['skillLabels'];
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries)) {
+      unread = true;
+      continue;
+    }
+    for (const entry of entries) {
+      const label = parseTurnLabel(
+        (entry as { label?: unknown } | null)?.label,
+      );
+      if (label === null) unread = true;
+      else labels.push(label);
+    }
+  }
+  return { labels, unread };
+}
