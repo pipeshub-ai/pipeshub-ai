@@ -179,6 +179,53 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
       expect(asked.every(([orgId]) => orgId === 'org-1')).to.equal(true);
     });
 
+    it("UIB1-U6c: a page never comes back empty with a cursor: past many full reads of deleted chats' runs it finds the live one", async () => {
+      const erasedRuns = Array.from({ length: 5 * 3 + 1 }, (_, i) =>
+        run({ runId: `erased-${String(100 + i)}`, createdAt: 100_000 - i * 10, sessionId: 'deleted', status: 'completed' }),
+      );
+      const live = run({ runId: 'live-1', createdAt: 1_000, sessionId: 'kept', status: 'completed' });
+      const runs = store([...erasedRuns, live]);
+      const service = new RunListService({
+        runs,
+        seen: new InMemoryConversationSeenMarks(),
+        access,
+        erasures: {
+          findMany: async (_orgId, sessionIds) =>
+            new Map(sessionIds.filter((id) => id === 'deleted').map((id) => [id, {} as never])),
+        },
+      });
+      const page = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2 });
+      expect(page.runs.map((item) => item.runId)).to.deep.equal(['live-1']);
+      expect(page.nextCursor).to.equal(null);
+      expect(runs.asked.length).to.be.greaterThan(5);
+    });
+
+    it('UIB1-U6d: a page that stops at the read bound with runs to show hands back a cursor past every row it read', async () => {
+      const rows = [
+        run({ runId: 'live-a', createdAt: 100_000, sessionId: 'kept', status: 'completed' }),
+        ...Array.from({ length: 5 * 3 }, (_, i) =>
+          run({ runId: `erased-${String(100 + i)}`, createdAt: 90_000 - i * 10, sessionId: 'deleted', status: 'completed' }),
+        ),
+        run({ runId: 'live-b', createdAt: 1_000, sessionId: 'kept', status: 'completed' }),
+      ];
+      const service = new RunListService({
+        runs: store(rows),
+        seen: new InMemoryConversationSeenMarks(),
+        access,
+        erasures: {
+          findMany: async (_orgId, sessionIds) =>
+            new Map(sessionIds.filter((id) => id === 'deleted').map((id) => [id, {} as never])),
+        },
+      });
+      const first = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2 });
+      expect(first.runs.map((item) => item.runId)).to.deep.equal(['live-a']);
+      const cursor = decodeRunListCursor(first.nextCursor!)!;
+      expect(cursor.createdAt).to.be.lessThan(90_000);
+      const second = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2, after: cursor });
+      expect(second.runs.map((item) => item.runId)).to.deep.equal(['live-b']);
+      expect(second.nextCursor).to.equal(null);
+    });
+
     it('UIB1-U8 (G11): a stopped run says who stopped it and why, and when it ended', async () => {
       const stopped = run({ status: 'cancelled', updatedAt: 9_000, operatorStop: { scope: 'session', reason: 'maintenance', at: 8_000 } });
       const service = new RunListService({ runs: store([stopped]), seen: new InMemoryConversationSeenMarks(), access });
