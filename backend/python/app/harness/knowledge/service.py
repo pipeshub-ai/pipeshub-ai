@@ -270,6 +270,22 @@ class KnowledgePublications:
             logger.warning("publications.records_capped orgId=%s containerId=%s cap=%d", org_id, container.id, cap)
         return dict(list(found.items())[:cap])
 
+    async def published_records(
+        self, org_id: str, publication: Publication, container: Container, cap: int
+    ) -> dict[str, str]:
+        """The container's records ``publication`` discloses: only those its creator may read now, so a publication
+        never shares more than its creator could open (a narrowing after it was made applies; a creator gone shares
+        nothing)."""
+        records = await self.container_records(org_id, container, cap)
+        key = await self._user_key(publication.created_by, org_id) if records else None
+        if key is None:
+            return {}
+        rids = list(records.values())
+        readable: set[str] = set()
+        for start in range(0, len(rids), _PAGE):
+            readable |= set((await self._graph.check_access(key, org_id, node_ids=rids[start:start + _PAGE])).node_ids)
+        return {vid: rid for vid, rid in records.items() if rid in readable}
+
     @staticmethod
     def _in_grant(container: Container, filters: Mapping[str, Any] | None) -> bool:
         scope = requested_scope_ids(dict(filters or {}))
@@ -292,7 +308,7 @@ class KnowledgePublications:
             room = MAX_PUBLISHED_RECORDS - len(published)
             if room <= 0:
                 break
-            for vid, rid in (await self.container_records(principal.org_id, container, room)).items():
+            for vid, rid in (await self.published_records(principal.org_id, publication, container, room)).items():
                 current = published.get(vid)
                 # A record under two publications reads as the widest of them.
                 if current is None or (current[1].mode == "answer_only" and publication.mode == "full"):
@@ -327,7 +343,7 @@ class KnowledgePublications:
         for publication in await self.admitting(principal):
             container = await self.container(org_id, publication.container_id)
             if container is not None:
-                records = await self.container_records(org_id, container, MAX_PUBLISHED_RECORDS)
+                records = await self.published_records(org_id, publication, container, MAX_PUBLISHED_RECORDS)
                 held.append((publication, frozenset(records.values())))
         now = self._now()
         for rid in rest:
@@ -350,7 +366,7 @@ class KnowledgePublications:
             container = await self.container(principal.org_id, publication.container_id)
             if container is None:
                 continue
-            held = set((await self.container_records(principal.org_id, container, MAX_PUBLISHED_RECORDS)).values())
+            held = set((await self.published_records(principal.org_id, publication, container, MAX_PUBLISHED_RECORDS)).values())
             readable |= {(rid, publication_id) for rid in record_ids if rid in held}
         return readable
 

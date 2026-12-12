@@ -256,6 +256,7 @@ if TYPE_CHECKING:
     from app.services.model_identity.groups import GroupMembershipResolver
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.services.skills.binary_resources import SkillBinaryResourcePolicy
+    from app.utils.sql_table_guard import SqlTableGuard
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -395,6 +396,13 @@ def get_web_access_gate() -> "WebAccessGate":
     from app.web.gate import DefaultWebAccessGate
 
     return DefaultWebAccessGate()
+
+
+def sql_table_guard() -> "SqlTableGuard":
+    """The check a live SQL query passes before it runs, and which tables a person is shown. OSS: every table."""
+    from app.utils.sql_table_guard import default_sql_table_guard
+
+    return default_sql_table_guard()
 
 
 

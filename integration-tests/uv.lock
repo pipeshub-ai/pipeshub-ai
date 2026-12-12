@@ -182,6 +182,7 @@ dependencies = [
     { name = "slack-sdk" },
     { name = "smbprotocol" },
     { name = "snowflake-connector-python" },
+    { name = "sqlglot" },
     { name = "starlette" },
     { name = "striprtf" },
     { name = "talon" },
@@ -348,6 +349,7 @@ requires-dist = [
     { name = "pydantic", specifier = "==2.14.1" },
     { name = "pygithub", specifier = "==2.8.1" },
     { name = "pyjwt", specifier = "==2.15.1" },
+    { name = "pymysql", marker = "extra == 'dev'" },
     { name = "pypdfium2", specifier = "==5.15.2" },
     { name = "pyright", marker = "extra == 'dev'" },
     { name = "pysbd", specifier = "==0.3.4" },
@@ -379,7 +381,7 @@ requires-dist = [
     { name = "slack-sdk", specifier = "==3.45.0" },
     { name = "smbprotocol", specifier = "==1.17.0" },
     { name = "snowflake-connector-python" },
-    { name = "sqlglot", marker = "extra == 'dev'", specifier = ">=27,<28" },
+    { name = "sqlglot", specifier = "==27.29.0" },
     { name = "starlette", specifier = "==1.9.0" },
     { name = "striprtf", specifier = "==0.0.35" },
     { name = "talon", specifier = "==1.4.4" },
@@ -8534,6 +8536,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e5/c3/c80fcdb41905a2df650c2a3e0337198b6848876e63d66fe9188ef9003d24/sqlalchemy-2.0.49-cp314-cp314t-win32.whl", hash = "sha256:6270d717b11c5476b0cbb21eedc8d4dbb7d1a956fd6c15a23e96f197a6193158", size = 2149151, upload-time = "2026-04-03T17:02:07.281Z" },
     { url = "https://files.pythonhosted.org/packages/05/52/9f1a62feab6ed368aff068524ff414f26a6daebc7361861035ae00b05530/sqlalchemy-2.0.49-cp314-cp314t-win_amd64.whl", hash = "sha256:275424295f4256fd301744b8f335cff367825d270f155d522b30c7bf49903ee7", size = 2184178, upload-time = "2026-04-03T17:02:08.623Z" },
     { url = "https://files.pythonhosted.org/packages/e5/30/8519fdde58a7bdf155b714359791ad1dc018b47d60269d5d160d311fdc36/sqlalchemy-2.0.49-py3-none-any.whl", hash = "sha256:ec44cfa7ef1a728e88ad41674de50f6db8cfdb3e2af84af86e0041aaf02d43d0", size = 1942158, upload-time = "2026-04-03T16:53:44.135Z" },
+]
+
+[[package]]
+name = "sqlglot"
+version = "27.29.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/d1/50/766692a83468adb1bde9e09ea524a01719912f6bc4fdb47ec18368320f6e/sqlglot-27.29.0.tar.gz", hash = "sha256:2270899694663acef94fa93497971837e6fadd712f4a98b32aee1e980bc82722", size = 5503507, upload-time = "2025-10-29T13:50:24.594Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9b/70/20c1912bc0bfebf516d59d618209443b136c58a7cff141afa7cf30969988/sqlglot-27.29.0-py3-none-any.whl", hash = "sha256:9a5ea8ac61826a7763de10cad45a35f0aa9bfcf7b96ee74afb2314de9089e1cb", size = 526060, upload-time = "2025-10-29T13:50:22.061Z" },
 ]
 
 [[package]]

@@ -74,6 +74,10 @@ export interface KbListExtraColumns {
   columns: (KbExtraColumnWidth & { label: string })[];
   /** A row's cells for those columns, one per column, each `kbColVar(id, width)` wide with its minimum width. */
   cell: (item: TableItem) => ReactNode;
+  /** Rendered once next to the table, at every width (a panel the row menu or a cell opens). */
+  host?: ReactNode;
+  /** Extra entries for a row's ⋯ menu, placed before Delete. */
+  menuActions?: (item: TableItem) => MenuActionList;
 }
 
 // Type guard to check if item is KnowledgeHubNode
@@ -948,7 +952,7 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
-              extraActions: menuExtras.actions,
+              extraActions: [...(extraColumns?.menuActions?.(item) ?? []), ...menuExtras.actions],
             })}
           />
           {menuExtras.node}

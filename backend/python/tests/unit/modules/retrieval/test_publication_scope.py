@@ -92,6 +92,9 @@ class World:
         self, user_key: str, org_id: str, *, node_ids: Any = (), virtual_record_ids: Any = (), **_: Any  # noqa: ANN401
     ) -> AccessCheck:
         own = self.own.get(user_key, {}) if org_id == ORG else {}
+        if user_key == "owner" and org_id == ORG:
+            # the publications' creator reads every published container
+            own = {vid: rid for records in self.containers.values() for vid, rid in records.items()}
         readable = frozenset(rid for rid in node_ids if rid in own.values())
         return AccessCheck(
             node_ids=readable,

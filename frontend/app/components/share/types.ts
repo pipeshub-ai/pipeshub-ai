@@ -77,6 +77,8 @@ export interface ShareUser {
   email?: string;
   avatarUrl?: string;
   isInOrg: boolean;
+  /** False for a deactivated user (set where the list comes from the users API). */
+  isActive?: boolean;
 }
 
 /** For the SharedAvatarStack component */

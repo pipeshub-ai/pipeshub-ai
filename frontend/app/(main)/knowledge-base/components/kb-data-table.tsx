@@ -10,6 +10,7 @@ import { useKnowledgeBaseStore } from '../store';
 import { useTranslation } from 'react-i18next';
 import { DeleteConfirmationDialog } from './dialogs'; 
 import { KbGridView, KbListView, useKbListExtraColumns } from '@/config';
+import type { KbListExtraColumns } from './kb-list-view';
 import type {
   KnowledgeBaseItem,
   KnowledgeHubNode,
@@ -89,7 +90,22 @@ interface KbDataTableProps {
 
 import type { KbPreviewOptions } from '../utils/kb-table-item-actions';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
-export function KbDataTable({
+/**
+ * The table, with the extension's panel host kept in a parent that stays mounted: the table swaps itself for a
+ * loading table on a refresh and for another view on a view change, and a panel holding a draft must outlive both.
+ */
+export function KbDataTable(props: KbDataTableProps) {
+  const extraColumns = useKbListExtraColumns(props.items, props.extrasRefreshKey ?? 0);
+  return (
+    <Flex direction="column" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+      {extraColumns?.host ?? null}
+      <KbDataTableBody {...props} extraColumns={extraColumns} />
+    </Flex>
+  );
+}
+
+function KbDataTableBody({
+  extraColumns,
   items,
   isLoading = false,
   isRefreshing = false,
@@ -106,7 +122,6 @@ export function KbDataTable({
   hasSearchQuery = false,
   onClearSearch,
   hasCollections = false,
-  extrasRefreshKey = 0,
   onRefresh,
   onCursorChange,
   onLimitChange,
@@ -124,7 +139,7 @@ export function KbDataTable({
   onGoToCollection,
   refreshData,
   hasCollectionContext = true,
-}: KbDataTableProps) {
+}: KbDataTableProps & { extraColumns: KbListExtraColumns | null }) {
   const { t } = useTranslation();
   // Looked up here, not in the list or grid: those unmount behind the loader on
   // every navigation, which would ask for the connectors again on every click.
@@ -140,7 +155,6 @@ export function KbDataTable({
     isLoadingFlatCollections || (kbApp ? loadingAppIds.has(kbApp.id) : false);
 
   const isAllRecords = pageViewMode === 'all-records';
-  const extraColumns = useKbListExtraColumns(items, extrasRefreshKey);
   const activeSelectedItems = isAllRecords ? selectedRecords : selectedItems;
   const activeToggleSelection = isAllRecords ? toggleRecordSelection : toggleItemSelection;
 
@@ -470,6 +484,7 @@ export function KbDataTable({
           onDelete={_onDelete ? handleDeleteClick : undefined}
           onDownload={onDownload}
           hasCollectionContext={hasCollectionContext}
+          extraColumns={extraColumns}
         />
       ) : (
         <KbListView
