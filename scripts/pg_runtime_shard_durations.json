@@ -922,6 +922,9 @@
   "tests/integration/graph_db/postgres/test_fresh_org_first_call.py::test_any_number_of_writers_of_a_new_user_write_one_user_and_one_default": 0.28,
   "tests/integration/graph_db/postgres/test_fresh_org_first_call.py::test_the_first_creates_after_signup_succeed[events-after-creates]": 0.34,
   "tests/integration/graph_db/postgres/test_fresh_org_first_call.py::test_the_first_creates_after_signup_succeed[events-during-creates]": 0.49,
+  "tests/integration/graph_db/postgres/test_gitlab_confidential_rejudge.py::test_a_grant_the_check_cannot_name_is_kept_and_the_missing_ones_added": 0.2,
+  "tests/integration/graph_db/postgres/test_gitlab_confidential_rejudge.py::test_a_member_who_left_loses_their_grant_and_one_who_may_read_gains_one": 0.26,
+  "tests/integration/graph_db/postgres/test_gitlab_confidential_rejudge.py::test_a_user_whose_node_names_no_org_keeps_their_grant": 0.24,
   "tests/integration/graph_db/postgres/test_grants.py::test_a_failed_read_of_who_holds_a_grant_answers_nobody_unless_asked_to_raise_and_recovers": 0.12,
   "tests/integration/graph_db/postgres/test_grants.py::test_a_grant_that_is_taken_away_or_belongs_to_another_org_is_not_listed": 0.14,
   "tests/integration/graph_db/postgres/test_grants.py::test_a_node_in_a_collection_carries_the_users_role_and_loses_it_with_the_grant": 0.19,
@@ -3609,4 +3612,3 @@
   "tests/integration/graph_db/postgres/test_workspace_admin_link_pg.py::test_pg_the_cross_org_removal_refuses_a_request_bound_to_one_org": 0.02
  }
 }
-
