@@ -116,9 +116,10 @@ async def test_one_project_that_cannot_be_read_does_not_stop_the_others(harness,
     gitlab.add_issue(API, 1, "Api issue", "2026-09-01T10:00:00Z")
     gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 403)
 
-    # A 403 is GitLab's answer (issues switched off, say), not a failure to read.
-    await harness.sync()
+    # The project says its issues are on, so a 403 means this account cannot read them: the run reports it.
+    connector = await harness.sync_incomplete()
 
+    assert any("cannot read the issues of project" in p for p in connector.sync_problems)
     assert "12001" in db.records
     assert "11001" not in db.records
     assert checkpoints.issues_checkpoint(WEB) is None

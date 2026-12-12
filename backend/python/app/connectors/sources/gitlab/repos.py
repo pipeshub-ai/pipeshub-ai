@@ -72,6 +72,8 @@ from .constants import (
 from .models import GitlabLiterals, RecordUpdate
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
 
@@ -140,18 +142,27 @@ class ReposSync:
         chosen_branch = code_branch(c.sync_filters)
         branch = chosen_branch or default_branch
         if branch is None:
-            # GitLab names no default branch only for an empty repository: no code is left,
-            # so nothing is written and the runner unlinks what was stored.
+            # A project whose payload carries a null default branch has no commits to read. A repository
+            # that is turned off never gets here: the project's feature check removes its code first and
+            # skips this step, and a payload with no default branch key at all is kept as stored.
             self.logger.info("Project %s (%s) has an empty repository; no code to sync", project_id, project_path)
             return
         branch_res = await c.runtime.ds_call(
             c.data_source.get_branch, project_id=project_id, branch=branch,
         )
         if not branch_res.success or not branch_res.data:
-            self.logger.error(
-                "Failed to fetch branch %s for project %s (%s): %s",
-                branch, project_id, project_path, branch_res.error,
-            )
+            not_found = getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value
+            if not_found and not chosen_branch:
+                # An empty repository names a default branch that has no commits, and a rename answers the
+                # same: neither is an error, so it is a debug line, not one ERROR per run.
+                self.logger.debug(
+                    "Default branch %s of project %s (%s) not found", branch, project_id, project_path,
+                )
+            else:
+                self.logger.error(
+                    "Failed to fetch branch %s for project %s (%s): %s",
+                    branch, project_id, project_path, branch_res.error,
+                )
             if chosen_branch and getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
                 # Never fall back to the default branch: its files would replace the
                 # chosen branch's in the index without the admin asking for it.
@@ -160,11 +171,7 @@ class ReposSync:
                     "connector's filters does not exist; existing records kept"
                 )
             elif getattr(branch_res, "status_code", None) == HttpStatusCode.NOT_FOUND.value:
-                # Renamed or removed since the listing named it: the code is not known to be gone.
-                self.logger.warning(
-                    "Default branch %s of project %s (%s) not found; its code stays as stored",
-                    branch, project_id, project_path,
-                )
+                # Empty, renamed or removed since the listing named it: the code is not known to be gone.
                 await self._keep_stored_code(project_id, project_path)
             else:
                 c.note_failed_read(f"branch {branch} of project {project_path}", branch_res)
@@ -436,6 +443,24 @@ class ReposSync:
         record_ids = [rid for n in nodes if (rid := n.get("id") or n.get("_key"))]
         c.data_entities_processor.note_kept_records(c.connector_id, record_ids)
 
+    async def remove_code(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
+        """The project's repository is turned off in GitLab: remove every stored file and folder and return
+        how many there were. ``before_removing(n)`` runs once the ``n`` live records are known and before the
+        first one goes. A store read or delete that fails raises: an unreadable store is not an empty one."""
+        c = self.c
+        async with c.data_store_provider.transaction() as tx_store:
+            nodes = await tx_store.get_nodes_by_filters(
+                collection=CollectionNames.RECORDS.value,
+                filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
+                return_fields=["_key", "isDeleted"],
+                raise_on_error=True,
+            )
+        live = [n for n in nodes if not n.get("isDeleted")]
+        await before_removing(len(live))
+        for node in live:
+            await c.data_entities_processor.on_record_deleted(node.get("id") or node.get("_key"))
+        return len(live)
+
     async def _remove_unwalked(self, project_id: int, seen: set[str]) -> bool:
         """After a complete walk, remove the stored files and folders it did not meet:
         deleted, moved, renamed, now excluded, or stored under an old project path."""
@@ -447,6 +472,7 @@ class ReposSync:
                     collection=CollectionNames.RECORDS.value,
                     filters={"connectorId": c.connector_id, "externalGroupId": f"{project_id}-code-repository"},
                     return_fields=["_key", "externalRecordId", "isDeleted"],
+                    raise_on_error=True,
                 )
             gone = [n for n in nodes if not n.get("isDeleted") and n.get("externalRecordId") not in seen]
             for node in gone:

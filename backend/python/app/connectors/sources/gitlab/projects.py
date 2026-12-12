@@ -10,6 +10,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 from gitlab.v4.objects import Project
@@ -19,6 +20,9 @@ from app.connectors.core.base.connector.failure_notices import ReconnectRequired
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.ee.permission_sync.gitlab import GitLabProjectsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
+from app.utils import error_class
+
+from .features import ISSUES, MERGE_REQUESTS, REPOSITORY, ProjectFeatures
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -54,6 +58,7 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
     def __init__(self, connector: "GitLabConnector") -> None:
         self.c = connector
         self.logger = connector.logger
+        self.features = ProjectFeatures(connector)
 
     # ------------------------------------------------------------------
     # Entry point
@@ -88,21 +93,33 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
             project_id: int = project.id
             project_path: str = project.path_with_namespace
             problems_before = len(self.c.sync_problems)
-            for step_name, step in (
+            # A sign-in GitLab rejected while syncing the previous project stops the run before anything is removed.
+            self.c.run_state.raise_if_rejected()
+            try:
+                off = await self.features.apply(project, project_path)
+            except ReconnectRequiredError:
+                raise
+            except Exception as e:
+                error_class.log_failure(self.logger, "gitlab.feature_states_failed", e, level=logging.ERROR,
+                                        include_error_text=False, project_id=project_id)
+                self.c.note_sync_problem(f"features of project {project_path}: {error_class.failure_reason(e)}")
+                off = set()
+            steps = [
                 ("members", lambda: self._sync_project_members_as_pseudo(project)),
                 ("issues", lambda: self.c.issues.fetch_issues_batched(project_id)),
                 ("milestones and iterations", lambda pid=project_id: self.c.work_periods.sync_project(pid)),
                 # Before the MRs: indexing links an MR to the code files it changed (MODIFIES) through
                 # the code checkpoint, which a first walk writes only when it ends. An MR indexed before
                 # that is never linked, and it is not indexed again until it changes.
-                (
-                    "code",
-                    lambda: self.c.repos.run(project_id, project_path, project.default_branch),
-                ),
+                ("code", lambda: self.features.sync_code(project, project_path)),
                 ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
                 # After every listing of the project: a slow check never sits between two of them.
                 ("deletion check", lambda pid=project_id: self.c.deletion_checks.run(pid)),
-            ):
+            ]
+            skipped = {"issues": ISSUES, "code": REPOSITORY, "merge_requests": MERGE_REQUESTS}
+            for step_name, step in steps:
+                if skipped.get(step_name) in off:
+                    continue
                 self.c.run_state.raise_if_rejected()
                 try:
                     await step()

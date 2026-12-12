@@ -76,7 +76,7 @@ ABSENT_ON_PURPOSE: dict[str, str] = {
     "commit": "a dict branch payload",
     "public_email": "older GitLab (UserBasic without public_email); switch members_expose_public_email",
     "size": "repository file payload without size",
-    "default_branch": "an empty repository has none",
+    "default_branch": "a project with the repository feature off has none (lib/api/entities/basic_project_details.rb)",
     "weight": "GitLab Free leaves weight out of an issue; Premium and Ultimate include it (docs/issues.md)",
     "iteration": "GitLab Free leaves iteration out of an issue; Premium and Ultimate include it (docs/issues.md)",
 }
@@ -623,7 +623,7 @@ class World:
                 if not m.deleted and self.gl.can_read_mr(token_user, m) and str(m.id) not in docs:
                     out.missing.append(f"mr !{m.iid} {m.title}")
             policy = PathPolicy()
-            for path in self.code_tree(p):
+            for path in self.code_tree(p) if self.gl.can_read_code(token_user, p) else ():
                 name = path.rsplit("/", 1)[-1]
                 if name.startswith(".") or not policy.keeps_file(path, name):
                     continue

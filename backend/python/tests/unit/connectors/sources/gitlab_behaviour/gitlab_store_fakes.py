@@ -401,10 +401,11 @@ class FakeDataStore:
         else:
             nodes = [{"id": r.id, "connectorId": r.connector_id, "externalRecordId": r.external_record_id,
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
+                      "isDeleted": bool(getattr(r, "is_deleted", False)),
                       "recordType": str(getattr(r.record_type, "value", r.record_type)),
                       "sourceCreatedAtTimestamp": r.source_created_at,
                       "sourceLastModifiedTimestamp": r.source_updated_at,
-                      "isDeleted": False, "deleteSource": None} for r in self.db.records.values()]   # removal drops the row
+                      "deleteSource": None} for r in self.db.records.values()]
         found = [n for n in nodes if all(n.get(k) == v for k, v in filters.items())]
         if return_fields:
             # `_key` is the node's id, as both graph stores answer it.
@@ -416,7 +417,7 @@ class FakeDataStore:
         if r is None:
             return None
         return {"id": r.id, "_key": r.id, "externalRecordId": r.external_record_id, "webUrl": r.weburl,
-                "isDeleted": False, "deleteSource": None}
+                "isDeleted": bool(getattr(r, "is_deleted", False)), "deleteSource": None}
 
     async def batch_update_nodes(self, patches: list[dict[str, Any]], collection: str) -> None:
         for patch in patches:
