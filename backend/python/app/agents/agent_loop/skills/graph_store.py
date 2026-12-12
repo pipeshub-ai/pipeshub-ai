@@ -477,6 +477,11 @@ def _resource_sizes(doc: Mapping[str, Any]) -> dict[str, int]:
     return {path: len(resource_bytes(c)) for path, c in _inline_resources(doc).items()}
 
 
+def _seeded(doc: Mapping[str, Any]) -> bool:
+    """A seeded built-in's skill or version document (a version keeps `createdBy`, not `source`), for log lines."""
+    return doc.get("createdBy") == SEED_IDENTITY
+
+
 def _decoded(path: str, data: bytes, ref: _ResourceRef) -> str | bytes:
     if hashlib.sha256(data).hexdigest() != ref.sha256:
         logger.warning("skill file %r (document %s) does not match its stored hash", path, ref.document_id)
@@ -490,7 +495,10 @@ async def _read_resources(org_id: str, doc: Mapping[str, Any], only: str | None 
         inline: dict[str, str | bytes] = dict(_inline_resources(doc))
         return inline if only is None else {p: c for p, c in inline.items() if p == only}
     refs = {p: r for p, r in _refs_of(doc).items() if only is None or p == only}
-    data = await fetch_many(org_id, {p: r.document_id for p, r in refs.items()})
+    data = await fetch_many(
+        org_id, {p: r.document_id for p, r in refs.items()}, {p: r.sha256 for p, r in refs.items()},
+        builtin=_seeded(doc),
+    )
     return {p: _decoded(p, data[p], refs[p]) for p in refs}
 
 
@@ -1119,7 +1127,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         if not _is_blob_shaped(doc):
             return {**{p: resource_bytes(c) for p, c in _inline_resources(doc).items()}, "SKILL.md": skill_md}
         refs = _refs_of(doc)
-        data = await fetch_many(self._org_id, {p: r.document_id for p, r in refs.items()})
+        data = await fetch_many(
+            self._org_id, {p: r.document_id for p, r in refs.items()}, {p: r.sha256 for p, r in refs.items()},
+            builtin=_seeded(doc),
+        )
         for path, ref in refs.items():
             if hashlib.sha256(data[path]).hexdigest() != ref.sha256:
                 logger.warning("skill file %r (document %s) does not match its stored hash", path, ref.document_id)
