@@ -96,8 +96,8 @@ export class RepositoryInboxNotices implements InboxNotices {
       return noticeItem(row, muted);
     } catch (error) {
       this.logger?.warn('Inbox notice skipped: it could not be read', {
-        noticeId: row._id,
-        errorType: error instanceof Error ? error.name : typeof error,
+        notice_id: row._id,
+        error_type: error instanceof Error ? error.name : typeof error,
       });
       return null;
     }

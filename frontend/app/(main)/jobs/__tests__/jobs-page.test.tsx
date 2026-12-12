@@ -235,6 +235,19 @@ describe('the Jobs tab', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
+  it('offers Load more on an empty page that has more after it, and lists the jobs it finds there', async () => {
+    api.personJobs.mockImplementation(async (o: { cursor?: string }) =>
+      o.cursor === 'past-deleted'
+        ? { runs: [run({ runId: 'job-live', title: 'Live job' })], nextCursor: null }
+        : { runs: [], nextCursor: 'past-deleted' },
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(rowOf('job-live')).not.toBeNull());
+    expect(screen.queryByText('No jobs yet. When an agent hands work to a background job, it shows here.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
   it('has an empty state, a nothing-running line, a failed state with retry, and a 44 px row and controls on the phone', async () => {
     api.personJobs.mockResolvedValue({ runs: [], nextCursor: null });
     renderPage();

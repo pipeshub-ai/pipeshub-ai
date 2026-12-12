@@ -179,7 +179,7 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
       expect(asked.every(([orgId]) => orgId === 'org-1')).to.equal(true);
     });
 
-    it("UIB1-U6c: a page never comes back empty with a cursor: past many full reads of deleted chats' runs it finds the live one", async () => {
+    it("UIB1-U6c: a page reads at most 5 times past deleted chats' runs; an empty page's cursor goes on to the live one", async () => {
       const erasedRuns = Array.from({ length: 5 * 3 + 1 }, (_, i) =>
         run({ runId: `erased-${String(100 + i)}`, createdAt: 100_000 - i * 10, sessionId: 'deleted', status: 'completed' }),
       );
@@ -195,9 +195,13 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
         },
       });
       const page = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2 });
-      expect(page.runs.map((item) => item.runId)).to.deep.equal(['live-1']);
-      expect(page.nextCursor).to.equal(null);
-      expect(runs.asked.length).to.be.greaterThan(5);
+      expect(page.runs).to.deep.equal([]);
+      expect(runs.asked).to.have.length(5);
+      const cursor = decodeRunListCursor(page.nextCursor!)!;
+      expect(cursor).to.deep.equal({ createdAt: erasedRuns[14]!.createdAt, runId: erasedRuns[14]!.runId });
+      const next = await service.personRuns({ orgId: 'org-1', actorId: 'user-1' }, { limit: 2, after: cursor });
+      expect(next.runs.map((item) => item.runId)).to.deep.equal(['live-1']);
+      expect(next.nextCursor).to.equal(null);
     });
 
     it('UIB1-U6d: a page that stops at the read bound with runs to show hands back a cursor past every row it read', async () => {

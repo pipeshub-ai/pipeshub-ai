@@ -28,8 +28,8 @@ import type { RunInputSeal } from './run-input-seal';
 import type { SessionRunService } from './session-run-service';
 
 /**
- * Reads one page may make past deleted chats' runs before it hands back what it has and a cursor to continue from.
- * A page that has nothing yet reads on past it: a client takes an empty page as the end of the list.
+ * Reads one page may make past deleted chats' runs before it hands back what it has and a cursor to continue from,
+ * so one request never walks a long deleted history. The page can then be empty with a cursor: not the list's end.
  */
 const ERASED_SKIP_READS = 5;
 
@@ -155,8 +155,8 @@ export class RunListService {
 
   /**
    * Up to `limit + 1` of the caller's runs whose conversation was not deleted, reading on past a deleted chat's runs
-   * a bounded number of times once it has one to show, and to the end of the list while it has none. `scannedTo` is
-   * where a read that stopped at that bound left off (null otherwise), so a short page still carries on.
+   * a bounded number of times. `scannedTo` is where a read that stopped at that bound left off (null otherwise), so a
+   * short or empty page still carries on.
    */
   private async listedRuns(
     caller: { orgId: string; actorId: string },
@@ -165,11 +165,7 @@ export class RunListService {
   ): Promise<{ listed: ListedRun[]; scannedTo: RunListCursor | null }> {
     const kept: ListedRun[] = [];
     let after = filter.after;
-    for (
-      let read = 0;
-      read < ERASED_SKIP_READS || kept.length === 0;
-      read += 1
-    ) {
+    for (let read = 0; read < ERASED_SKIP_READS; read += 1) {
       const listed = await this.deps.runs.personRuns({
         orgId: caller.orgId,
         actorId: caller.actorId,

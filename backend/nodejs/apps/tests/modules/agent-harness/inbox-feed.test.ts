@@ -267,7 +267,7 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     expect(page.items.map((item) => item.title)).to.deep.equal(['Newest', 'Good one']);
     expect(page.items[1]!.link).to.equal('/');
     expect(warned).to.have.length(1);
-    expect(warned[0]![1]).to.deep.equal({ noticeId: bad._id, errorType: 'TypeError' });
+    expect(warned[0]![1]).to.deep.equal({ notice_id: bad._id, error_type: 'TypeError' });
     expect(JSON.stringify(warned)).to.not.include('Private words');
   });
 });
