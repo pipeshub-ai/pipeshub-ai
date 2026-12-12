@@ -230,7 +230,7 @@ def test_sigkill_leaves_no_host_client(tmp_path: Path) -> None:
         while time.monotonic() < deadline and not _clients(names[0]):
             time.sleep(0.5)
         if not _clients(names[0]):
-            seen = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout
+            seen = subprocess.run(["ps", "-ww", "-eo", "pid,args"], capture_output=True, text=True).stdout
             proc.kill()
             out, err = proc.communicate(timeout=10)
             raise AssertionError(
@@ -248,7 +248,7 @@ def test_sigkill_leaves_no_host_client(tmp_path: Path) -> None:
 
 
 def _clients(container: str) -> list:
-    out = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=30).stdout
+    out = subprocess.run(["ps", "-ww", "-eo", "pid,args"], capture_output=True, text=True, timeout=30).stdout
     return [
         ln
         for ln in out.splitlines()
