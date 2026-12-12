@@ -138,6 +138,12 @@ end
 return current
 """
 
+# The record's count and its hash, read together (one step): a finish landing between two reads would leave the count high and the
+# registration gone. KEYS: the count key and the entries hash. Returns {count, the hash's fields and values}.
+_SNAPSHOT_SCRIPT = """
+return {tonumber(redis.call('GET', KEYS[1]) or '0'), redis.call('HGETALL', KEYS[2])}
+"""
+
 # Takes ``ARGV[1]`` out of the hash ``KEYS[1]`` when its value is the attempt token ``ARGV[2]`` (or any value, for an empty token).
 _HDEL_IF_TOKEN_SCRIPT = """
 local v = redis.call('HGET', KEYS[1], ARGV[1])
@@ -432,11 +438,13 @@ class RetryManager(IRetryTracker):
         """
         if self._redis is None and self._registry is None:
             raise RuntimeError("RetryManager not initialized. Call initialize() first.")
-        count = await self.unfinished_attempts(work_key)
-        if count <= 0:
+        count, flat = await self._script(_SNAPSHOT_SCRIPT)(
+            keys=[self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key)], args=[],
+        )
+        if int(count) <= 0:
             return 0
-        raw = await self._client().hgetall(self._entries_key(work_key))
-        entries, registered = self._parse((_text(field), value) for field, value in raw.items())
+        count = int(count)
+        entries, registered = self._parse((_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2))
         entries, crashed = self._without_running(entries, registered, count, epoch)
         return (await self._charge(entries, crashed))[0] if crashed > 0 else 0
 

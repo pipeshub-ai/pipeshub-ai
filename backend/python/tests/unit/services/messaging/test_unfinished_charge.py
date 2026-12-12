@@ -691,3 +691,33 @@ class TestWaitingDeliveryIsNotASuspect:
         await _die_running(tracker, ["r1"], "p0")
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(consumer._process_message_wrapper("t", "1-0", _fields("r1")), 0.5)
+
+
+class TestScoreReadIsOneStep:
+    async def test_the_count_and_the_hash_are_read_together(self, tracker) -> None:
+        """A finish landing between a count read and a hash read would leave the count high and the registration gone. The score is read by one
+        script on the two keys, so there is no second call to land in."""
+        await _die_running(tracker, ["r"], "p0")
+        await tracker.start_charged_attempt("r", "live", "tA")
+        calls: list[str] = []
+        original_script, original_attempts, original_hgetall = tracker._script, tracker.unfinished_attempts, tracker._client().hgetall
+
+        def spy(source: str):  # noqa: ANN202
+            calls.append("script")
+            return original_script(source)
+
+        async def attempts(work_key: str) -> int:
+            calls.append("count")
+            return await original_attempts(work_key)
+
+        async def hgetall(*args: object, **kwargs: object) -> object:
+            calls.append("hash")
+            return await original_hgetall(*args, **kwargs)
+
+        tracker._script, tracker.unfinished_attempts = spy, attempts  # type: ignore[method-assign]
+        tracker._client().hgetall = hgetall  # type: ignore[method-assign]
+        score = await tracker.unfinished_score("r", "live")
+        tracker._script, tracker.unfinished_attempts = original_script, original_attempts  # type: ignore[method-assign]
+        tracker._client().hgetall = original_hgetall  # type: ignore[method-assign]
+        assert score == ATTEMPT_UNIT  # the one real crash; the running attempt is left out
+        assert calls == ["script"]
