@@ -18,7 +18,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
-from tests.support.edition_defaults import rig_config_nodes_extra, rig_unscoped_key, rig_update_config
+from tests.support.edition_defaults import (
+    rig_config_nodes_extra,
+    rig_unscoped_key,
+    rig_update_config,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
