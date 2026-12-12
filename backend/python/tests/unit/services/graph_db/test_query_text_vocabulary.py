@@ -84,6 +84,7 @@ GROWING = {
     "attr_bound": 'def f(self):\n    return f"MATCH p=(a)-[*1..{self.depth}]->(b) RETURN p"\n',
     "percent": 'def f(user_id):\n    return "MATCH (r) WHERE r.id = \'%s\' RETURN r" % user_id\n',
     "filters_attr": 'def f(filters):\n    return f"MATCH (n) WHERE n.id = {filters.user_id} RETURN n"\n',
+    "a_call_that_binds_by_keyword_passes_a_value": 'def f(key, label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("k", "Record")\n    return f("k", label=user_id)\n',
     "a_caller_passes_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return f(user_id)\n',
     "one_caller_in_two_is_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(x):\n    f("Record")\n    return f(x)\n',
     "match_capture": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    match extra:\n        case depth:\n            pass\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
@@ -122,6 +123,7 @@ CLOSED = {
     "constant_bound_once": 'LABELS = ("A", "B")\n\ndef f(i):\n    return f"MATCH (n:{LABELS[i]}) RETURN n"\n',
     "list_append_of_closed_text": 'def f(flag):\n    parts = []\n    if flag:\n        parts.append("n.a = 1")\n    parts.append("n.b = 2")\n    return f"MATCH (n) WHERE {\' AND \'.join(parts)} RETURN n"\n',
     "template_var_with_closed_values": 'Q = "MATCH (n:{label}) RETURN n"\n\ndef f():\n    return Q.format(label="Record")\n',
+    "a_same_named_method_of_another_class_is_no_call": 'def f(key, label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g():\n    return f("k", "Record")\n\nclass Other:\n    def h(self, x):\n        return x.f("k")\n',
     "pragma_with_a_reason": 'def f(user_id):\n    # vocabulary: closed (the caller passes a label from the schema table)\n    return f"MATCH (n:{user_id}) RETURN n"\n',
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
@@ -255,3 +257,11 @@ def test_a_module_is_unparsed_once_however_many_constants_its_statements_name(tm
     monkeypatch.setattr(query_vocabulary.ast, "unparse", counting)
     assert _violations_of(source, tmp_path) == []
     assert len(whole_modules) == 1, f"{len(whole_modules)} whole-module unparses for one module"
+
+
+@pytest.mark.parametrize("name", ["parameter_every_caller_passes_a_constant", "a_same_named_method_of_another_class_is_no_call"])
+@pytest.mark.parametrize("shift", [1, 40])
+def test_a_pure_line_shift_does_not_change_the_verdict(name: str, shift: int, tmp_path: Path) -> None:
+    assert _violations_of("\n" * shift + CLOSED[name], tmp_path) == _violations_of(CLOSED[name], tmp_path) == []
+    grown = GROWING["a_caller_passes_a_value"]
+    assert bool(_violations_of("\n" * shift + grown, tmp_path)) is bool(_violations_of(grown, tmp_path)) is True

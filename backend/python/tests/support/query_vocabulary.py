@@ -514,10 +514,14 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     calls = _calls_of(fn.name)
     if not calls:
         return False
+    bound = 0
     for call, caller, path in calls:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
         offset = 1 if positional and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute) else 0
+        if not _binds(call, fn, offset):
+            continue  # a call by the same name of another function: it could not be a call of this one
+        bound += 1
         passed: ast.AST | None = None
         if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
             passed = call.args[positional.index(name) - offset]
@@ -529,7 +533,25 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
                 return False
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
-    return True
+    return bound > 0  # nothing that could bind to it calls it: unknown, as when nothing calls it at all
+
+
+def _binds(call: ast.Call, fn: ast.AST, offset: int) -> bool:
+    """Whether ``call``'s arguments can bind to ``fn``'s parameters: no more positional arguments than it takes, only keywords it names, and
+    every parameter without a default given. Call sites are found by name, so a method of another class with the same name (a
+    ``SyncPoint.update_sync_point_if`` beside the provider's) is also found; it passes other arguments and is not a call of this function."""
+    assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    args = fn.args
+    positional = [a.arg for a in (*args.posonlyargs, *args.args)][offset:]
+    if len(call.args) > len(positional) and not args.vararg:
+        return False
+    names = {*positional, *(a.arg for a in args.kwonlyargs)}
+    given = set(positional[: len(call.args)]) | {k.arg for k in call.keywords if k.arg}
+    if not args.kwarg and any(k.arg and k.arg not in names for k in call.keywords):
+        return False
+    required = {a for a, d in zip(reversed(positional), [*reversed(args.defaults), *[None] * len(positional)], strict=False) if d is None}
+    required |= {a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None}
+    return required <= given or any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
