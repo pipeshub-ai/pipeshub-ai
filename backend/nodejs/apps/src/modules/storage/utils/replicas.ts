@@ -37,7 +37,55 @@ export async function configuredLocalStorageReplicaProblem(
   if (!problem) return null;
   const raw =
     (await keyValueStoreService.get<string>(storageEtcdPaths)) || '{}';
-  const storageType = (parseKvObject(raw) as { storageType?: string })
-    .storageType;
+  let storageType: string | undefined;
+  try {
+    storageType = (parseKvObject(raw) as { storageType?: string }).storageType;
+  } catch {
+    // A parser's message quotes the text, and this value can hold storage credentials: say only what is wrong.
+    throw new Error('The saved storage setting is not valid JSON');
+  }
   return !storageType || storageType === storageTypes.LOCAL ? problem : null;
+}
+
+/**
+ * Who a storage warning is for. `install` is the whole installation: an instance admin and the server's own start-up
+ * log. `org` is one org's admin, who may be told about that org's storage and nothing else. `anonymous` is a caller
+ * with no verified admin identity. A reader that tells orgs apart answers each of them with what that audience may
+ * know; the shared default has one setting, so every audience gets the same answer.
+ */
+export type StorageWarningAudience =
+  | { scope: 'install' }
+  | { scope: 'org'; orgId: string }
+  | { scope: 'anonymous' };
+
+/** Answers the replica problem for the storage settings the app saved (null when there is none). */
+export type StorageReplicaProblemReader = (
+  keyValueStoreService: KeyValueStoreService,
+  env?: NodeJS.ProcessEnv,
+  audience?: StorageWarningAudience,
+) => Promise<string | null>;
+
+let readStorageReplicaProblem: StorageReplicaProblemReader =
+  configuredLocalStorageReplicaProblem;
+
+/**
+ * Replaces how the replica check reads the saved storage settings, for a boot hook whose settings are kept elsewhere
+ * than the one `/services/storage` key. No argument restores the default, `configuredLocalStorageReplicaProblem`.
+ */
+export function setStorageReplicaProblemReader(
+  reader: StorageReplicaProblemReader = configuredLocalStorageReplicaProblem,
+): void {
+  readStorageReplicaProblem = reader;
+}
+
+/**
+ * The replica problem for the saved storage settings, read as the app saves them: the /health warning and the
+ * start-up log. The audience defaults to the whole install (the server's log); /health passes the caller's.
+ */
+export function storageReplicaProblem(
+  keyValueStoreService: KeyValueStoreService,
+  env: NodeJS.ProcessEnv = process.env,
+  audience: StorageWarningAudience = { scope: 'install' },
+): Promise<string | null> {
+  return readStorageReplicaProblem(keyValueStoreService, env, audience);
 }

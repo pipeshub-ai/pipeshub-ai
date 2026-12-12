@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { StorageContainer } from '../../../../src/modules/storage/container/storage.container'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
+import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
 
 describe('StorageContainer', () => {
   afterEach(() => {
@@ -359,6 +360,15 @@ describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
 
   it('treats no storage config yet as local', async () => {
     expect((await run('2', null)).calledOnce).to.be.true
+  })
+
+  it('reads the storage settings through the replica reader a boot hook sets', async () => {
+    setStorageReplicaProblemReader(async () => null)
+    try {
+      expect((await run('3', null)).called).to.be.false
+    } finally {
+      setStorageReplicaProblemReader()
+    }
   })
 
   it('stays quiet for S3, Azure or a single replica', async () => {
