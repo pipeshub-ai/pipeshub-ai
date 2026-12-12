@@ -48,6 +48,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     listing_unavailable,
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    BrowseRequestError,
     KnowledgeHubService,
     _reconcile_ext,
 )
@@ -219,7 +220,7 @@ class TestAnActiveListing:
         assert scopes_seen == [True]
         kwargs = service.get_nodes.await_args.kwargs
         assert kwargs["listing"] is listing and kwargs["ext"] == "1" and kwargs["outer_ext"] is None
-        assert kwargs["ext_age_by_caller"] is True and listing.prepared_with == ["1"]
+        assert listing.prepared_with == ["1"]
 
     async def test_the_prepared_scope_never_reaches_the_service(self) -> None:
         service = _ok_service()
@@ -448,27 +449,49 @@ class TestExtInTheServiceCursor:
         fresh = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE - 60) * 1000), SECRET)
         assert (await _page(service, listing=StubListing(), cursor=fresh)).success
 
-    async def test_the_refill_flag_skips_only_the_age_check_of_an_ext_cursor(self, service: KnowledgeHubService) -> None:
+    async def test_a_renewed_cursor_is_the_same_cursor_stamped_now(self, service: KnowledgeHubService) -> None:
         first = await _page(service, listing=StubListing(), ext="e1")
         issued = decode(first.pagination.nextCursor, SECRET)
-        old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE + 500) * 1000), SECRET)
-        # a client's request (no flag) is refused by the age check
-        refused = await _page(service, listing=StubListing(), cursor=old)
-        assert (refused.success, refused.errorCode) == (False, 400)
-        # the refill's read (it keeps the age on its own cursor) resumes it
-        assert (await _page(service, listing=StubListing(), cursor=old, ext_age_by_caller=True)).success
-        # the flag skips nothing else: another ext, no listing, or an inactive listing are still 400s
-        other = await _page(service, listing=StubListing(), ext="e2", cursor=old, ext_age_by_caller=True)
+        old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE - 60) * 1000), SECRET)
+        renewed = decode(await service.renewed_cursor(old, "u1", "o1"), SECRET, expected_user_id="u1", expected_org_id="o1",
+                         max_age_seconds=EXT_CURSOR_MAX_AGE)
+        assert renewed.issued_at_ms >= issued.issued_at_ms
+        # everything else is the cursor's own: its place, its listing, its owner and its limits
+        assert dataclasses.replace(renewed, issued_at_ms=0) == dataclasses.replace(issued, issued_at_ms=0)
+        assert renewed.filters["ext"] == "e1" and (renewed.user_id, renewed.org_id) == ("u1", "o1")
+
+    async def test_a_cursor_older_than_the_limit_is_not_renewed(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        issued = decode(first.pagination.nextCursor, SECRET)
+        old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE + 5) * 1000), SECRET)
+        with pytest.raises(BrowseRequestError) as refused:
+            await service.renewed_cursor(old, "u1", "o1")
+        assert refused.value.status_code == 400
+
+    async def test_a_cursor_is_not_renewed_for_another_user_or_org_or_a_forged_one(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        token = first.pagination.nextCursor
+        for who in (("u2", "o1"), ("u1", "o2")):
+            with pytest.raises(BrowseRequestError):
+                await service.renewed_cursor(token, *who)
+        with pytest.raises(BrowseRequestError):
+            await service.renewed_cursor(token[:-3] + "AAA", "u1", "o1")
+
+    async def test_a_renewed_cursor_is_still_refused_in_another_listing_or_none(self, service: KnowledgeHubService) -> None:
+        first = await _page(service, listing=StubListing(), ext="e1")
+        renewed = await service.renewed_cursor(first.pagination.nextCursor, "u1", "o1")
+        assert (await _page(service, listing=StubListing(), cursor=renewed)).success
+        other = await _page(service, listing=StubListing(), ext="e2", cursor=renewed)
         assert (other.errorCode, other.error) == (400, DIFFERENT_LISTING)
-        none = await _page(service, cursor=old, ext_age_by_caller=True)
+        none = await _page(service, cursor=renewed)
         assert (none.errorCode, none.error) == (400, DIFFERENT_LISTING)
 
-    def test_no_route_takes_the_flag_from_a_request(self) -> None:
+    def test_no_route_takes_an_ext_or_an_age_flag_from_a_request(self) -> None:
         import inspect
 
         names = {name for route in knowledge_hub_router.knowledge_hub_router.routes for name in inspect.signature(route.endpoint).parameters}
-        assert "ext_age_by_caller" not in names and "ext" not in names
-        assert "ext_age_by_caller" not in inspect.signature(knowledge_hub_router._handle_get_nodes).parameters
+        assert "ext" not in names and "ext_age_by_caller" not in names
+        assert "ext_age_by_caller" not in inspect.signature(KnowledgeHubService.get_nodes).parameters
 
     async def test_a_plain_cursor_never_ages_out_by_this_rule(self, service: KnowledgeHubService) -> None:
         first = await _page(service)

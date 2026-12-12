@@ -300,6 +300,26 @@ class KnowledgeHubService:
         value = (issued.filters or {}).get("ext")
         return value if isinstance(value, str) else None
 
+    async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
+        """``cursor`` stamped as issued now, nothing else changed: the same boundary, filters (and ``ext``), parent, user, org
+        and limit, signed again. A listing that keeps a cursor of this service on one of its own hands out the renewed one, so
+        each hop that comes within the age limit of the last answer keeps the whole walk alive, while a cursor that was
+        already older than the limit, or that does not verify for this user and org, is refused here.
+
+        Raises:
+            BrowseRequestError: 400, the cursor does not verify or is older than the limit of one that carries an ``ext``.
+        """
+        secret = await self._get_cursor_secret()
+        if secret is None:
+            raise BrowseRequestError("Invalid cursor: cursor paging is not configured", 400)
+        try:
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+            if (issued.filters or {}).get("ext") is not None:
+                decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
+        except CursorError as exc:
+            raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
+        return encode(replace(issued, issued_at_ms=int(time.time() * 1000)), secret)
+
     def _sort_field(self, sort_by: str) -> str:
         return self._SORT_FIELDS.get(sort_by, "name")
 
@@ -576,7 +596,6 @@ class KnowledgeHubService:
         listing: KnowledgeHubListing = NO_LISTING,
         ext: str | None = None,
         outer_ext: str | None = None,
-        ext_age_by_caller: bool = False,
     ) -> tuple[SearchPage, dict[str, Any] | None]:
         """One page of a listing or search, plus the `scope` a scoped request carries.
 
@@ -608,7 +627,7 @@ class KnowledgeHubService:
             if issued.limit_apps != limit_apps:
                 raise BrowseRequestError("Invalid cursor: issued for a different listing", 400)
             flatten = _flatten_for_cursor(issued.mode, request_flatten=flatten)
-            if issued_filters.get("ext") is not None and not ext_age_by_caller:
+            if issued_filters.get("ext") is not None:
                 try:
                     # A cursor of an extended listing is short-lived: its scope is read again on every page.
                     decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
@@ -891,17 +910,13 @@ class KnowledgeHubService:
         listing: KnowledgeHubListing = NO_LISTING,
         ext: str | None = None,
         outer_ext: str | None = None,
-        *,
-        ext_age_by_caller: bool = False,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
 
         ``listing``, ``ext`` and ``outer_ext`` belong to an edition's listing extension (``kh_listing_ext``): ``ext`` is the
         request's own, ``outer_ext`` the one a limited root's cursor carried; the page's ``ext`` is them reconciled with the
-        cursor's. Without an active listing none of them is used. ``ext_age_by_caller`` is set only by the router's own
-        refill, which resumes by a cursor of its own that carries the age limit: it skips this service's re-check of the age
-        of a cursor that carries an ``ext`` (the cursor is still verified and still refused outside its listing).
+        cursor's. Without an active listing none of them is used.
 
         `is_org_admin` is the caller's org role from the auth token; the root
         permissions block needs it because graph User nodes carry no role.
@@ -1033,7 +1048,6 @@ class KnowledgeHubService:
                     within=within,
                     limit_apps=limit_apps,
                     **({"listing": listing, "ext": ext, "outer_ext": outer_ext} if listing.active or ext or outer_ext else {}),
-                    **({"ext_age_by_caller": True} if ext_age_by_caller else {}),
                 )
             except KnowledgeHubListingTooLarge as too_large:
                 # 422: the request is fine, the view is too wide; the message says to open a folder.

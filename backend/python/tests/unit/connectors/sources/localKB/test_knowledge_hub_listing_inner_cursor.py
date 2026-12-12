@@ -1,8 +1,8 @@
 """The service's own cursor, lifted out of a bounded cursor an active listing issued, is no way around the listing.
 
 The fake service keeps the service's real rules: it imports ``_reconcile_ext``, stamps ``ext`` into its cursor only when
-given one, checks the age of a cursor that carries one unless the caller says it keeps the age itself
-(``ext_age_by_caller``, passed only by the refill), and binds the cursor to its parent. The listing admits one row in 30.
+given one, checks the age of a cursor that carries one, renews a cursor (the same one stamped now) and binds the cursor to
+its parent. The listing admits one row in 30.
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ class Service:
                 if issued.d["parent"] != kw.get("parent_id"):
                     raise svc.BrowseRequestError("Invalid cursor: issued for a different location", 400)
                 aged = CLOCK[0] - issued.d["iat"] > svc.EXT_CURSOR_MAX_AGE
-                if issued.filters.get("ext") is not None and aged and not kw.get("ext_age_by_caller"):
+                if issued.filters.get("ext") is not None and aged:
                     raise svc.BrowseRequestError("Invalid cursor: expired", 400)
             ext = svc._reconcile_ext(url_ext=kw.get("ext"), outer_ext=kw.get("outer_ext"), cursor=issued, active=listing.active)
         except svc.BrowseRequestError as exc:
@@ -80,6 +80,14 @@ class Service:
             pagination=PaginationInfo(limit=kw["limit"], totalItems=2000, hasNext=nxt < 2000, hasPrev=off > 0,
                                       nextCursor=token if nxt < 2000 else None),
         )
+
+    async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
+        if not cursor.startswith("svc."):
+            raise svc.BrowseRequestError("Invalid cursor: not ours", 400)
+        d = json.loads(base64.b64decode(cursor[4:]))
+        if d.get("ext") and CLOCK[0] - d["iat"] > svc.EXT_CURSOR_MAX_AGE:
+            raise svc.BrowseRequestError("Invalid cursor: expired", 400)
+        return "svc." + base64.b64encode(json.dumps({**d, "iat": CLOCK[0]}).encode()).decode()
 
     async def cursor_ext(self, cursor: str | None, user_id: str, org_id: str) -> str | None:
         if not cursor or not cursor.startswith("svc."):
@@ -140,11 +148,11 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(time, "time", lambda: CLOCK[0])
 
 
-async def ask(hook: Any, params: dict[str, str], cursor: str | None, parent: str | None = PARENT) -> Any:  # noqa: ANN401
+async def ask(hook: Any, params: dict[str, str], cursor: str | None, parent: str | None = PARENT, limit: int = 20) -> Any:  # noqa: ANN401
     with patch.object(edition_services, "knowledge_hub_listing", hook):
         return await router._handle_get_nodes(
             request=Req(params), knowledge_hub_service=Service(), cursor=cursor, parent_id=parent,
-            **{**ARGS, "parent_type": "folder" if parent else None},
+            **{**ARGS, "parent_type": "folder" if parent else None, "limit": limit},
         )
 
 
@@ -192,3 +200,58 @@ class TestLiftedInnerCursor:
         with pytest.raises(HTTPException) as aged:
             await ask(hook_on, {"k": "1"}, lim1)
         assert aged.value.status_code == 400
+
+
+def _with_t(lim1: str, t: float) -> str:
+    """The bounded cursor with its (unsigned) issue time rewritten, as a client can."""
+    body = json.loads(base64.urlsafe_b64decode(lim1[5:] + "=" * (-len(lim1[5:]) % 4)))
+    body["t"] = int(t)
+    return "lim1." + base64.urlsafe_b64encode(json.dumps(body, separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+async def _walk(params: dict[str, str], hop_seconds: float, hops: int) -> tuple[list[str], str | None]:
+    ids: list[str] = []
+    cursor: str | None = None
+    for _ in range(hops):
+        page = await ask(hook_on, params, cursor, limit=3)
+        ids += [i.id for i in page.items]
+        cursor = page.pagination.nextCursor
+        if cursor is None:
+            break
+        CLOCK[0] += hop_seconds
+    return ids, cursor
+
+
+class TestRenewedInnerCursor:
+    async def test_a_walk_of_hops_under_the_limit_outlives_the_limit(self) -> None:
+        ids, cursor = await _walk({"k": "1"}, hop_seconds=svc.EXT_CURSOR_MAX_AGE - 100, hops=8)
+        assert 2 * (svc.EXT_CURSOR_MAX_AGE - 100) > svc.EXT_CURSOR_MAX_AGE      # from the third hop on, past the limit since the first
+        assert len(ids) == 24 == len(set(ids)) and ids == sorted(ids, key=lambda i: int(i[1:])) and cursor is not None
+
+    async def test_a_fresh_t_around_an_old_inner_cursor_is_a_400(self) -> None:
+        lim1, _ = await _first_page()
+        CLOCK[0] += svc.EXT_CURSOR_MAX_AGE + 100
+        with pytest.raises(HTTPException) as refused:
+            await ask(hook_on, {"k": "1"}, _with_t(lim1, CLOCK[0]))
+        assert refused.value.status_code == 400
+
+    async def test_a_hop_after_the_limit_is_a_400_even_with_a_fresh_t(self) -> None:
+        lim1, _ = await _first_page()
+        page = await ask(hook_on, {"k": "1"}, lim1)
+        CLOCK[0] += svc.EXT_CURSOR_MAX_AGE + 1
+        with pytest.raises(HTTPException) as refused:
+            await ask(hook_on, {"k": "1"}, _with_t(page.pagination.nextCursor, CLOCK[0]))
+        assert refused.value.status_code == 400
+
+    async def test_the_renewed_cursor_keeps_its_place_so_a_replay_elsewhere_is_refused(self) -> None:
+        lim1, inner = await _first_page()
+        body = json.loads(base64.urlsafe_b64decode(lim1[5:] + "=" * (-len(lim1[5:]) % 4)))
+        renewed = json.loads(base64.b64decode(body["c"][4:]))
+        assert renewed["parent"] == PARENT and renewed["ext"] == "1" and renewed["iat"] == CLOCK[0]
+        for hook, params, parent in ((hook_on, {}, OTHER), (hook_on, {}, None), (hook_off, {}, PARENT)):
+            with pytest.raises(HTTPException) as refused:
+                await ask(hook, params, body["c"], parent)
+            assert refused.value.status_code == 400
+        with pytest.raises(HTTPException) as elsewhere:
+            await ask(hook_on, {"k": "1"}, lim1, OTHER)
+        assert elsewhere.value.status_code == 400
