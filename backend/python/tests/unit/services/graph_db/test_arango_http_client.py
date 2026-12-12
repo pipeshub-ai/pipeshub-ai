@@ -1825,3 +1825,56 @@ class TestExecuteAqlMaxRuntime:
             await client.execute_aql("RETURN 1", max_runtime=max_runtime)
 
         assert mock_session.post.call_args.kwargs["json"].get("options") == options
+
+
+class TestUpdateCollectionSchemaSkipsUnchanged:
+    """A properties change takes the collection's exclusive lock (it queues every new transaction that declares the collection),
+    so a start that finds the rule in place must not send it."""
+
+    RULE = {"rule": {"type": "object", "properties": {"a": {"type": "string"}}}, "level": "strict", "message": "no"}
+
+    @pytest.mark.asyncio
+    async def test_no_put_when_the_live_schema_equals_the_wanted_one(self, client) -> None:
+        session = MagicMock()
+        live = {**self.RULE, "type": "json"}  # the server adds the type
+        session.get.return_value = MockResponse(200, json_data={"schema": live})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_default_level_and_message_still_count_as_equal(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {"rule": self.RULE["rule"], "level": "strict", "message": ""}})
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema={"rule": self.RULE["rule"]}) is True
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_rule_changed(self, client) -> None:
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**self.RULE, "rule": {"type": "object"}}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_the_collection_has_no_schema_or_cannot_be_read(self, client) -> None:
+        for get in (MockResponse(200, json_data={}), MockResponse(500, json_data={})):
+            session = MagicMock()
+            session.get.return_value = get
+            session.put.return_value = MockResponse(200)
+            with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+                assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+            session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_put_when_an_enum_value_changes_from_a_number_to_a_boolean(self, client) -> None:
+        wanted = {"rule": {"enum": [True, 2]}, "level": "strict", "message": "no"}
+        session = MagicMock()
+        session.get.return_value = MockResponse(200, json_data={"schema": {**wanted, "rule": {"enum": [1, 2]}, "type": "json"}})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=wanted) is True
+        session.put.assert_called_once()

@@ -285,6 +285,17 @@ async def _send_until_landed(
     return answers
 
 
+
+def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live validation schema of a collection holds what ``wanted`` says: the rule, the level (strict when unstated)
+    and the message (empty when unstated); the server adds the schema's ``type`` itself."""
+    if not live:
+        return False
+    # Compared as JSON text: Python equality would call True and 1 (or 1.0) the same, and an enum change would be skipped.
+    norm = lambda s: json.dumps([s.get("rule"), s.get("level") or "strict", s.get("message") or ""], sort_keys=True, separators=(",", ":"))  # noqa: E731
+    return norm(live) == norm(wanted)
+
+
 class ArangoHTTPClient:
     """Fully async HTTP client for ArangoDB REST API
 
@@ -1535,6 +1546,15 @@ class ArangoHTTPClient:
         payload = {
             "schema": schema
         }
+
+        # A properties change takes the collection's exclusive lock, which queues every new transaction that declares the
+        # collection until the open ones end. A start that finds the rule already in place must not send it again.
+        try:
+            if _same_schema(await self.get_collection_schema(name), schema):
+                self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
+                return True
+        except Exception:
+            pass  # unreadable now: write it, as before
 
         try:
             session = await self._get_session()
