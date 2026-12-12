@@ -200,3 +200,13 @@ class TestLogOnce:
         monkeypatch.setattr(F, "_log_once_last", {})
         assert F.log_once("a") is True and F.log_once("a") is False
         assert F.log_once("b") is True
+
+
+@pytest.mark.parametrize("value", ["ts-1", "65f0a1b2c3d4e5f6a7b8c9d0", "3fa85f64-5717-4562-b3fc-2c963f66afa6", "all_ab:c.d", "a" * 128])
+def test_shown_id_keeps_a_value_shaped_like_an_id(value: str) -> None:
+    assert F.shown_id(value) == value
+
+
+@pytest.mark.parametrize("value", ["ada.lovelace@example.com", "some free text", "a" * 129, "ts-1\n", "Zoë", "", None, 7])
+def test_shown_id_writes_not_an_id_for_anything_else(value: object) -> None:
+    assert F.shown_id(value) == "[not an id]"

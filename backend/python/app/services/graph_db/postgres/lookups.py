@@ -28,6 +28,7 @@ from app.services.graph_db.common.typed_record import typed_record
 from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     build_connector_stats_response,
+    file_extension_key,
     jira_issue_browse_url_regex,
     record_status_field,
 )
@@ -1196,31 +1197,33 @@ class LookupsMixin(PgBase):
         return [{"_key": r["id"], **{f: _doc(r["doc"]).get(f) for f in PAGE_RECORD_FIELDS if f != "_key"}} for r in rows]
 
     async def _fetch_existing_file_names_in_parent(self, kb_id: str, parent_folder_id: str | None, transaction: str | None = None, *,
-                                                   raise_on_error: bool = False) -> set[tuple[str, str]]:
-        """``(lower name, mime type)`` of the live files directly under the folder, or at the root of the knowledge base (its records that have no parent
+                                                   raise_on_error: bool = False) -> set[tuple[str, str, str]]:
+        """``(lower name, mime type, lower extension)`` of the live files directly under the folder, or at the root of the knowledge base (its records that have no parent
         record and are not folders). A failure answers an empty set unless ``raise_on_error``."""
         org = current_org_id()
         try:
             if parent_folder_id is None:
-                rows = await self._lrows("""/* pipeshub:graph.existing_file_names_in_kb_root */ SELECT r.doc->>'recordName' AS name, m.mime AS mime
+                rows = await self._lrows("""/* pipeshub:graph.existing_file_names_in_kb_root */ SELECT r.doc->>'recordName' AS name, m.mime AS mime, m.ext AS ext
                     FROM graph.edges b JOIN graph.nodes kb ON kb.org_id = b.org_id AND kb.coll = 'apps' AND kb.id = b.to_id AND kb.doc->>'type' = 'KB'
                     JOIN graph.nodes r ON r.org_id = b.org_id AND r.coll = 'records' AND r.id = b.from_id
-                    CROSS JOIN LATERAL (SELECT coalesce(r.doc->>'mimeType', (SELECT f.doc->>'mimeType' FROM graph.edges t JOIN graph.nodes f ON f.org_id = t.org_id
+                    LEFT JOIN LATERAL (SELECT f.doc FROM graph.edges t JOIN graph.nodes f ON f.org_id = t.org_id
                         AND f.coll = 'files' AND f.id = t.to_id AND f.doc->>'isFile' = 'true' WHERE t.org_id = b.org_id AND t.coll = 'isOfType' AND t.from_coll = 'records'
-                        AND t.from_id = r.id AND t.to_coll = 'files' ORDER BY f.id LIMIT 1)) AS mime) m
+                        AND t.from_id = r.id AND t.to_coll = 'files' ORDER BY f.id LIMIT 1) fd ON true
+                    CROSS JOIN LATERAL (SELECT coalesce(r.doc->>'mimeType', fd.doc->>'mimeType') AS mime,
+                        coalesce(fd.doc->>'extension', r.doc->>'extension') AS ext) m
                     WHERE b.org_id = $1 AND b.coll = 'belongsTo' AND b.from_coll = 'records' AND b.to_coll = 'apps' AND b.to_id = $2
                       AND coalesce((r.doc->>'isDeleted')::boolean, false) = false AND NOT m.mime = ANY($3::text[])
                       AND NOT EXISTS (SELECT 1 FROM graph.edges p WHERE p.org_id = b.org_id AND p.coll = 'nodeRelations' AND p.doc->>'relationshipType' = 'PARENT_CHILD'
                         AND p.from_coll = 'records' AND p.to_coll = 'records' AND p.to_id = r.id)""", org, kb_id, FOLDER_MIME_TYPES, transaction=transaction)
             else:
                 rows = await self._lrows("""/* pipeshub:graph.existing_file_names_in_folder */ SELECT r.doc->>'recordName' AS name,
-                        coalesce(r.doc->>'mimeType', f.doc->>'mimeType') AS mime
+                        coalesce(r.doc->>'mimeType', f.doc->>'mimeType') AS mime, coalesce(f.doc->>'extension', r.doc->>'extension') AS ext
                     FROM graph.edges p JOIN graph.nodes r ON r.org_id = p.org_id AND r.coll = 'records' AND r.id = p.to_id
                     JOIN graph.edges t ON t.org_id = p.org_id AND t.coll = 'isOfType' AND t.from_coll = 'records' AND t.from_id = r.id AND t.to_coll = 'files'
                     JOIN graph.nodes f ON f.org_id = p.org_id AND f.coll = 'files' AND f.id = t.to_id AND f.doc->>'isFile' = 'true'
                     WHERE p.org_id = $1 AND p.coll = 'nodeRelations' AND p.doc->>'relationshipType' = 'PARENT_CHILD' AND p.from_coll = 'records' AND p.from_id = $2
                       AND p.to_coll = 'records' AND coalesce((r.doc->>'isDeleted')::boolean, false) = false""", org, parent_folder_id, transaction=transaction)
-            return {(r["name"].lower(), str(r["mime"] or "")) for r in rows if r["name"]}
+            return {(r["name"].lower(), str(r["mime"] or ""), file_extension_key(r["ext"])) for r in rows if r["name"]}
         except Exception as e:
             if raise_on_error:
                 raise

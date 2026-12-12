@@ -72,7 +72,11 @@ from app.services.graph_db.common.uncalled_scan import (
     Candidate,
     find_uncalled,
 )
-from app.services.graph_db.common.utils import kh_author_edges, record_status_field
+from app.services.graph_db.common.utils import (
+    file_extension_key,
+    kh_author_edges,
+    record_status_field,
+)
 from app.utils.db_query_log import expecting
 
 if TYPE_CHECKING:
@@ -446,7 +450,7 @@ from app.telemetry.backend import METRICS_BACKEND
 from app.utils import error_class
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
-from app.utils.logging_fields import log_event
+from app.utils.logging_fields import log_event, shown_id
 from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
@@ -15644,7 +15648,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Optional[Dict]: Record details with permissions if accessible, None otherwise
         """
         try:
-            self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
+            self.logger.debug("🚀 Checking record access for user %s, record %s", user_id, shown_id(record_id))
 
             # The user's own node in this org (cypher_user_in_org), as main's org isolation reads it.
             user_query = f"MATCH (u:User {{userId: $user_id}}) WHERE {cypher_user_in_org('u', '$org_id')} RETURN u LIMIT 1"
@@ -15672,7 +15676,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 record_id, CollectionNames.RECORDS.value, transaction, raise_on_error=True,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record not found: {record_id}")
+                self.logger.warning("⚠️ Record not found: %s", shown_id(record_id))
                 return None
             if not is_live_record(record):
                 self.logger.info("Record %s is in the trash; no access", record_id)
@@ -18630,8 +18634,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-    ) -> set[tuple[str, str]]:
-        """Return (name_lower, mime_type_str) tuples for all non-deleted file
+    ) -> set[tuple[str, str, str]]:
+        """Return (name_lower, mime_type_str, extension_lower) tuples for all non-deleted file
         records that are immediate children of *parent_folder_id* (or KB root
         when None).  Called once per unique parent before the per-file loop so
         duplicate-name detection is O(1) per file instead of one DB round-trip.
@@ -18641,12 +18645,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (rec:Record)-[:BELONGS_TO]->(kb:App {{id: $kb_id, type: "KB"}})
                 OPTIONAL MATCH (rec)-[:IS_OF_TYPE]->(file:File {{isFile: true}})
-                WITH rec, coalesce(rec.mimeType, file.mimeType) AS mime_type
+                WITH rec, coalesce(rec.mimeType, file.mimeType) AS mime_type, coalesce(file.extension, rec.extension) AS extension
                 WHERE {cypher_live_record("rec")}
                   AND mime_type IS NOT NULL
                   AND NOT mime_type IN $folder_mime_types
                   AND NOT (rec)<-[:NODE_RELATION {{relationshipType: "PARENT_CHILD"}}]-(:Record)
-                RETURN toLower(rec.recordName) AS name_lower, mime_type
+                RETURN toLower(rec.recordName) AS name_lower, mime_type, extension
                 """
                 params: dict = {"kb_id": kb_id, "folder_mime_types": FOLDER_MIME_TYPES}
             else:
@@ -18656,12 +18660,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                       (rec:Record)
                 MATCH (rec)-[:IS_OF_TYPE]->(file:File {{isFile: true}})
                 WHERE {cypher_live_record("rec")}
-                RETURN toLower(rec.recordName) AS name_lower, coalesce(rec.mimeType, file.mimeType) AS mime_type
+                RETURN toLower(rec.recordName) AS name_lower, coalesce(rec.mimeType, file.mimeType) AS mime_type,
+                       coalesce(file.extension, rec.extension) AS extension
                 """
                 params = {"parent_folder_id": parent_folder_id}
             results = await self.client.execute_query(query, parameters=params, txn_id=transaction)
             return {
-                (r.get("name_lower"), str(r.get("mime_type") or ""))
+                (r.get("name_lower"), str(r.get("mime_type") or ""), file_extension_key(r.get("extension")))
                 for r in (results or [])
                 if r.get("name_lower")
             }
