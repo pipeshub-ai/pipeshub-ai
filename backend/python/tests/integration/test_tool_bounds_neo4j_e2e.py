@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
@@ -278,6 +279,26 @@ async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeyp
     items, pages, _ = await nodes(w, w.app, "app", flattened=True, depth=3, limit=1000)
     assert pages > 3 and len(items) > 6000, (pages, len(items))
     assert len(calls) <= 2 * pages, (len(calls), pages)
+
+
+async def test_the_seeds_read_walks_up_from_each_granted_node_not_down_from_the_app(fresh_w) -> None:
+    """The seeds read asks, of each granted node, whether the walk from the App reaches it. With the App bound by node identity at the far end of
+    that walk, Neo4j planned it from the App down on a store holding another world, expanding every child of every parent below the App for
+    each granted id: 154 million db hits for 6,213 ids, 35 s here and 10 minutes of test time on a CI runner. Upward from each node it is a few
+    expansions per id, 0.3 s. The bound is 40 times that, so a slow runner passes and the walk down from the App does not."""
+    w = fresh_w
+    before = await _node_count(w.g)
+    decoy = await _seed(w.g)      # another world on the store, as the other tests of a shard leave
+    try:
+        rows = await w.g.client.execute_query("MATCH (n) WHERE (n:Record OR n:RecordGroup) AND n.connectorId = $a RETURN n.id AS id", parameters={"a": w.app})
+        granted = [r["id"] for r in rows]
+        assert len(granted) > 6000, len(granted)
+        started = time.monotonic()
+        await w.g._kh_v3_app_seeds(w.app, granted, [], state=False, transaction=None, cross=None)
+        took = time.monotonic() - started
+        assert took < 12, took
+    finally:
+        await _drop(decoy, before)
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])

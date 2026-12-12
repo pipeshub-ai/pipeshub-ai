@@ -24726,10 +24726,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 f" AND coalesce({parent}.connectorId, '') = app.id)){{1,50}} ({top})")
 
     @staticmethod
-    def _kh_v3_row_from_app(v: str, *, hop: str, hierarchy: str) -> str:
+    def _kh_v3_row_from_app(v: str, *, hop: str, hierarchy: str, by_id: bool = False) -> str:
         """Whether a browse of ``v`` starts from the App (`_kh_v3_reach_pattern`, ``hop`` written over ``kh_oc`` child and ``kh_op`` parent): what a
-        row's arrow, a stub's way below it and the listing of a stub read, so that each lists what opening the node lists."""
-        return f"EXISTS {{ MATCH {Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)} WHERE kh_ot = app }}"
+        row's arrow, a stub's way below it and the listing of a stub read, so that each lists what opening the node lists.
+
+        ``by_id`` names the App by its id instead of by node identity. The seeds read (`_kh_v3_app_seeds`) asks it of every granted node, and with the
+        far end bound to the App node the planner may walk down from the App and expand every child of every parent below it (154 million
+        expansions for 6,213 granted ids on a store holding other data, 35 s), where from ``v`` upward it is a few per row (0.3 s). The id is unique
+        per App, so both mean the same node. The page statements keep the identity form: with the id they ran out of the 200 MiB a transaction
+        may hold on the same store."""
+        end = "kh_ot:App AND kh_ot.id = app.id" if by_id else "kh_ot = app"
+        return f"EXISTS {{ MATCH {Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)} WHERE {end} }}"
 
     def _kh_v3_child_rule(
         self, c: str, p: str, *, from_app: str, opens: str, state: bool, grant_once: bool = False, parent_reached: str = "false",
@@ -25092,7 +25099,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE s.connectorId = app.id AND NOT {self._kh_deleted("s", state=state)} AND coalesce(s.accessRule, 'OPEN') = 'OPEN'
               AND NOT s.id IN $seedScope
               AND NOT (s:Record AND EXISTS {{ (s)-[:BELONGS_TO]->(kh_sg:RecordGroup) WHERE kh_sg.id IN $seedScope }})
-              AND NOT {self._kh_v3_row_from_app("s", hop=hop, hierarchy=hierarchy)}
+              AND NOT {self._kh_v3_row_from_app("s", hop=hop, hierarchy=hierarchy, by_id=True)}
             RETURN collect(DISTINCT s.id) AS ids
         }}
         RETURN ids
