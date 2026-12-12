@@ -196,6 +196,22 @@ def test_planted_faults(stack, tmp_path: Path) -> None:
                 ":" + str(row.get("reason", row.get("line", "")))[:80] if row["type"] in ("gap", "agent_stderr") else ""
             )
             seen_rows[key] = seen_rows.get(key, 0) + 1
+    if not mains:  # say what the container looks like from outside, once, while it still exists
+        probes = {}
+        for label, argv in (
+            ("exec python3", ["exec", n4, "python3", "-c", "import sys; print(sys.version_info[:2])"]),
+            ("exec ps", ["exec", n4, "sh", "-c", "ps -eo pid,args 2>&1 | head -20; cat /sys/fs/cgroup/memory.events"]),
+            ("logs", ["logs", "--tail", "15", n4]),
+            (
+                "inspect",
+                ["inspect", "--format", "{{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}", n4],
+            ),
+        ):
+            done = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=60)
+            probes[label] = (done.returncode, (done.stdout + done.stderr)[-500:])
+        seen_rows["probes"] = probes
+        gaps = [json.loads(x) for x in (out / "samples.jsonl").read_text().splitlines() if '"gap"' in x and n4 in x]
+        seen_rows["first gaps"] = gaps[:2]
     assert by_name["restarts"].status == "fail" and "parsing" in by_name["restarts"].detail, (
         f"rows from the planted container by type: {seen_rows}",
         by_name["restarts"].detail,
