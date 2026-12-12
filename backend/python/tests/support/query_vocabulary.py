@@ -504,6 +504,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     seen = seen | {("param", id(fn), name)}
     args = fn.args
     positional = [a.arg for a in (*args.posonlyargs, *args.args)]
+    posonly = {a.arg for a in args.posonlyargs}
     if args.vararg and args.vararg.arg == name or args.kwarg and args.kwarg.arg == name:
         return False
     # the default, where a call leaves the argument out
@@ -514,22 +515,87 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     calls = _calls_of(fn.name)
     if not calls:
         return False
+    bound = 0
     for call, caller, path in calls:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
-        offset = 1 if positional and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute) else 0
-        passed: ast.AST | None = None
-        if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
-            passed = call.args[positional.index(name) - offset]
-        else:
-            passed = next((k.value for k in call.keywords if k.arg == name), None)
+        is_method = bool(positional) and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute)
+        # ``obj.f(x)`` binds the receiver; ``C.f(obj, x)`` passes it as the first argument. A call through a class (a CamelCase name, ``cls``,
+        # ``type(x)``, ``x.__class__``) is read both ways; an instance's ``obj.f(a, b, ...)`` with more arguments than the method takes is
+        # another function's call, not this one with its receiver passed twice. Every reading that fits is checked: the parameter is closed only if
+        # each of them passes it closed.
+        receiver = call.func.value if is_method else None  # type: ignore[attr-defined]
+        through_a_class = (isinstance(receiver, ast.Name) and (receiver.id.lstrip("_")[:1].isupper() or receiver.id == "cls")) or (
+            isinstance(receiver, ast.Attribute) and (receiver.attr.lstrip("_")[:1].isupper() or receiver.attr == "__class__")) or (
+            isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name) and receiver.func.id == "type")
+        readings = (1, 0) if through_a_class else (1,) if is_method else (0,)
+        fits = [o for o in readings if _binds(call, fn, o)]
+        if not fits and _signature_is_the_defs(fn):
+            continue  # a call by the same name of another function: it could not be a call of this one
+        if not fits:
+            return False  # a signature the scan does not trust, and no reading of this call fits it: what it passes is unknown
+        bound += 1
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
-        if passed is not None:
-            if not _closed(passed, scope, seen, depth + 1):
+        for offset in fits:
+            passed: ast.AST | None = None
+            if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
+                passed = call.args[positional.index(name) - offset]
+            elif name not in posonly:
+                passed = next((k.value for k in call.keywords if k.arg == name), None)
+            if passed is not None:
+                if not _closed(passed, scope, seen, depth + 1):
+                    return False
+            elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
                 return False
-        elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
+    return bound > 0  # nothing that could bind to it calls it: unknown, as when nothing calls it at all
+
+
+# Decorators that leave a function's signature as written. Any other (a wrapper that adds, removes or renames a parameter) means a call
+# may pass what the ``def`` does not take, so no call of it is set aside. A name counts only if nothing in the application defines a function
+# of that name (a local ``cache`` that wraps is not ``functools.cache``); the ones that are not builtins must be written ``functools.<name>``.
+SIGNATURE_PRESERVING = {"override", "staticmethod", "classmethod", "abstractmethod", "final"}
+SIGNATURE_PRESERVING_FUNCTOOLS = {"cache", "lru_cache", "cached_property"}
+
+
+def _signature_is_the_defs(fn: ast.AST) -> bool:
+    assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    for decorator in fn.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "functools":
+            ok = target.attr in SIGNATURE_PRESERVING_FUNCTOOLS
+        elif isinstance(target, ast.Name):
+            ok = target.id in SIGNATURE_PRESERVING and not any(
+                not d_fn.args.args or d_fn.args.args[0].arg not in ("self", "cls") for d_fn, *_ in _defs_of(target.id))
+        else:
+            ok = False
+        if not ok:
             return False
     return True
+
+
+def _binds(call: ast.Call, fn: ast.AST, offset: int) -> bool:
+    """Whether ``call``'s arguments can bind to ``fn``'s parameters: no more positional arguments than it takes, only keywords it names, and
+    every parameter without a default given. Call sites are found by name, so a method of another class with the same name (a
+    ``SyncPoint.update_sync_point_if`` beside the provider's) is also found; it passes other arguments and is not a call of this function."""
+    assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    args = fn.args
+    positional = [a.arg for a in (*args.posonlyargs, *args.args)][offset:]
+    if len(call.args) > len(positional) and not args.vararg:
+        return False
+    posonly = {a.arg for a in args.posonlyargs}
+    names = {*(a for a in positional if a not in posonly), *(a.arg for a in args.kwonlyargs)}  # what a keyword may name
+    keywords = [k.arg for k in call.keywords if k.arg]
+    by_position = set(positional[: len(call.args)])
+    # A keyword that names a parameter already given by position is given twice (a TypeError), unless the parameter is positional-only and
+    # the function takes ``**kwargs``: Python then puts the keyword in kwargs, and the positional argument is the parameter's.
+    if (by_position - posonly) & set(keywords) or len(set(keywords)) != len(keywords):
+        return False
+    if not args.kwarg and any(k not in names for k in keywords):
+        return False
+    given = by_position | {k for k in keywords if k in names}
+    required = {a for a, d in zip(reversed(positional), [*reversed(args.defaults), *[None] * len(positional)], strict=False) if d is None}
+    required |= {a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None}
+    return required <= given or any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:

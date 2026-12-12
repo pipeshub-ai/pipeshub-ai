@@ -84,6 +84,24 @@ GROWING = {
     "attr_bound": 'def f(self):\n    return f"MATCH p=(a)-[*1..{self.depth}]->(b) RETURN p"\n',
     "percent": 'def f(user_id):\n    return "MATCH (r) WHERE r.id = \'%s\' RETURN r" % user_id\n',
     "filters_attr": 'def f(filters):\n    return f"MATCH (n) WHERE n.id = {filters.user_id} RETURN n"\n',
+    "a_call_that_binds_by_keyword_passes_a_value": 'def f(key, label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("k", "Record")\n    return f("k", label=user_id)\n',
+    "an_explicit_receiver_call_passes_a_value": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return C.f(obj, user_id)\n',
+    "explicit_self_call_passes_a_value": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\nclass D(C):\n    def g(self, user_id):\n        self.f("Record")\n        return C.f(self, user_id)\n',
+    "class_attribute_receiver_passes_a_value": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return obj.__class__.f(obj, user_id)\n',
+    "a_decorator_that_strips_a_keyword": 'def deco(fn):\n    return fn\n\n@deco\ndef f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("Record")\n    return f(user_id, tenant="t")\n',
+    "a_decorator_that_injects_a_positional": 'def deco(fn):\n    return fn\n\n@deco\ndef f(ctx, label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("c", "Record")\n    return f(user_id)\n',
+    "a_decorator_that_injects_a_keyword": 'def deco(fn):\n    return fn\n\n@deco\ndef f(label, *, extra):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("Record", extra=1)\n    return f(user_id)\n',
+    "the_only_call_does_not_bind": 'def f(key, label):\n    return f"MATCH (n:{label}) RETURN n"\n\nclass Other:\n    def h(self, x):\n        return x.f("k")\n',
+    "both_readings_fit_and_one_passes_a_value": 'class C:\n    def f(self, label, extra=None):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return C.f("Record", user_id)\n',
+    "positional_and_keyword_for_one_name": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return C.f("Record", label=user_id)\n',
+    "cls_receiver_passes_a_value": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\nclass D:\n    @classmethod\n    def g(cls, user_id):\n        cls.f("Record")\n        return cls.f(cls, user_id)\n',
+    "type_of_self_receiver_passes_a_value": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\nclass D:\n    def g(self, user_id):\n        self.f("Record")\n        return type(self).f(self, user_id)\n',
+    "a_local_decorator_named_like_a_cache": 'def cache(fn):\n    def wrapper(label, tenant=None):\n        return fn(label)\n    return wrapper\n\n@cache\ndef f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("Record")\n    return f(user_id, tenant="t")\n',
+    "a_positional_only_name_in_kwargs_still_binds": 'def f(label, /, **kwargs):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("Record")\n    return f(user_id, label="ignored")\n',
+    "an_underscore_class_receiver": 'class _C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return _C.f(obj, user_id)\n',
+    "an_underscore_class_attribute_receiver": 'class _C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj, box, user_id):\n    obj.f("Record")\n    return box._C.f(obj, user_id)\n',
+    "a_wrapper_that_adds_a_parameter_and_no_reading_fits": 'def deco(fn):\n    def wrapper(skipped, label):\n        return fn(label)\n    return wrapper\n\n@deco\ndef f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return f("Record", user_id)\n',
+    "an_override_method_call_that_binds_only_as_an_explicit_receiver": 'from typing import override\n\nclass C:\n    @override\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return C.f("Record", user_id)\n',
     "a_caller_passes_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    return f(user_id)\n',
     "one_caller_in_two_is_a_value": 'def f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(x):\n    f("Record")\n    return f(x)\n',
     "match_capture": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    match extra:\n        case depth:\n            pass\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
@@ -122,6 +140,11 @@ CLOSED = {
     "constant_bound_once": 'LABELS = ("A", "B")\n\ndef f(i):\n    return f"MATCH (n:{LABELS[i]}) RETURN n"\n',
     "list_append_of_closed_text": 'def f(flag):\n    parts = []\n    if flag:\n        parts.append("n.a = 1")\n    parts.append("n.b = 2")\n    return f"MATCH (n) WHERE {\' AND \'.join(parts)} RETURN n"\n',
     "template_var_with_closed_values": 'Q = "MATCH (n:{label}) RETURN n"\n\ndef f():\n    return Q.format(label="Record")\n',
+    "a_same_named_method_of_another_class_is_no_call": 'def f(key, label):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g():\n    return f("k", "Record")\n\nclass Other:\n    def h(self, x):\n        return x.f("k")\n',
+    "an_explicit_receiver_call_passes_a_constant": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\ndef g(obj):\n    obj.f("Record")\n    return C.f(obj, "App")\n',
+    "a_static_method_of_another_class_with_a_clashing_keyword_is_no_call": 'class C:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\nclass Other:\n    @staticmethod\n    def f(key, value, **kwargs):\n        return key\n\ndef g(obj, user_id):\n    obj.f("Record")\n    return Other.f("k", user_id, label="Record")\n',
+    "a_functools_cache_keeps_the_signature": 'import functools\n\n@functools.cache\ndef f(label):\n    return f"MATCH (n:{label}) RETURN n"\n\nclass Other:\n    def h(self, x):\n        return x.f("k", 1)\n\ndef g():\n    return f("Record")\n',
+    "a_keyword_that_repeats_a_positional_or_keyword_parameter_is_no_call": 'def f(label, **kwargs):\n    return f"MATCH (n:{label}) RETURN n"\n\ndef g(user_id):\n    f("Record")\n    return f(user_id, label="ignored")\n',
     "pragma_with_a_reason": 'def f(user_id):\n    # vocabulary: closed (the caller passes a label from the schema table)\n    return f"MATCH (n:{user_id}) RETURN n"\n',
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
@@ -255,3 +278,16 @@ def test_a_module_is_unparsed_once_however_many_constants_its_statements_name(tm
     monkeypatch.setattr(query_vocabulary.ast, "unparse", counting)
     assert _violations_of(source, tmp_path) == []
     assert len(whole_modules) == 1, f"{len(whole_modules)} whole-module unparses for one module"
+
+
+@pytest.mark.parametrize("name", ["parameter_every_caller_passes_a_constant", "a_same_named_method_of_another_class_is_no_call"])
+@pytest.mark.parametrize("shift", [1, 40])
+def test_a_pure_line_shift_does_not_change_the_verdict(name: str, shift: int, tmp_path: Path) -> None:
+    def verdict(source: str, where: str) -> bool:
+        folder = tmp_path / where
+        folder.mkdir()
+        return bool(_violations_of(source, folder))
+
+    assert not verdict("\n" * shift + CLOSED[name], "closed-shifted") and not verdict(CLOSED[name], "closed")
+    grown = GROWING["a_caller_passes_a_value"]
+    assert verdict("\n" * shift + grown, "grown-shifted") and verdict(grown, "grown")
