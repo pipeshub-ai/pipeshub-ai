@@ -179,7 +179,7 @@ class RecordFilterMixin(PgBase):
             found = await self._accessible_records(  # type: ignore[attr-defined]
                 user_id, org_id, record_filter_scope(filters, connector_ids), dict(time_range) if time_range else None,
                 raise_on_error=True, exclude_app_ids=exclude_app_ids, copies=True,
-                cap=READ_BUDGET_FACTOR * max(1, int(ceiling)), result_cap=max(1, int(ceiling)),
+                cap=READ_BUDGET_FACTOR * max(1, int(ceiling)), result_cap=max(0, int(ceiling)),
             )
         except ReachOverflow:
             return [], False

@@ -64,6 +64,7 @@ def plan_reduction(
 ) -> Reduction | None:
     if measurement is None or window_tokens <= 0 or measurement.seq <= reduced_at_seq:
         return None
+    history = _journal_items(history)
     level = measurement.tokens / window_tokens
     old = _before_recent(history, policy.keep_recent_turns, _tail_tokens(policy, window_tokens), window_tokens)
     if not old:
@@ -94,6 +95,7 @@ def forced_compaction(
     before the recent turns, unless a compaction already covers it. With ``window_tokens``, the recent turns kept
     are as many as fit ``keep_recent_share`` of it; when a compaction already covers everything before them, the
     rung escalates to keeping the newest turn alone rather than doing nothing (BUDGETEND)."""
+    history = _journal_items(history)
     budget = _tail_tokens(policy, window_tokens)
     for keep in dict.fromkeys((policy.keep_recent_turns, 1)):
         old = _before_recent(history, keep, budget, window_tokens)
@@ -102,6 +104,13 @@ def forced_compaction(
         if budget is None:
             break
     return None
+
+
+def _journal_items(history: Sequence[HistoryItem]) -> Sequence[HistoryItem]:
+    """The items a reduction may range over: the journal's (sequence 1 on). A host's pinned earlier turns render as
+    one item at sequence 0 (``DurableTranscript._pinned_items``), which is no journal range: it is never compacted or
+    cleared, and reaches the model verbatim."""
+    return [item for item in history if item.first_seq >= 1]
 
 
 def _tail_tokens(policy: LadderPolicy, window_tokens: int | None) -> int | None:

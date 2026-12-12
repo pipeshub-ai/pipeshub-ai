@@ -152,6 +152,11 @@ on:
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
+      - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
+      - 'backend/python/app/connectors/core/base/sync_point/**'
+      - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
@@ -238,12 +243,12 @@ jobs:
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -369,7 +374,7 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
           # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"

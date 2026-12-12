@@ -459,6 +459,20 @@ class FakeCheckpointStore:
         # Fields merge into the stored point and None removes one, as on every store.
         self.points[key] = {k: v for k, v in {**self.points.get(key, {}), **data}.items() if v is not None}
 
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        """Compare-and-set as the stores do it: nothing is written for a missing point or a field that differs
+        (``None`` matches a missing field); a ``None`` in ``data`` removes that field."""
+        point = self.points.get(key)
+        if point is None or any(point.get(k) != v for k, v in expected.items()):
+            return False
+        self.writes.append((key, dict(data)))
+        merged = {**point, **{k: v for k, v in data.items() if v is not None}}
+        for k, v in data.items():
+            if v is None:
+                merged.pop(k, None)
+        self.points[key] = merged
+        return True
+
     async def delete_sync_point(self, key: str) -> None:
         self.points.pop(key, None)
 
@@ -503,7 +517,8 @@ class FakeDataStore:
                       "externalGroupId": r.external_record_group_id, "webUrl": r.weburl,
                       "recordType": str(getattr(r.record_type, "value", r.record_type)),
                       "sourceCreatedAtTimestamp": r.source_created_at,
-                      "sourceLastModifiedTimestamp": r.source_updated_at} for r in self.db.records.values()]
+                      "sourceLastModifiedTimestamp": r.source_updated_at,
+                      "isDeleted": False, "deleteSource": None} for r in self.db.records.values()]   # removal drops the row
         found = [n for n in nodes if all(n.get(k) == v for k, v in filters.items())]
         if return_fields:
             # `_key` is the node's id, as both graph stores answer it.
@@ -546,6 +561,13 @@ class FakeDataStore:
         self, connector_id: str, external_id: str, **_: object,
     ) -> AppUserGroup | None:
         return self.db.user_groups.get(external_id)
+
+    async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
+        r = self.db.record_by_id(key)
+        if r is None:
+            return None
+        return {"id": r.id, "_key": r.id, "externalRecordId": r.external_record_id, "webUrl": r.weburl,
+                "isDeleted": False, "deleteSource": None}
 
     async def batch_update_nodes(self, patches: list[dict[str, Any]], collection: str) -> None:
         for patch in patches:

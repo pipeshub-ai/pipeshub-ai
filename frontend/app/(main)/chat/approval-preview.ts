@@ -12,6 +12,7 @@ import {
   VENDOR_PATTERN_SOURCES,
 } from '@/lib/contracts/harness/vectors/token-patterns';
 import { RULE_LAYERS, type RuleLayer } from '@/lib/contracts/harness/generated/core/enums';
+import { toNotApprovable } from './not-approvable';
 import { displaySafe, type DisplayMode } from '@/lib/utils/display-safe';
 import type { ApprovalEffect, ApprovalReason } from './types';
 
@@ -246,6 +247,8 @@ export function toApprovalReason(value: unknown): ApprovalReason | null {
   const sources = Array.isArray(value.sources) ? value.sources.filter(isRecord) : [];
   const destination = optionalSafe(value.destination);
   const layer = toRuleLayer(value.layer);
+  // 8f: approving can't make it run here; a code this build does not know still says so.
+  const notApprovable = toNotApprovable(value.notApprovable);
   const fieldOrder = Array.isArray(value.fieldOrder)
     ? value.fieldOrder.filter((name): name is string => typeof name === 'string' && name.length > 0).slice(0, 64)
     : [];
@@ -265,6 +268,7 @@ export function toApprovalReason(value: unknown): ApprovalReason | null {
     ...(value.ruleGrant === true ? { ruleGrant: true as const } : {}),
     ...(value.editable === true ? { editable: true as const } : {}),
     ...(value.editable === true && fieldOrder.length > 0 ? { fieldOrder } : {}),
+    ...(notApprovable !== undefined ? { notApprovable } : {}),
     ...editionFields(value),
   };
 }
@@ -272,7 +276,7 @@ export function toApprovalReason(value: unknown): ApprovalReason | null {
 // The reason's own fields; any other is an edition rule's, kept for `approvalAskRules` as the server sent it.
 const OWN_REASON_FIELDS: ReadonlySet<string> = new Set([
   'interactionId', 'rule', 'layer', 'toolId', 'sensitivity', 'sources', 'moreSources', 'destination', 'argsDigest',
-  'conversationGrant', 'editable', 'fieldOrder', 'ruleGrant', 'edition',
+  'conversationGrant', 'editable', 'fieldOrder', 'ruleGrant', 'notApprovable', 'edition',
 ]);
 
 function editionFields(value: Record<string, unknown>): { edition?: Readonly<Record<string, unknown>> } {

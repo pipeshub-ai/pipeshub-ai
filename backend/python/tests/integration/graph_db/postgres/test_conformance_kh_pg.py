@@ -19,9 +19,7 @@ from app.core.db.uow import reads_only
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_browse, kh_listing
-from app.services.graph_db.postgres.kg import backfill as bf
 from app.services.graph_db.postgres.kg import counts as kg_counts
-from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions import gen
 from tests.permissions.graph import Namespace
 from tests.permissions.kh_layer import (
@@ -60,7 +58,7 @@ from tests.permissions.kh_worlds import (
 )
 from tests.permissions.scenario import load_all
 
-from .pg_support import window_classes
+from .pg_support import copy_kg_of_org, window_classes
 from .test_conformance import PgLayer
 from .test_kg_read import KgLayer, _admin, _hex, flip
 
@@ -109,19 +107,8 @@ async def _decorate_names(org: str) -> None:
 
 
 async def _copy(db, org: str) -> None:
-    """What the bootstrap does first for each connector of the org: the log drained, the principals and the connector copied. No stamps, no verify, no promotion. A world with a value the
-    projection refuses is left uncopied (``flip`` does the same)."""
-    async def apps(tx) -> list[str]:
-        return [r["id"] for r in await tx.fetch("SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = 'apps' ORDER BY id", org)]
-    with bind(OrgContext(org, None, "job", "job:test", "t")):
-        ids = await db.run(apps)
-    try:
-        await drain_org(db, org)
-        await bf.backfill_scope(db, org, None)
-        for a in ids:
-            await bf.backfill_scope(db, org, a)
-    except asyncpg.exceptions.InvalidParameterValueError:
-        pass
+    """The bootstrap's first step for each connector of the org (``pg_support.copy_kg_of_org``): copied only, not stamped, verified or promoted."""
+    await copy_kg_of_org(db, org)
 
 
 class KhPgLayer(KgLayer):

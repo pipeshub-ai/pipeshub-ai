@@ -7,6 +7,11 @@ import { SessionRunService } from '../../../../src/modules/agent-harness/applica
 import { ExecutionService } from '../../../../src/modules/agent-harness/application/execution-service';
 import { ChatSessionRepository } from '../../../../src/modules/agent-harness/ports/chat-session-repository';
 import { activeRunIdMiddleware } from '../../../../src/modules/agent-harness/transport/active-run';
+import {
+  setSharedRunWatch,
+  SharedRunWatch,
+  SharedRunWatchPolicy,
+} from '../../../../src/modules/agent-harness/transport/shared-run-watch';
 
 /** L-21: `conversation.activeRunId` on the conversation GET of a durable session only. */
 describe('agent-harness: activeRunId on the conversation GET (L-21)', () => {
@@ -14,7 +19,13 @@ describe('agent-harness: activeRunId on the conversation GET (L-21)', () => {
   let base: string;
   let lookups = 0;
   let enabled = true;
-  const durable = new Set(['ses-durable', 'ses-idle']);
+  const durable = new Set(['ses-durable', 'ses-idle', 'ses-others']);
+  // A build may have set its rule for watching another person's run at startup; each case starts from none.
+  let built: SharedRunWatchPolicy | undefined;
+  beforeEach(() => {
+    built = setSharedRunWatch(undefined);
+  });
+  afterEach(() => setSharedRunWatch(built));
 
   before(async () => {
     const sessions = {
@@ -25,7 +36,13 @@ describe('agent-harness: activeRunId on the conversation GET (L-21)', () => {
     } as unknown as ChatSessionRepository;
     const executions = {
       getActive: (_org: string, sessionId: string) =>
-        Promise.resolve(sessionId === 'ses-durable' ? { runId: 'run-active', sessionId } : null),
+        Promise.resolve(
+          sessionId === 'ses-durable'
+            ? { runId: 'run-active', orgId: 'org-1', sessionId, actorId: 'user-1' }
+            : sessionId === 'ses-others'
+              ? { runId: 'run-theirs', orgId: 'org-1', sessionId, actorId: 'user-2' }
+              : null,
+        ),
     } as unknown as ExecutionService;
     const app = express();
     app.use((req, _res, next) => {
@@ -72,5 +89,33 @@ describe('agent-harness: activeRunId on the conversation GET (L-21)', () => {
     } finally {
       enabled = true;
     }
+  });
+
+  it("another person's run is named to a viewer the build lets watch it, and to anyone without a rule", async () => {
+    expect((await conversation('ses-others'))['activeRunId']).to.equal('run-theirs');
+    const asked: SharedRunWatch[] = [];
+    setSharedRunWatch((watch) => {
+      asked.push(watch);
+      return Promise.resolve(true);
+    });
+    expect((await conversation('ses-others'))['activeRunId']).to.equal('run-theirs');
+    expect(asked).to.deep.equal([
+      { orgId: 'org-1', sessionId: 'ses-others', runId: 'run-theirs', viewerId: 'user-1', actorId: 'user-2' },
+    ]);
+  });
+
+  it("another person's run the build keeps from the viewer is no run to them: their page follows no stream it can't open", async () => {
+    setSharedRunWatch(() => Promise.resolve(false));
+    expect(await conversation('ses-others')).to.have.property('activeRunId', null);
+  });
+
+  it("a rule that fails names no run", async () => {
+    setSharedRunWatch(() => Promise.reject(new Error('rule down')));
+    expect(await conversation('ses-others')).to.have.property('activeRunId', null);
+  });
+
+  it("the viewer's own run is named whatever the rule says", async () => {
+    setSharedRunWatch(() => Promise.resolve(false));
+    expect((await conversation('ses-durable'))['activeRunId']).to.equal('run-active');
   });
 });

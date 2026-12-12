@@ -13,17 +13,17 @@ from tests.integration.gitlab_simulated.helpers import ends, fail, on, pid
 
 
 async def test_deletion_sweep_failing_halfway_removes_nothing(world, org) -> None:
+    """A lookup that fails in the middle of the sweep is not a deletion and not a sync failure: nothing is
+    removed, the item is retried, and a later sync removes it."""
     gl, p = world.gl, org["project"]
     issues = [gl.add_issue(p, f"Issue {n:03}", author=org["dev"]) for n in range(130)]
     await world.sync()
     issues[0].deleted = True
-    # The count shows one fewer; the id sweep's second page then fails for good.
-    fail(world, on(f"{pid(p)}/issues", page="2"), status=502, times=100)
-    await world.sync(expect_error=True)
-    gl.faults.clear()
-    names = await world.names("TICKET")
-    assert len(names) in (129, 130)  # the deleted one may or may not be gone yet
+    fail(world, ends(f"{pid(p)}/issues/{issues[0].iid}"), status=502, times=100)
     await world.sync()
+    assert len(await world.names("TICKET")) == 130
+    gl.faults.clear()
+    await world.sync_confirmed()
     assert len(await world.names("TICKET")) == 129
 
 
@@ -33,10 +33,13 @@ async def test_sweep_that_comes_back_empty_removes_only_confirmed_deletions(worl
     gone = gl.add_issue(p, "Gone", author=org["dev"])
     await world.sync()
     gone.deleted = True
-    # The id sweep answers 200 with nothing: every stored issue becomes a candidate.
-    fail(world, lambda m, path, q: m == "GET" and path.endswith(f"{pid(p)}/issues") and q.get("per_page") == "100"
-         and "updated_after" not in q, status="empty", times=1)
-    await world.sync()
+    # The check's GraphQL batch fails once, so it asks REST by iid, and that answers 200 with nothing: every stored
+    # issue becomes a candidate, and only the one GitLab answers 404 for, twice, is removed.
+    graphql = fail(world, lambda m, path, q: m == "POST" and path == "/api/graphql", status=500, times=1)
+    empty = fail(world, lambda m, path, q: m == "GET" and path.endswith(f"{pid(p)}/issues") and "iids" in q,
+                 status="empty", times=1)
+    await world.sync_confirmed()
+    assert graphql.times == 0 and empty.times == 0
     assert await world.names("TICKET") == sorted(i.title for i in keep)
 
 
@@ -47,10 +50,10 @@ async def test_candidate_lookup_failing_keeps_the_issue(world, org) -> None:
     await world.sync()
     b.deleted = True
     fail(world, ends(f"{pid(p)}/issues/{b.iid}"), status=500, times=100)
-    await world.sync(expect_error=True)
+    await world.sync()                      # a failed lookup is retried, it is not a sync failure
     assert await world.names("TICKET") == ["A", "B"]
     gl.faults.clear()
-    await world.sync()
+    await world.sync_confirmed()
     assert await world.names("TICKET") == ["A"]
     assert a
 
@@ -65,7 +68,7 @@ async def test_moved_and_deleted_in_the_same_window(world, org) -> None:
     moved.state, moved.moved_to_id = "closed", copy.id
     gl.touch(moved)
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()
     assert await world.names("TICKET") == ["Moved"]
 
 
@@ -157,7 +160,7 @@ async def test_upgrade_code_checkpoint_without_a_path_rewalks_once(world, org) -
     assert diff.clean(), diff
     calls = len(gl.calls)
     await world.sync()
-    assert not [c for c in gl.calls[calls:] if c.path == "/api/graphql"], "walked again with nothing changed"
+    assert not [c for c in gl.calls[calls:] if c.operation == "tree"], "walked again with nothing changed"
 
 
 async def test_upgrade_malicious_attachment_record_is_never_fetched(world, org) -> None:
@@ -190,13 +193,14 @@ async def test_upgrade_leftover_deleted_issue_is_removed(world, org) -> None:
         key = generate_record_sync_point_key(Connectors.GITLAB.value, f"{p.id}{suffix}", "")
         await world.connector.record_sync_point.delete_sync_point(key)
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()
     assert await world.names("TICKET") == ["Keep"]
 
 
 async def test_unchanged_sync_after_the_fixes_costs_little(world, org) -> None:
     """What the fixes add to a sync where nothing changed: one count each for issues and
-    merge requests. No id sweep, no tree walk, no profile lookups."""
+    merge requests, and the deletion check's own reads (GraphQL batches by iid). No REST id sweep,
+    no tree walk, no profile lookups."""
     gl, p = world.gl, org["project"]
     for n in range(20):
         gl.add_issue(p, f"I{n}", author=org["dev"])
@@ -209,7 +213,7 @@ async def test_unchanged_sync_after_the_fixes_costs_little(world, org) -> None:
               and c.resource.endswith(("/issues", "/merge_requests"))]
     assert len(counts) == 2, counts
     assert not sweeps, sweeps
-    assert not [c for c in unchanged if c.path == "/api/graphql" or c.resource == "/api/v4/users/:n"]
+    assert not [c for c in unchanged if c.operation == "tree" or c.resource == "/api/v4/users/:n"]
 
 
 @pytest.mark.personal
@@ -219,7 +223,7 @@ async def test_personal_connector_removes_deleted_issues_and_shows_only_the_crea
     gone = gl.add_issue(p, "Gone", author=org["dev"])
     await world.sync()
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()
     assert await world.names("TICKET") == ["Keep"]
     assert not await world.visible_to(org["dev"].email)
     assert await world.visible_to(world.creator_email)

@@ -8016,6 +8016,12 @@
       "refusedNotAllowed": "只有此任务所代表的人可以更改它要发送的内容。你可以按请求允许或拒绝。",
       "refusedNotOffered": "此请求无法编辑。请按请求允许或拒绝。"
     },
+    "notApprovable": {
+      "sharedSources": "此聊天已共享，且此回答使用了并非所有人都能打开的来源，因此无法在此执行该操作。",
+      "sharedAnswer": "这会转发他人仅与你分享的回答，因此无法在此执行该操作。",
+      "sharedSkill": "此聊天已共享，且此回答使用了并非所有人都能打开的来源，因此无法在此保存该技能。",
+      "refused": "无法从此聊天执行该操作。你可以拒绝它。"
+    },
     "externalPolicy": {
       "why": "您组织的策略系统要求由人来批准此操作。在您做出决定之前不会执行任何操作。"
     },
@@ -9613,6 +9619,7 @@
       "files_one": "编辑了 {{count}} 个文件",
       "files_other": "编辑了 {{count}} 个文件",
       "askedYou": "向您提了一个问题",
+      "askedName": "向 {{name}} 提了一个问题",
       "approvals_one": "{{count}} 项批准",
       "approvals_other": "{{count}} 项批准",
       "costSoFar": "目前 {{cost}}"

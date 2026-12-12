@@ -7,8 +7,9 @@
 # with `install.sh --no-pull` on Docker networks with no route out. It proves:
 #
 #   1. Mirror (a connected host): every image the install names is on the host before it starts, so nothing is
-#      pulled; Docling's models go into the install's Hugging Face volume
-#      (`python -m app.modules.parsers.pdf.docling_models`).
+#      pulled; the image carries Docling's models (`python -m app.modules.parsers.pdf.docling_models` says so, and
+#      fills a volume only for an image built without them). A second case sets PIPESHUB_DOCLING_MODELS_DIR=off,
+#      fills a volume that way and parses a PDF from it with no route out.
 #   2. Install: `install.sh --yes --no-pull` with PIPESHUB_IMAGE / PIPESHUB_SANDBOX_IMAGE naming the mirror,
 #      TELEMETRY_COLLECTION_FLAG=false and HF_HUB_OFFLINE=1 / TRANSFORMERS_OFFLINE=1, layered with docker-compose.airgap-install.yml
 #      (PIPESHUB_COMPOSE_OVERRIDES): `pipeshub` internal like the other networks, ports only through an inbound-only
@@ -166,7 +167,25 @@ if [[ "${AIRGAP_DOCLING:-1}" == "1" ]]; then
   docker run --rm --label pipeshub.harness.owner=airgap-smoke -v "${PROJECT}_pipeshub_hf_cache:/root/.cache/huggingface" \
     -w /app/python "$APP_IMAGE" python -m app.modules.parsers.pdf.docling_models >"$OUT/docling-models.txt" 2>"$OUT/docling-models.log" \
     || die "could not fill Docling's models ($OUT/docling-models.log)"
-  log "Docling's models in the install's Hugging Face volume: $(tr '\n' ' ' <"$OUT/docling-models.txt")"
+  log "Docling's models: $(tr '\n' ' ' <"$OUT/docling-models.txt")"
+fi
+
+# An install that sets PIPESHUB_DOCLING_MODELS_DIR=off reads the Hugging Face cache, which then has to be filled: fill a
+# volume that way, then parse a PDF from it with no route out and HF_HUB_OFFLINE=1.
+if [[ "${AIRGAP_DOCLING_OFF:-1}" == "1" ]]; then
+  off_volume="${PROJECT}_docling_off_cache"
+  docker volume create --label "com.docker.compose.project=$PROJECT" "$off_volume" >/dev/null
+  docker run --rm --label pipeshub.harness.owner=airgap-smoke -e PIPESHUB_DOCLING_MODELS_DIR=off \
+    -v "$off_volume:/root/.cache/huggingface" -w /app/python "$APP_IMAGE" python -m app.modules.parsers.pdf.docling_models \
+    >"$OUT/docling-models-off.txt" 2>"$OUT/docling-models-off.log" || die "could not fill the cache with the baked models off ($OUT/docling-models-off.log)"
+  docker run --rm --label pipeshub.harness.owner=airgap-smoke --network none --user 1000:1000 \
+    -e PIPESHUB_DOCLING_MODELS_DIR=off -e HF_HUB_OFFLINE=1 -v "$off_volume:/root/.cache/huggingface" \
+    -v "$SCRIPT_DIR/docling_parse_probe.py:/probe.py:ro" -v "$REPO_ROOT/backend/python/tests/fixtures/docling_baked:/fixtures:ro" \
+    --entrypoint python "$APP_IMAGE" /probe.py /fixtures/one_page_table.pdf >"$OUT/docling-off-parse.json" 2>"$OUT/docling-off-parse.log" \
+    || die "a PDF did not parse from the filled cache with no route out ($OUT/docling-off-parse.log)"
+  grep -q 'docling.models.source source=hub reason=off' "$OUT/docling-off-parse.log" || die "the parse did not read the Hugging Face cache"
+  docker volume rm "$off_volume" >/dev/null 2>&1 || true
+  log "the filled cache parses a PDF with no route out"
 fi
 
 # --- 2. The install, with no route out ------------------------------------------------------------------------
