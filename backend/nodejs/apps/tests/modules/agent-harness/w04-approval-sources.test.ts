@@ -83,6 +83,7 @@ function serviceWith(
     get: sinon.stub().resolves(run),
     controlReceipt: sinon.stub().resolves(prior),
     control,
+    notApprovableAsks: sinon.stub().resolves(new Map()),
     sourcesUsed:
       typeof used === 'function'
         ? sinon.stub().callsFake(used)
@@ -223,7 +224,9 @@ describe('W-04: an approval runs nothing once a source its run used is taken awa
 });
 
 describe('W-04: the check itself (ApprovalSourceCheck)', () => {
-  const used = (value: Used) => ({ sourcesUsed: async () => value });
+  const used = (value: Used) => ({
+    sourcesUsed: async () => ({ truncated: false, ...value }),
+  });
 
   it('checks as the run actor: their own credential when they decide, else one minted for them, never a third party', async () => {
     const access = new InMemoryRecordReadAccess().grant(
