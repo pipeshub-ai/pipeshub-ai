@@ -408,7 +408,7 @@ class TestDispatchIsBoundedPerTier:
     """Heavy waiters park for the length of the heavy-parse queue; they must
     never take the read-ahead that light records turn over in milliseconds.
     The governor here is the 4-CPU test one: index_heavy warm-starts at 4,
-    so heavy may queue 2 x 4 = 8 tasks; light is bounded by the total."""
+    so heavy may queue one task per permit, 4; light is bounded by the total."""
 
     async def test_redis_heavy_backlog_does_not_starve_light(self, logger):
         consumer = _redis_consumer(logger)
@@ -425,10 +425,10 @@ class TestDispatchIsBoundedPerTier:
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
 
         budget = concurrency.dispatch_budget(consumer)
-        assert consumer.gate_waiters.count(ParseTier.HEAVY) == budget.tiers[ParseTier.HEAVY].ceiling == 8
-        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 56
+        assert consumer.gate_waiters.count(ParseTier.HEAVY) == budget.tiers[ParseTier.HEAVY].ceiling == 4
+        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 60
         assert consumer.gate_waiters.count() == budget.total_ceiling == 64
-        assert consumer._scheduler.pending_count_for(("org-1", "confluence", "light")) == 44
+        assert consumer._scheduler.pending_count_for(("org-1", "confluence", "light")) == 40
 
     async def test_kafka_heavy_backlog_does_not_starve_light(self, logger):
         consumer = _kafka_consumer(logger, parallel_partitions=True)
@@ -445,8 +445,8 @@ class TestDispatchIsBoundedPerTier:
 
         await consumer._IndexingKafkaConsumer__dispatch_phase()
 
-        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 8
-        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 56
+        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 4
+        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 60
 
     async def test_light_only_connector_is_not_stalled_by_another_connectors_attachments(self, logger):
         consumer = _redis_consumer(logger)
@@ -464,7 +464,7 @@ class TestDispatchIsBoundedPerTier:
 
         assert consumer._scheduler.pending_count_for(("org-1", "jira")) == 0
         assert consumer.gate_waiters.count(ParseTier.LIGHT) == 30
-        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 8
+        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 4
 
     async def test_heavy_waiters_are_capped_even_with_nothing_else_queued(self, logger):
         consumer = _redis_consumer(logger)
@@ -476,7 +476,7 @@ class TestDispatchIsBoundedPerTier:
 
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
 
-        assert consumer._start_processing_task.await_count == 8
+        assert consumer._start_processing_task.await_count == 4
 
     async def test_heavy_ceiling_tracks_the_governors_current_limit(self, logger):
         consumer = _redis_consumer(logger)
@@ -489,13 +489,13 @@ class TestDispatchIsBoundedPerTier:
 
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
 
-        # 2 x 1 would be 2; the per-tier floor keeps the gate fed.
-        assert consumer._start_processing_task.await_count == 8
+        # One permit: the per-tier floor of two keeps the gate fed.
+        assert consumer._start_processing_task.await_count == 2
 
     async def test_both_tiers_at_their_ceilings_stops_dispatch(self, logger):
         consumer = _redis_consumer(logger)
         consumer.governor = make_test_governor()
-        tokens = _fill(consumer, ParseTier.HEAVY, 8) + _fill(consumer, ParseTier.LIGHT, 56)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4) + _fill(consumer, ParseTier.LIGHT, 60)
         assert concurrency.dispatch_budget(consumer).blocked
         for index in range(5):
             await consumer._IndexingRedisStreamsConsumer__enqueue_message(
@@ -553,8 +553,8 @@ class TestDispatchIsBoundedPerTier:
         await consumer._IndexingRedisStreamsConsumer__dispatch_phase()
 
         assert consumer.gate_waiters.count() == 20
-        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 8
-        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 12
+        assert consumer.gate_waiters.count(ParseTier.HEAVY) == 4
+        assert consumer.gate_waiters.count(ParseTier.LIGHT) == 16
 
 
 class TestBackpressureSignalsArePerTier:
@@ -565,11 +565,11 @@ class TestBackpressureSignalsArePerTier:
         consumer.consumer.assignment.return_value = {tp}
         consumer.consumer.paused.return_value = set()
 
-        tokens = _fill(consumer, ParseTier.HEAVY, 8)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4)
         consumer._IndexingKafkaConsumer__apply_backpressure()
         consumer.consumer.pause.assert_not_called()
 
-        tokens += _fill(consumer, ParseTier.LIGHT, 56)
+        tokens += _fill(consumer, ParseTier.LIGHT, 60)
         consumer._IndexingKafkaConsumer__apply_backpressure()
         consumer.consumer.pause.assert_called_once_with(tp)
         for token in tokens:
@@ -580,19 +580,19 @@ class TestBackpressureSignalsArePerTier:
         consumer.governor = make_test_governor()
         consumer.consumer.assignment.return_value = {TopicPartition("record-events", 0)}
         consumer.consumer.paused.return_value = set()
-        tokens = _fill(consumer, ParseTier.HEAVY, 8) + _fill(consumer, ParseTier.LIGHT, 56)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4) + _fill(consumer, ParseTier.LIGHT, 60)
 
         with caplog.at_level(logging.WARNING, logger=logger.name):
             consumer._IndexingKafkaConsumer__apply_backpressure()
 
-        assert "heavy 8/8, light 56/64, total 64/64" in caplog.text
+        assert "heavy 4/4, light 60/64, total 64/64" in caplog.text
         for token in tokens:
             token.release()
 
     async def test_kafka_finished_partition_resumes_while_a_tier_has_room(self, logger):
         consumer = _kafka_consumer(logger)
         consumer.governor = make_test_governor()
-        tokens = _fill(consumer, ParseTier.HEAVY, 8)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4)
         message = _kafka_message(0)
         tp = TopicPartition(message.topic, message.partition)
         consumer._in_flight_partitions.add(tp)
@@ -618,13 +618,13 @@ class TestBackpressureSignalsArePerTier:
         consumer = _redis_consumer(logger)
         consumer.governor = make_test_governor()
         consumer.redis.xreadgroup = AsyncMock(return_value=[])
-        tokens = _fill(consumer, ParseTier.HEAVY, 8)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4)
 
         await consumer._IndexingRedisStreamsConsumer__read_phase()
         assert consumer.redis.xreadgroup.await_count == 1
         assert consumer._backpressure_active is False
 
-        tokens += _fill(consumer, ParseTier.LIGHT, 56)
+        tokens += _fill(consumer, ParseTier.LIGHT, 60)
         await consumer._IndexingRedisStreamsConsumer__read_phase()
         assert consumer.redis.xreadgroup.await_count == 1
         assert consumer._backpressure_active is True
@@ -638,12 +638,12 @@ class TestBackpressureSignalsArePerTier:
         consumer.governor = make_test_governor()
         consumer.redis.xautoclaim = AsyncMock(return_value=("0-0", [], []))
         consumer.redis.xpending_range = AsyncMock(return_value=[])
-        tokens = _fill(consumer, ParseTier.HEAVY, 8)
+        tokens = _fill(consumer, ParseTier.HEAVY, 4)
 
         await consumer._drain_pending()
 
         kwargs = consumer.redis.xautoclaim.await_args.kwargs
-        assert kwargs["count"] == 10  # min(10, 56 remaining, buffer room)
+        assert kwargs["count"] == 10  # min(10, 60 remaining, buffer room)
         for token in tokens:
             token.release()
 

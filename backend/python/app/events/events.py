@@ -264,6 +264,38 @@ def _first_non_space_byte(path: str, chunk: int = 64 * 1024) -> bytes:
 # Test aid for widening the race window on a dev stack: a pause under the duplicate attach's guard, after the twin is read again.
 DEDUP_ATTACH_TEST_DELAY_SECONDS = float(os.getenv("DEDUP_ATTACH_TEST_DELAY_SECONDS") or 0)
 
+# The duplicate check runs while the record holds an index permit, and it calls storage and the graph (and may wait on the twin's lease).
+# A storage service that answers slowly or not at all used to keep the permit for as long as the calls' own timeouts add up to (five minutes
+# observed, twice, on a pool of two permits). Past this the run is cancelled (the attach restores the record's identity when cancelled) and
+# the event is handed back like any other timeout, so the permit and the message go back.
+DEDUP_STEP_TIMEOUT_SECONDS = 120.0
+
+
+def dedup_step_timeout_seconds() -> float:
+    try:
+        value = float(os.getenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS") or DEDUP_STEP_TIMEOUT_SECONDS)
+    except ValueError:
+        return DEDUP_STEP_TIMEOUT_SECONDS
+    return value if value > 0 else DEDUP_STEP_TIMEOUT_SECONDS
+
+
+INLINE_SETTLE_BUDGET_SECONDS = 10.0
+
+
+def inline_settle_budget_seconds() -> float:
+    """How long the attach waits for its inline settle of a copy's owed enrichment (the markers and due times carry what it leaves)."""
+    try:
+        value = float(os.getenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS") or INLINE_SETTLE_BUDGET_SECONDS)
+    except ValueError:
+        return INLINE_SETTLE_BUDGET_SECONDS
+    return value if value > 0 else INLINE_SETTLE_BUDGET_SECONDS
+
+
+async def within_dedup_budget[T](awaitable: Awaitable[T]) -> T:
+    """Await the duplicate check for at most ``dedup_step_timeout_seconds()``; a ``TimeoutError`` ends it, the check cancelled."""
+    async with asyncio.timeout(dedup_step_timeout_seconds()):
+        return await awaitable
+
 
 class AttachAborted(IndexingError):
     """The twin's virtual record had no points left once this record was attached: the attach is undone and the record is
@@ -2813,7 +2845,11 @@ class EventProcessor:
             if not doc.get(marker):
                 continue
             try:
-                await self.settle_owed_copy(_record_key(doc), owed_stage)
+                # Bounded: this runs inside the event that holds the record's own lease, and the settle's writes wait for that
+                # lease for the follower's whole deadline (300 s, pipeline/runtime.py), i.e. for this very event. Without the bound
+                # the attach held its index permit for 301 s and then failed the settle with RecordBusy.
+                async with asyncio.timeout(inline_settle_budget_seconds()):
+                    await self.settle_owed_copy(_record_key(doc), owed_stage)
             except Exception as exc:
                 self.logger.warning("Inline settle of %s for %s deferred: %s", owed_stage, _record_key(doc), type(exc).__name__)
 
@@ -3210,14 +3246,14 @@ class EventProcessor:
             # A store-only run stands on its own: attaching to a finished twin would copy that
             # record's statuses onto one whose statuses must stay as they are.
             with stage("graph.dedup"):
-                dedup_decision = DedupDecision() if store_only else await self._check_duplicate_by_md5(
+                dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
                     content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.
                     force_index=refresh_requested(event_data),
-                )
+                ))
             if dedup_decision.skip_indexing:
                 self.logger.debug("Duplicate record detected, skipping processing")
                 if embed_marker:

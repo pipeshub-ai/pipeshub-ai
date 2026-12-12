@@ -1,0 +1,368 @@
+"""A replica whose heavy permits are all out must not sit on heavy entries a peer could run.
+
+Observed on a two-replica install: one replica, its heavy pool braked to two permits and both busy with
+scanned documents, held nine delivered heavy entries (ownership refreshed, so no peer's claim could move
+them) while the other replica had six free heavy permits and nothing to do.
+
+Two rules, both driven here through the real dispatch budget, scheduler and governor gates:
+* heavy work queues no more tasks behind its gate than it has permits;
+* a heavy entry buffered past that, for longer than a short dwell, with every heavy permit out and another
+  consumer in the group, is handed back to the stream (no attempt counted) so the peer can take it.
+And the queue-age signal: the oldest unfinished event's age reaches the governor's ``waiting`` block, which
+the ``pipeshub_governor_oldest_not_started_seconds`` series is read from, and a WARNING names it when high.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import time
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services.messaging import consumer_concurrency as concurrency
+from app.services.messaging.config import RedisStreamsConfig
+from app.services.messaging.redis_streams import indexing_consumer as module
+from app.services.messaging.redis_streams.indexing_consumer import (
+    IndexingRedisStreamsConsumer,
+)
+from app.services.messaging.scheduling.interface import FairSchedulerConfig
+from app.services.resource_governor.models import ParseTier, Pool
+from tests.unit.services.messaging.governor_test_helpers import make_test_governor
+
+_FAIR = FairSchedulerConfig(
+    enabled=True, key_fields=("orgId", "connectorId"), default_quantum=1,
+    max_buffered_messages=2000, max_per_entity_messages=500, max_dwell_seconds=900.0, parallel_partitions=True,
+)
+
+
+def _consumer(peers: bool = True, peer_free: int = 10) -> IndexingRedisStreamsConsumer:
+    consumer = IndexingRedisStreamsConsumer(
+        logging.getLogger("test.heavy_overflow"),
+        RedisStreamsConfig(host="h", port=6379, group_id="g", topics=["record-events"], batch_size=10),
+        governor=make_test_governor(),
+        fair_scheduler_config=_FAIR,
+    )
+    consumer.running = True
+    consumer.redis = AsyncMock()
+    consumer.redis.xinfo_consumers.return_value = [{"name": "peer", "pending": 0, "idle": 10, "inactive": 10}] if peers else []
+    consumer.redis.mget.return_value = [str(peer_free).encode()] if peers else []  # what the peer published as free heavy permits
+    consumer._requeue_message = AsyncMock()
+    return consumer
+
+
+async def _buffer_heavy(consumer: IndexingRedisStreamsConsumer, count: int, *, age: float) -> None:
+    enqueue = consumer._IndexingRedisStreamsConsumer__enqueue_message
+    for i in range(count):
+        await enqueue(
+            "record-events", f"1-{i}",
+            {"value": json.dumps({"eventType": "newRecord", "payload": {
+                "recordId": f"r{i}", "orgId": "o", "connectorId": "c", "extension": "pdf", "mimeType": "application/pdf"}})},
+        )
+    scheduler = consumer._scheduler
+    old = time.monotonic() - age
+    items = scheduler.purge(lambda _item: True)
+    for stream, message_id, fields, parsed, _at in items:
+        scheduler.enqueue(consumer.key_extractor.extract(parsed), (stream, message_id, fields, parsed, old))
+
+
+
+
+def test_heavy_tier_queues_one_task_per_permit_not_eight() -> None:
+    consumer = _consumer()
+    heavy = consumer.governor.limit(Pool.INDEX_HEAVY)
+    ceiling = concurrency.dispatch_budget(consumer).tiers[ParseTier.HEAVY].ceiling
+    assert ceiling == max(2, heavy)
+    # braked to the floor of two permits: no eight-deep queue behind them
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    assert concurrency.dispatch_budget(consumer).tiers[ParseTier.HEAVY].ceiling == 2
+
+
+async def test_buffered_heavy_beyond_the_gate_is_handed_back_when_permits_are_out_and_a_peer_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    gate = consumer.governor.gate(Pool.INDEX_HEAVY)
+    monkeypatch.setattr(type(gate), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 9, age=module._HEAVY_SHED_AFTER_SECONDS + 1)
+
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+
+    assert consumer._scheduler.pending_count == 2            # what heavy work may hold, its limit, stays
+    assert consumer._requeue_message.await_count == 7
+    assert consumer.redis.xack.await_count == 7
+    kwargs = consumer._requeue_message.await_args.kwargs
+    assert kwargs["retry_count"] == 0 and kwargs["delay_s"] == module._HEAVY_SHED_DELAY_SECONDS
+    extra = kwargs["extra_payload"]                          # not a precision hand-back: no attempt counted
+    assert extra["_heavy_sheds"] == 1 and extra["_first_enqueued_ms"] == 1.0   # counted per entry; the id's own time (1-0 -> 1 ms)
+    assert "precision" not in json.dumps(extra)
+
+
+async def test_nothing_is_handed_back_without_a_peer_or_with_a_free_permit_or_when_young(monkeypatch: pytest.MonkeyPatch) -> None:
+    for peers, in_use, age in ((False, 2, 60.0), (True, 1, 60.0), (True, 2, 1.0)):
+        consumer = _consumer(peers)
+        consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+        gate = consumer.governor.gate(Pool.INDEX_HEAVY)
+        monkeypatch.setattr(type(gate), "in_use", property(lambda _self, n=in_use: n))
+        await _buffer_heavy(consumer, 9, age=age)
+        await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+        assert consumer._requeue_message.await_count == 0, (peers, in_use, age)
+        assert consumer._scheduler.pending_count == 9
+
+
+async def test_not_started_heavy_work_held_never_exceeds_the_heavy_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two tasks already queued at the gate use the whole allowance: every buffered heavy entry goes."""
+    consumer = _consumer(peer_free=10)
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    gate = consumer.governor.gate(Pool.INDEX_HEAVY)
+    monkeypatch.setattr(type(gate), "in_use", property(lambda _self: 2))
+    monkeypatch.setattr(consumer, "_get_gate_waiter_count", lambda _tier: 2)
+    await _buffer_heavy(consumer, 4, age=60.0)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._scheduler.pending_count == 0
+    assert consumer._requeue_message.await_count == 4
+
+
+async def test_a_saturated_fleet_hands_nothing_back_and_a_gone_peer_counts_for_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A peer that publishes no free permits (saturated) or published none lately (gone, still listed) takes nothing."""
+    for published in ([b"0"], [None]):
+        consumer = _consumer()
+        consumer.redis.mget.return_value = published
+        consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+        monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+        await _buffer_heavy(consumer, 6, age=60.0)
+        await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+        assert consumer._requeue_message.await_count == 0, published
+        assert consumer._scheduler.pending_count == 6
+
+
+async def test_only_what_the_peers_report_free_is_handed_back_and_a_pod_never_counts_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer(peer_free=3)
+    consumer.redis.xinfo_consumers.return_value = [
+        {"name": consumer.consumer_name, "pending": 0, "idle": 1}, {"name": "peer", "pending": 0, "idle": 10},
+    ]
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 9, age=60.0)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 3
+    asked = consumer.redis.mget.await_args.args[0]
+    assert asked == ["heavy_free:g:peer"]                    # its own key is never read
+
+
+async def test_an_entry_handed_back_enough_times_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 5, age=60.0)
+    items = consumer._scheduler.purge(lambda _i: True)
+    for stream, message_id, fields, parsed, at in items:
+        parsed.payload["_heavy_sheds"] = module._HEAVY_SHED_MAX_PER_ENTRY
+        consumer._scheduler.enqueue(consumer.key_extractor.extract(parsed), (stream, message_id, fields, parsed, at))
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 0 and consumer._scheduler.pending_count == 5
+
+
+async def test_an_entry_waiting_out_its_own_delay_is_not_handed_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shed must respect ``_retry_not_before``."""
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 5, age=60.0)
+    items = consumer._scheduler.purge(lambda _i: True)
+    for stream, message_id, fields, parsed, at in items:
+        parsed.payload["_retry_not_before"] = time.time() + 600
+        consumer._scheduler.enqueue(consumer.key_extractor.extract(parsed), (stream, message_id, fields, parsed, at))
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 0
+
+
+async def test_every_pod_publishes_its_free_heavy_permits_and_again_the_moment_they_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 6)
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
+    publish = consumer._IndexingRedisStreamsConsumer__publish_heavy_free
+    await publish()
+    key, value = consumer.redis.set.await_args.args
+    assert key == f"heavy_free:g:{consumer.consumer_name}" and int(value) == 6
+    assert consumer.redis.set.await_args.kwargs["ex"] == module._HEAVY_FREE_TTL_SECONDS
+    await publish()
+    assert consumer.redis.set.await_count == 1                  # nothing moved, heartbeat not due
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await publish()                                             # a permit was taken: published at once
+    assert consumer.redis.set.await_count == 2 and int(consumer.redis.set.await_args.args[1]) == 4
+    consumer._heavy_free_published = (4, time.monotonic() - module._HEAVY_FREE_HEARTBEAT_SECONDS - 1)
+    await publish()                                             # heartbeat
+    assert consumer.redis.set.await_count == 3
+
+
+async def test_a_second_hand_back_is_sized_by_what_the_first_already_sent_against_the_same_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The peer reports 2 free permits and stays at 2 while the copies wait out their delay: only 2 go out, not 2 every 5 s."""
+    consumer = _consumer(peer_free=2)
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 8, age=60.0)
+    shed = consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow
+    for _ in range(4):
+        consumer._last_heavy_shed = 0.0
+        await shed()
+    assert consumer._requeue_message.await_count == 2
+
+
+async def test_what_the_peer_took_frees_room_again_and_old_hand_backs_are_forgotten(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer(peer_free=2)
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 8, age=60.0)
+    shed = consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow
+    await shed()
+    assert consumer._requeue_message.await_count == 2
+    consumer.redis.mget.return_value = [b"0"]                    # it started both: its free count fell to 0
+    consumer._last_heavy_shed = 0.0
+    await shed()
+    consumer.redis.mget.return_value = [b"2"]                    # one finished: 2 free again, nothing of ours in flight
+    consumer._last_heavy_shed = 0.0
+    await shed()
+    assert consumer._requeue_message.await_count == 4
+    # a report that never moves frees its room once the hand-backs are old enough to have arrived
+    peer = next(iter(consumer._shed_sent))
+    free, outstanding, _at = consumer._shed_sent[peer]
+    consumer._shed_sent[peer] = (free, outstanding, time.monotonic() - module._HEAVY_SHED_OUTSTANDING_SECONDS - 1)
+    consumer._last_heavy_shed = 0.0
+    await shed()
+    assert consumer._requeue_message.await_count == 6
+
+
+async def test_a_failed_publish_keeps_the_entry_and_a_failed_ack_is_named_for_what_it_is(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy is published, the ack fails: it stays buffered (it runs, safely, twice at worst) and the log names the ack."""
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    consumer.redis.xack.side_effect = RuntimeError("redis blip")
+    await _buffer_heavy(consumer, 3, age=60.0)
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "could not acknowledge the original" in text and "embedding precision" not in text
+    assert consumer._scheduler.pending_count == 3
+
+
+async def test_a_failed_hand_back_keeps_the_entry_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    gate = consumer.governor.gate(Pool.INDEX_HEAVY)
+    monkeypatch.setattr(type(gate), "in_use", property(lambda _self: 2))
+    consumer._requeue_message.side_effect = RuntimeError("broker down")
+    await _buffer_heavy(consumer, 5, age=60.0)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._scheduler.pending_count == 5            # nothing lost: re-buffered, still pending in Redis
+    assert consumer.redis.xack.await_count == 0
+
+
+def _undelivered(consumer: IndexingRedisStreamsConsumer, entries: list[tuple[str, dict]]) -> None:
+    consumer.redis.xinfo_groups.return_value = [{"name": "g", "last-delivered-id": "0-0"}]
+    consumer.redis.xrange.return_value = [(i, {"value": json.dumps({"eventType": "newRecord", "payload": p})}) for i, p in entries]
+
+
+async def test_queue_age_reaches_the_governor_waiting_block_and_warns(caplog: pytest.LogCaptureFixture) -> None:
+    consumer = _consumer()
+    consumer.governor.add_waiting_source(consumer.queue_age)
+    assert consumer.governor.stats()["waiting"]["oldest_not_started_s"] == 0.0
+    now_ms = int(time.time() * 1000)
+    _undelivered(consumer, [(f"{now_ms - 600_000}-0", {"recordId": "a"}), (f"{now_ms - 5_000}-0", {"recordId": "b"})])
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    waiting = consumer.governor.stats()["waiting"]
+    assert 590 <= waiting["oldest_not_started_s"] <= 620
+    warned = [r.getMessage() for r in caplog.records if "indexing.queue_age_high" in r.getMessage()]
+    assert warned and "lane=record-events" in warned[0]
+
+
+async def test_a_running_event_is_not_counted_as_not_started() -> None:
+    """Nothing buffered, queued at the gate or unread: the age is zero however long a record has been running."""
+    consumer = _consumer()
+    consumer.redis.xinfo_groups.return_value = [{"name": "g", "last-delivered-id": "9999999999999-0"}]
+    consumer.redis.xrange.return_value = []
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert consumer.queue_age() == {"oldest_not_started_s": 0.0, "lanes": {}}
+
+
+async def test_buffered_and_gate_queued_events_count_and_admission_stops_the_count() -> None:
+    consumer = _consumer()
+    consumer.redis.xinfo_groups.return_value = []
+    await _buffer_heavy(consumer, 1, age=1.0)                         # buffered: id 1-0 is 1 ms past the epoch: very old
+    consumer._dispatched[("record-events", "2-0")] = time.time() * 1000.0 - 30_000.0
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert consumer.queue_age()["oldest_not_started_s"] > 1_000_000   # the buffered one
+    consumer._scheduler.purge(lambda _i: True)
+    consumer._queue_age_read_at = 0.0
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert 29 <= consumer.queue_age()["oldest_not_started_s"] <= 40   # the gate-queued one
+    consumer._dispatched.clear()                                      # admitted
+    consumer._queue_age_read_at = 0.0
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert consumer.queue_age()["oldest_not_started_s"] == 0.0
+
+
+async def test_a_handed_back_entry_keeps_the_age_it_first_had() -> None:
+    consumer = _consumer()
+    now_ms = int(time.time() * 1000)
+    _undelivered(consumer, [(f"{now_ms}-0", {"recordId": "a", "_first_enqueued_ms": now_ms - 100_000})])
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert 99 <= consumer.queue_age()["oldest_not_started_s"] <= 110
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-5"])
+async def test_a_bad_queue_age_threshold_falls_back_and_warns_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str) -> None:
+    monkeypatch.setenv("INDEXING_QUEUE_AGE_WARN_SECONDS", raw)
+    consumer = _consumer()
+    now_ms = int(time.time() * 1000)
+    _undelivered(consumer, [(f"{now_ms - 1_000}-0", {"recordId": "a"})])
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        for _ in range(3):
+            consumer._queue_age_read_at = 0.0
+            await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert sum("is not a positive number" in r.getMessage() for r in caplog.records) == 1
+
+
+async def test_the_read_phase_runs_the_shed_and_the_age_refresh() -> None:
+    """The wiring into the running consumer."""
+    consumer = _consumer()
+    shed, refresh = AsyncMock(), AsyncMock()
+    consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow = shed
+    consumer._IndexingRedisStreamsConsumer__refresh_queue_age = refresh
+    consumer.redis.xreadgroup.return_value = []
+    with contextlib.suppress(Exception):  # what follows the two calls is not under test
+        await consumer._IndexingRedisStreamsConsumer__read_phase()
+    shed.assert_awaited_once()
+    refresh.assert_awaited_once()
+
+
+async def test_start_registers_the_queue_age_with_the_governor() -> None:
+    """The queue age is registered with the governor on start."""
+    consumer = _consumer()
+    consumer.initialize = AsyncMock()
+    consumer._consume_loop = AsyncMock()
+    consumer.running = False
+    handler = AsyncMock()
+    await consumer.start(handler)
+    assert consumer.queue_age in consumer.governor._waiting_sources
+
+
+async def test_the_advertised_free_count_is_the_fewer_of_free_permits_and_free_parse_slots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A peer whose parse slots are the bottleneck must not advertise room: an entry handed to it would only wait behind them."""
+    consumer = _consumer()
+    free = consumer._IndexingRedisStreamsConsumer__heavy_free_permits
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 6)
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
+    assert free() == 6
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 2)
+    assert free() == 2                                          # parse slots are the bottleneck
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.HEAVY_PARSE)), "in_use", property(lambda _self: 2))
+    assert free() == 0                                          # every parse slot taken
+    monkeypatch.undo()
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
+    monkeypatch.setattr(consumer, "_get_gate_waiter_count", lambda _tier=None: 4)
+    assert free() == 2                                          # tasks already queued at the gate use permits that are not out yet
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    assert free() == 0

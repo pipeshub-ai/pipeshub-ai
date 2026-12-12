@@ -1513,8 +1513,11 @@ def _tier_ceiling(
 
     The total, unless the tier is one whose waiters park (heavy), there is a
     governor to size it from, and there is another tier to protect. Then
-    ``_PENDING_TASKS_PER_INDEX_SLOT`` times the tier's *current* limit,
-    floored so a braked pool still refills its gate from the queue.
+    the tier's *current* limit: one queued task per permit refills the
+    gate the moment a permit frees, and anything past that only holds a
+    broker entry, for the length of a heavy-parse queue, that a peer replica
+    with free permits could be working on. Never below two, so a pool braked
+    to one permit still has a task behind it.
     """
     if (lane := _lane(host)) is not None:
         return lane.tier_limit(wiring.as_tier(tier))
@@ -1527,8 +1530,8 @@ def _tier_ceiling(
         or tiers_present < 2
     ):
         return total_ceiling
-    derived = governor.limit(index_pool(tier)) * _PENDING_TASKS_PER_INDEX_SLOT
-    floor = min(_MIN_PENDING_PER_TIER, total_ceiling)
+    derived = governor.limit(index_pool(tier))
+    floor = min(2, total_ceiling)
     return max(floor, min(total_ceiling, derived))
 
 

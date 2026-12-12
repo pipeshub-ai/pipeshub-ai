@@ -33,6 +33,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
@@ -3641,6 +3642,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         message_id = f"{topic}-{partition}-{offset}"
 
         suspect_held = False
+        record_lease_id: str | None = None  # set once this task holds the record's lease; the handler task runs in its scope
         attempt_started = False
         abandoned = False
         # Set once settlement starts: what it raises is already noted, so it propagates and is never settled again.
@@ -3805,6 +3807,10 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         f"{messaging_env.record_lease_wait_seconds:.0f}s",
                         delay_s=messaging_env.record_lease_wait_seconds,
                     )
+
+                # From here the handler task runs as the holder of the record's lease: writes it makes through the pipeline's
+                # ``RecordLeases`` for this record run under it instead of waiting for it (see ``run_holding_record_lease``).
+                record_lease_id = str(record_lock_id)
 
             parsed_message.payload["_processing_started_at"] = int(time.time() * 1000)
             stamp_delivery_id(parsed_message.payload, stable_message_id, parsed_message.org_ctx)
@@ -4032,7 +4038,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
 
                 handler_task: asyncio.Task[None] | None = None
                 try:
-                    handler_task = asyncio.create_task(consume_handler_events())
+                    handler_task = asyncio.create_task(
+                        run_holding_record_lease(record_lease_id, consume_handler_events)
+                    )
                     if renewal_task is not None:
                         done, _pending = await asyncio.wait(
                             {handler_task, renewal_task},
