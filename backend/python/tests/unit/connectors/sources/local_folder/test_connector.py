@@ -466,3 +466,35 @@ def test_loading_the_harness_leaves_the_real_application_container_in_place():
     from app.containers import connector as container
 
     assert sys.modules["app.containers.connector"] is container and hasattr(container, "initialize_container")
+
+
+async def test_every_failure_the_connector_logs_carries_no_error_text_path_or_org_and_user_id(tmp_path, caplog):
+    import logging
+
+    root = tmp_path / "org-secret-id" / "user-secret-id"
+    root.mkdir(parents=True)
+    (root / "a.py").write_text("a = 1\n")
+    c, graph, _ = make_connector(root)
+    c.logger = logging.getLogger("local-folder-leak-test")
+    text = f"{root} (secret-query)"  # a path and a driver's text, as an error of the file system or the store would carry them
+
+    def failing(exc):
+        async def load():
+            raise exc
+
+        return load
+
+    with caplog.at_level("DEBUG"):
+        c._load_config = failing(scan.PathRefused(text))
+        await c.init()  # no usable root yet
+        await c.test_connection_and_access()
+        with pytest.raises(ValueError):
+            await c.run_sync()  # refused: the message goes to the caller, the log line carries no text
+        c._load_config = failing(RuntimeError(text))
+        await c.init()  # init failed
+        del c._load_config
+        with patch.object(type(c), "_inspect", side_effect=OSError(text)):
+            await c.run_sync()  # a file that cannot be read
+    assert any(r.name == "local-folder-leak-test" and "local_folder." in r.getMessage() for r in caplog.records), "nothing was logged"
+    for t in (caplog.text, *(str(r.exc_text) for r in caplog.records)):
+        assert "secret-query" not in t and "org-secret-id" not in t and "user-secret-id" not in t, t

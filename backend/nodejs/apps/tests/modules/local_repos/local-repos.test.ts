@@ -4,6 +4,7 @@ import sinon from 'sinon'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import yaml from 'js-yaml'
+import * as accessLog from '../../../src/libs/middlewares/access-log.middleware'
 import * as connectorUtils from '../../../src/modules/tokens_manager/utils/connector.utils'
 import { createLocalReposRouter } from '../../../src/modules/local_repos/routes/local_repos.routes'
 import {
@@ -94,28 +95,56 @@ describe('Local repositories gateway', () => {
   })
 
   it('passes a refusal of the connectors service on with its status and body, so a quota 413 keeps the list of stored files', async () => {
-    const run = async (answer: { statusCode: number; data: unknown }) => {
+    const run = async (answer: { statusCode: number; data: unknown; headers?: Record<string, string> }) => {
       execute.resolves(answer as never)
       const json = sinon.stub()
       const status = sinon.stub().returns({ json })
+      const setHeader = sinon.stub()
       const next = sinon.stub()
       await uploadLocalRepoFiles({ connectorBackend: 'x' } as never)(
         { user: { userId: 'u1' }, headers: {}, params: { repoKey: 'repo-key-0001' }, body: {} } as never,
-        { status } as never,
+        { status, setHeader } as never,
         next,
       )
-      return { status, json, next }
+      return { status, json, next, setHeader }
     }
     const quota = { detail: 'past 8 bytes', stored: ['a.py'], rejected: [{ path: 'b.py', reason: 'user_quota' }] }
     const q = await run({ statusCode: 413, data: quota })
     expect(q.status.calledWith(413)).to.equal(true)
     expect(q.json.firstCall.args[0]).to.deep.equal(quota)
+    const coded = await run({ statusCode: 413, data: { detail: { reasonCode: 'too_many_entries', message: 'At most 3', limit: 3 } } })
+    expect(coded.json.firstCall.args[0].error).to.deep.equal({ code: 'HTTP_PAYLOAD_TOO_LARGE', message: 'At most 3', reasonCode: 'too_many_entries' })
+    expect(coded.json.firstCall.args[0].detail.limit).to.equal(3) // the connectors service's own body stays
+    const busy = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } } })
+    expect(busy.json.firstCall.args[0].error.reasonCode).to.equal('repository_busy')
+    expect(busy.setHeader.called).to.equal(false) // no header from the service, none sent
+    const waiting = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } }, headers: { 'retry-after': '5' } })
+    expect(waiting.setHeader.calledWith('Retry-After', '5')).to.equal(true) // the service's own retry hint is passed on with the refusal
+    const odd = await run({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } }, headers: { 'retry-after': 'soon\r\nX: y' } })
+    expect(odd.setHeader.called).to.equal(false) // only a well-formed value
     const c = await run({ statusCode: 409, data: { detail: 'You already have 20 repositories' } })
     expect(c.status.calledWith(409)).to.equal(true)
     expect(c.json.firstCall.args[0]).to.deep.equal({ detail: 'You already have 20 repositories' })
     // a success and a server error still take the usual path
     const ok = await run({ statusCode: 200, data: { stored: [] } })
     expect(ok.status.called).to.equal(false)
+  })
+
+  it('marks a refusal it answers itself, so the access line names why the request failed', async () => {
+    const mark = sinon.stub(accessLog, 'markRequestError')
+    try {
+      execute.resolves({ statusCode: 503, data: { detail: { reasonCode: 'repository_busy', message: 'busy' } } } as never)
+      const res = { status: sinon.stub().returns({ json: sinon.stub() }), setHeader: sinon.stub() }
+      await uploadLocalRepoFiles({ connectorBackend: 'x' } as never)(
+        { user: { userId: 'u1' }, headers: {}, params: { repoKey: 'repo-key-0001' }, body: {} } as never,
+        res as never,
+        sinon.stub(),
+      )
+      expect(mark.calledOnce).to.equal(true)
+      expect(mark.firstCall.args[0]).to.equal(res)
+    } finally {
+      mark.restore()
+    }
   })
 
   it('refuses a request with no signed-in user', async () => {
