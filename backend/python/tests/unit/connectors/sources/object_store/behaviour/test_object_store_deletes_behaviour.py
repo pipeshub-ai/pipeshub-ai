@@ -15,6 +15,7 @@ from object_store_behaviour_fakes import (
     make_connector,
     run_full_sync_task,
     runner_graph,
+    sync_fails,
     sync_with_failed_listing,
 )
 
@@ -201,7 +202,7 @@ class TestFailedListing:
         # the next run lists only what follows it; only the full listing after that may delete.
         await self._synced_then_first_key_deleted(connector, store)
         store.fail_page = 1
-        await connector.run_incremental_sync()
+        await sync_fails(connector.run_incremental_sync)
         store.fail_page = None
 
         await connector.run_incremental_sync()
@@ -345,7 +346,7 @@ class TestBucketDeletedAtTheSource:
         assert BUCKET in db.record_groups
 
         del connector.data_source.stores[BUCKET]
-        await connector.run_sync()
+        await sync_fails(connector.run_sync)
         await connector.run_sync()
 
         assert db.paths() == set()
@@ -369,7 +370,7 @@ class TestBucketDeletedAtTheSource:
         assert BUCKET in db.record_groups
 
         del connector.data_source.stores[BUCKET]
-        await getattr(connector, sync)()
+        await sync_fails(getattr(connector, sync))
         await getattr(connector, sync)()
 
         assert db.paths() == set()
@@ -383,7 +384,7 @@ class TestBucketDeletedAtTheSource:
         await connector.run_sync()
 
         del connector.data_source.stores[BUCKET]
-        await connector.run_sync()
+        await sync_fails(connector.run_sync)
 
         assert db.paths() == {path("a.txt")}
         assert db.deleted == []
@@ -396,11 +397,11 @@ class TestBucketDeletedAtTheSource:
         await connector.run_sync()
 
         del connector.data_source.stores[BUCKET]
-        await connector.run_sync()
+        await sync_fails(connector.run_sync)
         connector.data_source.stores[BUCKET] = store
         await connector.run_incremental_sync()
         del connector.data_source.stores[BUCKET]
-        await connector.run_sync()
+        await sync_fails(connector.run_sync)
 
         assert db.paths() == {path("a.txt")}
         assert BUCKET in db.record_groups
@@ -412,7 +413,7 @@ class TestBucketDeletedAtTheSource:
         await connector.run_sync()
 
         store.fail_page = 0
-        await connector.run_sync()
+        await sync_fails(connector.run_sync)
 
         assert db.paths() == {path("a.txt")}
         assert BUCKET in db.record_groups

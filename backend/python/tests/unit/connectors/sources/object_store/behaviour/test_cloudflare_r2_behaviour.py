@@ -192,7 +192,7 @@ class TestTokens:
         with pytest.raises(ConnectorInitError) as refused:
             await connector.test_connection_and_access()
 
-        assert "AccessDenied: Access Denied" in str(refused.value)
+        assert "(AccessDenied)" in str(refused.value)
         assert "Admin Read only" in str(refused.value)
         assert "s3:" not in str(refused.value)
 

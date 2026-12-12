@@ -23,7 +23,7 @@ from app.services.graph_db.common.record_visibility import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.connectors.core.base.connector.connector_service import BaseConnector
     from app.models.entities import FileRecord, Record
@@ -551,14 +551,23 @@ def idle_write(graph: AsyncMock) -> dict[str, Any]:
     return writes[0]
 
 
-async def sync_with_failed_listing(connector: BaseConnector) -> None:
-    """Azure Blob fails the run when a listing fails, so it shows as failed (PP-334); the others return."""
+async def sync_fails(sync: Callable[[], Awaitable[None]]) -> None:
+    """A run in which every bucket it tried was refused or failed ends as failed, its records kept.
+
+    Azure Blob and the S3-compatible connectors (S3, MinIO, R2) fail it; GCS returns.
+    """
     import pytest
 
     from app.connectors.sources.azure_blob.connector import AzureBlobConnector
+    from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
 
-    if isinstance(connector, AzureBlobConnector):
+    if isinstance(sync.__self__, (AzureBlobConnector, S3CompatibleBaseConnector)):
         with pytest.raises(RuntimeError, match="sync failed"):
-            await connector.run_incremental_sync()
+            await sync()
     else:
-        await connector.run_incremental_sync()
+        await sync()
+
+
+async def sync_with_failed_listing(connector: BaseConnector) -> None:
+    """The one bucket's listing failed, so no bucket synced."""
+    await sync_fails(connector.run_incremental_sync)

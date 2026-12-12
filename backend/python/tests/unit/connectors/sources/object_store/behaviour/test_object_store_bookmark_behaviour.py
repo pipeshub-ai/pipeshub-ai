@@ -14,6 +14,7 @@ from object_store_behaviour_fakes import (
     FakeObjectStore,
     FakeRecordsDb,
     make_connector,
+    sync_fails,
     sync_with_failed_listing,
 )
 
@@ -141,7 +142,7 @@ class TestChangesDuringTheListing:
         """The resumed run bookmarks by the start of the listing it resumes, not its own start."""
         await self._synced(connector, store)
         store.fail_page = 1
-        await connector.run_incremental_sync()
+        await sync_fails(connector.run_incremental_sync)
         store.fail_page = None
         store.put("b.txt", "b, second revision")
         store.clock += timedelta(minutes=30)
