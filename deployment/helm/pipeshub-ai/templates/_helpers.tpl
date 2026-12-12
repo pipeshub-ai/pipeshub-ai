@@ -1356,7 +1356,8 @@ a chart upgraded ahead of its image would otherwise probe a route the image lack
 The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
 /api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
 such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
-(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness and startup stay deep.
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness follows
+pipeshub-ai.appReadinessPath; the startup probe stays deep.
 */}}
 {{- define "pipeshub-ai.appLivenessPath" -}}
 {{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
@@ -1364,6 +1365,24 @@ such route and would answer 404 until the pod restarts. The deep /api/v1/health 
 {{- $explicit -}}
 {{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
 /api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's readiness probe path. An explicit healthCheck.readinessProbe.path wins. Otherwise /api/v1/health/ready, but
+only for an image whose label lists ready-probes (image.capabilities): it answers 503 until this pod's own query,
+connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so the
+Service sends no traffic to a pod whose Python services are still starting. An older image has no such route and would
+never turn ready, so it keeps the deep /api/v1/health, which answers once Node does.
+*/}}
+{{- define "pipeshub-ai.appReadinessPath" -}}
+{{- $explicit := .Values.healthCheck.readinessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "ready-probes")) "true" -}}
+/api/v1/health/ready
 {{- else -}}
 /api/v1/health
 {{- end -}}

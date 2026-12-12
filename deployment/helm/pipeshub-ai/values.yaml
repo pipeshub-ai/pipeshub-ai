@@ -88,7 +88,8 @@ image:
   # The default is this chart's own image. Set "none" for an image older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
   # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
-  # is not in the default: the liveness probe stays on /api/v1/health until you add it.
+  # is not in the default: the liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the
+  # app's /api/v1/health/ready route): the readiness probe stays on /api/v1/health until you add it.
   capabilities: "sandbox-broker,secret-key-file,agent-harness"
 
 imagePullSecrets: []
@@ -401,6 +402,13 @@ healthCheck:
   
   # Readiness probe configuration
   readinessProbe:
+    # Where the readiness probe asks. Empty picks the path from image.capabilities: /api/v1/health/ready when the list
+    # has `ready-probes`, else /api/v1/health. The ready route answers 503 until this pod's own query, connectors and
+    # indexing services (and the Knowledge Hub read service when it runs) have each answered once since Node started,
+    # then 200 without asking again, so a shared outage cannot take every pod out of the Service at once. The deep
+    # route answers 200 as soon as Node does, while those services may still be starting. An image without the ready
+    # route answers 404 and never turns ready, so name it here only when every image you run has it.
+    path: null
     initialDelaySeconds: 30
     periodSeconds: 10
     timeoutSeconds: 5
@@ -412,7 +420,7 @@ healthCheck:
     # the process alone, no store or service call) when the list has `live-probes`, else /api/v1/health. The deep route
     # also probes the connectors service (up to 4.5 s), which can push a busy pod's answer past timeoutSeconds and get
     # it restarted. An image without the live route answers it 404, so name it here only when every image you run
-    # has it. Readiness and the startup probe stay on /api/v1/health.
+    # has it. The startup probe stays on /api/v1/health; readiness follows readinessProbe.path.
     path: null
     initialDelaySeconds: 120
     periodSeconds: 15

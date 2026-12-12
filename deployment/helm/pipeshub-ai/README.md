@@ -846,6 +846,21 @@ keep the old one-pod limit. Otherwise nothing needs to change. A
 the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
 now refused.
 
+## App probes
+
+| Probe | Path | Why |
+| --- | --- | --- |
+| startup | `/api/v1/health` | answers once Node does; it never waits for the Python services, so a slow first start (imports, a model download) is not restarted |
+| readiness | `/api/v1/health/ready` when `image.capabilities` lists `ready-probes`, else `/api/v1/health`; `healthCheck.readinessProbe.path` wins | the ready route answers 503 until this pod's query, connectors and indexing services (and the Knowledge Hub read service when it runs) have each answered once, so a new pod gets no traffic while they start |
+| liveness | `/api/v1/health/live` when `image.capabilities` lists `live-probes`, else `/api/v1/health`; `healthCheck.livenessProbe.path` wins | the live route reads no store, so a slow dependency cannot restart a healthy pod |
+
+The ready route is a startup gate: once every local service has answered it stays ready without asking again. A store
+or service that slows down on every pod at once therefore cannot take every pod out of the Service together. A service
+that stops later is restarted by the container's process monitor; `/api/v1/health` and `/api/v1/health/services`
+report the current state. Services whose address is on another host (for example parsing with `parsing.enabled`) are
+not waited for. An image without the ready route answers it 404 and never turns ready: add `ready-probes` to
+`image.capabilities` only for an image whose `ai.pipeshub.capabilities` label lists it.
+
 ## High-Value Features
 
 - Secret validation with fail-fast messages

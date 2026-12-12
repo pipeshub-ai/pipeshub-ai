@@ -285,6 +285,9 @@ spec:
               mountPath: /run/pxh-monitoring
             {{- end }}
           {{- if .Values.healthCheck.startupProbe.enabled }}
+          # Stays on /api/v1/health, which answers once Node does. Waiting here for the Python services would restart a
+          # pod whose first start (imports on a slow node, a model download) outlasts the probe's window; readiness
+          # holds the traffic back instead, and never restarts anything.
           startupProbe:
             httpGet:
               path: /api/v1/health
@@ -296,7 +299,7 @@ spec:
           {{- end }}
           readinessProbe:
             httpGet:
-              path: /api/v1/health
+              path: {{ include "pipeshub-ai.appReadinessPath" . | quote }}
               port: backend
             initialDelaySeconds: {{ .Values.healthCheck.readinessProbe.initialDelaySeconds }}
             periodSeconds: {{ .Values.healthCheck.readinessProbe.periodSeconds }}
