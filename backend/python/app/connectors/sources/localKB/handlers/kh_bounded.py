@@ -100,11 +100,10 @@ async def read_inside(
         begin = position.skip
         if carry is not None and items:
             # Looked for in the whole batch: a row removed before the skip point moves the first unread row back past it.
+            # A batch that does not hold it (the row itself was removed) is kept whole, from its first row: a row may be
+            # read twice, none is lost, including when the batch is now shorter than the skip point.
             found = next((i for i, item in enumerate(items) if item.id == carry), None)
-            if found is not None:
-                begin, carry = found, None
-            elif items[position.skip:]:
-                carry = None
+            begin, carry = (found if found is not None else 0), None
         rows = items[begin:]
         has_next = bool(response.pagination and response.pagination.hasNext)
         following = Position(
@@ -160,6 +159,9 @@ class BoundedCursor:
     bound: str | None = None
     #: When the page was issued (epoch seconds), stamped only when it carries ``listing_ext``; 0 when not stamped.
     issued_at: int = 0
+    #: The (id, type) of the node the listing was read under, ``(None, None)`` for the root, stamped only when it carries
+    #: ``listing_ext``; None when the cursor holds none (or a malformed one).
+    parent: tuple[str | None, str | None] | None = None
 
 
 def bound_key(sources: Mapping[str, Iterable[str]] | None) -> str:
@@ -172,7 +174,7 @@ def bound_key(sources: Mapping[str, Iterable[str]] | None) -> str:
 
 def encode_bounded_cursor(
     mode: str, seen: int, position: Position | None = None, params: Mapping[str, object] | None = None,
-    *, bound: str | None = None,
+    *, bound: str | None = None, parent: tuple[str | None, str | None] | None = None,
 ) -> str:
     """A next-page cursor for a listing read inside a bound. Not signed, and
     need not be: every row it leads to is checked against the bound again, so
@@ -190,6 +192,8 @@ def encode_bounded_cursor(
         payload["t"] = int(time.time())     # an extended listing's cursor is short-lived; see EXT_CURSOR_MAX_AGE
         if position is not None and position.anchor is not None:
             payload["a"] = position.anchor  # only with an extension: any other cursor is what it was
+        if parent is not None:
+            payload["o"] = list(parent)     # where it was read: another node's cursor is refused
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return _CURSOR_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -230,6 +234,9 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     anchor = payload.get("a") if isinstance(params, dict) and params.get("listing_ext") is not None else None
     if not isinstance(anchor, str) or anchor == "":
         anchor = None       # the anchor only keeps a resumed read from repeating a row: a malformed one is none
+    place = payload.get("o") if isinstance(params, dict) and params.get("listing_ext") is not None else None
+    parent = (place[0], place[1]) if isinstance(place, list) and len(place) == 2 and all(
+        v is None or isinstance(v, str) for v in place) else None
     valid = (
         (bound is None or isinstance(bound, str)) and
         isinstance(issued_at, int) and not isinstance(issued_at, bool) and issued_at >= 0 and
@@ -241,4 +248,4 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     )
     if not valid:
         raise ValueError("unreadable cursor")
-    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip, anchor=anchor), params, bound, issued_at)
+    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip, anchor=anchor), params, bound, issued_at, parent)

@@ -218,7 +218,9 @@ class TestAnActiveListing:
         assert listing.prepared_with == ["1"]
         assert scopes_seen == [True]
         kwargs = service.get_nodes.await_args.kwargs
-        assert kwargs["listing"] is listing and kwargs["ext"] == "1" and kwargs["outer_ext"] is None
+        # the ext is the listing's (prepared with it); the service is given none, so its own cursor carries no age limit
+        assert kwargs["listing"] is listing and kwargs["ext"] is None and kwargs["outer_ext"] is None
+        assert listing.prepared_with == ["1"]
 
     async def test_the_prepared_scope_never_reaches_the_service(self) -> None:
         service = _ok_service()
@@ -271,14 +273,14 @@ class TestAnActiveListing:
         service.get_nodes.assert_not_awaited()
 
     async def test_a_bounded_cursor_carries_ext_and_returns_it_as_outer_ext(self) -> None:
-        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "7"}, bound=kh_bounded.bound_key(None))
+        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "7"}, bound=kh_bounded.bound_key(None), parent=(None, None))
         assert decode_bounded_cursor(token).params["listing_ext"] == "7"
         service = _ok_service()
         listing = StubListing()
         with _with_listing(listing) as factory:
             await _call(service, request=_request(), cursor=token)
         assert factory.await_args.kwargs["cursor_ext"] == "7"
-        assert service.get_nodes.await_args.kwargs["outer_ext"] == "7"
+        assert service.get_nodes.await_args.kwargs["outer_ext"] is None and listing.prepared_with == ["7"]
         service.cursor_ext.assert_not_awaited()
 
     async def test_a_limited_root_is_read_through_the_refill_and_the_cursor_it_issues_carries_the_ext(self) -> None:
@@ -446,6 +448,16 @@ class TestExtInTheServiceCursor:
         assert (refused.success, refused.errorCode) == (False, 400)
         fresh = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE - 60) * 1000), SECRET)
         assert (await _page(service, listing=StubListing(), cursor=fresh)).success
+
+    async def test_a_page_read_without_an_ext_has_a_cursor_that_does_not_age_out_under_an_active_listing(
+        self, service: KnowledgeHubService,
+    ) -> None:
+        # The refill reads without an ext: its own (bounded) cursor carries the ext and the age limit.
+        first = await _page(service, listing=StubListing())
+        issued = decode(first.pagination.nextCursor, SECRET)
+        assert "ext" not in issued.filters
+        old = encode(dataclasses.replace(issued, issued_at_ms=issued.issued_at_ms - (EXT_CURSOR_MAX_AGE + 500) * 1000), SECRET)
+        assert (await _page(service, listing=StubListing(), cursor=old)).success
 
     async def test_a_plain_cursor_never_ages_out_by_this_rule(self, service: KnowledgeHubService) -> None:
         first = await _page(service)
@@ -673,11 +685,11 @@ class TestResolvingAnActiveListing:
         service.get_nodes.assert_not_awaited()
 
     async def test_a_bounded_cursor_with_the_same_ext_still_resumes(self) -> None:
-        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "1"}, bound=kh_bounded.bound_key(None))
+        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "1"}, bound=kh_bounded.bound_key(None), parent=(None, None))
         service = _ok_service()
         with _with_listing(StubListing()):
             await _call(service, request=_request({"k": "1"}), cursor=token)
-        assert service.get_nodes.await_args.kwargs["outer_ext"] == "1"
+        assert service.get_nodes.await_args.kwargs["outer_ext"] is None
 
 
 class TestExtReachesNoProvider:
