@@ -9,8 +9,20 @@ import {
   formatWeekdayName,
   formatWeekdayTime,
 } from '../dates';
+import { inZone } from './in-zone';
 
 const AT = Date.UTC(2026, 10, 9, 15, 30);
+
+describe('dates: the clock time follows the reader time zone, whole-hour or not', () => {
+  // 15:30 UTC on 9 Nov 2026
+  it.each([
+    ['UTC', '3:30 PM'],
+    ['Asia/Kolkata', '9:00 PM'],
+    ['America/St_Johns', '12:00 PM'],
+  ])('%s', (zone, want) => {
+    expect(inZone(zone, () => formatTime(AT, 'en-US')).replace(/\s/g, ' ')).toBe(want);
+  });
+});
 
 describe('dates: one way to write a date, by the reader locale', () => {
   it('writes the same instant in each locale its own way', () => {
@@ -33,7 +45,6 @@ describe('dates: one way to write a date, by the reader locale', () => {
 
   it('has the compact shapes the lists use', () => {
     expect(formatDayMonth(AT, 'en-US')).toBe('Nov 9');
-    expect(formatTime(AT, 'en-US')).toMatch(/\d{1,2}:30/);
     expect(formatWeekdayTime(AT, 'en-US')).toMatch(/^Mon/);
     expect(formatWeekdayDateTime(AT, 'en-US', false)).not.toMatch(/2026/);
     expect(formatWeekdayDateTime(AT, 'en-US', true)).toMatch(/2026/);
