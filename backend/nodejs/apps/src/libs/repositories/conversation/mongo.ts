@@ -3453,12 +3453,19 @@ export class MongoConversationRepository implements ConversationRepository {
   async listRedactedRecordIds(
     orgId: string,
     recordIds: readonly string[],
+    opts: { finished?: boolean } = {},
   ): Promise<string[]> {
     const ids = redactableRecordIds(recordIds);
     if (!validIds(orgId) || ids.length === 0) return [];
     const org = String(oid(orgId));
     const found = await RedactedRecord.find(
-      { _id: { $in: ids.map((id) => `${org}/${id}`) }, orgId: oid(orgId) },
+      {
+        _id: { $in: ids.map((id) => `${org}/${id}`) },
+        orgId: oid(orgId),
+        ...(opts.finished === true && {
+          version: { $gte: CURRENT_REDACTION_VERSION },
+        }),
+      },
       { recordId: 1 },
     ).lean();
     const redacted = new Set(found.map((r) => r.recordId));

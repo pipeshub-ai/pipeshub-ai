@@ -4176,6 +4176,7 @@ export class PgConversationRepository
   async listRedactedRecordIds(
     orgId: string,
     recordIds: readonly string[],
+    opts: { finished?: boolean } = {},
   ): Promise<string[]> {
     const ids = redactableRecordIds(recordIds);
     if (!oidOf(orgId) || ids.length === 0) return [];
@@ -4183,8 +4184,13 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ record_id: string }>(
         `/* pipeshub:conversation.redacted_records */ SELECT r.record_id FROM conversation.redacted_records r
-          WHERE r.org_id = $1 AND r.id = ANY($2::text[])`,
-        [k.orgId, ids.map((id) => `${k.orgId}/${id}`)],
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[]) AND (NOT $3::boolean OR r.version >= $4)`,
+        [
+          k.orgId,
+          ids.map((id) => `${k.orgId}/${id}`),
+          opts.finished === true,
+          CURRENT_REDACTION_VERSION,
+        ],
       );
       const redacted = new Set(rows.map((r) => r.record_id));
       return ids.filter((id) => redacted.has(id));

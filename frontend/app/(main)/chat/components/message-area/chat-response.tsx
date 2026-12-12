@@ -1948,7 +1948,13 @@ export const ChatResponse = React.memo(function ChatResponse({
 
       {/* The answer is withheld (see `answerHidden`): say why. Lost access offers to ask again with today's access; a
           check that could not run offers to try the check again, since asking again would meet the same failure. */}
-      {!unanswered && answerHidden && (
+      {/* A row whose whole answer came from deleted sources has nothing left to withhold: say the sources were deleted. */}
+      {!unanswered && answerHidden && removedScope !== null && (
+        <Flex mt="3">
+          <SourceRemovedNotice scope={removedScope} />
+        </Flex>
+      )}
+      {!unanswered && answerHidden && removedScope !== 'whole' && (
         <Flex
           data-testid="answer-hidden"
           // No tabs sit above the notice, so it needs its own gap from the question and its time.

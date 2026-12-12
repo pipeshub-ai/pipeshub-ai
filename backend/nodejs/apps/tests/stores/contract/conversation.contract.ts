@@ -2686,6 +2686,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect(await repo.listRedactedRecordIds(w.org, [])).to.deep.equal([]);
       });
 
+      it('lists as finished only the records whose every redaction step ran, and none a newer request reopened', async () => {
+        const org = fx.newId();
+        await repo.requestRedaction(org, ['done', 'pending'], 'r1');
+        await repo.redactRecordText(org, ['done', 'pending'], { request: 'r1' });
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'], { finished: true })).to.deep.equal([]);
+        await repo.finishRedaction(org, ['done'], 'r1');
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'], { finished: true })).to.deep.equal(['done']);
+        expect(await repo.listRedactedRecordIds(org, ['done', 'pending'])).to.deep.equal(['done', 'pending']);
+        await repo.requestRedaction(org, ['done'], 'r2');
+        expect(await repo.listRedactedRecordIds(org, ['done'], { finished: true })).to.deep.equal([]);
+        expect(await repo.listRedactedRecordIds(fx.newId(), ['done'], { finished: true })).to.deep.equal([]);
+      });
+
       it('a record only read by an answer that finished after its redaction is found and cleared by the next one', async () => {
         const org = fx.newId(), user = fx.newId();
         // The org's last record is deleted while a run that read it is still going: the redaction finds no text.

@@ -42,6 +42,25 @@ afterEach(() => {
   useChatStore.setState({ activeSlotId: null, slots: {} });
 });
 
+describe('ChatResponse hidden answer whose sources were deleted', () => {
+  it('an answer that came only from deleted sources says so, not that sharing changed, and offers no Ask again', () => {
+    renderRow({ answer: '', answerHidden: { redacted: true, reason: 'no_longer_accessible' }, sourceRemoved: { scope: 'whole' } });
+    expect(screen.getByTestId('source-removed-notice').textContent).toBe(
+      'This answer came only from sources that were deleted, so it was removed.',
+    );
+    expect(screen.queryByTestId('answer-hidden')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('an answer that lost part to a deleted source and is hidden for the rest says both', () => {
+    renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' }, sourceRemoved: { scope: 'part' } });
+    expect(screen.getByTestId('source-removed-notice').textContent).toBe(
+      'Part of this answer came from a source that was deleted, so that part was removed.',
+    );
+    expect(screen.getByTestId('answer-hidden').textContent).toContain('This answer is hidden because it used a source you no longer have access to');
+  });
+});
+
 describe('ChatResponse hidden answer', () => {
   it('shows the question and the lost-access notice instead of the answer actions', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });

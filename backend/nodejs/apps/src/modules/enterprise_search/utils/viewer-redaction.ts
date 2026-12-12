@@ -701,6 +701,7 @@ const askReadable = async (
 /** What a check reads of a cited document's metadata. */
 interface CitedMeta {
   recordId?: string;
+  recordDeleted?: boolean;
   webUrl?: string;
   origin?: string;
   sourceKind?: string;
@@ -1160,6 +1161,34 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     };
   };
 
+  // A deleted record whose redaction finished everywhere took its text out of the row (`sourceRemoved`): that is no
+  // access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it read)
+  // and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
+  const goneAsked = new Set<string>();
+  for (const m of checked) {
+    for (const c of m.citations ?? [])
+      if (metaOf(c)?.recordDeleted === true) {
+        const id = recordIdOf(c);
+        if (id !== undefined) goneAsked.add(id);
+      }
+    if (
+      (m as { sourceRemoved?: { scope?: unknown } }).sourceRemoved?.scope !==
+      undefined
+    )
+      for (const id of readOf(m).ids) goneAsked.add(id);
+  }
+  const gone = new Set(
+    goneAsked.size === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(
+          viewer.orgId,
+          [...goneAsked],
+          {
+            finished: true,
+          },
+        ),
+  );
+
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
   const readable = await readableRecordIds(
@@ -1230,8 +1259,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       }
       const id = recordIdOf(c);
       const url = webUrlOf(c);
-      if (id !== undefined) ids.push(id);
-      else if (url !== undefined) {
+      if (id !== undefined) {
+        if (!gone.has(id)) ids.push(id);
+      } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
       } else if (metaOf(c) === undefined) unknown = true;
     }
@@ -1250,7 +1280,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
     const read = readOf(m);
-    ids.push(...read.ids);
+    ids.push(...read.ids.filter((id) => !gone.has(id)));
     if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };

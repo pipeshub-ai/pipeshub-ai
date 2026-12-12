@@ -1635,6 +1635,8 @@ export interface ConversationRepository {
   listRedactedRecordIds(
     orgId: string,
     recordIds: readonly string[],
+    /** `finished`: only those whose redaction is finished at `CURRENT_REDACTION_VERSION` (`finishRedaction`). */
+    opts?: { finished?: boolean },
   ): Promise<string[]>;
   /**
    * Records the redaction request of the records (committed on its own): from here they are requested and unfinished
