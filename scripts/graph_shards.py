@@ -57,6 +57,14 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_people_candidates_real_backends.py",  # 217 s on Neo4j
         "tests/integration/graph_db/test_records_matching_real_backends.py",  # 80 s on Neo4j
         "tests/integration/graph_db/test_kh_author_filter_real_backends.py",  # 75 s on Neo4j
+        # Moved out of the last shard once #7887 took test_unplaced[3]'s 15 minutes off shard 2 (Neo4j seconds in run 48944066198, shard 4).
+        "tests/integration/graph_db/test_restricted_page_search_real_backends.py",  # 114 s
+        "tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py",  # 90 s
+        "tests/integration/test_connector_delete_vector_cleanup_e2e.py",  # 82 s
+        "tests/integration/graph_db/test_record_diagnostics_provider_real_backends.py",  # 79 s
+        "tests/integration/graph_db/test_agent_engine_profile.py",  # 70 s
+        "tests/integration/graph_db/test_knowledge_hub_file_size_fallback.py",  # 63 s
+        "tests/integration/graph_db/test_hidden_collection_grep_scope_real_backends.py",  # 48 s
     ),
     3: (
         "tests/integration/test_tool_bounds_neo4j_e2e.py",  # 5.1 / 0
