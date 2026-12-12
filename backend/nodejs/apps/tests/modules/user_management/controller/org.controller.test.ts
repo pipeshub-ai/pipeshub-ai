@@ -2087,10 +2087,10 @@ describe('OrgController - additional coverage', () => {
     for (const [label, svg] of [
       ['an svg: prefix', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>'],
       ['another prefix bound to SVG', '<svg xmlns:foo="http://www.w3.org/2000/svg"><foo:script>alert(1)</foo:script></svg>'],
-      ['an XHTML prefix inside foreignObject', '<svg><foreignObject><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script></foreignObject></svg>'],
+      ['an XHTML prefix', '<svg><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script></svg>'],
     ] as const) {
       it(`refuses a script element with ${label}`, () => {
-        expect(refusal(svg)).to.match(/script|foreignObject/)
+        expect(refusal(svg)).to.include('script tags')
       })
     }
 
@@ -2116,6 +2116,41 @@ describe('OrgController - additional coverage', () => {
     it('binds the first of two entity declarations, so a safe first one keeps the link safe', () => {
       const svg =
         '<!DOCTYPE svg [<!ENTITY js "safe"><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
+    for (const [label, svg] of [
+      ['unclosed style elements', `<svg>${'<style>'.repeat(60000)}`],
+      ['unclosed comments', `<svg>${'<!--'.repeat(120000)}`],
+      ['unclosed attribute values', `<svg>${'<a href="'.repeat(50000)}`],
+      ['unclosed CDATA sections', `<svg>${'<![CDATA['.repeat(50000)}`],
+    ] as const) {
+      it(`refuses ${label} in one pass`, () => {
+        const started = Date.now()
+        refusal(svg)
+        expect(Date.now() - started).to.be.below(2000)
+      })
+    }
+
+    for (const [label, svg, message] of [
+      ['an encoding declared past 200 characters', `<?xml version="1.0"${' '.repeat(300)}encoding="ISO-2022-JP"?><svg/>`, 'UTF-8'],
+      ['a link between CDATA sections that hold comment markers', '<svg><text><![CDATA[<!--]]></text><a href="javascript:alert(1)"/><text><![CDATA[-->]]></text></svg>', 'javascript:'],
+      ['a link on an element with a non-ASCII prefix', '<svg xmlns:é="http://www.w3.org/2000/svg"><é:a href="javascript:alert(1)"/></svg>', 'javascript:'],
+      ['a style element whose CDATA holds </style>', '<svg><style><![CDATA[ a{} </style> a { background: url("javascript:alert(1)") } ]]></style></svg>', 'javascript:'],
+      ['a CSS url() between strings that look like a comment', '<svg><style>a{content:"/*"} b{background:url(javascript:x)} c{content:"*/"}</style></svg>', 'javascript:'],
+      ['an xml-stylesheet instruction', '<?xml-stylesheet type="text/css" href="data:text/css,a{}"?><svg/>', 'xml-stylesheet'],
+      ['an ATTLIST default value', '<!DOCTYPE svg [<!ATTLIST a href CDATA "javascript:alert(1)">]><svg><a/></svg>', 'ATTLIST'],
+    ] as const) {
+      it(`refuses ${label}`, () => {
+        expect(refusal(svg)).to.include(message)
+      })
+    }
+
+    it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
+      const svg =
+        '<svg><style>text{content:"url(data:example)"}</style>' +
+        '<!-- <foreignObject> from the export -->' +
+        '<g aria-label="Java Script: training"><rect/></g></svg>'
       ;(controller as any).validateSVG(Buffer.from(svg))
     })
 
