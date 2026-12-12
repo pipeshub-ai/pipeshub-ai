@@ -2231,3 +2231,28 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- end -}}
 {{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
 {{- end }}
+
+{{/*
+The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
+(-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
+thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
+away. .opts (kafka.heapOpts / zookeeper.heapOpts) set to anything is used as given; empty, the heap is half the memory
+limit (at least 128 MiB), as -Xmx and -Xms alike. Takes: opts, limit (a Kubernetes memory quantity), what (for the error).
+*/}}
+{{- define "pipeshub-ai.jvmHeapEnv" -}}
+{{- if .opts }}
+- name: KAFKA_HEAP_OPTS
+  value: {{ .opts | quote }}
+{{- else if .limit }}
+{{- $q := toString .limit }}
+{{- $n := regexFind "^[0-9]+" $q }}
+{{- $unit := trimPrefix $n $q }}
+{{- $perUnit := dict "" 1 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 "K" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 }}
+{{- if or (not $n) (not (hasKey $perUnit $unit)) }}
+{{- fail (printf "%s.resources.limits.memory %q is not a memory quantity the chart can read (a whole number with an optional Ki, Mi, Gi, Ti, K, M, G or T); set %s.heapOpts" .what $q .what) }}
+{{- end }}
+{{- $heap := max 128 (div (div (mul (int64 $n) (int64 (get $perUnit $unit))) 1048576) 2) }}
+- name: KAFKA_HEAP_OPTS
+  value: "-Xmx{{ $heap }}m -Xms{{ $heap }}m"
+{{- end }}
+{{- end -}}
