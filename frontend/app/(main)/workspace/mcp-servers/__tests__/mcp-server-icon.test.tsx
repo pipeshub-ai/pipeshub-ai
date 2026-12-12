@@ -98,6 +98,14 @@ describe('McpServerIcon', () => {
     expect(logo(<McpServerIcon typeId={null} name="Todoist" />)).toBe('todoist icon');
   });
 
+  it('shows the Supabase logo from the catalog file', () => {
+    expect(logoPath(<McpServerIcon typeId="supabase" name="Supabase" />)).toBe('/icons/connectors/supabase.svg');
+  });
+
+  it('does not mistake a Supabase sandbox for Box', () => {
+    expect(logo(<McpServerIcon typeId={null} name="Supabase Sandbox" />)).toBe('supabase icon');
+  });
+
   it('shows the logo of the service a custom server is named after', () => {
     expect(logo(<McpServerIcon typeId={null} name="Notion" />)).toBe('notion icon');
   });

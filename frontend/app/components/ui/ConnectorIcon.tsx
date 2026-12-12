@@ -103,6 +103,7 @@ export type ConnectorType =
   | 'stripe'
   | 'paypal'
   | 'vercel'
+  | 'supabase'
   | 'docusign'
   | 'okta'
   | 'hubspot'
@@ -228,6 +229,7 @@ export const CONNECTOR_ICONS: Record<ConnectorType, { svg: string | null; fallba
   'stripe': { svg: svg('stripe'), fallback: 'payments' },
   'paypal': { svg: svg('paypal'), fallback: 'payments' },
   'vercel': { svg: svg('vercel'), fallback: 'code' },
+  'supabase': { svg: svg('supabase'), fallback: 'storage' },
   'docusign': { svg: svg('docusign'), fallback: 'draw' },
   'okta': { svg: svg('okta'), fallback: 'badge' },
   'hubspot': { svg: svg('hubspot'), fallback: 'hub' },
@@ -287,6 +289,8 @@ const FUZZY_MATCH_RULES: Array<[string, ConnectorType, boolean?]> = [
   ['azure-storage', 'azure-blob'],
   ['local-filesystem', 'local-fs'], ['local-fs', 'local-fs'], ['localfs', 'local-fs'],
   ['local-files', 'local-fs'],
+  // Before `box`, which is inside "Supabase Sandbox".
+  ['supabase', 'supabase'],
   ['dropbox', 'dropbox'], ['smartlead', 'smartlead', true], ['box', 'box'],
   ['minio', 'minio'], ['nextcloud', 'nextcloud'],
   ['cloudflare-r2', 'cloudflare-r2'], ['cloudflarer2', 'cloudflare-r2'],
