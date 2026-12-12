@@ -785,7 +785,7 @@ def start_limits(
             start = min(start, pressure_floor(pool, ceiling_for(pool, ceilings), worker_count))
         else:
             start = min(start, _target_for(pool, snap, ceilings, worker_count, heavy_working_set_gb))
-        values[pool] = max(1, start)
+        values[pool] = start if warm.get(pool) == 0 else max(1, start)  # a pool with no room at all (ceiling 0) stays 0
     return Limits(values=values)
 
 

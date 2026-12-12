@@ -273,7 +273,7 @@ class ResourceGovernor:
         self._registry = LimitRegistry(self._start_limits)
         self._state = start_state(self._start_limits, warm_start_limits(self._ceilings))
         self._container = (
-            auto.link(container_fleet, self._ceilings, self._logger) if auto is not None and not remote_parse_slots else None
+            auto.link(container_fleet, self._ceilings, self._logger, initial_snapshot, self._policy_working_set()) if auto is not None and not remote_parse_slots else None
         )
 
         # Adaptive record concurrency (``None`` sources: static limits, exactly what the policy alone sets). The tick raises the index
@@ -593,8 +593,12 @@ class ResourceGovernor:
                             await self._startup_brake_once()
                         except asyncio.CancelledError:
                             raise
-                        except Exception:
-                            self._logger.exception("ResourceGovernor start-up look failed; keeping previous limits")
+                        except Exception as exc:
+                            from app.utils.error_class import (
+                                log_failure,  # imported here: the lane child processes import this module and must print nothing
+                            )
+
+                            log_failure(self._logger, "governor.startup_look", exc, note="keeping previous limits")
                     delay /= STARTUP_BRAKE_STEPS + 1
                 first = False
                 await self._sleep(delay)
@@ -778,7 +782,9 @@ class ResourceGovernor:
         never change what the policy decides afterwards.
         """
         now = self._clock()
-        snapshot = await asyncio.to_thread(self._probe.snapshot)
+        # A peek commits nothing (no CPU counter, no baseline calibration): the first full sample reads exactly what it would have without the looks.
+        peek = getattr(self._probe, "peek", None) or self._probe.snapshot
+        snapshot = await asyncio.to_thread(peek)
         changed: list[tuple[Pool, int, int]] = []
         with self._state_lock:
             current = self._registry.snapshot()

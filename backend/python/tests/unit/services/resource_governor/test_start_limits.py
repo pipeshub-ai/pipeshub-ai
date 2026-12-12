@@ -11,6 +11,7 @@ import asyncio
 import logging
 import random
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -38,6 +39,9 @@ from app.services.resource_governor.policy import (
     startup_brake,
     warm_start_limits,
 )
+
+if TYPE_CHECKING:
+    from app.services.resource_governor.probe import SystemResourceProbe
 
 GIB = 1024 ** 3
 
@@ -459,3 +463,96 @@ async def test_the_record_tick_of_a_cool_start_begins_at_the_warm_start() -> Non
         assert governor._record.limit(Pool.INDEX_HEAVY) == governor.limit(Pool.INDEX_HEAVY) == warm.get(Pool.INDEX_HEAVY) > 2
     finally:
         rig.close()
+
+
+# --- review points: peek, collapsed pool, failure logging ----------------------------------------------------------------------
+
+
+def _system_probe(monkeypatch: pytest.MonkeyPatch, now: list[float]) -> tuple[SystemResourceProbe, dict[str, int]]:
+    from app.services.resource_governor import probe as probe_module
+
+    usage = {"usec": 1_000_000}
+    monkeypatch.setattr(probe_module, "_resolve_cpu_quota", lambda: 4.0)
+    monkeypatch.setattr(probe_module, "_resolve_memory", lambda: (8 * GIB, 3 * GIB, "test"))
+    monkeypatch.setattr(probe_module, "_resolve_cpu_usage_usec", lambda: (usage["usec"], "cgroup_v2"))
+    monkeypatch.setattr(probe_module, "_cgroup_v2_cpu_throttled_usec", lambda: None)
+    monkeypatch.setattr(probe_module, "_ancestor_cpu", lambda: None)
+    monkeypatch.setattr(probe_module, "_cpu_pressure", lambda: None)
+    return probe_module.SystemResourceProbe(clock=lambda: now[0]), usage
+
+
+def test_a_peek_commits_no_cpu_counter_and_no_baseline_calibration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first full sample after the looks reads what it would have read without them: the same CPU window and the same baseline."""
+    readings = []
+    for with_peeks in (True, False):
+        now = [0.0]
+        probe, usage = _system_probe(monkeypatch, now)
+        probe.snapshot()  # the governor's own first read, at construction
+        now[0], usage["usec"] = 5.0, 3_000_000
+        if with_peeks:
+            peeked = probe.peek()
+            assert peeked.cpu_utilisation is None and peeked.mem_working_set_raw_bytes == 3 * GIB
+            now[0], usage["usec"] = 10.0, 5_000_000
+            probe.peek()
+        now[0], usage["usec"] = 15.0, 7_000_000
+        readings.append(probe.snapshot())
+    assert readings[0] == readings[1]
+    assert readings[0].cpu_utilisation == pytest.approx(6_000_000 / (15.0 * 1_000_000 * 4.0))  # 15 s since the construction read
+    assert readings[0].mem_baseline_bytes is None  # still calibrating: the peeks did not count
+
+
+@pytest.mark.asyncio
+async def test_the_looks_peek_and_never_take_a_snapshot() -> None:
+    calls: list[str] = []
+
+    class Spy:
+        def snapshot(self) -> ResourceSnapshot:
+            calls.append("snapshot")
+            return _snap(0.80, cpus=4.0, limit_gib=6.5)
+
+        def peek(self) -> ResourceSnapshot:
+            calls.append("peek")
+            return _snap(0.80, cpus=4.0, limit_gib=6.5)
+
+    governor = _governor(_snap(0.80, cpus=4.0, limit_gib=6.5))
+    governor._probe = Spy()
+    await governor._startup_brake_once()
+    assert calls == ["peek"]
+
+
+def test_a_collapsed_pool_stays_at_zero_on_a_hot_start() -> None:
+    snap = _snap(0.85, cpus=4.0, limit_gib=6.5)
+    ceilings = resolve_ceilings(snap, None, 1, reserve_embedding_cpus=True)  # MAX_CONCURRENT_INDEXING=1: no room for a light tier
+    assert ceilings.index_light == 0
+    limits = start_limits(snap, ceilings)
+    assert limits.get(Pool.INDEX_LIGHT) == 0
+    assert limits.get(Pool.INDEX_HEAVY) >= 1
+
+
+@pytest.mark.asyncio
+async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_loop_goes_on(caplog: pytest.LogCaptureFixture) -> None:
+    governor = _governor(_snap(0.45, cpus=4.0, limit_gib=6.5), interval=15.0)
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) >= 4:
+            governor._running = False
+
+    async def boom() -> None:
+        raise OSError("probe gone")
+
+    ran: list[str] = []
+    original = governor._sample_once
+
+    async def sample() -> None:
+        ran.append("full")
+        await original()
+
+    governor._sleep, governor._startup_brake_once, governor._sample_once = fake_sleep, boom, sample  # type: ignore[method-assign]
+    with caplog.at_level(logging.DEBUG, logger="test.start_limits"):
+        await governor.run()
+    assert ran == ["full"]
+    lines = [r for r in caplog.records if "governor.startup_look" in r.getMessage() or getattr(r, "event", "") == "governor.startup_look"]
+    assert len(lines) == 2  # one per look, each through log_failure, none through logger.exception
+    assert all(r.exc_info is None or r.levelno >= logging.WARNING for r in lines)
