@@ -523,10 +523,15 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         # call binds if either reading fits the signature, and the one that fits picks the argument.
         # The second reading is for a call through a class (``C.f(obj, x)``, a name in CamelCase): an instance's ``obj.f(a, b, ...)`` with
         # more arguments than the method takes is another function's call, not this one with its receiver passed twice.
-        through_a_class = is_method and isinstance(call.func.value, ast.Name) and call.func.value.id[:1].isupper()  # type: ignore[attr-defined]
-        offset = next((o for o in ((1, 0) if through_a_class else (1,) if is_method else (0,)) if _binds(call, fn, o)), None)
-        if offset is None:
+        receiver = call.func.value if is_method else None  # type: ignore[attr-defined]
+        through_a_class = (isinstance(receiver, ast.Name) and receiver.id[:1].isupper()) or (
+            isinstance(receiver, ast.Attribute) and (receiver.attr[:1].isupper() or receiver.attr == "__class__"))
+        readings = (1, 0) if through_a_class else (1,) if is_method else (0,)
+        offset = next((o for o in readings if _binds(call, fn, o)), None)
+        if offset is None and _signature_is_the_defs(fn):
             continue  # a call by the same name of another function: it could not be a call of this one
+        if offset is None:
+            offset = readings[0]  # a decorator may change what a call passes: the call counts, read as the usual one
         bound += 1
         passed: ast.AST | None = None
         if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
@@ -540,6 +545,21 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
     return bound > 0  # nothing that could bind to it calls it: unknown, as when nothing calls it at all
+
+
+# Decorators that leave a function's signature as written. Any other (a wrapper that adds, removes or renames a parameter) means a call
+# may pass what the ``def`` does not take, so no call of it is set aside.
+SIGNATURE_PRESERVING = {"override", "staticmethod", "classmethod", "abstractmethod", "final", "cache", "lru_cache", "cached_property"}
+
+
+def _signature_is_the_defs(fn: ast.AST) -> bool:
+    assert isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+    for decorator in fn.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        name = target.attr if isinstance(target, ast.Attribute) else target.id if isinstance(target, ast.Name) else ""
+        if name not in SIGNATURE_PRESERVING:
+            return False
+    return True
 
 
 def _binds(call: ast.Call, fn: ast.AST, offset: int) -> bool:
