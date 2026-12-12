@@ -11,6 +11,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING
 
+import asyncpg
 import pytest
 
 from tests.integration.graph_db import people_lookup_support as cases
@@ -38,12 +39,22 @@ class Store:
         mapped = with_org_ids(world, self.org_ids)
         await seed_into(self.provider, mapped, org_scope=self.org_ctx)
         await cases.write_names(self.provider, mapped, org_scope=self.org_ctx)
-        # A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
-        # every record; a served database has them.
-        with self.org_ctx(next(iter(self.org_ids.values()))):
+        await self.analyze()
+
+    async def analyze(self) -> None:
+        """A served database has statistics, and a bulk load leaves the planner without them, which plans the person's edge join as a
+        nested loop over every record. This ran as the store's role before, which may not analyse: ``permission denied to analyze``, a
+        warning, nothing done. Run as the admin, once the whole world is in, and only on the partitions that hold this store's orgs, so
+        the statistics of the rest of the shared database are as the other tests left them."""
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        try:
+            orgs = list(self.org_ids.values())
             for table in ("graph.nodes", "graph.edges"):
-                await self.provider._q(
-                    lambda tx, table=table: tx.execute(f"/* pipeshub:test.analyze */ ANALYZE {table}"), None)
+                leaves = [r[0] for r in await admin.fetch(f"SELECT DISTINCT tableoid::regclass::text FROM {table} WHERE org_id = ANY($1)", orgs)]
+                for leaf in leaves:
+                    await admin.execute(f"ANALYZE {leaf}")
+        finally:
+            await admin.close()
 
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""
@@ -136,11 +147,11 @@ async def test_generated_worlds(store: Store) -> None:
 
 
 @pytest.mark.stress
-@pytest.mark.timeout(7200)
+@pytest.mark.timeout(1800)  # the nightly's own limit; a larger PEOPLE_SCALE_SIZES run by hand raises it
 async def test_broad_prefix_at_scale(store: Store) -> None:
     """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
-    await cases.check_broad_prefix_at_scale(store, sizes)
+    await cases.check_broad_prefix_at_scale(store, sizes, hidden_decides=True)
 
 
 async def test_empty_name_lists_the_caller_alone(store: Store) -> None:

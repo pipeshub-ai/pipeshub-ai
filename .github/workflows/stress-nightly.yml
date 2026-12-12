@@ -44,3 +44,67 @@ jobs:
 
       - name: Fail if no stress test ran
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/stress.xml" --min-tests 1
+
+  # The integration stress tests that need a PostgreSQL: the people lookup's broad prefix at 2,000 and 20,000 records
+  # (`PEOPLE_SCALE_SIZES`), which no pull-request lane runs (pg-runtime runs `-m integration`, where `skip_stress_tests` skips a stress test).
+  # Both PostgreSQL versions the product supports. Nothing here blocks a pull request.
+  pg-stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          cd backend/python
+          requirements/install.sh dev --project . --editable
+
+      - name: Start and migrate PostgreSQL
+        env:
+          IMAGE: ${{ matrix.pg == '17' && 'pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd' || 'pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782' }}
+        run: |
+          set -euo pipefail
+          docker run -d --name pg-stress-it -p 127.0.0.1:5443:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
+          ready=0
+          for _ in $(seq 1 60); do
+            if pg_isready -h 127.0.0.1 -p 5443 -U postgres; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1 || { echo "::error::PostgreSQL did not start"; docker logs pg-stress-it; exit 1; }
+          python -m venv "$RUNNER_TEMP/migrate-venv"
+          "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
+          # an assignment, not eval "$(...)": a failing helper fails the step instead of leaving the variables empty
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5443/postgres scripts/prepare_pg_test_db.sh pipeshub_stress)
+          eval "$vars"
+          for v in PG_ADMIN_URL PG_CORE_URL PG_CORE_QUERY_URL PG_QUERY_URL PG_NODE_URL PG_RUNTIME_TEST_URL PG_TEST_INDEXING_URL PG_POOLER PG_RUNTIME_SERVICE PG_TEST_MIGRATE_URL PG_TEST_JOBS_URL PG_TEST_MAINTAIN_PYTHON; do
+            test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"
+          done
+
+      - name: Run the PostgreSQL stress tests
+        working-directory: backend/python
+        env:
+          # No external call at collection: LiteLLM would otherwise fetch its model price map.
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+          PEOPLE_SCALE_SIZES: '2000 20000'
+        run: |
+          pytest tests/integration/graph_db/postgres -m "integration and stress" -p no:cacheprovider --timeout=1800 -v -rs --junitxml="$RUNNER_TEMP/pg-stress.xml"
+
+      - name: Fail if no stress test ran, or one skipped
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/pg-stress.xml" --min-tests 1
+
+      - name: Remove the PostgreSQL container
+        if: always()
+        run: docker rm -fv pg-stress-it
