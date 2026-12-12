@@ -97,9 +97,12 @@ import {
   joinLabels,
   MAX_LABEL_CHILD_DEPTH,
   ownWorkLabel,
+  parseTurnLabel,
+  skillLabelsOfRun,
   spawnedChildren,
   TurnLabel,
 } from '../domain/turn-labels';
+import { pipeshub } from '../domain/child-runs';
 import { leftInputs } from '../domain/steering';
 import {
   MAX_SOURCES_READ,
@@ -1670,7 +1673,9 @@ export class ExecutionService {
    * results. `complete` says whether everything was named (false: an earlier run with no label or an incomplete one,
    * or a read that named no record); what is named is checked either way. `truncated`: the tools read more records
    * than are kept, so some are never named. Rejects when the journal or the labels cannot be read, so the caller fails
-   * closed.
+   * closed. Also named: what the agent-written skills and recalled memories it and its children loaded were built on
+   * (`skillLabels`), and, for a child, what its parent handed it (its pinned `inheritedLabel`); a label of either that
+   * cannot be read leaves it `truncated`, so the caller refuses.
    */
   async sourcesUsed(run: HarnessRun): Promise<{
     sources: CheckedSource[];
@@ -1679,11 +1684,21 @@ export class ExecutionService {
   }> {
     const events = await this.runEvents(run.orgId, run.runId);
     const read = await this.sourcesReadOf(run.orgId, events, run.runId, 0);
-    // Past `MAX_SOURCES_READ` the tools' reads are cut: the ids past it are never checked, so the caller refuses.
+    const skills = await this.skillLabelsOf(run.orgId, events, run.runId, 0);
+    const pinned = (await this.store.readClaimSubject(run.orgId, run.runId))
+      ?.pinned?.spec;
+    const inheritedRaw =
+      pinned === undefined ? undefined : pipeshub(pinned)?.inheritedLabel;
+    const inherited =
+      inheritedRaw === undefined ? undefined : parseTurnLabel(inheritedRaw);
+    // Past `MAX_SOURCES_READ` the tools' reads are cut: the ids past it are never checked, so the caller refuses. So
+    // does a skill's or an inherited label that cannot be read: what it named is unknown.
     const truncated =
-      read !== undefined &&
-      !read.complete &&
-      read.recordIds.length >= MAX_SOURCES_READ;
+      (read !== undefined &&
+        !read.complete &&
+        read.recordIds.length >= MAX_SOURCES_READ) ||
+      skills.unread ||
+      inherited === null;
     const used = new Map<string, CheckedSource>();
     const add = (source: CheckedSource): void => {
       used.set(sourceKey(source), source);
@@ -1694,12 +1709,38 @@ export class ExecutionService {
         add({ kind: 'indexed', recordId });
       }
     }
-    for (const label of await this.store.historyLabels(run)) {
+    for (const label of [
+      ...(await this.store.historyLabels(run)),
+      ...skills.labels,
+      ...(inherited === undefined || inherited === null ? [] : [inherited]),
+    ]) {
       if (label?.complete !== true) complete = false;
       // An incomplete label still names what it knows.
       for (const source of label?.sources ?? []) add(source);
     }
     return { sources: [...used.values()], complete, truncated };
+  }
+
+  /** W-04: the `skillLabels` of `runId` and its children's (`skillLabelsOfRun`), to the depth a label is read. */
+  private async skillLabelsOf(
+    orgId: string,
+    events: readonly JournalEvent[],
+    runId: string,
+    depth: number,
+  ): Promise<{ labels: TurnLabel[]; unread: boolean }> {
+    const own = skillLabelsOfRun(events, runId);
+    if (depth >= MAX_LABEL_CHILD_DEPTH) return own;
+    for (const child of spawnedChildren(events, runId)) {
+      const theirs = await this.skillLabelsOf(
+        orgId,
+        await this.runEvents(orgId, child),
+        child,
+        depth + 1,
+      );
+      own.labels.push(...theirs.labels);
+      own.unread ||= theirs.unread;
+    }
+    return own;
   }
 
   /**

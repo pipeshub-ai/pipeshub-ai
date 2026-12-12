@@ -36,6 +36,17 @@ const EARLIER: CheckedSource = {
   recordId: 'rec-earlier-answer-source',
 };
 
+/** A citations event of `runId` carrying the labels of an agent-written skill or a recalled memory it loaded. */
+const skillLoaded = (runId: string, label: unknown) => ({
+  type: 'x.pipeshub.citations.recorded',
+  runId,
+  data: { skillLabels: [{ skill: 'quarterly-notes', label }] },
+});
+/** The claim subject of a child whose parent pinned `inheritedLabel` on it. */
+const inheriting = (inheritedLabel: unknown) => ({
+  pinned: { spec: { extensions: { 'x.pipeshub': { inheritedLabel } } } },
+});
+
 type Used = {
   sources: CheckedSource[];
   complete: boolean;
@@ -336,12 +347,17 @@ describe('W-04: what a run used (ExecutionService.sourcesUsed)', () => {
   const executionsWith = (
     events: Record<string, unknown[]>,
     labels: unknown[],
+    subjects: Record<string, unknown> = {},
   ): ExecutionService =>
     Object.assign(Object.create(ExecutionService.prototype), {
       runJournal: {
         read: async (_org: string, runId: string) => events[runId] ?? [],
       },
-      store: { historyLabels: async () => labels },
+      store: {
+        historyLabels: async () => labels,
+        readClaimSubject: async (_org: string, runId: string) =>
+          subjects[runId] ?? null,
+      },
     }) as ExecutionService;
   const citations = (runId: string, knownRecordIds: string[]) => ({
     type: 'x.pipeshub.citations.recorded',
@@ -411,17 +427,70 @@ describe('W-04: what a run used (ExecutionService.sourcesUsed)', () => {
     ).sourcesUsed(run);
     expect(label).to.include({ complete: false, truncated: false });
   });
+
+  it("names what an agent-written skill or a recalled memory it loaded was built on (skillLabels), its children's too, incomplete or not", async () => {
+    const used = await executionsWith(
+      {
+        'run-1': [
+          skillLoaded('run-1', { complete: true, sources: [RECORD] }),
+          {
+            type: 'child.spawned',
+            runId: 'run-1',
+            data: { childRunId: 'run-child' },
+          },
+        ],
+        'run-child': [
+          skillLoaded('run-child', { complete: false, sources: [EARLIER] }),
+        ],
+      },
+      [],
+    ).sourcesUsed(run);
+    expect(used.sources).to.have.deep.members([RECORD, EARLIER]);
+    expect(used).to.include({ complete: false, truncated: false });
+  });
+
+  it('a skillLabels entry whose label cannot be read leaves the run unconfirmed', async () => {
+    const used = await executionsWith(
+      { 'run-1': [skillLoaded('run-1', { sources: 'not a label' })] },
+      [],
+    ).sourcesUsed(run);
+    expect(used.truncated).to.equal(true);
+  });
+
+  it('a child names what its parent handed it (its pinned inheritedLabel), incomplete or not; one that cannot be read leaves it unconfirmed', async () => {
+    const inherited = await executionsWith({ 'run-1': [] }, [], {
+      'run-1': inheriting({ complete: false, sources: [RECORD] }),
+    }).sourcesUsed(run);
+    expect(inherited).to.deep.equal({
+      sources: [RECORD],
+      complete: false,
+      truncated: false,
+    });
+    const unread = await executionsWith({ 'run-1': [] }, [], {
+      'run-1': inheriting({ sources: 'not a label' }),
+    }).sourcesUsed(run);
+    expect(unread.truncated).to.equal(true);
+  });
 });
 
 describe('W-04: the usual approvals still run while access holds', () => {
   const journal =
-    (events: Record<string, unknown[]>, labels: unknown[]) => () =>
+    (
+      events: Record<string, unknown[]>,
+      labels: unknown[],
+      subjects: Record<string, unknown> = {},
+    ) =>
+    () =>
       (
         Object.assign(Object.create(ExecutionService.prototype), {
           runJournal: {
             read: async (_org: string, runId: string) => events[runId] ?? [],
           },
-          store: { historyLabels: async () => labels },
+          store: {
+            historyLabels: async () => labels,
+            readClaimSubject: async (_org: string, runId: string) =>
+              subjects[runId] ?? null,
+          },
         }) as ExecutionService
       ).sourcesUsed(run);
   const read = (ids: string[]) => ({
@@ -477,6 +546,44 @@ describe('W-04: the usual approvals still run while access holds', () => {
     ).to.equal('ACCESS_LOST');
     expect(lost.control.called).to.equal(false);
   });
+
+  for (const [how, used] of [
+    [
+      'it loaded a skill an agent wrote from it (skillLabels)',
+      journal(
+        {
+          'run-1': [
+            skillLoaded('run-1', { complete: true, sources: [RECORD] }),
+          ],
+        },
+        [],
+      ),
+    ],
+    [
+      'its parent handed it what it read (a child, its pinned inheritedLabel)',
+      journal({ 'run-1': [] }, [], {
+        'run-1': inheriting({ complete: true, sources: [RECORD] }),
+      }),
+    ],
+  ] as const) {
+    it(`a run that read nothing itself but ${how}: it runs while she can open the record, and not once she cannot`, async () => {
+      const access = new InMemoryRecordReadAccess().grant(
+        DANA,
+        RECORD.recordId,
+      );
+      const intact = serviceWith(used, access);
+      await intact.service.decide(approve);
+      expect(intact.control.calledOnce).to.equal(true);
+      access.revoke(DANA, RECORD.recordId);
+      const lost = serviceWith(used, access);
+      expect(
+        await refusal(
+          lost.service.decide({ ...approve, idempotencyKey: 'k-2' }),
+        ),
+      ).to.equal('ACCESS_LOST');
+      expect(lost.control.called).to.equal(false);
+    });
+  }
 
   it('an incomplete earlier label still has what it names checked', async () => {
     const access = new InMemoryRecordReadAccess().grant(DANA, EARLIER.recordId);
@@ -549,6 +656,8 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
           lastSeq: 1,
           ts: '',
         }),
+        lastSeq: async (_org: string, streams: readonly string[]) =>
+          Object.fromEntries(streams.map((stream) => [stream, 1])),
       } as never,
       { prepare: async (append: never) => append as never },
       async (work) => work(undefined),
@@ -590,7 +699,11 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
   });
 
   /** Her other run holds no copy of the grant yet and has no open ask: the grant is only copied to it. */
-  function copyWith(check: Pick<ApprovalSourceCheck, 'lost'>) {
+  function copyWith(
+    check: Pick<ApprovalSourceCheck, 'lost'>,
+    /** Where the other run's stream is now; it moves when the run records something. */
+    streamAt: () => number = () => 1,
+  ) {
     const appended: unknown[] = [];
     const reach = new ConversationGrantReach<undefined>(
       {
@@ -620,6 +733,8 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
           appended.push(append);
           return { streamId: 's', firstSeq: 1, lastSeq: 1, ts: '' };
         },
+        lastSeq: async (_org: string, streams: readonly string[]) =>
+          Object.fromEntries(streams.map((stream) => [stream, streamAt()])),
       } as never,
       { prepare: async (append: never) => append as never },
       async (work) => work(undefined),
@@ -636,6 +751,45 @@ describe('W-04: a conversation grant never answers an ask whose run used a lost 
     const reached = await reach.reach(given);
     expect(reached.shared).to.equal(0);
     expect(appended).to.deep.equal([]);
+  });
+
+  it('a source her other run records while the check runs, and she loses before the copy is written, keeps the copy from it', async () => {
+    let at = 5;
+    let loss: 'denied' | null = null;
+    const { reach, appended } = copyWith(
+      {
+        lost: async (r) => {
+          if (r.runId !== 'run-other') return null;
+          // The check reads the run as it was; meanwhile it records a source, and she loses it.
+          const seen = loss;
+          at += 1;
+          loss = 'denied';
+          return seen;
+        },
+      },
+      () => at,
+    );
+    const reached = await reach.reach(given);
+    expect(reached.shared).to.equal(0);
+    expect(appended).to.deep.equal([]);
+  });
+
+  it('control: a run that moves on while its check runs, every source still readable, is checked again and gets the copy', async () => {
+    let at = 5;
+    let checks = 0;
+    const { reach, appended } = copyWith(
+      {
+        lost: async (r) => {
+          if (r.runId === 'run-other' && checks++ === 0) at += 1;
+          return null;
+        },
+      },
+      () => at,
+    );
+    const reached = await reach.reach(given);
+    expect(reached.shared).to.equal(1);
+    expect(appended).to.have.length(1);
+    expect(checks).to.equal(2);
   });
 
   it('control: with every source readable the grant is copied to her other run as before', async () => {
