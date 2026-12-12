@@ -345,16 +345,18 @@ class TestReviewPoints:
     async def test_epochs_are_ordered_by_the_records_own_sequence_not_by_a_clock(self, tracker, monkeypatch) -> None:
         """Company sizes 6, 1, 6 charge 1200 + 6000 + 3000 = 10200 in the order they happened. Written by clients whose clocks read 10000,
         9000, 11000 (a failover to a host with an earlier clock), a clock order would put the solo crash first and score 12000."""
-        import itertools
         from types import SimpleNamespace
 
         import app.services.messaging.retry_manager as manager
 
-        stamps = itertools.cycle([10_000.0, 9_000.0, 11_000.0])
+        stamp = [0.0]  # one reading per crash: every start of a crash reads the same clock
         # What a clock-ordered build would read: the module's own ``time``. This build reads no clock, so the stub is never called.
-        monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: next(stamps)), raising=False)
+        monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: stamp[0]), raising=False)
+        stamp[0] = 10_000.0
         await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p0")
+        stamp[0] = 9_000.0
         await _die_running(tracker, ["r"], "p1")
+        stamp[0] = 11_000.0
         await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p2")
         assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + ATTEMPT_UNIT + LATER_CHARGE_FLOOR == 10_200
 
