@@ -172,7 +172,7 @@ def test_the_irregular_rule_needs_the_whole_phase_to_grow() -> None:
 
 
 def test_the_flat_sawtooth_is_rarely_called_still_growing() -> None:
-    """TC-9(f): a last-3-floors tail rule would call a flat sawtooth "still growing" in more than a quarter of the
+    """a last-3-floors tail rule would call a flat sawtooth "still growing" in more than a quarter of the
     runs. (Requiring evidence makes the sawtooth inconclusive for lack of evidence more often: another reason.)"""
     got = [series.growth(worlds.flat_sawtooth(s)) for s in range(9000, 9300)]
     assert not [g for g in got if g.verdict == "fail"]

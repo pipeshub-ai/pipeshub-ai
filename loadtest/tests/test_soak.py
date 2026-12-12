@@ -234,7 +234,7 @@ def test_sigkill_leaves_nothing_of_the_host(stub, tmp_path: Path) -> None:
     assert not [p for p in agents if _alive(p)], "the exec client outlived the host"
 
 
-# -- restarts and instances (TC-14) ------------------------------------------------
+# -- restarts and instances ------------------------------------------------
 
 
 def test_restart_and_instances(tmp_path: Path) -> None:
@@ -267,7 +267,7 @@ def test_unsampled_children_are_reported_not_folded(tmp_path: Path) -> None:
     assert max(p for _, p in pts) == pytest.approx(0.0)
 
 
-# -- OOM counter (TC-15) ----------------------------------------------------------------
+# -- OOM counter ----------------------------------------------------------------
 
 
 def test_oom_counter_rebase(tmp_path: Path) -> None:

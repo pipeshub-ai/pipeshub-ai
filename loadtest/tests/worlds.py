@@ -216,7 +216,7 @@ def dip_then_rise(seed: int, seconds: float = 3 * H) -> list:
 
 def unaligned(points: list, seed: int) -> list:
     """The same samples with the sample grid shifted off the 5-minute bucket grid."""
-    off = random.Random(seed ^ 0x5EED).uniform(0, 300)
+    off = random.Random(seed ^ 0x1D3A).uniform(0, 300)
     return [(t + off, v) for t, v in points]
 
 
