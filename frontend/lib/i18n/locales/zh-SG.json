@@ -9619,6 +9619,7 @@
       "files_one": "编辑了 {{count}} 个文件",
       "files_other": "编辑了 {{count}} 个文件",
       "askedYou": "向您提了一个问题",
+      "askedName": "向 {{name}} 提了一个问题",
       "approvals_one": "{{count}} 项批准",
       "approvals_other": "{{count}} 项批准",
       "costSoFar": "目前 {{cost}}"

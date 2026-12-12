@@ -83,3 +83,21 @@ def test_no_measurement_no_reduction() -> None:
 
 def test_too_little_history_is_left_alone() -> None:
     assert _plan(session(1), 95_000) is None
+
+
+def test_a_pinned_history_item_is_never_in_a_reduction_range() -> None:
+    """A run whose host pinned its earlier turns renders them as one item at sequence 0, before the journal's own
+    (``_pinned_items``). It is no journal range: a compaction or clearing that starts there reads the journal after
+    ``-1``, which Node refuses. Reductions start at the journal's first item, and the pinned turns stay verbatim."""
+    from dataclasses import replace
+
+    items = session(8)
+    pinned = replace(items[0], first_seq=0, last_seq=0)
+    with_pin = [pinned, *items]
+    compact = _plan(with_pin, 81_000)
+    assert compact is not None and compact.kind == "compact"
+    assert compact.span.from_seq >= 1
+    assert compact.span == _plan(items, 81_000).span  # type: ignore[union-attr]
+    clear = _plan(with_pin, 60_000, policy=LadderPolicy(keep_recent_turns=3))
+    assert clear is not None and clear.span.from_seq >= 1
+    assert _plan([pinned], 99_000) is None
