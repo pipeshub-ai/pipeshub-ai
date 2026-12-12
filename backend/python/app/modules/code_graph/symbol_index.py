@@ -290,11 +290,29 @@ class SymbolIndex:
                     # `Task IHandler.Handle(..)` is IHandler.Handle's implementation, never `Handle` of its type.
                     self.explicit_impls[row.key] = explicit
                 else:
-                    self.method_index[(row.parent_block_id, row.name)] = row.key
+                    # Overloads share (owner, name): a body holds it (a TS overload's implementation, not its
+                    # signatures), then the first declared -- never the last the key-ordered scan met, which follows
+                    # the record id's hash and so differs between two indexings of one repo.
+                    method = (row.parent_block_id, row.name)
+                    held = self.method_index.get(method)
+                    if held is None or _overload_order(row) < _overload_order(self.rows[held]):
+                        self.method_index[method] = row.key
         if row.kind in CALLABLE_KINDS:
             self.callable_blocks.add(row.key)
         elif row.kind in TYPE_KINDS:
             self._add_type(row)
+
+    def sort(self) -> None:
+        """Put the lists a lookup takes the first of, or folds in order, in source order once the scan is done.
+
+        The scan runs in `_key` order, a hash of the record id, so without this a tie (two same-named candidates,
+        two imports binding one name) went to whichever block hashed first, and a repo indexed again under new
+        record ids got different edges.
+        """
+        order = {key: _source_order(row) for key, row in self.rows.items()}
+        for lists in (self.by_name.values(), self.blocks_by_record.values(), self.declared_types.values()):
+            for keys in lists:
+                keys.sort(key=order.__getitem__)
 
     def _add_type(self, row: BlockRow) -> None:
         """A C++ forward declaration (`class Conn;`) is a type only while no definition of the same qualified name is
@@ -310,6 +328,17 @@ class SymbolIndex:
             self.declared_types.setdefault(path, []).append(row.key)
 
 
+def _source_order(row: BlockRow) -> tuple[str, int, str, str]:
+    """File, line, qualified name (`f`, then `f#2`, for two on one line), key: a block's place in the source,
+    whatever order it was scanned in."""
+    return (row.file_path or "", row.start_line if row.start_line is not None else -1, row.qualified_name or "",
+            row.key)
+
+
+def _overload_order(row: BlockRow) -> tuple[bool, tuple[str, int, str, str]]:
+    return DECLARATION in row.modifiers, _source_order(row)
+
+
 def build_symbol_index(
     docs: Iterable[dict[str, Any]],
     paths: dict[str, str] | None = None,
@@ -317,4 +346,5 @@ def build_symbol_index(
 ) -> SymbolIndex:
     index = SymbolIndex()
     index.add_docs(docs, paths or {}, referenced_names or {})
+    index.sort()
     return index
