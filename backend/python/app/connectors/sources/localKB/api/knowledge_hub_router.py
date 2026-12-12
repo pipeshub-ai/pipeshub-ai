@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Set, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -34,6 +35,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
 )
 from app.connectors.sources.localKB.handlers.kh_bounded import (
     BOUNDED_BATCH,
+    BOUNDED_MAX_BATCHES,
     BoundedCursor,
     BoundedRead,
     Position,
@@ -50,10 +52,12 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
 )
 from app.connectors.sources.localKB.handlers.kh_merge import sort_order
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    BrowseRequestError,
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
 from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
 from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
@@ -435,7 +439,11 @@ async def _handle_get_nodes(
         # cursors do; what it carries is checked below like any request.
         bounded: BoundedCursor | None = None
         outer_ext: str | None = None
-        if parent_id is None and is_bounded_cursor(cursor):
+        # Below a parent a bounded cursor is read only when a listing hook is installed (without one the
+        # service answers it as it always has).
+        if is_bounded_cursor(cursor) and (parent_id is None or await _hook_installed(
+            request, knowledge_hub_service, user_id, org_id, cursor,
+        )):
             try:
                 bounded = decode_bounded_cursor(cursor)
             except ValueError:
@@ -533,6 +541,8 @@ async def _handle_get_nodes(
             "listing_ext": ext if listing.active else None,
         }
 
+        if listing.active:
+            _refuse_unrefillable(cursor, bounded, page, (parent_id, parent_type))
         query: dict[str, Any] = {
             "user_id": user_id,
             "org_id": org_id,
@@ -565,7 +575,13 @@ async def _handle_get_nodes(
             # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
             with deadline_after(_deadline_seconds(listing)):
                 async with _in_listing(listing, ext):
-                    if parent_id is None and limit_sources is not None:
+                    if listing.active:
+                        # The one way an active listing is read: every row is admitted by the listing before it is paged.
+                        result = await _listing_refill(
+                            request, knowledge_hub_service, query, listing,
+                            bounded=bounded, params=listing_params, limited=limit_sources is not None,
+                        )
+                    elif parent_id is None and limit_sources is not None:
                         result = await _root_inside_connection(
                             request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
                         )
@@ -634,6 +650,34 @@ async def _handle_get_nodes(
         ) from e
 
 
+
+
+async def _hook_installed(
+    request: Request, service: KnowledgeHubService, user_id: str, org_id: str, cursor: str | None,
+) -> bool:
+    """Whether a listing hook is installed, asked with the extension a bounded cursor carries. The cursor is only
+    peeked at: nothing of it is trusted or kept, and a token that does not decode asks with no extension."""
+    try:
+        peeked = decode_bounded_cursor(cursor or "").params.get("listing_ext")
+    except Exception:  # whatever makes it unreadable, the decode that follows answers it
+        peeked = None
+    listing = await edition_services.knowledge_hub_listing(
+        request.query_params, user_id, org_id, request.app.state.graph_provider,
+        getattr(service, "config_service", None), cursor_ext=peeked,
+    )
+    return listing is not NO_LISTING
+
+
+def _refuse_unrefillable(
+    cursor: str | None, bounded: BoundedCursor | None, page: int, place: tuple[str | None, str | None],
+) -> None:
+    """An active listing is read only through ``_listing_refill``, which resumes only its own cursor, under the node it
+    was issued for, and reads at most one page's rows per request: any other way in is a 400."""
+    if cursor:
+        if bounded is None or bounded.mode != "search" or bounded.parent != place:
+            raise _bad_cursor()
+    elif page > 1:
+        raise _page_walk_refused(1)
 
 
 def _deadline_seconds(listing: KnowledgeHubListing) -> float | None:
@@ -718,6 +762,9 @@ _MAX_PAGE_WALK = 50
 _MAX_BOUNDED_SEARCH_PAGE = 5
 # The service's largest page.
 _APP_BATCH = 200
+# What an active listing reads per call, and the rows one request scans at most (REFILL_BATCH x BOUNDED_MAX_BATCHES).
+REFILL_BATCH = _APP_BATCH
+REFILL_SCAN_ROWS = REFILL_BATCH * BOUNDED_MAX_BATCHES
 _INVALID_LIMIT_CURSOR = "Invalid cursor: issued for a different listing"
 _COUNT_LABELS = {"app": "apps", "folder": "folders", "recordGroup": "groups", "record": "records"}
 # None is a missing value: `_sorted_like_the_providers` puts it last.
@@ -1020,6 +1067,105 @@ async def _search_inside_connection(
         filters=read.first.filters,
         permissions=read.first.permissions,
         breadcrumbs=[] if "breadcrumbs" in include else None,
+        # Counted only when this one read covered the whole answer.
+        counts=_counts(read.kept) if "counts" in include and seen == 0 and read.exhausted else None,
+    )
+
+
+async def _listing_refill(
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], listing: KnowledgeHubListing,
+    *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool,
+) -> KnowledgeHubNodesResponse:
+    """A listing the extension narrows, read from the service's own search pages (under the browsed node, or from the
+    root, narrowed to the connection's apps when it has a limit), each page kept to the rows ``listing.admits`` passes.
+
+    The pages are refilled until full or ``BOUNDED_MAX_BATCHES`` reads were made, so a request reads at most
+    ``REFILL_SCAN_ROWS`` rows whatever follows: a short page, or an empty one, still carries ``hasNext`` and a cursor.
+    The total counts the rows found so far and is never exact while a page follows.
+    """
+    graph_provider = request.app.state.graph_provider
+    org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
+    include = query["include"] or []
+    extras = [i for i in include if i != "counts"] or None
+    within: frozenset | None = None
+    if limited:
+        whole, partial = await connection_apps(request, graph_provider, org_id, user_id)
+        within = frozenset(whole | partial)
+    rows_by_id: dict[str, NodeItem] = {}
+    scanned = 0
+    preparing = False
+    not_ready: list[str] = []
+
+    async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
+        nonlocal scanned, preparing
+        response = await service.get_nodes(
+            **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
+               "flattened": True, "include": extras if first else None},
+            **({"within_app_ids": within} if within is not None else {}),
+        )
+        if response.success:
+            preparing = preparing or bool(response.preparing)
+            not_ready.extend(name for name in response.notReady or [] if name not in not_ready)
+            scanned += max(len(response.items or []) - at.skip, 0)
+            rows_by_id.update({item.id: item for item in response.items or []})
+        return response
+
+    async def inside(ids: list[str]) -> set[str]:
+        admitted = set(await listing.admits([rows_by_id[i] for i in ids if i in rows_by_id])) & set(ids)
+        if limited and admitted:
+            admitted -= await ids_outside_connection(request, graph_provider, org_id, user_id, sorted(admitted))
+        return admitted
+
+    seen = bounded.seen if bounded is not None else 0
+    read = await read_inside(
+        fetch, inside, start=bounded.position if bounded is not None else Position(), want=limit + 1, anchored=True,
+    )
+    if read.failed:
+        return read.first
+    if bounded is None and not read.kept and read.stop is not None and scanned >= REFILL_SCAN_ROWS:
+        # Page 1 read every row it may and none is the listing's: asked to be narrowed or opened at a folder.
+        raise HTTPException(status_code=422, detail=str(KnowledgeHubListingTooLarge()))
+    items = read.kept[:limit]
+    following = _resume(read, limit)
+    if following is not None and following.cursor:
+        # The service cursor kept on the one handed out is stamped as issued now, so a walk stays alive while each hop is
+        # within the age limit of the last answer; the bounded cursor around it cannot revive an older one.
+        try:
+            following = replace(following, cursor=await service.renewed_cursor(following.cursor, user_id, org_id))
+        except BrowseRequestError:
+            raise _bad_cursor() from None
+    first = read.first
+    return KnowledgeHubNodesResponse(
+        success=True,
+        id=first.id,
+        currentNode=first.currentNode,
+        parentNode=first.parentNode,
+        items=items,
+        pagination=PaginationInfo(
+            limit=limit,
+            totalItems=seen + len(read.kept),
+            totalCapped=following is not None,
+            hasNext=following is not None,
+            hasPrev=seen > 0,
+            startIndex=seen + 1 if items else 0,
+            endIndex=seen + len(items),
+            currentPageItems=len(items),
+            nextCursor=(
+                encode_bounded_cursor(
+                    "search", seen + len(items), following, params,
+                    bound=bound_key(connection_limit(request.state.user)),
+                    parent=(query["parent_id"], query["parent_type"]),
+                )
+                if following is not None else None
+            ),
+            page=None if bounded is not None else query["page"],
+        ),
+        filters=first.filters,
+        permissions=first.permissions,
+        breadcrumbs=first.breadcrumbs,
+        # What the service says of its source, over every batch read: still being prepared, or sources left out.
+        preparing=True if preparing else None,
+        notReady=not_ready or None,
         # Counted only when this one read covered the whole answer.
         counts=_counts(read.kept) if "counts" in include and seen == 0 and read.exhausted else None,
     )
