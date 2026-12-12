@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AI_MODEL_TYPES,
+  HEALTH_CHECKED_MODEL_TYPES,
   googleWorkspaceTypes,
   storageTypes,
 } from '../constants/constants';
@@ -612,6 +613,15 @@ export const modelType = z.enum(
 
 type AIModelTypeName = (typeof AI_MODEL_TYPES)[number];
 
+// Stored models of the other types stay readable and deletable; adding or
+// editing one would only reach a health check that refuses the type.
+const savableModelType = z.enum(
+  HEALTH_CHECKED_MODEL_TYPES as unknown as [
+    AIModelTypeName,
+    ...AIModelTypeName[],
+  ],
+);
+
 // Provider validation is now dynamic — the Python backend registry is the
 // source of truth.  We only enforce that a non-empty string is provided.
 export const providerType = z.string().min(1, 'Provider is required');
@@ -778,7 +788,7 @@ const nonEmbeddingModelConfigurationSchema =
 export const updateProviderRequestSchema = z
   .object({
     params: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     modelKey: z.string().min(1, { message: 'Model key is required' }),
   }),
   body: z.object({
@@ -866,7 +876,7 @@ const batchSharedConfigurationSchema = z.preprocess((value) => {
 
 export const batchAddModelsRequestSchema = z.object({
   body: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     provider: providerType,
     configuration: batchSharedConfigurationSchema,
     models: z.array(batchModelSchema).min(1).max(25),
@@ -917,7 +927,7 @@ export const rotateConnectionCredentialsSchema = z.object({
 export const addProviderRequestSchema = z.object({
   body: z
     .object({
-      modelType: modelType,
+      modelType: savableModelType,
       provider: providerType,
       configuration: configurationSchema,
       isMultimodal: z
