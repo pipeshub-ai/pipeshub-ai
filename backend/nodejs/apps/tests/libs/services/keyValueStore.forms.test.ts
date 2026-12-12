@@ -90,4 +90,26 @@ describe('KeyValueStoreService stored forms', () => {
     store.getKey = sinon.stub().rejects(new Error('connection reset'));
     expect(await s.compareAndSet('/q', C, 'new')).to.equal(false);
   });
+  // The production path: the process has SECRET_KEY set (as the contract tests used to leave it, and as a deployment has it).
+  describe('with SECRET_KEY set', () => {
+    let hadKey: boolean;
+    let previous: string | undefined;
+    beforeEach(() => {
+      hadKey = Object.prototype.hasOwnProperty.call(process.env, 'SECRET_KEY');
+      previous = process.env.SECRET_KEY;
+      process.env.SECRET_KEY = '37b9fd9507a9f825189657837c6338d81e12624a5af33941d1e7cd7604e040bf';
+    });
+    afterEach(() => {
+      if (hadKey) process.env.SECRET_KEY = previous;
+      else delete process.env.SECRET_KEY;
+    });
+
+    it('reads a JSON-encoded ciphertext as its text, and compare-and-sets against it', async () => {
+      const s = service();
+      kept.set('/q', JSON.stringify(C));
+      expect(await s.get('/q')).to.equal(C);
+      expect(await s.compareAndSet('/q', C, 'new')).to.equal(true);
+      expect(kept.get('/q')).to.equal('new');
+    });
+  });
 });
