@@ -12,6 +12,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.authz.chat_content_access import get_chat_content_access
 from app.modules.retrieval.selection_scope import outside_connection, resolve_user_key
+from app.services.graph_db.dated_scope import keep_smallest
 from app.utils.attachment_mime_types import DOC_ATTACHMENT_MIME_TYPES
 from app.utils.chat_helpers import ImageBudget, is_base64_image
 from app.utils.image_admission import (
@@ -120,7 +121,8 @@ async def keep_accessible_attachments(
         for row in rows or []:
             record_id = row.get("id") or row.get("_key")
             if record_id and is_chat_attachment(row, org_id):
-                record_by_vrid.setdefault(row["virtualRecordId"], record_id)
+                # The smallest record id, as the access check and the graph providers name it, whatever order the rows come in.
+                keep_smallest(record_by_vrid, row["virtualRecordId"], record_id)
     elif vrids:
         user_key = await resolve_user_key(graph_provider, user_id, org_id) if user_id else None
         # A failed check raises: answering as if nothing were attached would hide

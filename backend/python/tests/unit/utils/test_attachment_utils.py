@@ -938,3 +938,15 @@ class TestKeepAccessibleAttachments:
         kept_turn, _ = await self._keep(graph, turn, [], service_account=True)
         assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-1"}]
         graph.check_access.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_service_account_names_the_smallest_copy_whatever_order_the_rows_come_in(self) -> None:
+        graph = self._graph(set())
+        copies = [
+            {"id": "up-b", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+            {"id": "up-a", "virtualRecordId": "svc-upload", "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"},
+        ]
+        for rows in (copies, list(reversed(copies))):
+            graph.get_nodes_by_field_in = AsyncMock(return_value=rows)
+            kept_turn, _ = await self._keep(graph, [{"virtualRecordId": "svc-upload", "recordId": "forged"}], [], service_account=True)
+            assert kept_turn == [{"virtualRecordId": "svc-upload", "recordId": "up-a"}]
