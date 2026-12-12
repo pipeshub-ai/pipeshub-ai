@@ -63,7 +63,7 @@ SHAPES: dict[str, Shape] = {
 }
 
 _SPECIAL = [" ", "#", "%", "+", "é", "日本", "(", ")", "&", "=", "'", "@"]
-_WORDS = ["login", "export", "search", "cache", "billing", "upload", "report", "queue", "sync", "index",
+_WORDS = ["login", "export", "search", "cache", "layout", "upload", "report", "queue", "sync", "index",
           "token", "email", "timeout", "retry", "audit", "folder", "mobile", "theme", "import", "webhook"]
 
 

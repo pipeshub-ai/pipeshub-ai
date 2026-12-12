@@ -35,7 +35,7 @@ MEMBERS_FACTOR = 0.4
 FAST_MEMBER_PAGE = {r"/members/all$": 0.2 * MEMBERS_FACTOR}
 SLOW_MEMBER_PAGE = {r"/members/all$": 1.0 * MEMBERS_FACTOR}
 # The worlds the declared defects were measured on (``ScaleWorld.digest()``), and what each run measured.
-WORLD_DIGESTS = {"S": "a5c98071d67000fc", "M": "da693e127bedfb71", "L": "b29c903d66c13b30"}
+WORLD_DIGESTS = {"S": "15eab41e06680d93", "M": "37e02f298a467eb8", "L": "b97476ba8a592b1b"}
 # The sync case's runs and world digest, by store and size: the cost checks below reuse them.
 _RUNS: dict[tuple[str, str], tuple[list[dict], str]] = {}
 # The M world's GitLab: its sync case and the cost checks that may run it.
