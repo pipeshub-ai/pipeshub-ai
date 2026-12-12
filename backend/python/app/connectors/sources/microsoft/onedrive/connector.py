@@ -818,10 +818,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             if not self._pass_date_filters(item):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to date filters.")
+                self.progress.note_filtered("date")
                 return None
 
             if not self._pass_extension_filter(item):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to extention filters.")
+                self.progress.note_filtered("extension")
                 return None
 
             # Get existing record if any
@@ -1752,6 +1754,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -1761,6 +1764,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 ]
 
                 results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                self.progress.advance_units("user", len(batch))
                 gate_failure: LicenceGateUnreadable | None = None
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):

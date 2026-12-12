@@ -106,6 +106,11 @@ from app.connectors.core.sync.run_context import (
     get_run_sync_id,
     held_permission_skips,
 )
+from app.connectors.core.sync.sync_progress import (
+    ChangeKind,
+    SyncPhase,
+    current_sync_progress,
+)
 from app.connectors.services.reindex_force import (
     user_forced_intent_id,
     user_forced_reindex,
@@ -406,6 +411,9 @@ _RECORDS_PER_TRANSACTION = 100
 # timeout rolls it back whole and it can be written again; its timeouts are classified with the same mode.
 _SLICE_EXPLICIT = True
 
+# The statuses a connector leaves on a record it has no opinion about.
+_SYNC_DEFAULT_STATUSES = frozenset({ProgressStatus.QUEUED.value, ProgressStatus.NOT_STARTED.value})
+
 
 class _DeleteFailed(Exception):
     """Leaves a delete's transaction by rolling it back."""
@@ -564,6 +572,23 @@ def _owned_elsewhere(doc: object, org_id: str | None, connector_id: str | None =
     return bool(connector_id and doc_connector and doc_connector != connector_id)
 
 
+def _note_people_phase() -> None:
+    """Users, groups and roles come first in most syncs; say so until content starts."""
+    progress = current_sync_progress()
+    if progress is not None and progress.phase is SyncPhase.STARTING:
+        progress.enter_phase(SyncPhase.PEOPLE)
+    elif progress is not None:
+        progress.touch()
+
+
+def _note_removed(connector_id: str | None, count: int) -> None:
+    if not connector_id or count <= 0:
+        return
+    progress = current_sync_progress(connector_id)
+    if progress is not None:
+        progress.note_removed(count)
+
+
 # What a save of unchanged content does with each stored indexing status. Every
 # status is in exactly one set (a unit test enforces it), so a new status cannot
 # fall through to "queue it again on every sync" unnoticed.
@@ -669,9 +694,8 @@ def save_would_publish(incoming: Record, stored: StoredRow | None, *, publishes_
         reindex_restored = process._trash_outcome(incoming, existing, publishes_event=publishes_event)
         if reindex_restored is None:
             return False
-    return _status_requests_event(
-        incoming, process._saved_indexing(incoming, existing, reindex_restored=reindex_restored).final_status
-    )
+    saved = process._saved_indexing(incoming, existing, reindex_restored=reindex_restored, publishes_event=publishes_event)
+    return _status_requests_event(incoming, saved.final_status)
 
 
 def _stored_view(row: StoredRow) -> SimpleNamespace:
@@ -2965,7 +2989,10 @@ class DataSourceEntitiesProcessor:
         return cls._reindexes_on_restore(record, existing_record)
 
     @classmethod
-    def _saved_indexing(cls, record: Record, existing_record: Record, *, reindex_restored: bool) -> "SavedIndexing":
+    def _saved_indexing(
+        cls, record: Record, existing_record: Record, *, reindex_restored: bool,
+        publishes_event: bool = True, content_changed: bool = False,
+    ) -> "SavedIndexing":
         """The indexing state a save of *record* over its stored row leaves, from the two rows alone (no write).
 
         ``status`` is what the save stores before a restore's re-queue, ``final_status`` the one it ends with.
@@ -2973,7 +3000,13 @@ class DataSourceEntitiesProcessor:
         keeps = False
         status = record.indexing_status
         if record.origin != OriginTypes.UPLOAD:
-            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored)
+            keeps = cls._keeps_stored_indexing(record, existing_record, reindex_restored=reindex_restored) or (
+                # A write that publishes no event changes no state: a re-queue with no event behind it strands the record.
+                not publishes_event and not content_changed and not reindex_restored
+                and record.indexing_status in _SYNC_DEFAULT_STATUSES
+                and record.external_revision_id == existing_record.external_revision_id
+                and not (existing_record.indexing_status == ProgressStatus.COMPLETED.value and not record.is_placeholder)
+            )
             if keeps:
                 # a stub is never indexed: the AUTO_INDEX_OFF the save gave it wins over a stale stored status
                 status = status if record.is_placeholder else existing_record.indexing_status
@@ -3582,6 +3615,7 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str] | None = None,
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
+        content_changed: bool = False,
         title_changes: dict[str, Record] | None = None,
         deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
@@ -3592,7 +3626,8 @@ class DataSourceEntitiesProcessor:
         body = functools.partial(
             self._process_record_body, record, permissions, tx_store, moved_virtual_record_ids,
             publishes_event=publishes_event, pre_old_path=pre_old_path, narrowed_connectors=narrowed_connectors,
-            permissions_fetched=permissions_fetched, replace_permissions=replace_permissions, title_changes=title_changes,
+            permissions_fetched=permissions_fetched, replace_permissions=replace_permissions,
+            content_changed=content_changed, title_changes=title_changes,
             deindex=deindex,
         )
         if await self.skips_permission_writes(record.connector_id):
@@ -3728,10 +3763,14 @@ class DataSourceEntitiesProcessor:
         narrowed_connectors: set[str] | None = None,
         permissions_fetched: bool = False,
         replace_permissions: bool = False,
+        content_changed: bool = False,
         title_changes: dict[str, Record] | None = None,
         deindex: DeindexScope | None = None,
     ) -> tuple[Record | None, list[PendingMove]]:
         """Upsert a record and its edges.
+
+        ``content_changed``: the caller says the content changed (a content
+        update), whatever the revision says.
 
         ``deindex``: the records of a sync write that an indexing filter change now leaves out (see
         ``indexing_off_deindex``); such a record is de-indexed instead of keeping its stored outcome.
@@ -3984,7 +4023,10 @@ class DataSourceEntitiesProcessor:
                 keeps_stored_indexing = False
                 record.indexing_status = self._new_record_status(record.indexing_status)
             else:
-                saved = self._saved_indexing(record, existing_record, reindex_restored=reindex_restored)
+                saved = self._saved_indexing(
+                    record, existing_record, reindex_restored=reindex_restored,
+                    publishes_event=publishes_event, content_changed=content_changed,
+                )
                 keeps_stored_indexing = saved.keeps
                 if keeps_stored_indexing and record.origin != OriginTypes.UPLOAD:
                     # Indexing owns these fields and, with nothing to re-index, may
@@ -4138,6 +4180,9 @@ class DataSourceEntitiesProcessor:
             self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id)
+        self._note_sync_progress(
+            record, existing_record, restored_from_trash=restored_from_trash, content_changed=content_changed
+        )
         #Todo: Check if record is updated, permissions are updated or content is updated
         #if existing_record:
 
@@ -4469,6 +4514,7 @@ class DataSourceEntitiesProcessor:
                 moved_virtual_record_ids,
                 narrowed_connectors=narrowed_connectors,
                 replace_permissions=replace,
+                content_changed=content_changed,
                 title_changes=title_changes,
             )
 
@@ -4620,6 +4666,31 @@ class DataSourceEntitiesProcessor:
             PurePosixPath(new_record.record_name).suffix.lower()
             != PurePosixPath(old_record.record_name).suffix.lower()
         )
+
+    def _note_sync_progress(
+        self,
+        record: Record,
+        existing_record: Record | None,
+        *,
+        restored_from_trash: bool,
+        content_changed: bool,
+    ) -> None:
+        """Count the record into the running sync of its connector, if one is running here."""
+        progress = current_sync_progress(record.connector_id)
+        if progress is None:
+            return
+        # What the stats leave out, the run counts leave out too: placeholders,
+        # internal records and folders hold nothing anyone searches for.
+        if record.is_placeholder or record.is_internal or getattr(record, "is_file", True) is False:
+            progress.touch()
+            return
+        if existing_record is None or restored_from_trash:
+            kind = ChangeKind.NEW
+        elif content_changed or record.external_revision_id != existing_record.external_revision_id:
+            kind = ChangeKind.CHANGED
+        else:
+            kind = ChangeKind.UNCHANGED
+        progress.note_record(record.id, kind)
 
     def _preserve_indexing_state(self, record: Record, existing_record: Record) -> None:
         """Carry the stored indexing lifecycle onto a metadata-only write.
@@ -5357,6 +5428,8 @@ class DataSourceEntitiesProcessor:
                     )
                 await self._reparent_orphans(tx_store, orphans)
                 published = await self._publish_with_commit(tx_store, self._delete_messages((result or {}).get("eventData")))
+        if not trashed:
+            _note_removed(existing.get("connectorId"), 1)
         if trashed:
             # The single-record delete leaves a record in the trash where it is,
             # and a connector removes what the source no longer has wherever it
@@ -5719,6 +5792,8 @@ class DataSourceEntitiesProcessor:
             _stats_sink().records[RecordOutcome.FAILED] += len(record_ids)
         else:
             _count_deleted(result)
+            if delete_source == DeleteSource.CONNECTOR:
+                _note_removed(connector_id, len((result or {}).get("deleted_records") or []))
         if (result or {}).get("successfully_deleted"):
             # Before publishing: the transaction has committed, so the records are
             # already gone, and _publish_delete_events can fail. Invalidating
@@ -5852,6 +5927,8 @@ class DataSourceEntitiesProcessor:
         result["deleted_records"] = result.get("soft_deleted_records", [])
         result["softDeleted"] = True
         _count_deleted(result)
+        if DeleteSource(delete_source) == DeleteSource.CONNECTOR:
+            _note_removed(connector_id, len(result["deleted_records"]))
         await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
@@ -6134,6 +6211,10 @@ class DataSourceEntitiesProcessor:
         # relocation -- the graph moved on, storage didn't.
         pending_moves: list[PendingMove] = []
         rewritten: set[str] = set()
+        if record_groups:
+            progress = current_sync_progress(getattr(record_groups[0][0], "connector_id", None))
+            if progress is not None:
+                progress.note_containers(len(record_groups))
         try:
             if not record_groups:
                 self.logger.warning("on_new_record_groups received an empty list; skipping processing.")
@@ -6625,6 +6706,7 @@ class DataSourceEntitiesProcessor:
 
     @retry_on_deadlock()
     async def on_new_app_users(self, users: list[AppUser]) -> None:
+        _note_people_phase()
         try:
             if not users:
                 self.logger.warning("on_new_app_users received an empty list; skipping processing.")
@@ -7056,6 +7138,7 @@ class DataSourceEntitiesProcessor:
         the call is retried.
         """
         rewritten: set[str] = set()
+        _note_people_phase()
         try:
             if not user_groups:
                 self.logger.warning("on_new_user_groups received an empty list; skipping processing.")
@@ -7195,6 +7278,7 @@ class DataSourceEntitiesProcessor:
         from users to these roles.
         """
         rewritten: set[str] = set()
+        _note_people_phase()
         try:
             if not roles:
                 self.logger.warning("on_new_app_roles received an empty list; skipping processing.")

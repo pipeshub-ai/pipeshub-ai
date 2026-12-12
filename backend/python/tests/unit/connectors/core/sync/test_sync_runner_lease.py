@@ -575,8 +575,9 @@ class TestHeartbeat:
         gp = _graph_provider()
         touched = asyncio.Event()
 
-        async def _touch(*_args, **_kwargs) -> bool:
-            touched.set()
+        async def _touch(*args, **_kwargs) -> bool:
+            if "updatedAtTimestamp" in args[2]:
+                touched.set()
             return True
 
         gp.update_node_fields_if_match = AsyncMock(side_effect=_touch)
@@ -588,7 +589,8 @@ class TestHeartbeat:
         await self._heartbeats_ended()
 
         start = gp.batch_upsert_nodes.await_args_list[0].args[0][0]
-        beat = gp.update_node_fields_if_match.await_args_list[0]
+        # The live progress snapshot goes through the same fenced write; only the touches are the heartbeat.
+        beat = next(c for c in gp.update_node_fields_if_match.await_args_list if "updatedAtTimestamp" in c.args[2])
         assert beat.args[0] == "c1"
         assert set(beat.args[2]) == {"updatedAtTimestamp"}
         assert beat.args[3] == {"lastSyncStartedAtTimestamp": start["lastSyncStartedAtTimestamp"], "status": AppStatus.SYNCING.value}
@@ -617,7 +619,8 @@ class TestHeartbeat:
         await self._heartbeats_ended()
 
         assert lease.lost.is_set()
-        assert gp.update_node_fields_if_match.await_count == 1  # it stopped writing at the refusal
+        touches = [c for c in gp.update_node_fields_if_match.await_args_list if "updatedAtTimestamp" in c.args[2]]
+        assert len(touches) == 1  # it stopped touching at the refusal
         assert _statuses(gp) == [AppStatus.SYNCING.value]  # its start only: no IDLE over the repair
         coordinator.end.assert_awaited()  # its lease is still released, so a new sync can start after it
 

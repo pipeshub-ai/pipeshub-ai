@@ -31,6 +31,7 @@ from app.services.graph_db.arango.record_schema_guard import (
     generation_of_schema,
     is_record_schema_error,
 )
+from tests.support.edition_defaults import extra_app_schema_pins
 
 # Change the rule -> this hash changes -> bump RECORD_SCHEMA_GENERATION, then update the pair below.
 PINNED = {
@@ -76,7 +77,12 @@ APPS_PINNED = {
     6: "135532f980ebbb86e7298eca7d23c0104be023edc7702c251084bc155bce6575",  # + entityFacetsState, Phase, AfterKey, Errors, Exhausted
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
+    # This change's own builds stamped 7 for their rule (f0f5912ff2fe5e812fd418f99cd5e0f21697c9f8e32d05767bcb45f121840237: 6 + the
+    # sync progress fields), which collides with main's 7 above; 8 is above both.
+    8: "18608a56d3e0530838d25f7d8bc2c76d73596ce7f6f08ae2207cae9f04cb26d3",  # 7 + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
 }
+
+APPS_PINNED.update(extra_app_schema_pins())
 
 
 def _hash(schema: dict) -> str:
