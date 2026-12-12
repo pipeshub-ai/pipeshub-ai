@@ -18,6 +18,7 @@ import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { isUserOrgAdmin } from '../services/user-admin.service';
 import { audit } from '../../../libs/services/audit';
+import { withoutHiddenEmail } from '../utils/hide-email';
 import { auditMemberships, foundGroupIds } from '../utils/user-audit';
 import { withoutHiddenEmail } from '../utils/hide-email';
 

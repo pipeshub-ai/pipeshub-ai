@@ -3856,6 +3856,7 @@
       "postalCodePlaceholder": "z. B. 80331",
       "dataCollection": "Einstellungen zur Datenerhebung",
       "enableDataCollection": "Aktivieren",
+      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden.",
       "dataCollectionDescription": "PipesHub erhebt und verarbeitet personenbezogene Daten für verschiedene geschäftliche Zwecke.",
       "dataCollectionReason1": "Zur Bereitstellung von Kundenservice und Support für unsere Produkte",
       "dataCollectionReason2": "Zum Versand von Marketingmitteilungen",

@@ -3907,6 +3907,7 @@
       "postalCodePlaceholder": "p. ej. 94107",
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
+      "dataCollectionActive": "Se están recopilando datos de uso y se envían al servidor de métricas configurado. Desactívalo para detenerlo.",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",

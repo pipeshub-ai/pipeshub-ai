@@ -3933,6 +3933,7 @@
       "postalCodePlaceholder": "예: 94107",
       "dataCollection": "데이터 수집 설정",
       "enableDataCollection": "사용",
+      "dataCollectionActive": "사용 데이터가 수집되어 구성된 메트릭 서버로 전송되고 있습니다. 중지하려면 이 옵션을 끄세요.",
       "dataCollectionDescription": "PipesHub는 다양한 비즈니스 목적으로 개인 정보를 수집하고 처리합니다.",
       "dataCollectionReason1": "제품에 대한 고객 서비스 및 지원 제공",
       "dataCollectionReason2": "마케팅 커뮤니케이션 발송",

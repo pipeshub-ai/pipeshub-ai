@@ -3933,6 +3933,7 @@
       "postalCodePlaceholder": "例如：94107",
       "dataCollection": "数据收集设置",
       "enableDataCollection": "启用",
+      "dataCollectionActive": "正在收集使用数据并发送到已配置的指标服务器。关闭此项即可停止。",
       "dataCollectionDescription": "PipesHub 出于多种业务目的收集和处理个人信息。",
       "dataCollectionReason1": "为我们的产品提供客户服务和支持",
       "dataCollectionReason2": "发送营销信息",

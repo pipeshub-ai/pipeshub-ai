@@ -3846,6 +3846,7 @@
       "postalCodePlaceholder": "उदा. 94107",
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
+      "dataCollectionActive": "उपयोग डेटा एकत्र किया जा रहा है और कॉन्फ़िगर किए गए मेट्रिक्स सर्वर को भेजा जा रहा है। इसे रोकने के लिए इसे बंद करें।",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",

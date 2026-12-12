@@ -3970,6 +3970,7 @@
       "postalCodePlaceholder": "e.g. 94107",
       "dataCollection": "Data collection settings",
       "enableDataCollection": "Enable",
+      "dataCollectionActive": "Usage data is being collected and sent to the configured metrics server. Turn this off to stop it.",
       "dataCollectionDescription": "PipesHub collects and processes personal information for a variety of business purposes.",
       "dataCollectionReason1": "To provide customer service and support for our products",
       "dataCollectionReason2": "To send marketing communications",

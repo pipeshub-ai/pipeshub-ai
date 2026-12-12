@@ -19,6 +19,7 @@ import {
 import { VECTOR_STORE_REBUILD_AVAILABLE } from '../../../../src/edition'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { RESYNC_NOT_QUEUED_MESSAGE } from '../../../../src/modules/knowledge_base/services/kb.relation.service'
+import { VECTOR_STORE_REBUILD_AVAILABLE } from '../../../../src/edition'
 
 const admin = ADMIN
 const member = MEMBER

@@ -4096,6 +4096,7 @@
       "postalCodePlaceholder": "např. 94107",
       "dataCollection": "Nastavení shromažďování dat",
       "enableDataCollection": "Povolit",
+      "dataCollectionActive": "Data o využití se shromažďují a odesílají na nakonfigurovaný server metrik. Vypnutím tohoto přepínače to zastavíte.",
       "dataCollectionDescription": "PipesHub shromažďuje a zpracovává osobní údaje pro různé obchodní účely.",
       "dataCollectionReason1": "Pro poskytování zákaznického servisu a podpory k našim produktům",
       "dataCollectionReason2": "Pro zasílání marketingových sdělení",

@@ -242,6 +242,7 @@ EDGE_SCHEMA_REGISTRY: dict[str, dict | None] = {
     CollectionNames.SOLD_IN.value: adapt_schema(sold_in_schema),
     CollectionNames.MEMBER_OF.value: adapt_schema(member_of_schema),
 }
+EDGE_SCHEMA_REGISTRY.update({name: adapt_schema(schema) for name, schema in extra_edge_schemas().items()})
 
 
 def added_edge_schemas(built_in: Iterable[str]) -> dict[str, dict]:
