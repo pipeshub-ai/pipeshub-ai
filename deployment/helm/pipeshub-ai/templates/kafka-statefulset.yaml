@@ -74,10 +74,19 @@ spec:
                     {{- include "pipeshub-ai.selectorLabels" . | nindent 20 }}
                     app.kubernetes.io/component: kafka
                 topologyKey: kubernetes.io/hostname
-      {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
-      # Writes the SCRAM-SHA-512 login into ZooKeeper before the broker starts (SEC-D-06). Idempotent, so every pod
-      # start applies a changed password.
       initContainers:
+        # The broker exits when ZooKeeper's name does not resolve yet, and only restarts bring it back. Wait here instead.
+        {{- include "pipeshub-ai.waitForTcpInitContainer" (dict
+              "name" "wait-for-zookeeper"
+              "image" (include "pipeshub-ai.image" (dict "image" .Values.kafka.image "global" .Values.global))
+              "pullPolicy" .Values.kafka.image.pullPolicy
+              "targets" (include "pipeshub-ai.zookeeperTargets" . | fromYamlArray)
+              "timeoutSeconds" .Values.kafka.zookeeperWaitSeconds
+              "resources" .Values.kafka.resources
+              "securityContext" .Values.kafka.securityContext) | nindent 8 }}
+      {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
+        # Writes the SCRAM-SHA-512 login into ZooKeeper before the broker starts (SEC-D-06). Idempotent, so every pod
+        # start applies a changed password.
         - name: kafka-scram-user
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.kafka.image "global" .Values.global) | quote }}
           imagePullPolicy: {{ .Values.kafka.image.pullPolicy }}
