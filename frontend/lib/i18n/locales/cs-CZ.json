@@ -319,7 +319,7 @@
         "description": "Připojte LLM, který bude pohánět odpovědi ve vyhledávání a přehledy"
       },
       "embeddingModel": {
-        "title": "Embedding model",
+        "title": "Model embeddingů",
         "description": "Zapněte sémantické vyhledávání ve vašich dokumentech"
       },
       "storage": {
@@ -377,7 +377,7 @@
     "stepSmtp": {
       "stepName": "SMTP",
       "infoBanner": "Tento krok doporučujeme – zapne e-maily, pozvánky a obnovení hesla",
-      "hostLabel": "SMTP host*",
+      "hostLabel": "Hostitel SMTP*",
       "hostPlaceholder": "např. smtp.gmail.com",
       "portLabel": "Port",
       "portPlaceholder": "např. 587",
@@ -4488,7 +4488,7 @@
       "refreshInstance": "Obnovit údaje instance",
       "saveConfig": "Uložit konfiguraci",
       "continueToConfiguration": "Pokračovat ke konfiguraci",
-      "createConnector": "Create connector",
+      "createConnector": "Vytvořit konektor",
       "oauthSigningIn": "Dokončete přihlášení u svého poskytovatele…",
       "oauthNotConfirmed": "Přihlášení se nepodařilo potvrdit. Pokud jste okno zavřeli, zkuste to znovu výběrem možnosti Přihlásit se. Pokud jste přihlášení dokončili, zavřete tento panel a znovu jej otevřete a zkontrolujte, zda se zobrazuje Připojeno.",
       "oauthTimedOut": "Přihlášení vypršelo po 5 minutách. Zkuste to znovu výběrem možnosti Přihlásit se.",
@@ -4922,9 +4922,9 @@
         "title": "Filtry indexování a synchronizace",
         "description": "Filtry indexování platí vždy – podle potřeby přepněte logické hodnoty nebo upravte hodnoty. U filtrů synchronizace přidávejte jen to, co potřebujete; filtry seznamů a dat používají operátor a hodnotu a filtr synchronizace můžete vymazat, pokud dané omezení nechcete.",
         "syncTitle": "Filtry synchronizace",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "Omezuje, co se importuje. Bez filtrů se synchronizuje vše, k čemu máte přístup, pokud konektor nepoužije vlastní výchozí limit. Chcete-li rozsah zúžit, přidejte filtr, například na určitá umístění nebo období.",
         "indexingTitle": "Filtry indexování",
-        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
+        "indexingDescription": "Určuje, které typy synchronizovaného obsahu bude možné prohledávat v chatu a ve vyhledávání. Typ přeskočíte zrušením jeho zaškrtnutí.",
         "add": "Přidat filtr",
         "incomplete": "Aby se zde zobrazil souhrn, doplňte u každého filtru níže operátor a hodnotu.",
         "empty": "Zatím žádné filtry. Pomocí \"Přidat filtr\" vyberte jeden z podporovaných filtrů.",
@@ -8110,8 +8110,8 @@
       "hidePassword": "Skrýt heslo",
       "accountDisabled": "Váš účet byl deaktivován.",
       "tooManyIncorrectCredentials": "Zadali jste nesprávné přihlašovací údaje příliš mnohokrát",
-      "showOtp": "Show OTP",
-      "hideOtp": "Hide OTP"
+      "showOtp": "Zobrazit OTP",
+      "hideOtp": "Skrýt OTP"
     },
     "desktopHandoff": {
       "title": "Přihlášení odesláno do PipesHub",
