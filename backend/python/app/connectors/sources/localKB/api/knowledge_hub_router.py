@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Set, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -51,6 +52,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
 )
 from app.connectors.sources.localKB.handlers.kh_merge import sort_order
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    BrowseRequestError,
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
@@ -1097,10 +1099,8 @@ async def _listing_refill(
     async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
         nonlocal scanned, preparing
         response = await service.get_nodes(
-            # The service's cursor keeps the ext (so it is refused outside this listing); its own 900 s age check is left to
-            # the bounded cursor, which carries the age and is checked on every request.
             **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
-               "flattened": True, "include": extras if first else None, "ext_age_by_caller": True},
+               "flattened": True, "include": extras if first else None},
             **({"within_app_ids": within} if within is not None else {}),
         )
         if response.success:
@@ -1127,6 +1127,13 @@ async def _listing_refill(
         raise HTTPException(status_code=422, detail=str(KnowledgeHubListingTooLarge()))
     items = read.kept[:limit]
     following = _resume(read, limit)
+    if following is not None and following.cursor:
+        # The service cursor kept on the one handed out is stamped as issued now, so a walk stays alive while each hop is
+        # within the age limit of the last answer; the bounded cursor around it cannot revive an older one.
+        try:
+            following = replace(following, cursor=await service.renewed_cursor(following.cursor, user_id, org_id))
+        except BrowseRequestError:
+            raise _bad_cursor() from None
     first = read.first
     return KnowledgeHubNodesResponse(
         success=True,

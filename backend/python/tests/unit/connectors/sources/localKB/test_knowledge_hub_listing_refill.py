@@ -47,6 +47,9 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     NO_LISTING,
     listing_unavailable,
 )
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    BrowseRequestError,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -75,9 +78,8 @@ class Source:
     def __init__(
         self, n: int, *, empty_when: Callable[[int, int], bool] | None = None, crumbs: bool = False,
         preparing: bool | set[int] = False, not_ready: list[str] | dict[int, list[str]] | None = None,
-        expires_with_ext: bool = False,
     ) -> None:
-        self.expires_with_ext = expires_with_ext
+        self.renewed: list[str] = []
         self.n = n
         self.calls: list[dict[str, Any]] = []
         self.empty_when = empty_when
@@ -91,11 +93,13 @@ class Source:
     def _not_ready(self) -> list[str] | None:
         return self.not_ready.get(len(self.calls)) if isinstance(self.not_ready, dict) else self.not_ready
 
+    async def renewed_cursor(self, cursor: str, user_id: str, org_id: str) -> str:
+        self.renewed.append(cursor)
+        return cursor
+
     async def get_nodes(self, **kw: Any) -> KnowledgeHubNodesResponse:  # noqa: ANN401
         self.calls.append(kw)
         cursor = kw.get("cursor")
-        if self.expires_with_ext and cursor and (kw.get("ext") is not None or kw.get("outer_ext") is not None) and not kw.get("ext_age_by_caller"):
-            raise HTTPException(status_code=400, detail="Invalid cursor: expired")      # a service cursor that carries an ext ages out
         # a cursor that is not one of ours (the raw token of a bounded cursor) reads from the start
         offset = int(cursor[1:]) if cursor and cursor[:1] == "c" and cursor[1:].isdigit() else 0
         limit = kw["limit"]
@@ -437,14 +441,30 @@ class TestRefill:
         assert source.calls[0]["include"] == ["breadcrumbs"]
         assert all(call["include"] is None for call in source.calls[1:])
 
-    async def test_the_internal_read_keeps_the_ext_and_leaves_the_age_to_the_bounded_cursor(self) -> None:
-        source = Source(1000, expires_with_ext=True)
+    async def test_the_internal_read_keeps_the_ext_and_the_service_keeps_its_age_check(self) -> None:
+        source = Source(1000)
         ids, pages = await self._walk(source, Listing(lambda item: int(item.id[1:]) % 100 == 0))
         assert ids == [f"r{i}" for i in range(0, 1000, 100)]
-        assert all(call["ext"] == "1" and call["ext_age_by_caller"] is True and "listing" in call for call in source.calls)
+        assert all(call["ext"] == "1" and "listing" in call and "ext_age_by_caller" not in call for call in source.calls)
+
+    async def test_the_service_cursor_a_page_hands_on_is_renewed(self) -> None:
+        source = Source(1000)
+        with _with_listing(Listing(lambda item: int(item.id[1:]) % 100 == 0)):
+            first = await _call(source, request=_request({"k": "1"}), limit=3)
+            await _call(source, request=_request({"k": "1"}), limit=3, cursor=first.pagination.nextCursor)
+        assert source.renewed and all(token.startswith("c") for token in source.renewed)
+
+    async def test_a_cursor_the_service_refuses_to_renew_is_a_400(self) -> None:
+        source = Source(1000)
+        with _with_listing(Listing(lambda item: int(item.id[1:]) % 100 == 0)):
+            first = await _call(source, request=_request({"k": "1"}), limit=3)
+            source.renewed_cursor = AsyncMock(side_effect=BrowseRequestError("Invalid cursor: expired", 400))
+            with pytest.raises(HTTPException) as refused:
+                await _call(source, request=_request({"k": "1"}), limit=3, cursor=first.pagination.nextCursor)
+        assert refused.value.status_code == 400
 
     async def test_the_bounded_cursors_own_age_still_applies(self) -> None:
-        source = Source(1000, expires_with_ext=True)
+        source = Source(1000)
         with _with_listing(Listing()):
             aged = _token(_lim1(t=int(time.time()) - EXT_CURSOR_MAX_AGE - 5))
             with pytest.raises(HTTPException) as refused:
