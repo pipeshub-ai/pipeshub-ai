@@ -1007,12 +1007,13 @@ async def test_without_a_total_the_omitted_count_is_a_lower_bound(harness, gitla
 
 async def test_with_a_total_the_omitted_count_is_exact(harness, gitlab, db) -> None:
     build_acme(gitlab)
-    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(20)) for i in range(10_500)])
+    # Under GitLab's 10,000-item cap, above which it leaves X-Total out (the fake does too).
+    gitlab.add_merge_request(WEB, 1, "MR", "2026-09-01T11:00:00Z", changes=[_entry(i, _sized(20)) for i in range(9_500)])
     connector = await harness.sync()
 
     text = _not_indexed(await _stream(connector, db))["data"]
 
-    assert text.startswith("Diff not indexed: 10200 more files.")
+    assert text.startswith("Diff not indexed: 9200 more files.")
 
 
 OLD_GITLAB_WARNING = "GitLab has no /diffs endpoint (404); reading the deprecated /changes"

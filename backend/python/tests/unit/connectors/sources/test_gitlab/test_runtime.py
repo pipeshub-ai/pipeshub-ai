@@ -12,14 +12,22 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from gitlab.exceptions import GitlabAuthenticationError
 
-from app.connectors.sources.gitlab.runtime import RuntimeHelper
+from app.connectors.sources.gitlab.runtime import (
+    CallPolicy,
+    CallsStopped,
+    RuntimeHelper,
+    call_policy,
+)
 from app.sources.client.gitlab.gitlab import GitLabResponse
+from tests.support.eventually import until
 
 from .conftest import make_mock_connector
 
@@ -678,6 +686,61 @@ class TestRunOutcome:
         assert result.success is False
         assert c.run_state.rate_limited is True
 
+    async def test_a_call_under_a_policy_gets_its_budget_and_leaves_the_rate_limit_mark_alone(self) -> None:
+        c, runtime = _make_runtime()
+        limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
+
+        async def slow() -> GitLabResponse:
+            await asyncio.Event().wait()                  # pending until the budget cancels it
+            return limited
+
+        with call_policy(CallPolicy(0.05, lambda: None)):
+            await runtime.call_with_auth_retry(MagicMock(return_value=limited))
+            timed_out = await asyncio.wait_for(runtime.call_with_auth_retry(slow), 5)
+        assert timed_out.success is False and timed_out.status_code == 504
+        assert c.run_state.rate_limited is False
+        await runtime.call_with_auth_retry(MagicMock(return_value=limited))       # outside the policy: as before
+        assert c.run_state.rate_limited is True
+
+    @pytest.mark.parametrize("refreshed", [True, False])
+    async def test_no_attempt_after_a_refused_one_starts_once_the_policy_says_stop(self, refreshed: bool) -> None:
+        """The retry after a token refresh, and the credential check after a refresh that failed, are attempts too."""
+        refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
+        c, runtime = self._signed_out(MagicMock(return_value=refused))
+        runtime.force_refresh_oauth_token = AsyncMock(return_value=refreshed)
+        runtime._cannot_refresh = "no refresh token"
+        op = MagicMock(return_value=refused)
+        with call_policy(CallPolicy(60.0, lambda: "deadline" if op.call_count else None)), \
+                pytest.raises(CallsStopped):
+            await runtime.call_with_auth_retry(op)
+        assert op.call_count == 1 and c.data_source.get_user.call_count == 0
+
+    async def test_a_call_queued_for_a_worker_does_not_start_past_the_deadline(self) -> None:
+        """Every worker is busy; the deadline passes while the call waits for one, so the call never starts."""
+        _, runtime = _make_runtime()
+        runtime._executor = ThreadPoolExecutor(max_workers=1)
+        busy, release = threading.Event(), threading.Event()
+        runtime._executor.submit(lambda: (busy.set(), release.wait(5)))
+        busy.wait(5)
+        past: list[bool] = []
+        op = MagicMock(return_value=GitLabResponse(success=True, data=1))
+        with call_policy(CallPolicy(60.0, lambda: "deadline" if past else None)):
+            call = asyncio.ensure_future(runtime.call_with_auth_retry(op))
+            assert await until(lambda: runtime._executor._work_queue.qsize() == 1)   # queued behind the busy worker
+            past.append(True)
+            release.set()
+            with pytest.raises(CallsStopped):
+                await call
+        assert op.call_count == 0
+        runtime._executor.shutdown(wait=True)
+
+    async def test_no_call_starts_under_a_policy_that_says_stop(self) -> None:
+        _, runtime = _make_runtime()
+        op = MagicMock()
+        with call_policy(CallPolicy(60.0, lambda: "deadline")), pytest.raises(CallsStopped) as stopped:
+            await runtime.call_with_auth_retry(op)
+        assert stopped.value.cause == "deadline" and op.call_count == 0
+
     def _signed_out(self, confirm: object) -> tuple[MagicMock, object]:
         c, runtime = _make_runtime()
         c.external_client = MagicMock()
@@ -722,6 +785,17 @@ class TestRunOutcome:
         assert response is refused
         assert c.run_state.rejected is None
         assert c.run_state.rate_limited is True
+
+    async def test_a_rate_limited_check_for_a_caller_that_opted_out_leaves_the_run_unmarked(self) -> None:
+        refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
+        limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
+        c, runtime = self._signed_out(MagicMock(return_value=limited))
+        with patch(self._PATCH_PATH) as mock_ss:
+            mock_ss.get_token_refresh_service = MagicMock(return_value=MagicMock())
+            response = await runtime.call_with_auth_retry(MagicMock(return_value=refused), flag_rate_limit=False)
+        assert response is refused
+        assert c.run_state.rejected is None
+        assert c.run_state.rate_limited is False
 
     async def test_an_api_token_is_told_apart_while_the_refresh_service_is_unavailable(self) -> None:
         refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
