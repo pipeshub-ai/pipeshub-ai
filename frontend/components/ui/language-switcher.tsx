@@ -20,6 +20,7 @@ export function LanguageSwitcher() {
     { value: 'zh-SG', label: 'Chinese (Singapore)', nativeLabel: '中文（新加坡）' },
     { value: 'zh-CN', label: 'Chinese (Mandarin, Simplified)', nativeLabel: '中文（简体）' },
     { value: 'cs-CZ', label: 'Czech', nativeLabel: 'Čeština' },
+    { value: 'it-IT', label: 'Italian', nativeLabel: 'Italiano' },
   ];
 
   const currentLanguage = languages.find((lang) => lang.value === language);
