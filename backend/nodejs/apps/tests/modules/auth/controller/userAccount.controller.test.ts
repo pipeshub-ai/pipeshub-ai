@@ -66,6 +66,7 @@ import { stubGoogleIdTokenCheck } from '../../../helpers/google-id-token';
 // the scoped-token middleware runs the link's route in the org the token names
 import { asRequestUser, withTokenOrg } from '../../../helpers/request-org-context';
 import { getCurrentOrgId } from '../../../../src/libs/context/orgContext';
+import { refusalReason } from '../../../../src/libs/services/audit';
 
 // The account-locked email is sent in the background; this lets it run.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -4460,6 +4461,8 @@ describe('UserAccountController', () => {
       await asRequestUser(req.tokenPayload, () => controller.validateEmailChange(req, res, next))
 
       expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+      // tagged, so the audit trail records the refused link as auth.email.change failure token_invalid
+      expect(refusalReason(next.firstCall.args[0])).to.equal('token_invalid')
       expect(update.called).to.be.false
       expect(execute.called).to.be.false
     })
