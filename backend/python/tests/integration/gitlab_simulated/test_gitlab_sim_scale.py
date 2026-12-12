@@ -94,11 +94,12 @@ async def _scale_sync(world, size: str, *, trace: bool) -> None:
     with Measurement(gl, "full", trace=trace) as full:
         await world.sync(full=True)
     runs.append(full.result)
-    _record(size, runs[:1], sw.digest(), counts)  # kept even if the next run does not finish
-    with Measurement(gl, "incremental", trace=trace) as again:
-        await world.sync()
-    runs.append(again.result)
-    _record(size, runs, sw.digest(), counts)
+    try:
+        with Measurement(gl, "incremental", trace=trace) as again:
+            await world.sync()
+        runs.append(again.result)
+    finally:
+        _record(size, runs, sw.digest(), counts)  # one line per case, with the full run even if the next one fails
     assert len(await world.by_type("TICKET")) == shape.issues
     assert len(await world.by_type("PULL_REQUEST")) == shape.mrs
     diff = await world.diff()
@@ -255,11 +256,12 @@ async def _unchanged_run_reads(world, size: str) -> None:
 
 async def _file_reads(world, size: str) -> None:
     reads = _route_count((await _recorded(world, size))[0], "/repository/files/", "/repository/commits")
-    files = scale.SHAPES[size].files + scale.SHAPES[size].special_paths + 1
-    if reads != BASE_FILE_READS[size] and reads > files:
+    files = scale.SHAPES[size].files + scale.SHAPES[size].special_paths + 1  # + README.md
+    allowed = files + 1  # one read per file, plus the root .gitattributes probe made before the walk
+    if reads != BASE_FILE_READS[size] and reads > allowed:
         pytest.fail(f"{size}: a full sync made {reads} file requests for {files} files; the base makes "
-                    f"{BASE_FILE_READS[size]}, a fix at most {files}")
-    if reads > files:
+                    f"{BASE_FILE_READS[size]}, a fix at most {allowed}")
+    if reads > allowed:
         raise DeclaredDefect(f"{size}: a full sync made {reads} file requests for {files} files")
 
 
