@@ -4156,7 +4156,7 @@
         "saveSuccessDescription": "Podrás cambiar el límite más adelante",
         "languageSaveSuccess": "Idioma de respuesta guardado",
         "languageSaveSuccessDescription": "Las nuevas respuestas lo usarán desde el próximo mensaje",
-        "saveError": "No se pudieron actualizar los ajustes de Labs",
+        "saveError": "Failed updating labs settings",
         "discardSuccess": "Cambios descartados",
         "discardSuccessDescription": "Se han revertido tus cambios"
       },
@@ -4514,7 +4514,7 @@
       "instancePanel": {
         "overview": "Overview",
         "settings": "Settings",
-        "manageConfig": "Gestionar configuración"
+        "manageConfig": "Manage configuration"
       },
       "overview": {
         "progressPercent": "{{n}}% complete",
@@ -5609,7 +5609,7 @@
         "deletedDescription": "Se ha eliminado {{name}}.",
         "deleteError": "No se pudo eliminar el bot",
         "updateError": "No se pudo actualizar el bot",
-        "createError": "No se pudo crear el bot"
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "Configuración del bot",
@@ -5775,7 +5775,7 @@
         "saved": "Prompt guardado",
         "savedDescription": "Se ha actualizado el prompt del sistema",
         "discarded": "Cambios descartados",
-        "discardedDescription": "Se han revertido tus cambios"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "Prompt del sistema personalizado",
       "systemPrompt": "Prompt del sistema",

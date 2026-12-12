@@ -4095,7 +4095,7 @@
         "saveSuccessDescription": "आप बाद में सीमा बदल सकते हैं",
         "languageSaveSuccess": "उत्तर की भाषा सहेजी गई",
         "languageSaveSuccessDescription": "नए उत्तर अगले संदेश से इसी भाषा में होंगे",
-        "saveError": "Labs सेटिंग्स अपडेट नहीं हो सकीं",
+        "saveError": "Failed updating labs settings",
         "discardSuccess": "बदलाव छोड़े गए",
         "discardSuccessDescription": "आपके बदलाव वापस कर दिए गए हैं"
       },
@@ -4452,7 +4452,7 @@
       "instancePanel": {
         "overview": "Overview",
         "settings": "Settings",
-        "manageConfig": "कॉन्फ़िगरेशन प्रबंधित करें"
+        "manageConfig": "Manage configuration"
       },
       "overview": {
         "progressPercent": "{{n}}% complete",
@@ -5533,7 +5533,7 @@
         "deletedDescription": "{{name}} हटा दिया गया है।",
         "deleteError": "बॉट हटाया नहीं जा सका",
         "updateError": "बॉट अपडेट नहीं हो सका",
-        "createError": "बॉट नहीं बनाया जा सका"
+        "createError": "Failed to create bot"
       },
       "configPanel": {
         "title": "बॉट कॉन्फ़िगरेशन",
@@ -5699,7 +5699,7 @@
         "saved": "प्रॉम्प्ट सहेजा गया",
         "savedDescription": "सिस्टम प्रॉम्प्ट अपडेट हो गया है",
         "discarded": "बदलाव छोड़े गए",
-        "discardedDescription": "आपके संपादन वापस कर दिए गए हैं"
+        "discardedDescription": "Your edits have been reverted"
       },
       "heading": "कस्टम सिस्टम प्रॉम्प्ट",
       "systemPrompt": "सिस्टम प्रॉम्प्ट",
