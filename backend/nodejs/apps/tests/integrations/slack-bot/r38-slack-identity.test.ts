@@ -100,6 +100,7 @@ function users(people: FakeUser[]): LinkedAccountUsers & { getLiveByEmail: sinon
   const byId = (id: string) => people.find((p) => p._id === id)
   return {
     getLive: async (orgId, id) => {
+      currentOrgContext() // as a store reads it: fails closed when no org is bound
       const p = byId(id)
       return p && !p.deleted && p.orgId === orgId ? { _id: p._id, orgId: p.orgId, email: p.email, fullName: p.fullName } : null
     },
