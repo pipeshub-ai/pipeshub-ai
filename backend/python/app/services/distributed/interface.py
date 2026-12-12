@@ -10,7 +10,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-
 #: One unfinished attempt, in the units a crash is charged in (see ``attempt_charge``). Divisible by 1 to 6 and by 5, so the
 #: company shares below are exact.
 ATTEMPT_UNIT = 6000
@@ -20,7 +19,7 @@ FIRST_CHARGE_FLOOR = 1200
 LATER_CHARGE_FLOOR = 3000
 
 
-def attempt_charge(first: bool, others: int) -> int:
+def attempt_charge(others: int, *, first: bool) -> int:
     """What one crash charges a record that was one of ``others + 1`` records running together when the process died.
 
     A crash that took several records down together says little about each of them: it is shared by the company the

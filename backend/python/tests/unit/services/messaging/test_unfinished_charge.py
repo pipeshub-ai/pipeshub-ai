@@ -26,7 +26,9 @@ from app.services.distributed.interface import (
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.fail_safe_retry_tracker import FailSafeRetryTracker
 from app.services.messaging.retry_manager import RetryManager
-from tests.unit.services.messaging.test_indexing_consumer_delivery import InMemoryRetryTracker
+from tests.unit.services.messaging.test_indexing_consumer_delivery import (
+    InMemoryRetryTracker,
+)
 from tests.unit.services.messaging.test_unfinished_attempts import (
     Indexer,
     Sink,
@@ -70,8 +72,8 @@ async def _crashes_survived(tracker: RetryManager, record_id: str, company: int)
 
 class TestCharge:
     def test_the_table(self) -> None:
-        first = [attempt_charge(True, others) for others in (0, 1, 2, 3, 4, 5, 20)]
-        later = [attempt_charge(False, others) for others in (0, 1, 2, 3, 4, 5, 20)]
+        first = [attempt_charge(others, first=True) for others in (0, 1, 2, 3, 4, 5, 20)]
+        later = [attempt_charge(others, first=False) for others in (0, 1, 2, 3, 4, 5, 20)]
         assert first == [6000, 3000, 2000, 1500, 1200, 1200, 1200]
         assert later == [6000, 3000, 3000, 3000, 3000, 3000, 3000]
         assert (ATTEMPT_UNIT, FIRST_CHARGE_FLOOR, LATER_CHARGE_FLOOR, LIMIT) == (6000, 1200, 3000, 12000)
@@ -137,7 +139,7 @@ class TestMixedFleet:
     async def test_an_attempt_an_older_image_started_counts_beside_the_epochs(self, tracker) -> None:
         await tracker.start_attempt("r1")  # an older image: one unfinished attempt, no epoch
         assert await tracker.start_charged_attempt("r1", "p1") == ATTEMPT_UNIT
-        assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT + attempt_charge(True, 0)
+        assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT + attempt_charge(0, first=True)
 
     async def test_a_poison_record_seen_by_both_images_is_still_bounded(self, tracker) -> None:
         for _ in range(2):
@@ -201,7 +203,7 @@ class TestRestartLoop:
         try:
             import app.services.messaging.retry_manager as manager
 
-            manager.attempt_charge = lambda first, others: ATTEMPT_UNIT  # type: ignore[assignment]
+            manager.attempt_charge = lambda others, *, first: ATTEMPT_UNIT  # type: ignore[assignment]
             survived = await self._loop(slots, "recovered-first")
         finally:
             manager.attempt_charge = original
@@ -332,4 +334,4 @@ class TestCompanyOutlivesItsEntry:
         await asyncio.sleep(1.2)  # p1's own keys (last written 2.4 s ago) are gone; r's hash and the set it names are not
         assert await tracker._client().exists(tracker._build_key("a", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX)) == 0
         assert await tracker._client().scard(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 6
-        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + attempt_charge(False, 0)
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + attempt_charge(0, first=False)

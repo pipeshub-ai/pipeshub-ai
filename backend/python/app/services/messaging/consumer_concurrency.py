@@ -739,16 +739,19 @@ MAX_UNFINISHED_ATTEMPTS = 2
 UNFINISHED_LIMIT = MAX_UNFINISHED_ATTEMPTS * ATTEMPT_UNIT
 
 
+class _Epoch:
+    """This process's epoch id and the pid it was made for (a forked worker is another process and makes its own)."""
+
+    pid: int | None = None
+    name: str = ""
+
+
 def process_epoch() -> str:
     """This process's name for the records it is running: a crash is charged by who the epoch was running when it died."""
-    global _EPOCH
     pid = os.getpid()
-    if _EPOCH is None or _EPOCH[0] != pid:  # a forked worker is another process
-        _EPOCH = (pid, uuid.uuid4().hex[:16])
-    return _EPOCH[1]
-
-
-_EPOCH: tuple[int, str] | None = None
+    if _Epoch.pid != pid:
+        _Epoch.pid, _Epoch.name = pid, uuid.uuid4().hex[:16]
+    return _Epoch.name
 
 
 async def unfinished_score(host: ConcurrencyHost, work_key: str) -> int:

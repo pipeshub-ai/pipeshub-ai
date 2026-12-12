@@ -32,7 +32,11 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
-from app.services.distributed.interface import ATTEMPT_UNIT, IDistributedLeaseManager, IRetryTracker
+from app.services.distributed.interface import (
+    ATTEMPT_UNIT,
+    IDistributedLeaseManager,
+    IRetryTracker,
+)
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode

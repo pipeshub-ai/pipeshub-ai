@@ -8,7 +8,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Optional, override
 
-from app.services.distributed.interface import ATTEMPT_UNIT, IRetryTracker, attempt_charge
+from app.services.distributed.interface import (
+    ATTEMPT_UNIT,
+    IRetryTracker,
+    attempt_charge,
+)
 from app.services.messaging.config import messaging_env
 from app.services.messaging.redis_client import RedisClientRegistry
 
@@ -267,7 +271,7 @@ class RetryManager(IRetryTracker):
         total = max(0, count - len(started)) * ATTEMPT_UNIT
         for index, (epoch, _) in enumerate(started):
             running = await self._client().scard(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX))
-            total += attempt_charge(index == 0, max(1, int(running)) - 1)
+            total += attempt_charge(max(1, int(running)) - 1, first=index == 0)
         return total, [epoch for epoch, _ in started]
 
     @override
