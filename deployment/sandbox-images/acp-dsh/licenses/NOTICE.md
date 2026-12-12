@@ -2,10 +2,14 @@
 
 DeepSeek Harness (`@deepseek-ai/dsh` 0.2.2-rc.1) is MIT-licensed (`dsh-LICENSE`, Copyright (c) 2026 DeepSeek). The
 image installs it with the exact dependency tree of `engine/package-lock.json`; each package keeps its own licence file
-under `/usr/local/lib/dsh/node_modules`. The tree's licences, read from every installed package's `package.json` on
-2026-11-07 (WP-105): MIT 562, Apache-2.0 55, BSD-3-Clause 16, ISC 11, BSD-2-Clause 2, 0BSD, BlueOak-1.0.0, Python-2.0
-(argparse), Unlicense (fast-sha256), MIT OR CC0-1.0 (type-fest), and the weak-copyleft components below (D29: they
-pass with this notice and a source pointer).
+under `/usr/local/lib/dsh/node_modules`. That lock is dsh's own tree with four security overrides
+(`engine/package.json`, 2026-12-13): undici 8.12.2, zod 4.6.7, fflate 0.8.3 and `@modelcontextprotocol/client` 2.3.0
+(with the `@modelcontextprotocol/core` 2.3.0 it pins), each within the major version dsh declares; zod and fflate
+now install once instead of in nested copies. The tree's licences, read from every installed package's `package.json`
+on 2026-11-07 (WP-105) and recounted from the lock's linux-x64 entries on 2026-12-13: MIT 502, Apache-2.0 57 (the two
+`@modelcontextprotocol` packages are Apache-2.0 from 2.3.0, MIT before), BSD-3-Clause 16, ISC 11, BSD-2-Clause 2,
+0BSD, BlueOak-1.0.0, Python-2.0 (argparse), Unlicense (fast-sha256), MIT OR CC0-1.0 (type-fest), and the
+weak-copyleft components below (D29: they pass with this notice and a source pointer).
 
 | Component | Version | Licence | Source | How it is used |
 |---|---|---|---|---|
