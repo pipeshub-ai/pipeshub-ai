@@ -84,7 +84,10 @@ def write_run(
     table: dict | None = None,
     truncated: bool = False,
     classified: tuple = ("indexing",),
+    classified_containers: tuple | None = None,
 ) -> Path:
+    if classified_containers is None:  # run_soak classifies the containers its sampler ran in
+        classified_containers = tuple(sorted({r["container"] for r in rows if r.get("type") == "sample"}))
     out.mkdir(parents=True, exist_ok=True)
     (out / "meta.json").write_text(
         json.dumps({"started_at": START, "plan": {"interval_s": INTERVAL, "classified_services": list(classified)}})
@@ -95,7 +98,7 @@ def write_run(
                 "ended_at": START + ticks * INTERVAL,
                 "interval_s": INTERVAL,
                 "truncated": truncated,
-                "classified": [f"proj-{c}-1" for c in classified],  # container names, as run_soak writes them
+                "classified": list(classified_containers),  # container names, as run_soak writes them
                 "classified_services": list(classified),
             }
         )

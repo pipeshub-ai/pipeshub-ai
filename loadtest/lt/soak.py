@@ -322,6 +322,10 @@ def run_soak(
     started. The files in `out_dir` are the result.
     """
     out_dir = Path(out_dir)
+    # Refuse before anything is written: a second run into the same directory would append to the first run's samples
+    # and replace its meta.json.
+    if (out_dir / "samples.jsonl").exists() or (out_dir / "meta.json").exists():
+        raise SoakRefused(f"{out_dir} already holds a run; use a new --out directory (a second run would append to it)")
     out_dir.mkdir(parents=True, exist_ok=True)
     refs = target.containers(plan.label_filter)
     auto = not plan.classified  # no list given: a container with python3 is an app-image container
@@ -330,12 +334,16 @@ def run_soak(
 
     def is_app(ref: ContainerRef) -> bool:
         if ref.name not in python_ok:
-            # a container still starting or a busy daemon can fail one probe: ask three times
+            # A container still starting or a busy daemon can fail a probe: ask up to three times. Only an answer is
+            # remembered; "could not ask" is asked again next round (and the container is not measured until it is).
             for attempt in range(3):
-                python_ok[ref.name] = target.has_python(ref.name)
-                if python_ok[ref.name] or stop.wait(1.0 if attempt < 2 else 0):
+                answer = target.has_python(ref.name)
+                if answer is not None:
+                    python_ok[ref.name] = answer
                     break
-        return ref.name in classified or (auto and python_ok[ref.name])
+                if stop.wait(1.0 if attempt < 2 else 0):
+                    break
+        return ref.name in classified or (auto and python_ok.get(ref.name, False))
 
     app = [r for r in refs if is_app(r)]
     classified |= {r.name for r in app}
@@ -352,8 +360,6 @@ def run_soak(
         ),
         encoding="utf-8",
     )
-    if (out_dir / "samples.jsonl").exists() and (out_dir / "samples.jsonl").stat().st_size:
-        raise SoakRefused(f"{out_dir} already holds a run; use a new --out directory (a second run would append to it)")
     writer = BoundedWriter(out_dir / "samples.jsonl", int(plan.max_output_mb * 1024 * 1024))
     table = ClassTable()
     scanners: dict = {}
@@ -367,6 +373,11 @@ def run_soak(
         writer.write(row)
 
     def ensure(ref: ContainerRef, first_vm: bool) -> None:
+        if auto and ref.name not in classified and ref.name not in python_ok:
+            is_app(ref)
+            if ref.name not in python_ok:
+                sink({"type": "gap", "container": ref.name, "t": clock.now(), "reason": "python_probe_unanswered"})
+                return  # not measured yet: the next round asks again
         w = _Workers(ref)
         workers[ref.id] = w
         sink(

@@ -16,7 +16,7 @@ import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Optional
 
 from . import agent as agent_mod
 from .processes import payload as build_payload
@@ -277,12 +277,17 @@ class Target:
         restart, oom, code, running, started, cid = (out.split("|") + [""] * 6)[:6]
         return State(int(restart or 0), oom == "true", int(code or 0), running == "true", started, cid)
 
-    def has_python(self, container: str) -> bool:
+    def has_python(self, container: str) -> Optional[bool]:
+        """True if python3 runs there, False if the container has no interpreter, None if it could not be asked (a
+        timeout, a container still starting, a busy daemon): only a missing interpreter makes a datastore."""
         try:
             self.run(["exec", container, "python3", "-c", "pass"], timeout=20)
             return True
-        except (TargetError, subprocess.TimeoutExpired):
-            return False
+        except subprocess.TimeoutExpired:
+            return None
+        except TargetError as exc:
+            text = str(exc)
+            return False if ("not found" in text or "(127)" in text or "(126)" in text) else None
 
     def reset_backend_timing(self) -> None:
         self.exec(["rm", "-f", "/tmp/lt-backend-timing.jsonl"], check=False)

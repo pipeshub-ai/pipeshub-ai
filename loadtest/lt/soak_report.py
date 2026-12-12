@@ -77,6 +77,7 @@ class Run:
     truncated: bool = False
     table: logscan.ClassTable = field(default_factory=logscan.ClassTable)
     classified: set = field(default_factory=set)
+    classified_containers: set = field(default_factory=set)
     rows: int = 0
 
 
@@ -90,6 +91,7 @@ def load(out_dir: Path) -> Run:
     plan = meta.get("plan", {})
     run.interval_s = float(end.get("interval_s") or plan.get("interval_s") or 5.0)
     run.classified = set(end.get("classified_services") or plan.get("classified_services") or [])
+    run.classified_containers = set(end.get("classified") or [])
     samples = out / "samples.jsonl"
     if samples.exists():
         with samples.open(encoding="utf-8") as fh:
@@ -585,7 +587,7 @@ def _leak_checks(run: Run, ph: list, cfg: dict) -> list:
 def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list] = None) -> Verdict:
     cfg = thresholds or load_thresholds()
     run = load(out_dir)
-    ph = phases(run)
+    ph = phases(run, max(900.0, float(cfg["leak"]["min_leak_phase_s"])))
     checks: list = []
 
     # -- data and caps --------------------------------------------------------
@@ -596,6 +598,16 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
                 "inconclusive",
                 "a run with no samples proves nothing",
                 "samples.jsonl holds no process or cgroup rows",
+            )
+        )
+    unmeasured = sorted(run.classified_containers - {p.container for p in run.procs.values()})
+    if unmeasured:
+        checks.append(
+            Check(
+                "data",
+                "inconclusive",
+                "every classified container needs process samples",
+                f"no process rows from {unmeasured}: the sampler never ran there",
             )
         )
     if run.truncated:
@@ -635,7 +647,7 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
             if target == c
         ]
         sr = [(t, v) for t, v in ceiling_series(run, c) if not any(a <= t < b for a, b in skip)]
-        if not sr and not skip:
+        if not sr:
             checks.append(
                 Check(
                     f"memory_ceiling {c}",
@@ -737,7 +749,13 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
         )
 
     # -- leaks ----------------------------------------------------------------------------
-    checks += _leak_checks(run, ph, cfg)
+    leak_checks = _leak_checks(run, ph, cfg)
+    # A phase too short to judge says so, but does not veto a run that has a phase long enough to be judged.
+    if any(c.status in ("pass", "fail") for c in leak_checks):
+        for c in leak_checks:
+            if c.status == "inconclusive" and "short phase" in c.detail:
+                c.status = "info"
+    checks += leak_checks
 
     # -- logs ------------------------------------------------------------------------------
     rules = allow if allow is not None else [logscan.AllowRule(**a) for a in cfg["logs"].get("allow", [])]

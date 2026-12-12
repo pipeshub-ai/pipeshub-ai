@@ -552,3 +552,38 @@ def test_logs_that_were_never_read_are_not_a_clean_log(tmp_path: Path) -> None:
     blind["lines"] = {}
     v = soak_report.build(fx.write_run(tmp_path / "l2", rows, ticks=60, table=blind))
     assert _status(v, "log_errors") == ["inconclusive"]
+
+
+def _flat_8h(tmp_path: Path, name: str, marks: list) -> Path:
+    return fx.quiet_run(tmp_path / name, ticks=5760, marks=marks)
+
+
+@pytest.mark.parametrize("mark_at_s", [30, 900, 1800, 7 * 3600])
+def test_a_mark_in_a_long_flat_run_leaves_a_run_that_passes(tmp_path: Path, mark_at_s: int) -> None:
+    """The unmarked stretch before a mark, or a short declared phase beside a long one, does not veto a verdict."""
+    real = json.loads((Path(soak_report.__file__).with_name("soak_thresholds.json")).read_text(encoding="utf-8"))
+    run = _flat_8h(tmp_path, f"m{mark_at_s}", [{"t": T + mark_at_s, "kind": "fault", "label": "mark"}])
+    v = soak_report.build(run, real)
+    assert v.verdict == "pass", [
+        (c.name, c.status, c.detail[:90]) for c in v.checks if c.status not in ("pass", "info")
+    ]
+
+
+def test_a_classified_container_with_no_process_samples_is_inconclusive(tmp_path: Path) -> None:
+    rows = [fx.cgroup("db", k, anon_mb=100) for k in range(1080)]
+    run = fx.write_run(
+        tmp_path / "c",
+        rows,
+        ticks=1080,
+        classified=("parsing", "indexing"),
+        classified_containers=("proj-parsing-1", "proj-indexing-1"),
+    )
+    v = soak_report.build(run)
+    assert v.verdict == "inconclusive" and [c.detail for c in v.checks if c.name == "data"], v.checks
+
+
+def test_a_cap_with_no_memory_counters_stays_inconclusive_with_a_declared_oom(tmp_path: Path) -> None:
+    rows = [{**fx.cgroup("app", k, anon_mb=0), "anon": None} for k in range(60)]
+    marks = [{"t": T, "kind": "fault", "label": "oom", "expect": {"oom": {"app": 1}}}]
+    v = soak_report.build(fx.write_run(tmp_path / "o", rows, marks=marks, ticks=60))
+    assert _status(v, "memory_ceiling") == ["inconclusive"]

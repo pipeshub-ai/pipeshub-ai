@@ -47,7 +47,10 @@ case "$cmd" in
     c=$1; shift
     case "$1" in
       python3)
-        if [ "$2" = "-c" ]; then exit 0; fi
+        if [ "$2" = "-c" ]; then
+          if [ -n "$PY_PROBE" ]; then echo "$PY_PROBE" >&2; exit "${PY_PROBE_RC:-1}"; fi
+          exit 0
+        fi
         echo $$ >> "$D/agents.pids"; echo "$c" >> "$D/agents.log"
         seg=$4
         cat > /dev/null
@@ -389,3 +392,59 @@ def test_the_soak_parser_builds_without_the_bootstrap_module(monkeypatch) -> Non
     from lt import cli
 
     cli.build_parser().parse_args(["soak", "report", "--out", "x"])
+
+
+def test_a_second_run_leaves_the_first_runs_files_alone(stub, tmp_path: Path, monkeypatch) -> None:
+    docker, d, env = stub
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / "samples.jsonl").write_text("")  # a run that has opened its file and not written yet
+    (out / "meta.json").write_text('{"started_at": 1.0}')
+    plan = soak.SoakPlan(duration_s=2, interval_s=1, segment_s=600, round_s=1, state_s=1, stop_grace_s=5)
+    with pytest.raises(soak.SoakRefused):
+        soak.run_soak(
+            Target(base_url="", container="", docker=str(docker)), soak.RealClock(), out, plan, threading.Event()
+        )
+    assert json.loads((out / "meta.json").read_text()) == {"started_at": 1.0}
+
+
+def test_has_python_tells_a_missing_interpreter_from_a_question_it_could_not_ask(monkeypatch) -> None:
+    from lt.target import TargetError
+
+    t = Target(base_url="", container="")
+
+    def raising(exc):
+        def run(*a, **k):
+            raise exc
+
+        return run
+
+    cases = [
+        (TargetError('docker exec c python3 failed (127): exec: "python3": executable file not found'), False),
+        (TargetError("docker exec c python3 failed (126): permission denied"), False),
+        (TargetError("docker exec c failed (1): Error response from daemon: busy"), None),
+        (subprocess.TimeoutExpired("docker", 20), None),
+    ]
+    for exc, want in cases:
+        monkeypatch.setattr(t, "run", raising(exc))
+        assert t.has_python("c") is want, exc
+    monkeypatch.setattr(t, "run", lambda *a, **k: "")
+    assert t.has_python("c") is True
+
+
+def test_a_container_whose_python_probe_gets_no_answer_is_not_called_a_datastore(
+    stub, tmp_path: Path, monkeypatch
+) -> None:
+    docker, d, env = stub
+    for k, v in {**env, "PY_PROBE": "Error response from daemon: busy", "PY_PROBE_RC": "1"}.items():
+        monkeypatch.setenv(k, v)
+    plan = soak.SoakPlan(duration_s=5, interval_s=1, segment_s=600, round_s=1, state_s=1, stop_grace_s=5)
+    out = tmp_path / "run"
+    soak.run_soak(Target(base_url="", container="", docker=str(docker)), soak.RealClock(), out, plan, threading.Event())
+    rows = [json.loads(x) for x in (out / "samples.jsonl").read_text().splitlines()]
+    assert any(r.get("reason") == "python_probe_unanswered" for r in rows)
+    assert not [r for r in rows if r["type"] == "cgroup"], (
+        "an unanswered probe must not turn the container into a cgroup-only one"
+    )
