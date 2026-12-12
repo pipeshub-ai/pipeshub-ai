@@ -404,6 +404,7 @@ function stepPart(step: EngineStep, ctx: StepContext): MessagePart {
         ...(step.step ? { step: step.step } : {}),
         ...(step.skills ? { skills: step.skills } : {}),
         ...(step.interactionId ? { interactionId: step.interactionId } : {}),
+        ...(step.ended ? {} : { endUnreported: true }),
         ...run,
       };
   }
@@ -415,13 +416,16 @@ export type HeldAsk = Pick<PendingApproval, 'interactionId'> & { status: string 
 /**
  * A call that waits on its ask reads as waiting on it, not running; a refused one as blocked (FUQUICK-FU-2). An
  * engine's journal names the ask on its call but never says the call waits, so every view of engine steps folds the
- * asks in here: the job's body, the reply's timeline, and the Activity panel (`engineRunTools`).
+ * asks in here: the job's body, the reply's timeline, and the Activity panel (`engineRunTools`). A call whose end
+ * was only guessed (`settle`: the run ended, or a later call started while this one waits) is folded too; an end
+ * the engine reported is never overridden.
  */
 export function withHeldAsks(steps: MessagePart[], asks: ReadonlyArray<HeldAsk>): MessagePart[] {
   if (asks.length === 0) return steps;
   const status = new Map(asks.map((ask) => [ask.interactionId, ask.status] as const));
   return steps.map((step) => {
-    if (step.type !== 'tool_call' || !step.interactionId || step.status !== 'running') return step;
+    if (step.type !== 'tool_call' || !step.interactionId) return step;
+    if (step.status !== 'running' && !(step.status === 'completed' && step.endUnreported)) return step;
     const ask = status.get(step.interactionId);
     if (ask === 'pending' || ask === 'sending') return { ...step, status: 'awaiting_approval' };
     if (ask === 'denied') return { ...step, status: 'blocked' };

@@ -35,6 +35,13 @@ describe('FUQUICK-FU-2: a gated call in the job card reads as waiting on its ask
     });
   });
 
+  it('FQ2-4: an ended job whose held call never reported an end still waits on its open ask', () => {
+    const ended = stepsOf([{ type: 'engine_task', runId: 'job', frames: fixed }], true).steps;
+    expect(ended[0]).toMatchObject({ status: 'completed' });
+    expect(withHeldAsks(ended, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
+    expect(withHeldAsks(ended, [{ interactionId: ASK, status: 'approved' }])[0]).toMatchObject({ status: 'completed' });
+  });
+
   it('FQ2-2: the later telling wins, and an ask that names no step changes nothing', () => {
     const told = [
       { interactionId: ASK, status: 'pending' },

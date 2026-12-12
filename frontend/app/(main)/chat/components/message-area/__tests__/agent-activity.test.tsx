@@ -20,6 +20,7 @@ import {
 } from '../agent-activity';
 import { TRAIL_FOLD_EVENT } from '../keep-on-screen';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type StatusMessage } from '../../../types';
+import { withEngineSteps, withHeldAsks } from '../../../engine-steps';
 import testI18n from '@/lib/__tests__/test-i18n';
 
 // No global RTL setup file is wired into vitest.config.ts for this
@@ -402,8 +403,11 @@ describe('an engine step held by an ask in the reply', () => {
       ],
     } as MessagePart,
   ];
-  const draw = (heldAsks?: { interactionId: string; status: string }[]) =>
-    render(h(Theme, null, h(AgentActivityTimeline, { parts, isStreaming: true, heldAsks })));
+  const draw = (heldAsks?: { interactionId: string; status: string }[], isStreaming = true, shown: MessagePart[] = parts) =>
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: shown, isStreaming, heldAsks })));
+  const withFrames = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+    { ...parts[0]!, frames: [...(parts[0]!.frames ?? []), ...more] } as MessagePart,
+  ];
 
   it('reads as waiting on its ask, its action said as under way, while the ask is open', () => {
     draw([{ interactionId: ASK, status: 'pending' }]);
@@ -416,6 +420,25 @@ describe('an engine step held by an ask in the reply', () => {
     draw([{ interactionId: ASK, status: 'approved' }]);
     expect(document.body.textContent).not.toContain('Reading a page');
     expect(screen.queryByText(testI18n.t('chat.toolCard.needsApproval'))).toBeNull();
+  });
+
+  it('still waits on its open ask in a saved reply, whose run is over and whose call never reported an end', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('still waits on its open ask while a later call of the same run goes on', () => {
+    // Drawn, the two calls fold into one group row; the held one is what the group's status shows.
+    const live = withEngineSteps(withFrames({ ...frame('tool', { callId: 'c2' }), text: 'web_search' }), false);
+    expect(live[0]).toMatchObject({ toolCallId: 'c1', status: 'completed', endUnreported: true });
+    expect(withHeldAsks(live, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
+  });
+
+  it('reads as the engine reported once the call ended, whatever its ask still says', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false, withFrames(frame('tool_result', { callId: 'c1', status: 'completed' })));
+    expect(document.body.textContent).toContain('Read a page');
+    expect(document.body.textContent).not.toContain('Reading a page');
   });
 });
 
