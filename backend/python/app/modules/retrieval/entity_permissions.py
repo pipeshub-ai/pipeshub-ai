@@ -87,6 +87,8 @@ EXTRACTED_ENTITY_TYPES: frozenset[str] = TAXONOMY_ENTITY_TYPES - {"department"}
 # these users, just with lower precision.
 MAX_RG_FILTER_IDS = 2000
 OVERFETCH_FACTOR = 3
+# A small limit still checks this many matches, so a readable match ranked below a few refused ones is seen as cut.
+OVERFETCH_MIN = 10
 OVERFETCH_CAP = 50
 MAX_EVALUATED_HITS = 40
 SEARCH_DEADLINE_SECONDS = 4.0
@@ -1025,7 +1027,7 @@ async def search_entities_for_user(
         entity_types = sorted(allowed)
     started = time.monotonic()
     deadline = started + SEARCH_DEADLINE_SECONDS
-    fetch_k = min(max(top_k * OVERFETCH_FACTOR, top_k), OVERFETCH_CAP)
+    fetch_k = min(max(top_k * OVERFETCH_FACTOR, OVERFETCH_MIN), OVERFETCH_CAP)
     passes = _search_passes(context)
     if not passes or time.monotonic() >= deadline:
         return EntitySearchHits()

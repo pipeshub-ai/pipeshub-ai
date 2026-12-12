@@ -891,6 +891,26 @@ class TestReadableMatchesCutAtTheLimit:
         assert [h.entity_id for h in cut] == [*(f"o{i}" for i in range(3, 9)), "u-ann", "rec-1", "rec-2"]
 
     @pytest.mark.asyncio
+    async def test_a_small_limit_still_checks_enough_matches_to_see_one_cut(self) -> None:
+        """At a limit of 1 the store is asked for more than three matches, so a readable
+        match ranked below refused ones is still confirmed and reported as cut."""
+        ranked = [_hit("t1", "topic", 0.9), *(_hit(f"hidden-{i}", "topic", 0.8 - i / 100) for i in range(3))]
+        ranked.append(_hit("u-ann", "person", 0.5))
+        candidates = {h["entityId"]: [_row(f"r-{h['entityId']}", "conf-1")] for h in ranked}
+        graph = _graph(candidates=lambda refs, org, **k: candidates, permitted={"r-t1", "r-u-ann"})
+        store = MagicMock()
+
+        async def _passes(query: str, org_id: str, passes: list, *, top_k: int, **kwargs: object) -> list[list[dict]]:
+            return [ranked[:top_k] if i == 0 else [] for i in range(len(passes))]
+
+        store.search_entities_passes = AsyncMock(side_effect=_passes)
+
+        hits = await search_entities_for_user(store, graph, _context(), "watcher", top_k=1)
+
+        assert [h.entity_id for h in hits] == ["t1"]
+        assert [h.entity_id for h in hits.cut] == ["u-ann"]
+
+    @pytest.mark.asyncio
     async def test_matches_left_unchecked_by_the_deadline_are_never_cut_hits(self, monkeypatch) -> None:
         """Three reachable record groups pass their own access check; the probe round for
         the topic then misses the deadline, so the topic is undecided and must not count."""
