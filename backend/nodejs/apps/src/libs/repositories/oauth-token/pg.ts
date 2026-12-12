@@ -1028,11 +1028,16 @@ export class PgOAuthTokenRepository
     if (!did) return;
     if (decision.status === OAuthDeviceCodeStatus.DENIED) {
       await inKeyUnit(installOrg, true, undefined, async (k) => {
-        await k.query(
+        const denied = await k.query(
           `/* pipeshub:oauth.device_deny */ UPDATE oauth.device_authorizations SET status = 'denied', updated_at = $3
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'denied')`,
           [k.orgId, did, new Date()],
         );
+        // nothing matched: the request was approved or used meanwhile. Say so rather than report a denial that never happened.
+        if (denied.rowCount !== 1)
+          throw new ConflictError(
+            'This device authorization can no longer be denied.',
+          );
       });
       return;
     }
