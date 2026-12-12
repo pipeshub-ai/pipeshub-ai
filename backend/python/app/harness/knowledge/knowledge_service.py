@@ -204,6 +204,8 @@ class SearchRequest:
     response_format: str | None = None
     # The tool's ``people`` argument, [{person, roles}], resolved for the call's principal (``ops/people_args``).
     people: list[dict[str, Any]] | None = None
+    # The most records to show (``ops/search_budget.limit_error``); None shows as many as fit.
+    limit: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,6 +286,7 @@ class KnowledgeService:
             entity_ids=request.entity_ids,
             response_format=request.response_format,
             people=people,
+            limit=request.limit,
         )
 
     async def fetch(self, call: KnowledgeCall, request: FetchRequest) -> ToolOutput:

@@ -9062,11 +9062,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.16d0917bd7db",
+      "ref": "toolset:pipeshub/knowledgegraph@c.9b5c2acaac18",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.16d0917bd7db",
+      "version": "c.9b5c2acaac18",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9369,13 +9369,19 @@
                     "additionalProperties": false
                   },
                   "maxItems": 3
+                },
+                {
+                  "name": "limit",
+                  "type": "integer",
+                  "description": "The most records to show (1-50), best matches first. Omit to show as many as fit; use response_format for how much of each record.",
+                  "required": false
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:090d7bbbf1b8050aff978dc360f4c5c1cae5621b87fbdd96df91849c62fbcdee"
+            "digest": "sha256:bd588855b73b3daf6e80da38ee835aa1bac5b02c5d0c171e5495ead817b102be"
           },
           {
             "name": "summarize",
@@ -10104,7 +10110,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:977a9051434e9bb037f510c6a2fd49f2dfd26dfda2574ad6cd41ea1e97d3aa55",
+      "descriptorSetDigest": "sha256:d98f376975ca19caf1084fd2126cd4580cf0e732dba28ba382636cb9cd7befba",
       "deprecated": false,
       "createdAt": 0
     },

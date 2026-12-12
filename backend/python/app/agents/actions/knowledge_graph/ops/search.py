@@ -53,6 +53,8 @@ from app.agents.actions.knowledge_graph.ops.results import (
 )
 from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
 from app.agents.actions.knowledge_graph.ops.search_budget import (
+    first_records,
+    limit_error,
     response_format_error,
     run_response_format,
     search_budget,
@@ -624,6 +626,7 @@ async def execute_search(
     preamble: str = "",
     response_format: str | None = None,
     people: list[dict] | None = None,
+    limit: int | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope (see
     `_execute_search`).
@@ -633,6 +636,8 @@ async def execute_search(
 
     ``response_format`` (``ops/search_budget``): ``concise`` (the default) or
     ``detailed``; anything else is an actionable error and searches nothing.
+    ``limit`` keeps the result to its best that many records; out of range is
+    an actionable error the same way.
 
     ``scope_virtual_record_ids`` is a scope the caller already resolved and
     permission-checked (``search_by_entities``): the search runs inside it, an
@@ -649,7 +654,7 @@ async def execute_search(
     agent's own today or later is not applied
     (``ops/time_range.upper_bounds_before_today``).
     """
-    format_error = response_format_error(response_format)
+    format_error = response_format_error(response_format) or limit_error(limit)
     if format_error is not None:
         return format_error
     response_format = run_response_format(state, response_format)  # type: ignore[arg-type]
@@ -673,7 +678,7 @@ async def execute_search(
             created_after=created_after, created_before=created_before,
             modified_after=modified_after, modified_before=modified_before,
             entity_ids=entity_ids, scope_virtual_record_ids=scope_virtual_record_ids, preamble=preamble,
-            response_format=response_format, people=people,
+            response_format=response_format, people=people, limit=limit,
         )
     finally:
         await flights.cancel_all()
@@ -694,8 +699,10 @@ async def _search_with_flights(
     preamble: str,
     response_format: str | None,
     people: list[dict] | None = None,
+    limit: int | None = None,
 ) -> str | list[Part]:
-    if scope_virtual_record_ids is None:
+    # The timeline lists every record in its dates; a limit asks for the best few, which only the ranked search has.
+    if scope_virtual_record_ids is None and limit is None:
         from app.agents.actions.knowledge_graph.ops.timeline import (
             automatic_timeline_search,
         )
@@ -713,7 +720,7 @@ async def _search_with_flights(
         created_after=created_after, created_before=created_before,
         modified_after=modified_after, modified_before=modified_before,
         entity_ids=entity_ids, scope_virtual_record_ids=scope_virtual_record_ids, preamble=preamble,
-        response_format=response_format, scope_flights=flights, people=people,
+        response_format=response_format, scope_flights=flights, people=people, limit=limit,
     )
     return with_json_preamble(result, preamble)
 
@@ -747,6 +754,7 @@ async def _execute_search(
     response_format: str | None = None,
     scope_flights: ScopeFlights | None = None,
     people: list[dict] | None = None,
+    limit: int | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope.
 
@@ -1316,7 +1324,7 @@ async def _execute_search(
         )
         ranked = code_first(knowledge.ranked, virtual_to_record_map)
         reaches_repository = ranked is not knowledge.ranked
-        knowledge.ranked = ranked
+        knowledge.ranked = first_records(ranked, limit)
         virtual_record_id_to_result = knowledge.virtual_record_id_to_result
         # Before the merge adds grep-only records to the map.
         loaded_grep_hits = grep_hits_on_loaded_records(raw_pattern_records, virtual_record_id_to_result)
@@ -1362,6 +1370,9 @@ async def _execute_search(
                 logger_instance.warning(
                     "Pattern match merge failed, continuing with semantic results only: %s", exc,
                 )
+        if limit is not None:
+            shown_records = len({unit.get("virtual_record_id") for unit in knowledge.ranked})
+            pm_record_entries = pm_record_entries[:max(0, limit - shown_records)]
 
         # Grep hits can all be dropped by the merge (permissions, time range);
         # that is still an empty search and must answer like one.

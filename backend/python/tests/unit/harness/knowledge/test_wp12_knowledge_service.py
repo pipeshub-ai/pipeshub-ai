@@ -23,6 +23,9 @@ from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     CONCISE,
     DETAILED,
+    MAX_SEARCH_RECORDS,
+    first_records,
+    limit_error,
     response_format_error,
     search_budget,
 )
@@ -327,6 +330,30 @@ async def test_kn06_the_search_tool_offers_response_format_and_honours_detailed(
         assert not (await _call(endpoint, SEARCH, query="plan", response_format=DETAILED)).is_error
         assert not (await _call(endpoint, SEARCH, query="plan again")).is_error
     assert seen == [DETAILED, None]
+
+
+def test_limit_error_and_first_records() -> None:
+    assert limit_error(None) is None and limit_error(1) is None and limit_error(MAX_SEARCH_RECORDS) is None
+    for bad in (0, MAX_SEARCH_RECORDS + 1, True, "5", 2.0):
+        assert "limit must be" in json.loads(limit_error(bad) or "{}")["message"], bad
+    units = [{"virtual_record_id": v} for v in ("a", "a", "b", "c", "b")]
+    assert first_records(units, None) is units
+    assert [u["virtual_record_id"] for u in first_records(units, 2)] == ["a", "a", "b", "b"]
+
+
+async def test_the_search_tool_offers_limit_and_shows_only_the_best_records() -> None:
+    endpoint, _ = _gateway(chat_state("alice", FakeRetrieval()))
+    (schema,) = [t for t in endpoint.granted_tools() if t.name == SEARCH]
+    assert schema.input_schema["properties"]["limit"]["type"] == "integer"  # type: ignore[index]
+
+    everything = (await _call(endpoint, SEARCH, query="launch plan")).text
+    assert all(token in everything for token in ("ALPHA7319", "SLACK4410", "KB5501")), everything
+    best = await _call(endpoint, SEARCH, query="launch plan", limit=1)
+    assert not best.is_error
+    assert "ALPHA7319" in best.text and "SLACK4410" not in best.text and "KB5501" not in best.text, best.text
+
+    out_of_range = await _call(endpoint, SEARCH, query="launch plan", limit=0)
+    assert "limit must be" in out_of_range.text, out_of_range.text
 
 
 # ---- KN-08 (C3.23): untrusted provenance and the session taint ----

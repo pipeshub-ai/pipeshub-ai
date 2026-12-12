@@ -81,7 +81,7 @@ from .ops.scope import (
     selection_browse_refusal,
     turn_picked_sources,
 )
-from .ops.search_budget import RESPONSE_FORMATS
+from .ops.search_budget import MAX_SEARCH_RECORDS, RESPONSE_FORMATS
 from .ops.time_range import time_range_to_kh_filters
 from .ops.turn_people import ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
@@ -1058,6 +1058,15 @@ class KnowledgeGraph:
                 enum=list(RESPONSE_FORMATS),
             ),
             people_parameter("records"),
+            ToolParameter(
+                name="limit",
+                type=ParameterType.INTEGER,
+                description=(
+                    f"The most records to show (1-{MAX_SEARCH_RECORDS}), best matches first. Omit to show as "
+                    "many as fit; use response_format for how much of each record."
+                ),
+                required=False,
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: (
@@ -1080,6 +1089,7 @@ class KnowledgeGraph:
         entity_ids: list[str] | None = None,
         response_format: str | None = None,
         people: list[dict[str, Any]] | None = None,
+        limit: int | None = None,
     ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Semantic search, through the stateless knowledge service (C3.17) as the run's principal and scope."""
         from app.harness.knowledge.knowledge_service import (
@@ -1100,6 +1110,7 @@ class KnowledgeGraph:
             entity_ids=entity_ids,
             response_format=response_format,
             people=people,
+            limit=limit,
         )
         if not self.state:
             # Answers "Tool state not initialized" as it always did.
