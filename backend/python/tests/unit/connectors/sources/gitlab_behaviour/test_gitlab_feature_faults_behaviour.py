@@ -18,6 +18,8 @@ from test_gitlab_feature_behaviour import (
     web_files,
 )
 
+from tests.support.log_capture import logged_line
+
 PARTS = ["repository", "issues", "merge_requests"]
 PART_ATTR = {"repository": "repository_access_level", "issues": "issues_access_level",
              "merge_requests": "merge_requests_access_level"}
@@ -487,10 +489,10 @@ async def test_older_gitlab_issues_off_without_a_total_keeps_them_and_logs_why(h
                 headers={"X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
     with caplog.at_level(logging.WARNING):
         for _ in range(2):
+            caplog.clear()
             assert await run(harness, connector)
+            logged_line(caplog.records, logging.WARNING, "GitLab gave no issue count for project 11")
     assert content(db, "issues") == web_issue_ids(1, 2)
-    no_count = [r for r in caplog.records if r.getMessage().startswith("GitLab gave no issue count for project 11")]
-    assert len(no_count) == 2
 
 
 async def test_older_gitlab_issues_off_with_a_graph_read_error_in_the_sweep(harness, gitlab, db, checkpoints,
