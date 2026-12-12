@@ -572,7 +572,8 @@
     "sortAscending": "आरोही",
     "sortDescending": "अवरोही",
     "otherMembers": "अन्य सदस्य",
-    "otherMembersNote": "यहाँ आप जो देख सकते हैं, उसमें हाल का इनका कुछ नहीं है।"
+    "otherMembersNote": "यहाँ आप जो देख सकते हैं, उसमें हाल का इनका कुछ नहीं है।",
+    "authorsMore": "पहले {{count}} लोग दिखाए जा रहे हैं। दूसरों को खोजने के लिए नाम लिखें।"
   },
   "form": {
     "leaveBlankToKeep": "मौजूदा मान बनाए रखने के लिए खाली छोड़ें।",
@@ -2302,7 +2303,8 @@
       "selectedCount_one": "{{count}} चुना गया",
       "selectedCount_other": "{{count}} चुने गए",
       "groupOtherMembers": "अन्य सदस्य",
-      "otherMembersNote": "यहाँ आप जो देख सकते हैं, उसमें हाल का इनका कुछ नहीं है।"
+      "otherMembersNote": "यहाँ आप जो देख सकते हैं, उसमें हाल का इनका कुछ नहीं है।",
+      "peopleMore": "पहले {{count}} लोग दिखाए जा रहे हैं। दूसरों को खोजने के लिए नाम लिखें।"
     },
     "quickFilters": {
       "tab": "क्विक फ़िल्टर",

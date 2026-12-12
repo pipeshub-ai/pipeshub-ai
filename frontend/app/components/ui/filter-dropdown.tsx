@@ -69,6 +69,8 @@ export interface FilterDropdownProps {
   hasMore?: boolean;
   /** Optional server-provided message for an empty result set. */
   emptyMessage?: string;
+  /** A line under the options, such as that only the first page of matches is listed. */
+  listNote?: string;
   /**
    * First page / non-append fetch in progress (server-side `onSearch` / `onPopoverOpenChange`).
    * Avoids flashing “No results” before options arrive; optional banner when only prior selections exist.
@@ -148,6 +150,7 @@ export function FilterDropdown({
   isLoadingMore = false,
   hasMore = false,
   emptyMessage,
+  listNote,
   isLoadingOptions = false,
   portalContainer,
   onPopoverOpenChange,
@@ -754,6 +757,11 @@ export function FilterDropdown({
           {filteredOptions.length === 0 && !isLoadingMore && !isLoadingOptions && (
             <Text size="2" style={{ color: 'var(--slate-11)', padding: '8px' }}>
               {hasMore && onLoadMore ? t('filterDropdown.nothingYet') : emptyMessage || t('message.noResults')}
+            </Text>
+          )}
+          {listNote && filteredOptions.length > 0 && !isLoadingOptions && (
+            <Text as="p" size="1" style={{ color: 'var(--slate-11)', padding: 'var(--space-1) var(--space-2)' }}>
+              {listNote}
             </Text>
           )}
           {/* Always offered while more remain: a list that does not scroll (empty or short) never fires the scroll handler. */}

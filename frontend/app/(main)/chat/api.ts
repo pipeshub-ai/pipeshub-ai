@@ -44,6 +44,7 @@ import {
   type PeopleFilterClause,
   type PersonOption,
   CHAT_ATTACHMENT_UPLOAD_TIMEOUT_MS,
+  PEOPLE_LOOKUP_LIMIT,
 } from './types';
 import { hasAnyFilter } from './utils/tree-selection';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
@@ -1395,7 +1396,7 @@ export const ChatApi = {
         q: params.q,
         ...(params.agentKey ? { agentKey: params.agentKey } : {}),
         ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
-        limit: 20,
+        limit: PEOPLE_LOOKUP_LIMIT,
         members: true,
       },
       signal,

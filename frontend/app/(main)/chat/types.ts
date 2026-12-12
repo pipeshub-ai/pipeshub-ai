@@ -351,6 +351,9 @@ export interface PeopleFilterClause {
   ids: string[];
 }
 
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
 /** A row of `GET /api/v1/search/people`. */
 export interface PersonOption {
   id: string;

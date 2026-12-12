@@ -588,7 +588,8 @@
     "sortAscending": "오름차순",
     "sortDescending": "내림차순",
     "otherMembers": "다른 멤버",
-    "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다."
+    "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
+    "authorsMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
   },
   "form": {
     "leaveBlankToKeep": "기존 값을 유지하려면 비워 두세요.",
@@ -2303,7 +2304,8 @@
       "removeChip": "{{name}} 제거",
       "selectedCount_other": "{{count}}개 선택됨",
       "groupOtherMembers": "다른 멤버",
-      "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다."
+      "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
+      "peopleMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
     },
     "quickFilters": {
       "tab": "빠른 필터",

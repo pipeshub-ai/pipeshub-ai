@@ -357,6 +357,27 @@ describe('People search', () => {
     const content = screen.getByTestId('composer-filters-panel').closest('.rt-PopoverContent') as HTMLElement;
     expect(content.style.overflow).toBe('hidden');
     expect(screen.getByRole('listbox').style.overflowY).toBe('auto');
+    // About five rows high, as the composer's other menus: a large org scrolls inside it, not down the screen.
+    expect(screen.getByRole('listbox').style.maxHeight).toBe('calc(var(--space-9) * 5 + var(--space-7))');
+  });
+
+  it('a full page of people says more may exist; a shorter one does not', async () => {
+    const page = (n: number, linkedFrom = n) => Array.from({ length: n }, (_, i) => ({
+      id: `p-${i}`, name: `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false, linked: i < linkedFrom,
+    }));
+    searchPeople.mockResolvedValue(page(19));
+    const first = wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Person 18');
+    expect(screen.queryByTestId('composer-filter-people-more')).toBeNull();
+    first.unmount();
+
+    // 15 authors and 5 members: the note closes the last group, Other members.
+    searchPeople.mockResolvedValue(page(20, 15));
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Person 19');
+    const note = screen.getByTestId('composer-filter-people-more');
+    expect(note.textContent).toBe('Showing the first 20 people. Type a name to find others.');
+    expect(screen.getByRole('group', { name: 'Other members' }).contains(note)).toBe(true);
   });
 
   it('C11: the phone sheet shows its own title, so the panel leaves its own out', () => {

@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from 'axios';
 import { parseRetryAfter } from '@/lib/api/api-error';
 import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
 import { asArray } from '@/lib/utils/safe';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
@@ -261,7 +262,7 @@ export const KnowledgeHubApi = {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
-        limit: 20,
+        limit: PEOPLE_LOOKUP_LIMIT,
         members: true,
       },
       signal,

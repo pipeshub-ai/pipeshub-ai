@@ -203,6 +203,25 @@ describe('FilterBar', () => {
     expect(head.compareDocumentPosition(bo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it('says only the first 20 people are listed when the lookup returns a full page', async () => {
+    const page = (n: number) => Array.from({ length: n }, (_, i) => ({
+      id: `p-${i}`, name: `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false,
+    }));
+    const NOTE = 'Showing the first 20 people. Type a name to find others.';
+    lookup(page(19));
+    const first = renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByRole('checkbox', { name: 'Person 18' })).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    first.unmount();
+
+    lookup(page(20));
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByRole('checkbox', { name: 'Person 19' })).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+  });
+
   it('does not carry a chosen member\'s Other members place into another connector scope', async () => {
     const BO = { id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false };
     vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockImplementation(async ({ connectorIds }) =>

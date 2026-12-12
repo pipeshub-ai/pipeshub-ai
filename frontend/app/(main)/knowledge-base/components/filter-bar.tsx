@@ -27,6 +27,7 @@ import { KbSortMenu } from './kb-sort-menu';
 import { MAX_AUTHOR_IDS, PARAM_AUTHOR_IDS, authorIdsOverCap } from '../url-params';
 import { KnowledgeHubApi } from '../api';
 import { authorScopeConnectorIds } from '../utils/author-scope';
+import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 
 interface KBFilterBarProps {
   pageViewMode: PageViewMode;
@@ -541,6 +542,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         }}
         isLoadingOptions={authorsLoading}
         emptyMessage={authorsMessage}
+        listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
         pluralLabel={t('filter.authors')}
       />
 
