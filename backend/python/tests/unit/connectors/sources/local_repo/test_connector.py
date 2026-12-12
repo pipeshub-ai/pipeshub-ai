@@ -432,7 +432,7 @@ def test_the_extension_filter_offers_the_repository_text_types_after_the_indexab
     start = ids.index("vue")
     assert ids[start:start + 34] == repository_text
     assert ids[start - 1] == "pptm" and ids[start + 34] == file_types.EXCLUDE_ONLY_EXTENSIONS[0]
-    assert len(ids) == len(set(ids)) == 144
+    assert len(ids) == len(set(ids)) == 146
     assert {o.id: o.label for o in options}["tfvars"] == ".tfvars"
 
 

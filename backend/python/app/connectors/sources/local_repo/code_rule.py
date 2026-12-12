@@ -54,7 +54,8 @@ def _read(path: Path, limit: int | None) -> bytes | None:
 
 # Bump when ``decide`` or the record rules in the connector change what a file becomes: the sync then re-decides every file of an existing
 # repository once, since it keeps a file whose mtime and size match without asking the rule again.
-SELECTION_VERSION = 3
+# 5: Cython (.pyx, .pxd) became code records.
+SELECTION_VERSION = 5
 
 
 def _minifiable(name: str) -> bool:

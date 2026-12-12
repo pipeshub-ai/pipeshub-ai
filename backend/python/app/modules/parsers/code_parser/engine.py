@@ -27,6 +27,7 @@ from app.modules.parsers.code_parser.lang_config import (
     LANGUAGES,
     LanguageConfig,
 )
+from app.modules.parsers.code_parser.languages import cython
 from app.modules.parsers.code_parser.models import (
     DECLARATION,
     FIXTURE_MARK,
@@ -168,7 +169,7 @@ def decode_source(raw: bytes) -> bytes:
         raw.decode("utf-8")
         return raw
     except UnicodeDecodeError:
-        return decode_text(raw).encode("utf-8")
+        return decode_text(raw, source_code=True).encode("utf-8")
 
 
 def _text(node: Node, src: bytes) -> str:
@@ -2462,6 +2463,14 @@ class _Walker:
             return 0
         return self.src[end:start].decode("utf-8", errors="replace").count("\n") - 1
 
+    def _past_trailer(self, cursor: int, end: int) -> int:
+        """Past the rest of the line a span ended on at *cursor* when it holds only a `;`, `,` or a comment: that
+        belongs to the span before, not to a gap of its own."""
+        newline = self.src.find(b"\n", cursor, end)
+        if newline >= 0 and self.src[cursor - 1:cursor] != b"\n" and self._trailer_only(cursor, newline):
+            return newline + 1
+        return cursor
+
     def _tile(self, spans: list[_Span], scope_start: int, scope_end: int,
               *, is_container: bool) -> list[_Span]:
         """Make the spans cover the scope exactly, with no gaps or overlaps."""
@@ -2472,7 +2481,8 @@ class _Walker:
         cursor = scope_start
         for span in spans:
             if span.start > cursor:
-                gap = self.src[cursor:span.start]
+                gap_start = self._past_trailer(cursor, span.start) if tiled else cursor
+                gap = self.src[gap_start:span.start]
                 # UTF-8 BOM is invisible and tree-sitter skips it; treat as ws.
                 if cursor == 0:
                     gap = gap.lstrip(b"\xef\xbb\xbf")
@@ -2480,9 +2490,9 @@ class _Walker:
                     # A container's leading gap is its decorators, signature and
                     # docstring -- the one part of a class that no member covers.
                     kind = "header" if (is_container and not tiled) else _classify_gap(
-                        self.src[cursor:span.start].decode("utf-8", errors="replace")
+                        self.src[gap_start:span.start].decode("utf-8", errors="replace")
                     )
-                    tiled.append(_Span(cursor, span.start, kind))
+                    tiled.append(_Span(gap_start, span.start, kind))
             if span.start < cursor:
                 span.start = cursor
                 if span.end <= span.start:
@@ -2490,6 +2500,8 @@ class _Walker:
             tiled.append(span)
             cursor = span.end
 
+        if tiled:
+            cursor = self._past_trailer(cursor, scope_end)
         if cursor < scope_end and self.src[cursor:scope_end].strip():
             kind = "header" if (is_container and not tiled) else _classify_gap(
                 self.src[cursor:scope_end].decode("utf-8", errors="replace")
@@ -2502,10 +2514,31 @@ class _Walker:
                                    "header" if is_container else "statements"))
             return tiled
 
+        # A trailing comment or `;` on the line a span ends on is that span's (`cpu: int  # tokens`): a span made
+        # of nothing else joins the one before.
+        kept = [tiled[0]]
+        for span in tiled[1:]:
+            line_start, line_end = self._line_bounds(span.start)
+            if (span.kind != "definition" and span.end <= line_end + 1
+                    and _BLANK.match(self.src, line_start, span.start).end() < span.start
+                    and self._trailer_only(span.start, line_end)):
+                continue
+            kept.append(span)
+        tiled = kept
+
         # Whitespace attaches backward: each span runs to the start of the next,
         # so blank lines never become blocks of their own.
         for i in range(len(tiled) - 1):
-            tiled[i].end = tiled[i + 1].start
+            # A member starts after its line's indentation; that indentation is the next span's, or the
+            # span before would end on the next definition's first line.
+            start = tiled[i + 1].start
+            line_start, line_end = self._line_bounds(start)
+            if line_start > tiled[i].start and _BLANK.match(self.src, line_start, start).end() == start:
+                tiled[i + 1].start = start = line_start
+            elif line_end < tiled[i + 1].end - 1 and self._trailer_only(start, line_end):
+                # A span opens on the rest of the line the span before ends on: blank, a comment, `;` or `,`.
+                tiled[i + 1].start = start = line_end + 1
+            tiled[i].end = start
         tiled[0].start = scope_start
         tiled[-1].end = scope_end
         return tiled
@@ -3182,6 +3215,35 @@ class _Walker:
     def _line_at(self, offset: int) -> int:
         return bisect.bisect_right(self._line_starts, offset)
 
+    def _line_bounds(self, offset: int) -> tuple[int, int]:
+        """The start of *offset*'s line and its newline (the file's end on a last line without one)."""
+        line = bisect.bisect_right(self._line_starts, offset)
+        end = self._line_starts[line] - 1 if line < len(self._line_starts) else len(self.src)
+        return self._line_starts[line - 1], end
+
+    def _trailer_only(self, start: int, end: int) -> bool:
+        """Whether ``src[start:end]``, the rest of a line, holds nothing but a `;` or `,` and a comment that ends
+        on it. Read in place: a line of a thousand `a = 1; b = 2` members is not copied once per member."""
+        found = _TRAILER.match(self.src, start, end)
+        if found.group("hash"):
+            # `#` opens a comment only where the language says so: not Rust's `#[inline]`, C's `#define` or PHP's
+            # `#[Attr]`.
+            return self.cfg.name in _HASH_COMMENTS and not (
+                self.cfg.name == "php" and self.src[found.end():found.end() + 1] == b"[")
+        if (found.group("line") or found.group("block")) and self.cfg.name in _NO_SLASH_COMMENTS:
+            return False  # Ruby's `//` is an empty regex, Python's and Lua's divides
+        if found.group("block"):
+            # One block comment only: `/*a*/ int x = f(); /*b*/` has code between two.
+            close = self.src.find(b"*/", found.end(), end)
+            return close >= 0 and _BLANK.match(self.src, close + 2, end).end() == end
+        return bool(found.group("line")) or found.end() == end
+
+
+_TRAILER = re.compile(rb"\s*[;,]*\s*(?:(?P<line>//)|(?P<hash>#)|(?P<block>/\*))?")
+_BLANK = re.compile(rb"\s*")
+_HASH_COMMENTS = frozenset({"python", "ruby", "php"})
+_NO_SLASH_COMMENTS = frozenset({"python", "ruby", "lua"})
+
 
 def _line_spans(source: bytes, language: str) -> ParsedFile:
     """Tile *source* with ``statements`` spans of whole lines, for a language with no grammar.
@@ -3217,8 +3279,9 @@ def _line_spans(source: bytes, language: str) -> ParsedFile:
     return parsed
 
 
-def parse_code(source: bytes, language: str) -> ParsedFile:
-    """Parse *source* for *language* into spans that tile it exactly."""
+def parse_code(source: bytes, language: str, *, cython_source: bool = False) -> ParsedFile:
+    """Parse *source* for *language* into spans that tile it exactly. *cython_source*: a .pyx/.pxd file, read
+    with the Python grammar after its Cython statements are masked."""
     cfg = LANGUAGES.get(language)
     if cfg is None and language in LINE_LANGUAGES:
         return _line_spans(source, language)
@@ -3233,9 +3296,22 @@ def parse_code(source: bytes, language: str) -> ParsedFile:
     except ImportError:
         return ParsedFile(language=cfg.name, skipped_reason="grammar_unavailable")
     tree = parser.parse(src)
+    if cython_source and cfg.name == "python" and tree.root_node.has_error:
+        # Its Cython statements are masked in place; the walker still reads names and text from the file's
+        # bytes, at the same offsets.
+        masked = cython.mask(src)
+        if masked != src:
+            tree = parser.parse(masked)
 
     walker = _Walker(src, cfg)
     parsed = walker.walk(tree.root_node)
+    if cython_source and not any(sym.name for sym in parsed.symbols):
+        # Declarations only (a .pxd), or a file the mask could not make readable: whole lines, not one giant block.
+        if tree.root_node.has_error:
+            lines = _line_spans(source, cfg.name)  # facts from a tree the mask could not repair are noise
+            lines.parse_error_line = _first_error_line(tree.root_node)
+            return lines
+        parsed.symbols = _line_spans(source, cfg.name).symbols  # its imports and calls stay, on the line spans
 
     # A partially-broken file still yields usable definitions above the break;
     # record where parsing degraded so callers can judge the result.
