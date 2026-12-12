@@ -35,6 +35,8 @@ ABSENCE_KEY = "gitlab-members-absent"
 HOLD_TOLD_KEY = "gitlab-withdrawals-held-told"
 SCOPE_NARROWED_KEY = "/services/connectors/{connector_id}/gitlabScopeNarrowed"
 WITHDRAW_CHUNK = 1000
+# Set on the absence record when the hold could not be cleared for it: the next run clears the hold first.
+HOLD_STALE = "holdStale"
 # Two runs' reads must be this far apart: their start and end times come from different replicas' clocks.
 READ_GAP_MS = 60_000
 ABSENCE_RECORD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
@@ -209,20 +211,32 @@ class LeaverWithdrawal:
         record = {**prev, "ids": json.dumps(sorted(prev_ids & absent_now))} if overlapping else {
             "ids": json.dumps(sorted(absent_now)), "readStarted": started, "readEnded": ended, "project": project,
         }
+        record[HOLD_STALE] = None  # a sync point's fields merge; None removes the field
+        hold_reset_failed = False
+        if expired or prev.get(HOLD_STALE) or (overlapping and prev_ids - absent_now):
+            # The hold counted the reads behind a discarded record, or a run in a row missed members this one lists:
+            # they count no more. Cleared before the record is written; if it cannot be, the record says so and the
+            # next run clears it first.
+            try:
+                await point.update_sync_point(WITHDRAW_HOLD_KEY, {"accounts": "[]", "seen": 0, "since": 0})
+            except Exception as e:
+                log_failure(self.logger, "gitlab.users.withdrawal_hold_failed", e, include_error_text=False)
+                c.note_sync_problem("members who left: not removed this sync, as whether too many are missing at "
+                                    "once could not be saved")
+                record[HOLD_STALE] = hold_reset_failed = True
         try:
             await point.update_sync_point(ABSENCE_KEY, record)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.absence_record_write_failed", e, include_error_text=False)
             c.note_sync_problem("members who left: this member read could not be recorded")
             return
+        if hold_reset_failed:
+            return
         if overlapping:
             # Two reads that overlapped can miss the same member through one change: they are one read.
             log_event(self.logger, "gitlab.users.absence_reads_overlap")
             return
         try:
-            if expired:
-                # The hold counted the reads behind the discarded record: they count no more.
-                await point.update_sync_point(WITHDRAW_HOLD_KEY, {"accounts": "[]", "seen": 0, "since": 0})
             due, _ = await absent_accounts_due(point, absent_now, linked, now)
         except Exception as e:
             log_failure(self.logger, "gitlab.users.withdrawal_hold_failed", e, include_error_text=False)

@@ -10,9 +10,13 @@ import pytest
 from gitlab_server_fake import GUEST, REPORTER
 from gitlab_world import ALICE, BOB, BOT, CAROL, CONNECTOR_ID, DAVE, WEB, build_acme
 
-from app.connectors.sources.gitlab.connector import GitLabSyncIncompleteError
+from app.connectors.sources.gitlab.connector import (
+    GitLabConnector,
+    GitLabSyncIncompleteError,
+)
 from app.ee.permission_sync.gitlab import REMOVALS_LIMITED_KEY, _edge_principal, _Ticket
 from app.models.permission import EntityType, Permission, PermissionType
+from app.services.notification.types import NotificationOutcome
 
 
 def scope_to_web(harness) -> None:
@@ -130,6 +134,35 @@ class TestRejudgeConfidentialExceptions:
         limited = [n for n in notices if "confidential" in n["message"].lower()]
         assert len(limited) == 1, "told once; the count of runs changed within the day"
         assert harness.checkpoints.points[REMOVALS_LIMITED_KEY.format(project_id=WEB)]["runs"] == 3
+
+    async def test_a_removals_notice_that_did_not_go_out_is_sent_next_run(
+        self, harness, gitlab, db, notices, monkeypatch
+    ) -> None:
+        build_acme(gitlab)
+        scope_to_web(harness)
+        keys = bobs_issues(gitlab, 25)
+        await harness.sync()
+
+        async def nobody(_user_id: str) -> None:
+            return None
+
+        outcomes = [NotificationOutcome.FAILED]
+
+        async def notify_and_wait(_self, **kwargs) -> NotificationOutcome:
+            outcome = outcomes.pop(0) if outcomes else NotificationOutcome.SENT
+            if outcome is NotificationOutcome.SENT:
+                notices.append(kwargs)
+            return outcome
+
+        monkeypatch.setattr(GitLabConnector, "notify_and_wait", notify_and_wait)
+        told = REMOVALS_LIMITED_KEY.format(project_id=WEB)
+        for left, runs in ((15, None), (5, 2)):
+            connector = await harness.connector()
+            connector.projects._exception_holder = nobody
+            await harness.sync(connector)
+            assert len(holding(db, "bob@example.com", keys)) == left
+            assert (harness.checkpoints.points.get(told) or {}).get("runs") == runs
+        assert len([n for n in notices if "confidential" in n["message"].lower()]) == 1
 
     async def test_a_ticket_past_the_removal_cap_still_gets_the_grants_it_lacks(self, harness, gitlab, db) -> None:
         build_acme(gitlab)

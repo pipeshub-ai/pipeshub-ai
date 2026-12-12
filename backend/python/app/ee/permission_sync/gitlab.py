@@ -25,7 +25,11 @@ from app.connectors.sources.gitlab.constants import PSEUDO_USER_GROUP_PREFIX
 from app.connectors.sources.gitlab.listing import WholePages
 from app.models.entities import AppUserGroup
 from app.models.permission import EntityType, Permission, PermissionType
-from app.services.notification.types import NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -711,12 +715,11 @@ class GitLabProjectsPermissionsMixin:
                 return
             if runs == told_runs or now - int(told.get("toldAt") or 0) < _REMOVALS_NOTICE_INTERVAL_MS:
                 return
-            await c.record_sync_point.update_sync_point(key, {"runs": runs, "toldAt": now})
             log_event(
                 self.logger, "gitlab.confidential.removals_limited", level=logging.WARNING,
                 project_id=int(project.id), pending=pending, ceiling=ceiling,
             )
-            await c.notify(
+            outcome = await c.notify_and_wait(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
                 title=c._notification_title("removing confidential issue access slowly"),
@@ -726,6 +729,9 @@ class GitLabProjectsPermissionsMixin:
                     "connector's account."
                 ),
             )
+            if outcome is NotificationOutcome.SENT:
+                # Saved only once delivered, so a notice that did not go out is tried again next run.
+                await c.record_sync_point.update_sync_point(key, {"runs": runs, "toldAt": now})
         except Exception as e:
             log_failure(self.logger, "gitlab.confidential.removals_notice_failed", e, include_error_text=False)
 

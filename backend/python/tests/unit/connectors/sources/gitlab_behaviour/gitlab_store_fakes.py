@@ -456,7 +456,8 @@ class FakeCheckpointStore:
 
     async def update_sync_point(self, key: str, data: dict[str, Any], **_: object) -> None:
         self.writes.append((key, dict(data)))
-        self.points[key] = {**self.points.get(key, {}), **data}
+        # Fields merge into the stored point and None removes one, as on every store.
+        self.points[key] = {k: v for k, v in {**self.points.get(key, {}), **data}.items() if v is not None}
 
     async def delete_sync_point(self, key: str) -> None:
         self.points.pop(key, None)

@@ -20,6 +20,7 @@ from app.connectors.sources.atlassian.core.people import WITHDRAW_HOLD_KEY
 from app.connectors.sources.gitlab.leavers import (
     ABSENCE_KEY,
     ABSENCE_RECORD_MAX_AGE_MS,
+    HOLD_STALE,
     HOLD_TOLD_KEY,
     READ_GAP_MS,
     SCOPE_NARROWED_KEY,
@@ -312,6 +313,36 @@ class TestWithdrawLeavers:
         await world.run({"1", "3"}, started=start + MINUTE, ended=start + MINUTE + 1_000)
         await world.run({"1"}, started=start + 2 * MINUTE, ended=start + 2 * MINUTE + 1_000)
         assert world.db.withdrawals == []
+
+    @pytest.mark.parametrize("reset_fails", [False, True])
+    async def test_a_close_read_listing_held_members_restarts_the_hold(
+            self, world: World, monkeypatch: pytest.MonkeyPatch, reset_fails: bool) -> None:
+        gone = {str(i) for i in range(100, 112)}
+        for sid in (*gone, "2", "3"):
+            world.link(f"u{sid}@example.com", sid)
+        cleared = {"accounts": "[]", "seen": 0, "since": 0}
+        write = world.points.update_sync_point
+        failures = [1] if reset_fails else []
+
+        async def flaky(key: str, data: dict, **kwargs: object) -> None:
+            if key == WITHDRAW_HOLD_KEY and data == cleared and failures:
+                failures.pop()
+                raise ConnectionError("sync point store down")
+            await write(key, data, **kwargs)
+
+        monkeypatch.setattr(world.points, "update_sync_point", flaky)
+        start = T0 + 60 * MINUTE
+        present = {"1", "2", "3"}
+        for minute, members in ((0, present), (1, present | gone), (2, present), (4, present)):
+            await world.run(members, started=start + minute * MINUTE, ended=start + minute * MINUTE + 1_000)
+            if minute == 1:
+                assert bool(world.problems) is reset_fails
+                assert bool(world.points.points[ABSENCE_KEY].get(HOLD_STALE)) is reset_fails
+        assert HOLD_STALE not in world.points.points[ABSENCE_KEY]
+        assert world.db.withdrawals == [], "the close read listed them: two fresh reads since are not three"
+
+        await world.run(present, started=start + 6 * MINUTE, ended=start + 6 * MINUTE + 1_000)
+        assert set(world.db.withdrawn_ids(drop_grants=True)) == gone
 
     async def test_a_read_within_the_gap_counts_as_overlapping(self, world: World) -> None:
         world.link("bob@example.com", "3")
