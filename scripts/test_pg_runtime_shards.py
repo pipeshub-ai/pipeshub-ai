@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -678,14 +679,22 @@ class PlanCoverageTest(unittest.TestCase):
             gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
 
-    def test_the_marker_expression_of_the_plan_is_the_one_the_graph_step_passes(self) -> None:
-        """``SELECT`` is what ``check --collect`` collects with; the graph step must select the same cases, or the plan covers cases the job does not run (or the reverse)."""
+    def test_the_graph_step_selects_exactly_what_the_plan_collects(self) -> None:
+        """``SELECT`` is what ``check --collect`` collects with. The graph step's ``args`` must be the suite, the same ``SELECT`` and the plugin flags and
+        nothing else: a second ``-m`` (pytest takes the last), a ``-k``, a ``--deselect`` or another path changes what a shard runs without the plan seeing it."""
         steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "--pg-shard" in s.get("run", "")]
         self.assertEqual(len(steps), 1, [s.get("name") for s in steps])
-        found = re.findall(r"""args=\(.*?\s-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", steps[0]["run"])
+        found = re.findall(r"^\s*args=\((.*)\)\s*$", steps[0]["run"], re.M)
         self.assertEqual(len(found), 1, steps[0]["run"])
-        marker = next(g for g in found[0] if g)
-        self.assertEqual(shards.SELECT, ["-m", marker])
+        tokens = shlex.split(found[0].replace("${{ matrix.shard }}", "N"))
+        rest, i = [], 0
+        while i < len(tokens):
+            if tokens[i] in ("-p", "--pg-shard"):      # the plugin and the shard it runs: the plan's own flags
+                i += 2
+                continue
+            rest.append(tokens[i])
+            i += 1
+        self.assertEqual(rest, [shards.SUITE, *shards.SELECT], found[0])
 
 
 if __name__ == "__main__":
