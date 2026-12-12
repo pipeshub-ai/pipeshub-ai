@@ -356,11 +356,16 @@ export interface PeopleFilterClause {
   ids: string[];
 }
 
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
 /** A row of `GET /api/v1/search/people`. */
 export interface PersonOption {
   id: string;
   name: string;
   isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */
