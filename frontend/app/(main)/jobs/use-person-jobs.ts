@@ -46,17 +46,14 @@ export function usePersonJobs(): PersonJobs {
       setCursor(data.nextCursor);
       return;
     }
-    // After Load more the cursor stays; a job a newer one pushed off the first page sits just before the older pages,
-    // or it would be in neither list. One gone from inside the page's range was removed, and stays gone.
-    const last = data.runs[data.runs.length - 1];
-    if (before === null || last === undefined) return;
-    const shown = new Set(data.runs.map((r) => r.runId));
-    const slid = before.filter((r) => !shown.has(r.runId) && r.createdAt <= last.createdAt);
-    if (slid.length === 0) return;
-    setOlder((rows) => {
-      const known = new Set(rows.map((r) => r.runId));
-      return [...slid.filter((r) => !known.has(r.runId)), ...rows];
-    });
+    // After Load more a refresh keeps the cursor past deleted chats' jobs, unless newer jobs moved the first page's
+    // end: then the rows between the two ends are the server's to list again (a pushed-off job comes back, a deleted
+    // chat's does not), so the older pages restart from the new end.
+    const was = before?.[before.length - 1];
+    const now = data.runs[data.runs.length - 1];
+    if (was === undefined || (now !== undefined && !listedBefore(now, was))) return;
+    setOlder([]);
+    setCursor(data.nextCursor);
   }, [data, paged]);
 
   const runs = useMemo(() => {
@@ -70,7 +67,10 @@ export function usePersonJobs(): PersonJobs {
     setLoadingMore(true);
     fetchMorePersonJobs(cursor, PERSON_JOBS_PAGE)
       .then((page) => {
-        setOlder((rows) => [...rows, ...page.runs]);
+        setOlder((rows) => {
+          const known = new Set(rows.map((r) => r.runId));
+          return [...rows, ...page.runs.filter((r) => !known.has(r.runId))];
+        });
         setCursor(page.nextCursor);
         setPaged(true);
       })
@@ -90,4 +90,9 @@ export function usePersonJobs(): PersonJobs {
     loadMore,
     retry: () => void mutate(),
   };
+}
+
+/** Whether `a` comes before `b` in the list's order: newest first, ties by run id, descending (as the server pages). */
+function listedBefore(a: PersonRun, b: PersonRun): boolean {
+  return a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.runId > b.runId);
 }

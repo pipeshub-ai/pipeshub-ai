@@ -248,23 +248,36 @@ describe('the Jobs tab', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
-  it('keeps a job a newer one pushes off the first page after Load more, and the cursor Load more reached', async () => {
+  const shiftedFirstPage = async (afterNewEnd: { runs: unknown[]; nextCursor: string | null }) => {
     const page = (from: number) =>
       Array.from({ length: 3 }, (_, i) => run({ runId: `job-${from + i}`, title: `Job ${from + i}`, createdAt: NOW - (from + i) * 1_000 }));
     let first = { runs: page(1), nextCursor: 'deleted-stretch' as string | null };
-    const more = vi.fn(async (_cursor: string) => ({ runs: [], nextCursor: 'deeper' }));
+    const more = vi.fn(async (cursor: string) => (cursor === 'after-job-2' ? afterNewEnd : { runs: [], nextCursor: 'deeper' }));
     api.personJobs.mockImplementation(async (o: { cursor?: string }) => (o.cursor ? more(o.cursor) : first));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
     await waitFor(() => expect(more).toHaveBeenCalledTimes(1));
-    first = { runs: page(0), nextCursor: 'deleted-stretch' };
+    first = { runs: page(0), nextCursor: 'after-job-2' };
     await act(async () => {
       await bound.mutate?.((key) => Array.isArray(key) && key[0] === 'harness-jobs');
     });
     await waitFor(() => expect(rowOf('job-0')).not.toBeNull());
-    expect(rowOf('job-3')).not.toBeNull();
+    // The pushed-off row is not copied back: the next page, read from the new end, decides.
+    expect(rowOf('job-3')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
-    await waitFor(() => expect(more).toHaveBeenLastCalledWith('deeper'));
+    await waitFor(() => expect(more).toHaveBeenLastCalledWith('after-job-2'));
+    return more;
+  };
+
+  it('after Load more, a job newer ones push off the first page comes back from the read at the new end', async () => {
+    await shiftedFirstPage({ runs: [run({ runId: 'job-3', title: 'Job 3', createdAt: NOW - 3_000 })], nextCursor: 'deeper' });
+    await waitFor(() => expect(rowOf('job-3')).not.toBeNull());
+  });
+
+  it("after Load more, a deleted chat's job that left the first page does not come back", async () => {
+    await shiftedFirstPage({ runs: [], nextCursor: null });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull());
+    expect(rowOf('job-3')).toBeNull();
   });
 
   it('has an empty state, a nothing-running line, a failed state with retry, and a 44 px row and controls on the phone', async () => {
