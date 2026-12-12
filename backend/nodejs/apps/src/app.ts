@@ -160,6 +160,7 @@ import {
   resolveInternalRouteMode,
 } from './libs/middlewares/internal-route-guard.middleware';
 import {
+  GlobalRateLimiter,
   createGlobalRateLimiter,
   createSlackEventsRateLimiter,
   slackEventsRateLimitPerMinute,
@@ -358,6 +359,7 @@ export class Application {
   private app: Express;
   private headerPolicy?: SecurityHeaderPolicy;
   private readonly shellHashes = new ShellScriptHashes();
+  private globalRateLimiter?: GlobalRateLimiter;
   private server: http.Server;
   private tokenManagerContainer!: Container;
   private storageServiceContainer!: Container;
@@ -681,6 +683,9 @@ export class Application {
       this.bootstrapMailBrokerConsumer();
       editionBoot.startWorkers(this.logger);
 
+      // Pages and their files are not API traffic: no route matched this request.
+      if (this.globalRateLimiter) this.app.use(this.globalRateLimiter.giveBack);
+
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
@@ -883,13 +888,13 @@ export class Application {
     this.app.get(HEALTH_LIVE_PATH, livenessHandler);
 
     // Global rate limiter - applies to all routes
-    this.app.use(
-      createGlobalRateLimiter(
-        this.logger,
-        appConfig.maxRequestsPerMinute,
-        appConfig.scopedJwtSecret,
-      ),
+    this.globalRateLimiter = createGlobalRateLimiter(
+      this.logger,
+      appConfig.maxRequestsPerMinute,
+      appConfig.scopedJwtSecret,
+      appConfig.jwtSecret,
     );
+    this.app.use(this.globalRateLimiter);
     if (isTelemetryEnabled()) {
       this.app.use(metricsMiddleware());
     }

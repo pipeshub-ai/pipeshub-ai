@@ -1,6 +1,11 @@
 import { createHash, createSecretKey, KeyObject } from 'node:crypto';
 import { Request, Response, RequestHandler } from 'express';
-import rateLimit, { Options, ipKeyGenerator } from 'express-rate-limit';
+import rateLimit, {
+  MemoryStore,
+  Options,
+  RateLimitInfo,
+  ipKeyGenerator,
+} from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import {
@@ -99,12 +104,79 @@ function isVerifiedServiceCall(
   }
 }
 
-// Single global rate limiter
+/** The web app's content-hashed build files and its fonts: only express.static serves these paths. */
+const WEB_APP_ASSET = /^\/(?:_next\/static|fonts)\//;
+/** Paths the API owns, as the SPA fallback reads them: never a page of the web app. */
+const API_PATH = /^\/(?:api|\.well-known|mcp)(?:\/|$)/i;
+/** Sign-in (SAML included), password and OAuth token routes: always counted per address, whatever token a request carries. */
+const SIGN_IN_PATH =
+  /^\/api\/v1\/(?:userAccount|auth|oauth2|orgAuthConfig|saml)(?:\/|$)/i;
+
+/**
+ * The user of a request whose bearer token is a session token this app signed and that has not expired. Not an OAuth
+ * access token (`tokenType: 'oauth'`): with HS256 the OAuth provider signs those with the session secret too, and one
+ * names a `userId`, but an OAuth client is counted per address, never in its user's session bucket.
+ */
+function signedInUserId(
+  req: Request,
+  key: KeyObject | null,
+  algorithms: jwt.Algorithm[],
+): string | undefined {
+  const header = req.headers.authorization;
+  if (!key || typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    return undefined;
+  }
+  try {
+    const claims = jwt.verify(
+      stripTokenDisplayPrefix(header.slice('Bearer '.length).trim()),
+      key,
+      { algorithms },
+    );
+    if (
+      typeof claims !== 'object' ||
+      (claims as { tokenType?: unknown }).tokenType === 'oauth'
+    ) {
+      return undefined;
+    }
+    const userId: unknown = (claims as { userId?: unknown }).userId;
+    return typeof userId === 'string' && userId !== '' ? userId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A page the browser asked for (a navigation, which always sends Accept), which gets a page back rather than JSON. */
+const wantsPage = (req: Request): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') &&
+  typeof req.headers.accept === 'string' &&
+  req.accepts(['json', 'html']) === 'html';
+
+const busyPage = (seconds: number): string =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
+  `<meta name="viewport" content="width=device-width, initial-scale=1">` +
+  `<meta http-equiv="refresh" content="${String(seconds)}"><title>Too many requests</title></head>` +
+  `<body><h1>Too many requests</h1><p>Your network sent too many requests in the last minute. ` +
+  `This page tries again in ${String(seconds)} seconds.</p></body></html>`;
+
+export type GlobalRateLimiter = RequestHandler & {
+  /**
+   * Mounted ahead of the web app's files and page shells: gives back the count of a request that reached them, so
+   * pages and their files are never counted as API traffic. A request that matched an API route never gets here.
+   */
+  giveBack: RequestHandler;
+};
+
+/**
+ * One limiter for every route. A signed-in API call is counted per user (its session token is verified here, as the
+ * routes' own authentication runs later); any other call, and every sign-in, password and token route, per address.
+ * The web app's build files and fonts are not counted, and its pages are given back (`giveBack`).
+ */
 export function createGlobalRateLimiter(
   logger: Logger,
   maxRequestsPerMinute: number,
   scopedJwtSecret?: string,
-): RequestHandler {
+  jwtSecret?: string,
+): GlobalRateLimiter {
   // Built once: given a raw string, jsonwebtoken re-parses the key on every call.
   const serviceKey =
     scopedJwtSecret !== undefined && scopedJwtSecret !== ''
@@ -115,26 +187,47 @@ export function createGlobalRateLimiter(
       ? toVerificationKey(scopedJwtSecret)
       : null;
   const scopedAlgorithms = scopedKey ? algorithmsFor(scopedKey) : [];
+  const userKey =
+    jwtSecret !== undefined && jwtSecret !== ''
+      ? toVerificationKey(jwtSecret)
+      : null;
+  const userAlgorithms = userKey ? algorithmsFor(userKey) : [];
+  const store = new MemoryStore();
+  // Its own property: a route's limiter writes `rateLimit` too, and `giveBack` must read this limiter's key.
+  const counted = (req: Request): RateLimitInfo | undefined =>
+    (req as Request & { globalRateLimit?: RateLimitInfo }).globalRateLimit;
+
+  function getRateLimitKey(req: Request): string {
+    const userId: unknown = SIGN_IN_PATH.test(req.path)
+      ? undefined
+      : ((req as AuthenticatedUserRequest).user?.userId ??
+        signedInUserId(req, userKey, userAlgorithms));
+    if (typeof userId === 'string' && userId !== '') {
+      return `user:${userId}`;
+    }
+    const authenticatedServiceReq = req as AuthenticatedServiceRequest;
+    if (authenticatedServiceReq.tokenPayload?.orgId) {
+      return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
+    }
+    return `ip:${getClientIpKey(req)}`;
+  }
+
   const config: Partial<Options> = {
     windowMs: 60 * 1000,
     max: maxRequestsPerMinute,
     standardHeaders: true,
     legacyHeaders: false,
-
-    keyGenerator: (req: Request): string => {
-      const authenticatedUserReq = req as AuthenticatedUserRequest;
-      const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-
-      if (authenticatedUserReq.user?.userId) {
-        return `user:${authenticatedUserReq.user.userId}`;
-      }
-      if (authenticatedServiceReq.tokenPayload?.orgId) {
-        return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-      }
-      return `ip:${getClientIpKey(req)}`;
-    },
+    store,
+    requestPropertyName: 'globalRateLimit',
+    keyGenerator: getRateLimitKey,
 
     skip: (req: Request): boolean => {
+      if (
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        WEB_APP_ASSET.test(req.path)
+      ) {
+        return true;
+      }
       if (isVerifiedCallerRoleLookup(req, serviceKey)) {
         return true;
       }
@@ -167,7 +260,7 @@ export function createGlobalRateLimiter(
 
     handler: (req: Request, res: Response): void => {
       const retryAfter = res.getHeader('Retry-After');
-      const rateLimitKey = getRateLimitKey(req);
+      const rateLimitKey = counted(req)?.key;
 
       logger.warn('Rate limit exceeded', {
         key: rateLimitKey,
@@ -177,6 +270,11 @@ export function createGlobalRateLimiter(
         retryAfter,
       });
 
+      if (wantsPage(req)) {
+        const seconds = Number(retryAfter) > 0 ? Number(retryAfter) : 60;
+        res.status(429).type('html').send(busyPage(seconds));
+        return;
+      }
       const error = new TooManyRequestsError(
         'Too many requests. Please try again later.',
       );
@@ -190,19 +288,14 @@ export function createGlobalRateLimiter(
     },
   };
 
-  function getRateLimitKey(req: Request): string {
-    const authenticatedUserReq = req as AuthenticatedUserRequest;
-    const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-    if (authenticatedUserReq.user?.userId) {
-      return `user:${authenticatedUserReq.user.userId}`;
+  const giveBack: RequestHandler = (req, _res, next) => {
+    const key = counted(req)?.key;
+    if (key !== undefined && !API_PATH.test(req.path)) {
+      void store.decrement(key);
     }
-    if (authenticatedServiceReq.tokenPayload?.orgId) {
-      return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-    }
-    return `ip:${getClientIpKey(req)}`;
-  }
-
-  return rateLimit(config);
+    next();
+  };
+  return Object.assign(rateLimit(config), { giveBack });
 }
 
 export function slackEventsRateLimitPerMinute(): number {
