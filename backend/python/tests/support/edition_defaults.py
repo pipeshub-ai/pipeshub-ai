@@ -257,3 +257,9 @@ def rig_unscoped_key(key: str) -> str | None:
 async def compare_and_set_value(store: object, key: str, expected: object, new: object) -> bool:
     """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored)."""
     return await store.compare_and_set(key, expected, new)  # type: ignore[attr-defined]
+
+
+def raw_llm_readers_extra() -> frozenset[str]:
+    """Modules this build adds to ``RAW_LLM_READERS`` in ``tests/unit/harness/test_wp49_meter_all.py`` (paths under
+    ``backend/python``): each reads the provider's model without handing it on. Here none."""
+    return frozenset()
