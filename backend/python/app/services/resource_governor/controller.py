@@ -829,7 +829,16 @@ class ResourceGovernor:
             state_at_start = self._state
             current = self._registry.snapshot()
             if self._before_looks:
-                current = Limits(values={p: self._before_looks.get(p, current.get(p)) for p in Pool})
+                # Newer evidence wins: a pool an incident or a shrink is holding down (its cooldown has not ended) is not lifted back to what it
+                # had before the looks.
+                current = Limits(values={
+                    p: (
+                        min(self._before_looks[p], current.get(p))
+                        if p in self._before_looks and self._state.get(p).cooldown_until > now
+                        else self._before_looks.get(p, current.get(p))
+                    )
+                    for p in Pool
+                })
                 self._before_looks = {}
             handled = self._record.take_throttle_ownership() if self._record is not None else frozenset()
             new_limits, new_state = next_limits(
@@ -1094,6 +1103,7 @@ class ResourceGovernor:
             self._incident_pending = True  # the next record tick cuts the index pools it owns
             floor = floor_for(Pool.HEAVY_PARSE, self._ceilings.heavy)
             current = self._registry.get(Pool.HEAVY_PARSE)
+            self._before_looks.pop(Pool.HEAVY_PARSE, None)  # what the pool had before the looks is older than this incident
             self._registry.set(Pool.HEAVY_PARSE, min(current, max(floor, current // 2)))  # an incident never raises a pool a hot start put below its floor
             before = self._state
             self._state = self._state.with_update(Pool.HEAVY_PARSE, replace(

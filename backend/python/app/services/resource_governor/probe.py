@@ -992,8 +992,10 @@ class SystemResourceProbe:
                 mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
                 mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
             )
-        except Exception:
-            logger.exception("ResourceProbe peek failed; falling back to a default snapshot")
+        except Exception as exc:
+            from app.utils.error_class import log_failure  # imported here: the lane child processes import this module and must print nothing
+
+            log_failure(logger, "probe.peek_failed", exc, note="falling back to a default snapshot")
             return ResourceSnapshot(
                 cpu_quota=1.0, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=None, mem_working_set_bytes=None, source="error",

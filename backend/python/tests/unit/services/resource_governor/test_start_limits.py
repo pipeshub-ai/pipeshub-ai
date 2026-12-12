@@ -554,9 +554,24 @@ async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_
     with caplog.at_level(logging.DEBUG, logger="test.start_limits"):
         await governor.run()
     assert ran == ["full"]
-    lines = [r for r in caplog.records if "governor.startup_look" in r.getMessage() or getattr(r, "event", "") == "governor.startup_look"]
-    assert len(lines) == 2  # one per look, each through log_failure, none through logger.exception
-    assert all(r.exc_info is None or r.levelno >= logging.WARNING for r in lines)
+    lines = [r for r in caplog.records if r.getMessage() == "governor.startup_look"]
+    assert len(lines) == 2  # one per look
+    # through log_failure: it adds the failure fields, which a bare logger.error or logger.exception does not
+    assert all(r.outcome == "failure" and r.error_type == "OSError" and r.error_class for r in lines)
+
+
+def test_a_failing_peek_is_logged_through_the_failure_logger(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from app.services.resource_governor import probe as probe_module
+
+    def broken() -> float:
+        raise OSError("cgroup gone")
+
+    monkeypatch.setattr(probe_module, "_resolve_cpu_quota", broken)
+    with caplog.at_level(logging.DEBUG):
+        peeked = probe_module.SystemResourceProbe().peek()
+    assert peeked.source == "error"
+    lines = [r for r in caplog.records if r.getMessage() == "probe.peek_failed"]
+    assert len(lines) == 1 and lines[0].outcome == "failure" and lines[0].error_type == "OSError"
 
 
 @pytest.mark.parametrize(("pressure", "cpus", "limit_gib"), [(0.78, 4.0, 6.5), (0.71, 3.0, 2.0), (0.90, 8.0, 6.5)])
@@ -573,3 +588,31 @@ def test_a_memory_incident_still_halves_a_pool_that_is_above_its_floor() -> None
     before = governor.limit(Pool.HEAVY_PARSE)
     governor.report_memory_incident("test")
     assert governor.limit(Pool.HEAVY_PARSE) <= max(before // 2, floor_for(Pool.HEAVY_PARSE, governor.ceilings.heavy))
+
+
+@pytest.mark.asyncio
+async def test_the_first_full_sample_after_an_incident_does_not_lift_the_pool_back_during_its_cooldown() -> None:
+    """A cool start with heavy parse at 2, a hot look that lowers it to 1, then an incident: the first full sample must keep 1 (newer
+    evidence wins), not restore the 2 it saved before the looks."""
+    governor = _governor(_snap(0.45, cpus=8.0, limit_gib=6.5), interval=15.0)
+    assert governor.limit(Pool.HEAVY_PARSE) == 2
+    governor._probe = _Script([_snap(0.85, cpus=8.0, limit_gib=6.5)])
+    await governor._startup_brake_once()
+    assert governor.limit(Pool.HEAVY_PARSE) == 1
+    governor.report_memory_incident("test")
+    assert governor.limit(Pool.HEAVY_PARSE) == 1
+    governor._probe = _Script([_snap(0.40, cpus=8.0, limit_gib=6.5)])  # the pressure has gone: the incident's cooldown still holds
+    await governor._sample_once()
+    assert governor.limit(Pool.HEAVY_PARSE) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_first_full_sample_restores_a_pool_no_incident_touched() -> None:
+    governor = _governor(_snap(0.45, cpus=16.0, limit_gib=64.0), interval=15.0)
+    before = governor.limit(Pool.INDEX_LIGHT)
+    governor._probe = _Script([_snap(0.85, cpus=16.0, limit_gib=64.0)])
+    await governor._startup_brake_once()
+    assert governor.limit(Pool.INDEX_LIGHT) < before
+    governor._probe = _Script([_snap(0.40, cpus=16.0, limit_gib=64.0)])
+    await governor._sample_once()
+    assert governor.limit(Pool.INDEX_LIGHT) >= before - 1  # decided from the pre-look limit, as before
