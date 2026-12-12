@@ -60,6 +60,7 @@ if [[ "${AGENT_HARNESS_RUN_NODE_ADMISSION_TEST:-false}" == "true" ]]; then
         --require reflect-metadata \
         --require ts-node/register \
         --require ./tests/helpers/require-itest-stores.ts \
+        --require ./tests/helpers/telemetry-env-global.ts \
         --require ./tests/helpers/harness-switch-env-global.ts \
         --timeout 30000 \
         --extension ts \
