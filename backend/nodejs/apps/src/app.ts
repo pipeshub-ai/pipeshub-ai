@@ -17,7 +17,19 @@ import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
 import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
 import { ICacheService } from './libs/services/cache/cacheService.interface';
 import { ensureSessionClock } from './libs/utils/session-clock';
+import { setHeldRecordGuard } from './libs/utils/session-ended-marker';
+import {
+  announceSessionEndReplay,
+  stopSessionEndReplay,
+  withdrawSessionEndReplayAnnouncement,
+  erasedByNow,
+  startSessionEndReplay,
+} from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import {
+  HEALTH_LIVE_PATH,
+  livenessHandler,
+} from './modules/tokens_manager/routes/health-live.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -123,6 +135,8 @@ import {
 } from './config';
 import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
+import { setSeatGuard } from './libs/edition/seat-guard';
+import { setSignInGate } from './libs/edition/sign-in-gate';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -360,6 +374,8 @@ export class Application {
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
+  /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
+  private sessionEndReplay: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
   private apiDocsContainer!: Container;
   private oauthProviderContainer!: Container;
@@ -524,6 +540,8 @@ export class Application {
       shareUserDeactivation(this.esAgentContainer, this.knowledgeBaseContainer);
 
       await editionBoot.initialize(configurationManagerConfig, appConfig);
+      setSeatGuard(editionBoot.seatGuard);
+      setSignInGate(editionBoot.signInGate);
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);
@@ -731,6 +749,15 @@ export class Application {
           return;
         }
 
+        // API and discovery clients parse JSON; an HTML shell with 200 reads
+        // as success to them, so an unknown path here must be a JSON 404.
+        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(_req.path)) {
+          res.status(404).json({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
+          });
+          return;
+        }
+
         if (_req.path.startsWith('/_next/') || buildAssetPath.test(_req.path)) {
           res.setHeader('Cache-Control', 'no-store');
           res.status(404).type('text/plain').send('Not Found');
@@ -849,6 +876,11 @@ export class Application {
         ),
       ),
     );
+
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
 
     // Global rate limiter - applies to all routes
     this.app.use(
@@ -1313,6 +1345,10 @@ export class Application {
       // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
       // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
       await ensureSessionClock().catch(() => undefined);
+      // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
+      // A record held for retry is dropped, not written, once its organisation has been erased.
+      setHeldRecordGuard(erasedByNow);
+      await announceSessionEndReplay();
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
         const onError = (error: Error): void => {
@@ -1329,7 +1365,13 @@ export class Application {
         const host = process.env.PIPESHUB_BIND_HOST?.trim();
         if (host) this.server.listen(this.port, host, onListening);
         else this.server.listen(this.port, onListening);
+      }).catch(async (error: unknown) => {
+        // No replay will follow: the state this start announced is put back unless a later start has replaced it.
+        await withdrawSessionEndReplayAnnouncement();
+        throw error;
       });
+      // Not awaited: the session-end records are rewritten from the stored rows in the background, and a failure there never stops start-up.
+      this.sessionEndReplay = startSessionEndReplay();
       const internal = this.internalServer;
       if (internal) {
         const { host, port } = this.internalListener;
@@ -1381,6 +1423,7 @@ export class Application {
     return {
       entityManager: this.entityManagerContainer,
       auth: this.authServiceContainer,
+      oauthProvider: this.oauthProviderContainer,
       mcpServers: this.mcpServersContainer,
       skills: this.skillsContainer,
     };
@@ -1395,22 +1438,28 @@ export class Application {
   private async stopOnce(): Promise<void> {
     try {
       this.logger.info('Shutting down application...');
+      // the rewrite of session-end records ends with the process: its polls and timers are cleared
+      stopSessionEndReplay();
       const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
       // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
-      if (this.scheduleRepairPass) {
+      // The schedule-repair pass and the session-end rewrite (stopped above) each get the same bounded wait, side by side.
+      const bound = Math.min(drainMs, SCHEDULE_REPAIR_WAIT_MS);
+      const boundedWait = async (pass: Promise<void> | null): Promise<void> => {
+        if (!pass) return;
         let waited: NodeJS.Timeout | undefined;
         await Promise.race([
-          this.scheduleRepairPass,
+          pass.catch(() => undefined),
           new Promise<void>((resolve) => {
-            waited = setTimeout(
-              resolve,
-              Math.min(drainMs, SCHEDULE_REPAIR_WAIT_MS),
-            );
+            waited = setTimeout(resolve, bound);
           }),
         ]).finally(() => clearTimeout(waited));
-      }
+      };
+      await Promise.all([
+        boundedWait(this.scheduleRepairPass),
+        boundedWait(this.sessionEndReplay),
+      ]);
       // Leadership first, so another replica takes over now and not when the
       // leases lapse; then the answers this process owes. The stores close
       // after both: a lease is released, and a request answered, through them.

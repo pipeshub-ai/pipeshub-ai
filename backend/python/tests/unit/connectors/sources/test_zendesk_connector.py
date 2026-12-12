@@ -72,6 +72,10 @@ def mock_data_entities_processor(mock_tx_store):
     proc = MagicMock()
     proc.org_id = "org-zd-1"
     proc.on_new_app_users = AsyncMock()
+    proc.get_app_user_links = AsyncMock(return_value=[])
+    proc.withdraw_app_user_access = AsyncMock()
+    proc.withdraw_reported_unusable = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_record_groups = AsyncMock()
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
@@ -1517,6 +1521,50 @@ class TestAllTicketsAccess:
             if group.source_user_group_id == "group_7"
         )
         assert [m.source_user_id for m in support] == ["1"]
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_a_suspended_or_deleted_user_is_not_linked(
+        self, _f, zendesk_connector, mock_data_entities_processor, complete: bool
+    ) -> None:
+        """Neither can sign in; linked, one sharing an active agent's address would take that address. One linked
+        before is withdrawn, as is one the export no longer lists (4: deleted or demoted), unless it was truncated."""
+        from types import SimpleNamespace
+
+        _ready(zendesk_connector)
+        users = {k: _app_user(k, "maya@acme.com") for k in ("1", "2", "3")}
+        mock_data_entities_processor.get_app_user_links = AsyncMock(return_value=[
+            SimpleNamespace(id=f"n-{k}", source_user_id=k, email=None) for k in ("1", "2", "3", "4")
+        ])
+
+        async def _users():
+            zendesk_connector._user_id_to_data = {
+                "1": {"id": 1, "role": "agent", "active": True},
+                "2": {"id": 2, "role": "agent", "active": True, "suspended": True},
+                "3": {"id": 3, "role": "agent", "active": False},
+            }
+            zendesk_connector._user_id_to_app_user = dict(users)
+            return list(users.values()), users, complete
+
+        zendesk_connector._fetch_users = AsyncMock(side_effect=_users)
+        zendesk_connector._fetch_groups = AsyncMock(return_value=([], [], True))
+        zendesk_connector._fetch_organizations = AsyncMock(return_value=([], True))
+        zendesk_connector._sync_tickets = AsyncMock(return_value=0)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=0)
+
+        await zendesk_connector.run_sync()
+
+        linked = mock_data_entities_processor.on_new_app_users.await_args.args[0]
+        assert [u.source_user_id for u in linked] == ["1"]
+        withdraw = mock_data_entities_processor.withdraw_app_user_access
+        if complete:
+            assert sorted(u.source_user_id for u in withdraw.await_args.args[1]) == ["2", "3", "4"]
+        else:
+            # A cut export takes nobody for gone (4 stays), but withdraws whom its pages reported suspended or deleted.
+            withdraw.assert_not_awaited()
+            mock_data_entities_processor.withdraw_reported_unusable.assert_awaited_once_with(
+                zendesk_connector.connector_id, {"2", "3"})
 
     async def test_record_groups_grant_all_tickets_group(self, zendesk_connector) -> None:
         datasource = _ready(zendesk_connector)
@@ -3568,6 +3616,22 @@ class TestArticleStreaming:
         )
 
         with pytest.raises(Exception, match="Failed to fetch Zendesk article"):
+            await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
+
+    async def test_raises_when_the_article_comments_cannot_all_be_read(self, zendesk_connector) -> None:
+        """A failed comment list must not stream the body alone as if the article had no comments."""
+        datasource = _ready(zendesk_connector)
+        self._no_attachments(datasource)
+        datasource.show_article = AsyncMock(return_value=_make_response(data={
+            "article": {"id": 55, "title": "T", "body": "<p>Body</p>"}}))
+        walk = zendesk_connector._fetch_paginated_list_checked
+
+        async def checked(api_method, key, **kwargs):
+            return ([], False) if key == "comments" else await walk(api_method, key, **kwargs)
+
+        zendesk_connector._fetch_paginated_list_checked = checked
+
+        with pytest.raises(RuntimeError, match="every comment for Zendesk article 55"):
             await zendesk_connector._process_article_blockgroups_for_streaming(self._record())
 
     async def test_stream_record_dispatches_webpage(self, zendesk_connector) -> None:
@@ -5982,6 +6046,61 @@ class TestConverterReachesTheBlock:
 
 
 # ===========================================================================
+# Without a licence key (app/ee/permission_sync/zendesk.py)
+# ===========================================================================
+
+
+class TestUnlicensedSync:
+    """A company-wide connector without a licence key reads no access from Zendesk, and still syncs its content."""
+
+    async def test_a_ticket_is_written_with_no_grants_of_its_own(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        zendesk_connector._user_id_to_data = {"10": {"email": "req@acme.com", "name": "Req User"}}
+
+        record, permissions = await zendesk_connector._ticket_to_record({
+            "id": 555, "subject": "Printer on fire", "group_id": 7, "requester_id": 10,
+            "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z",
+        })
+
+        # The processor keeps the stored grants; who reads the ticket is the connector's access limit.
+        assert permissions == []
+        assert record.external_record_id == "555" and record.reporter_email == "req@acme.com"
+
+    @patch("app.connectors.sources.zendesk.connector.load_connector_filters",
+           new_callable=AsyncMock, return_value=({}, {}))
+    async def test_a_sync_reads_no_access_and_still_writes_folders_tickets_and_articles(
+        self, _filters, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        mock_data_entities_processor.skips_permission_writes.return_value = True
+        datasource = _ready(zendesk_connector)
+        datasource.list_groups = AsyncMock(return_value=_make_response(data={
+            "groups": [{"id": 7, "name": "Technical Support"}],
+        }))
+        datasource.list_group_memberships = AsyncMock()
+        zendesk_connector.records_sync_point.read_sync_point = AsyncMock(
+            return_value={"lastEndTime": 1767312000, "grantModel": TICKET_GRANT_MODEL}
+        )
+        user = _app_user()
+        zendesk_connector._fetch_users = AsyncMock(return_value=([user], {"1": user}, True))
+        zendesk_connector._call_incremental = AsyncMock()
+        zendesk_connector._sync_tickets = AsyncMock(return_value=3)
+        zendesk_connector._sync_help_center_articles = AsyncMock(return_value=4)
+
+        await zendesk_connector.run_sync()
+
+        # No custom roles, group members, organizations, their people, or revoked users were asked for.
+        datasource.list_custom_roles.assert_not_awaited()
+        datasource.list_group_memberships.assert_not_awaited()
+        datasource.list_organization_users.assert_not_awaited()
+        zendesk_connector._call_incremental.assert_not_awaited()
+        # The ticket groups are still written as the folders tickets are filed in, and nothing was left unread.
+        (folders,), _ = mock_data_entities_processor.on_new_record_groups.await_args
+        assert [folder.external_group_id for folder, _ in folders] == ["group_7", UNASSIGNED_GROUP_ID]
+        zendesk_connector._sync_tickets.assert_awaited_once()
+        zendesk_connector._sync_help_center_articles.assert_awaited_once()
+        assert zendesk_connector._skipped_this_sync == []
 # What a full sync unlinks when it ends
 # ===========================================================================
 

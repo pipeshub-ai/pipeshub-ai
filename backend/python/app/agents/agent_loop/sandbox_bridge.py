@@ -48,6 +48,7 @@ import asyncio
 import json
 import logging
 import os
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -65,9 +66,14 @@ from app.agent_loop_lib.hooks.middleware.context import (
 )
 from app.agent_loop_lib.sandbox.coding.base import CodingSandboxBackend, SandboxContext
 from app.agent_loop_lib.sandbox.coding.output_limits import ExtractLimits
-from app.agent_loop_lib.sandbox.coding.registry import build_default_registry
+from app.agent_loop_lib.sandbox.coding.registry import (
+    BackendHealth,
+    SandboxBackendFactory,
+    build_default_registry,
+)
 from app.agent_loop_lib.sandbox.coding.settings import (
     EnvSandboxSettingsLoader,
+    SandboxUnavailableError,
     SharedSandboxConfig,
 )
 from app.agent_loop_lib.sandbox.governor import get_default_governor
@@ -85,6 +91,7 @@ from app.agent_loop_lib.tools.builtin.sandbox.coding_sandbox import (
     detect_language_mismatch,
 )
 from app.agent_loop_lib.tools.builtin.sandbox.input_staging import (
+    add_staged_skill_resources,
     set_staged_input_files_for_task,
     set_staged_workspace_files_for_task,
 )
@@ -172,7 +179,8 @@ _IMAGE_NODE_MODULES = "/home/sandbox/node_modules"
 # lists (Node): the model is told, so it neither asks to install them nor avoids them.
 IMAGE_PYTHON_PACKAGES: tuple[str, ...] = (
     "pandas", "matplotlib", "seaborn", "plotly", "kaleido", "openpyxl", "python-docx", "python-pptx",
-    "Pillow", "reportlab", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate", "xlsxwriter", "jinja2",
+    "Pillow", "reportlab", "pypdfium2", "pdfplumber", "weasyprint", "fpdf2", "cairosvg", "numpy", "scipy", "tabulate",
+    "xlsxwriter", "jinja2",
 )
 IMAGE_NODE_PACKAGES: tuple[str, ...] = (
     "csv-stringify", "docx", "exceljs", "fs-extra", "json2csv", "papaparse", "pdf-lib", "pdfkit",
@@ -250,6 +258,30 @@ def _slot_wait_notice(ctx: "AgentContext | None") -> "Callable[..., Awaitable[No
     return notice
 
 
+# A backend's health probe (Docker: a daemon ping) is cached this long per process, so a
+# chat turn does not pay for it and a daemon that comes back is offered again within it.
+_HEALTH_TTL_S = 30.0
+_HEALTH_TIMEOUT_S = 3.0
+_health_cache: dict[str, tuple[float, BackendHealth]] = {}
+
+
+async def _backend_health(factory: SandboxBackendFactory) -> BackendHealth:
+    """``factory.health_check()``, cached for ``_HEALTH_TTL_S`` and bounded by ``_HEALTH_TIMEOUT_S``."""
+    cached = _health_cache.get(factory.backend_name)
+    if cached is not None and time.monotonic() - cached[0] < _HEALTH_TTL_S:
+        return cached[1]
+    try:
+        health = await asyncio.wait_for(factory.health_check(), _HEALTH_TIMEOUT_S)
+    except TimeoutError:
+        health = BackendHealth(available=False, reason=f"health check took over {_HEALTH_TIMEOUT_S:g}s")
+    if not health.available:
+        logger.warning(
+            "coding_sandbox.unavailable", extra={"backend": factory.backend_name, "reason": health.reason},
+        )
+    _health_cache[factory.backend_name] = (time.monotonic(), health)
+    return health
+
+
 async def build_coding_sandbox_manager(
     *,
     max_concurrent: int | None = None,
@@ -258,6 +290,7 @@ async def build_coding_sandbox_manager(
     ctx: "AgentContext | None" = None,
     run_id: str | None = None,
     attempt_id: str | None = None,
+    require_healthy: bool = False,
 ) -> SandboxManager:
     """Create a fresh, per-request ``SandboxManager`` for the configured
     coding-sandbox backend.
@@ -282,6 +315,8 @@ async def build_coding_sandbox_manager(
     ``install_packages`` call (of this agent or any sub-agent sharing the
     manager) is interrupted when it is set.
     ``run_id``/``attempt_id`` (a durable run's) label it for the run sweeper's reap.
+    ``require_healthy`` raises ``SandboxUnavailableError`` when the backend's cached health
+    probe fails (e.g. Docker unreachable), so the caller can leave ``run_code`` out.
     """
     sandbox_ctx = SandboxContext(
         org_id=ctx.org_id if ctx else None,
@@ -354,6 +389,12 @@ async def build_coding_sandbox_manager(
     # substituting a different (and ungoverned) manager would turn a clear
     # startup error into a confusing failure mid-conversation.
     factory = registry.get(settings.backend)
+    if require_healthy:
+        health = await _backend_health(factory)
+        if not health.available:
+            raise SandboxUnavailableError(
+                f"Coding sandbox backend {settings.backend!r} is unavailable: {health.reason}"
+            )
 
     manager.register_backend(
         SandboxType.CODING,
@@ -495,6 +536,9 @@ def register_coding_sandbox_hooks(
         CODING_SANDBOX_PATH_PATTERN, coding_sandbox_workspace_staging(context),
     )
     hooks.on(HookEvent.PRE_TOOL_USE).use(
+        CODING_SANDBOX_PATH_PATTERN, coding_sandbox_skill_staging(context),
+    )
+    hooks.on(HookEvent.PRE_TOOL_USE).use(
         CODING_SANDBOX_PATH_PATTERN, coding_sandbox_artifact_staging(context, inmemory_store=artifact_store),
     )
     hooks.on(HookEvent.POST_TOOL_USE).use(
@@ -515,6 +559,21 @@ def coding_sandbox_workspace_staging(context: "AgentContext") -> Middleware[Tool
         if files:
             note_unlabelled_workspace(context)
         set_staged_workspace_files_for_task(files)
+        await next_fn()
+
+    return _middleware
+
+
+def coding_sandbox_skill_staging(context: "AgentContext") -> Middleware[ToolCallContext]:
+    """Stage the files of every skill loaded so far in this run for exactly one tool call.
+
+    `load_skill` runs in its own task, so what it stages in its own context is gone by the time a later `run_code`
+    runs in another; the run keeps the files on `context.skill_sandbox_files` instead, and this puts them in the
+    context of the call that uploads them (as `coding_sandbox_workspace_staging` does for the workspace)."""
+
+    async def _middleware(_ctx: ToolCallContext, next_fn: Next) -> None:
+        if context.skill_sandbox_files:
+            add_staged_skill_resources(dict(context.skill_sandbox_files))
         await next_fn()
 
     return _middleware

@@ -41,11 +41,14 @@ async def test_an_image_the_model_refuses_is_skipped_with_its_type_only(caplog) 
 def _store_for_retry(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, *outcomes: object) -> SimpleNamespace:
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(vectorstore_module, "retry_delay_seconds", lambda _attempt: 0.0)
-    return SimpleNamespace(
-        embedding_provider="openAI", logger=logging.getLogger("test.vectorstore"),
+    store = SimpleNamespace(
+        embedding_provider="openAI", embedding_size=4, model_name=None, logger=logging.getLogger("test.vectorstore"),
         dense_embeddings=MagicMock(aembed_documents=AsyncMock(side_effect=list(outcomes))),
         _is_local_cpu_embedding=lambda: False,
     )
+    store._embed_once = lambda *args, **kwargs: VectorStore._embed_once(store, *args, **kwargs)
+    store._capture_batch_embedding = lambda: VectorStore._capture_batch_embedding(store)
+    return store
 
 
 async def test_a_retried_dense_embedding_names_the_type_only(caplog, monkeypatch) -> None:

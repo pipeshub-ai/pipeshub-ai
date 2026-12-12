@@ -374,7 +374,8 @@ class TestStreamIsExemptFromTheReserve:
             if request.url.path == "/repositories/42":
                 return httpx.Response(200, json={"id": 42, "name": "widgets", "owner": {"login": "acme"}},
                                       headers=_ok(remaining=400, reset_at=reset_at).headers)
-            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b"},
+            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b",
+                                             "html_url": "https://github.com/acme/widgets/issues/7"},
                                   headers=_ok(remaining=399, reset_at=reset_at).headers)
 
         ds = _data_source(handler)
@@ -402,7 +403,8 @@ class TestIndexingKeepsTheReserve:
 
         def handler(request: httpx.Request) -> httpx.Response:
             sent.append(request.url.path)
-            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b"},
+            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b",
+                                             "html_url": "https://github.com/acme/widgets/issues/7"},
                                   headers=_ok(remaining=400, reset_at=reset_at).headers)
 
         ds = _data_source(handler)
@@ -426,7 +428,8 @@ class TestIndexingKeepsTheReserve:
             if request.url.path == "/repositories/42":
                 return httpx.Response(200, json={"id": 42, "name": "widgets", "owner": {"login": "acme"}},
                                       headers=_ok(remaining=400, reset_at=reset_at).headers)
-            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b"},
+            return httpx.Response(200, json={"number": 7, "title": "Crash", "body": "b",
+                                             "html_url": "https://github.com/acme/widgets/issues/7"},
                                   headers=_ok(remaining=399, reset_at=reset_at).headers)
 
         ds = _data_source(handler)

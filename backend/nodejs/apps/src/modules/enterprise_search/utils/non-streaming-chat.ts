@@ -1,6 +1,9 @@
 import { AIServiceCommand } from '../../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
-import { unansweredCallError } from '../../../libs/errors/backend-error';
+import {
+  unansweredCallError,
+  unansweredKind,
+} from '../../../libs/errors/backend-error';
 import {
   BadGatewayError,
   GatewayTimeoutError,
@@ -63,6 +66,23 @@ const logger = Logger.getInstance({ service: 'Non-streaming chat' });
 
 /** Set on success and failure so a caller can find the conversation a failed turn left behind. */
 export const CONVERSATION_ID_HEADER = 'X-Conversation-Id';
+
+const DEFAULT_RUN_DEADLINE_S = 90;
+
+/**
+ * How long a non-streaming turn waits for its answer. Below the ~100 s a proxy
+ * in front of the API (Cloudflare) holds a request, so the client gets our 504
+ * and a failed turn instead of the proxy's HTML page and a turn left running.
+ */
+export const nonStreamingRunDeadlineMs = (): number => {
+  // AbortSignal.timeout() takes whole milliseconds and throws on a fraction.
+  const ms = Math.round(
+    Number(process.env.NON_STREAMING_RUN_DEADLINE_S) * 1000,
+  );
+  return Number.isSafeInteger(ms) && ms > 0
+    ? ms
+    : DEFAULT_RUN_DEADLINE_S * 1000;
+};
 
 /** Creates the session and its first message in one short unit of work. */
 export const openConversation = (
@@ -165,6 +185,8 @@ export interface CompleteTurnOptions {
   /** Present for a follow-up turn: stamps the answer and fences its write on the lease. */
   run?: TurnRun;
   answer?: TurnAnswerHooks;
+  /** Aborts the AI call once the client stops waiting, so its run does not go on unread. */
+  signal?: AbortSignal;
 }
 
 export interface CompletedTurn {
@@ -223,6 +245,9 @@ export const completeTurn = async (
       // An LLM run is not idempotent: a retried request would answer twice
       // and repeat any tool side effects.
       maxAttempts: 1,
+      signal: options.signal,
+      // Aborting the call also stops the run: the AI service checks for a gone client between frames.
+      timeoutMs: nonStreamingRunDeadlineMs(),
     }).execute();
   } catch (error: unknown) {
     logger.error('AI backend call failed', {
@@ -230,6 +255,13 @@ export const completeTurn = async (
       conversationId: String(conversation._id),
       error: error instanceof Error ? error.message : String(error),
     });
+    if (unansweredKind(error) === 'timeout') {
+      return fail(
+        CHAT_ERROR_MESSAGES.timedOut,
+        'timeout',
+        new GatewayTimeoutError(CHAT_ERROR_MESSAGES.timedOut),
+      );
+    }
     const failReason = userFacingChatError(error);
     return fail(
       failReason,

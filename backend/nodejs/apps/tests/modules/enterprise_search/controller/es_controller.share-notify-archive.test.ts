@@ -6,6 +6,7 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentListScope, withListScope } from '../helpers/list-scope'
@@ -45,7 +46,7 @@ const request = (user: Types.ObjectId, params: Record<string, string>, body: Rec
 async function call(handler: Handler, req: never) {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return {
     status: res.statusCode,

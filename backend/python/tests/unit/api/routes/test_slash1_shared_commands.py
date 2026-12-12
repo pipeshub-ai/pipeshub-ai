@@ -110,6 +110,18 @@ class TestWhoSeesASharedCommand:
         foreign = json.loads((await command_provenance(bo, author_id="dee", team_id="foreign")).body)
         assert foreign == {"author": None, "authorFormer": True, "team": None}
 
+    async def test_the_author_is_looked_up_in_the_callers_org(self, graph) -> None:
+        asked: list[dict] = []
+        original = graph.get_user_by_user_id
+
+        async def spy(user_id: str, **kwargs: object) -> object:
+            asked.append(kwargs)
+            return await original(user_id, **kwargs)
+
+        graph.get_user_by_user_id = spy
+        await command_provenance(_req(graph, "bo"), author_id="asha")
+        assert asked and all(kwargs.get("org_id") == ORG for kwargs in asked)
+
     async def test_someone_outside_the_team_neither_sees_nor_runs_it(self, graph) -> None:
         await _team_triage(graph)
         cy = _req(graph, "cy")

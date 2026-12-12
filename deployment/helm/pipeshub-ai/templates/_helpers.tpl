@@ -1264,6 +1264,39 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- if has .cap $caps }}true{{ end -}}
 {{- end -}}
 
+{{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
+The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
+/api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
+such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
+(up to 4.5 s), so under load it can miss the probe's timeout and restart a healthy pod. Readiness and startup stay deep.
+*/}}
+{{- define "pipeshub-ai.appLivenessPath" -}}
+{{- $explicit := .Values.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/api/v1/health/live
+{{- else -}}
+/api/v1/health
+{{- end -}}
+{{- end -}}
+
 {{/* The agent harness switch, off for an image without it (the upstream chart had no harness). */}}
 {{- define "pipeshub-ai.agentHarnessEnabled" -}}
 {{- and .Values.agentHarness.enabled (eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "agent-harness")) "true") -}}
@@ -1487,6 +1520,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: QUERY_UVICORN_WORKERS
               value: {{ .Values.config.queryUvicornWorkers | quote }}
             {{- end }}
+            {{- if ne (toString ((.Values.khRead).workers)) "" }}
+            - name: KH_READ_WORKERS
+              value: {{ .Values.khRead.workers | quote }}
+            {{- end }}
             - name: CONNECTOR_SYNC_STALE_AFTER_SEC
               value: {{ .Values.config.connectorSyncStaleAfterSec | quote }}
             - name: PIPESHUB_AGENT_TRANSPORT
@@ -1502,6 +1539,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ include "pipeshub-ai.hardened" . | quote }}
             - name: PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS
               value: {{ .Values.config.agentMaxTurnOutputChars | quote }}
+            {{- /* Only when set: an explicit empty value would mask the same variable from extraEnvFrom. */}}
+            {{- if .Values.config.agentMaxTurns }}
+            - name: PIPESHUB_AGENT_MAX_TURNS
+              value: {{ .Values.config.agentMaxTurns | quote }}
+            {{- end }}
+            {{- if .Values.config.agentMaxTurnsDeepResearch }}
+            - name: PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH
+              value: {{ .Values.config.agentMaxTurnsDeepResearch | quote }}
+            {{- end }}
             - name: HIGH_ACCURACY_MODE
               value: {{ .Values.config.highAccuracyMode | quote }}
             - name: DISTRIBUTED_INDEXING_CONCURRENCY
@@ -1601,6 +1647,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_EDGE_BUILD_MAX_BLOCKS
               value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -1721,6 +1769,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_WEB_FETCH_VIA_PROXY
+              value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
+            - name: PIPESHUB_PRIVATE_AI_MODES
+              value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
               value: {{ .Values.config.nextcloudAllowInsecureHttp | default "" | quote }}
             - name: SAML_SP_ENTITY_ID
@@ -1949,6 +2001,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
                   "VECTOR_SLOW_CALL_SECONDS" $vdb.slowCallSeconds
                   "QDRANT_OVERSAMPLING" $vdb.qdrantOversampling
                   "QDRANT_WAL_CAPACITY_MB" $vdb.qdrantWalCapacityMb
+                  "QDRANT_MAX_SEGMENT_SIZE_KB" $vdb.qdrantMaxSegmentSizeKb
                   "QDRANT_DENSE_DATATYPE" $vdb.qdrantDenseDatatype }}
             {{- range $name, $value := $vectorEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") }}
@@ -2052,3 +2105,57 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The spec fields of a PodDisruptionBudget, or a refusal when the budget would allow no voluntary disruption
+(a drain, node upgrade or consolidation could then never move the pod) or is not an integer or N%.
+Arguments (a dict): pdb (the values map), floor (the lowest replica count the budget will see), path (the values
+path of the map, for messages), floorText (where the floor comes from), advice (how to fix a budget that blocks
+every drain), hint (extra text for a minAvailable refusal, may be empty), maxOnly (true when the pods take no
+minAvailable, so setting one is refused).
+The rounding is the disruption controller's: a percentage rounds up, so only 0% blocks maxUnavailable, and a
+minAvailable percentage blocks once it rounds up to the floor.
+*/}}
+{{- define "pipeshub-ai.pdbSpec" -}}
+{{- $floor := int64 (default 0 .floor) -}}
+{{- if lt $floor 1 -}}{{- $floor = 1 -}}{{- end -}}
+{{- if and .maxOnly (not (kindIs "invalid" .pdb.minAvailable)) -}}
+{{- fail (printf "%s.minAvailable is not supported here: only %s.maxUnavailable sets this budget. Remove minAvailable (set it to null) and use maxUnavailable." .path .path) -}}
+{{- end -}}
+{{- $key := "maxUnavailable" -}}
+{{- $v := .pdb.maxUnavailable -}}
+{{- if not (kindIs "invalid" .pdb.minAvailable) -}}
+{{- $key = "minAvailable" -}}
+{{- $v = .pdb.minAvailable -}}
+{{- else if kindIs "invalid" $v -}}
+{{- $v = 1 -}}
+{{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
+{{- $n := int64 -1 -}}
+{{- $pct := false -}}
+{{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}
+{{- if and (eq (float64 $v) (floor $v)) (le (float64 $v) 2147483647.0) -}}{{- $n = int64 $v -}}{{- end -}}
+{{- else if and (kindIs "string" $v) (regexMatch "^[0-9]{1,3}%$" $v) -}}
+{{- $n = atoi (trimSuffix "%" $v) | int64 -}}
+{{- $pct = true -}}
+{{- if gt $n 100 -}}{{- $n = int64 -1 -}}{{- end -}}
+{{- end -}}
+{{- if lt $n 0 -}}
+{{- fail (printf "%s.%s is %s, which is not an integer or N%% (0 <= N <= 100); an integer must be at most 2147483647" .path $key (toJson $v)) -}}
+{{- end -}}
+{{- $blocks := false -}}
+{{- if ne $key "minAvailable" -}}
+{{- $blocks = eq $n 0 -}}
+{{- else if $pct -}}
+{{- $blocks = ge (div (add (mul $n $floor) 99) 100) $floor -}}
+{{- else -}}
+{{- $blocks = ge $n $floor -}}
+{{- end -}}
+{{- if $blocks -}}
+{{- fail (printf "%s.%s=%s would allow no voluntary disruption with %d replica(s) (%s), so a node drain or upgrade could never move the pod. %s%s" .path $key (toJson $v) $floor .floorText .advice (ternary (printf " %s" (default "" .hint)) "" (and (eq $key "minAvailable") (ne (default "" .hint) "")))) -}}
+{{- end -}}
+{{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
+{{- end }}

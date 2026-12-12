@@ -24,6 +24,17 @@ const { MODELS, state } = vi.hoisted(() => {
       isReasoning: true,
       isDefault: false,
     },
+    {
+      modelType: 'llm',
+      provider: 'openAICompatible',
+      modelName: 'gemma',
+      modelKey: 'k3',
+      modelFriendlyName: 'Gemma',
+      isMultimodal: false,
+      isReasoning: true,
+      isDefault: false,
+      locality: 'local' as const,
+    },
   ];
   const state = {
     settings: {
@@ -184,5 +195,23 @@ describe('Configured models', () => {
     renderPanel(MODELS[1]);
     fireEvent.click(screen.getByRole('radio', { name: 'High' }));
     expect(state.setReasoningEffortForCtx).toHaveBeenCalledWith('assistant', 'high');
+  });
+});
+
+describe('A self-hosted model', () => {
+  it('thinks only when a level is picked: nothing is highlighted, the default reads Off, and it says why it is slower', () => {
+    renderPanel(MODELS[2]);
+    const effort = screen.getByRole('radiogroup', { name: 'Reasoning effort' });
+    for (const pill of within(effort).getAllByRole('radio')) expect(pill.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByText('Defaults to Off when not set.')).toBeTruthy();
+    expect(screen.getByText('Thinking makes answers slower on a self-hosted model, most of all on CPU.')).toBeTruthy();
+    fireEvent.click(within(effort).getByRole('radio', { name: 'Low' }));
+    expect(state.setReasoningEffortForCtx).toHaveBeenCalledWith('assistant', 'low');
+  });
+
+  it('a cloud reasoning model keeps its highlighted default and gets no hint', () => {
+    renderPanel(MODELS[1]);
+    expect(screen.getByRole('radio', { name: 'High' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByText('Thinking makes answers slower on a self-hosted model, most of all on CPU.')).toBeNull();
   });
 });

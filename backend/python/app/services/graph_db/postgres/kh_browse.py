@@ -48,6 +48,7 @@ from app.services.graph_db.postgres.kh_listing import (
     class_sets,
     filtered_out,
     head,
+    hidden_among,
     indexed_fetch,
     where_of,
 )
@@ -57,6 +58,9 @@ from app.utils import error_class
 
 START_CONNECTOR = """/* pipeshub:kg.browse_start_connector */ SELECT doc->>'connectorId' FROM graph.nodes WHERE org_id = $1 AND coll = ANY('{records,recordGroups}'::text[]) AND id = $2
     LIMIT 1"""
+
+# The App's key with the kg epoch of the same snapshot, which the root's facts are kept under (``grant_marks.root_facts``).
+ROOT_APP = f"/* pipeshub:kg.root_app */ SELECT (SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = $2) AS sk, {kg_read.EPOCH_SQL} AS epoch"
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -129,7 +133,7 @@ class KhBrowseMixin(PgBase):
             if app_sk is None:      # a connector the viewer may browse that holds nodes kg has not finished copying: not ready, as the flat listing says
                 return "not_ready"
             # a start of this connector that kg holds and no group above hides (else the browse's 404)
-            if not at_app and (start is None or start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden)):
+            if not at_app and (start is None or start["app_sk"] != app_sk or start["deleted"] or start["alien"] or await hidden_among(tx, org, hidden, [start["sk"]])):
                 return "refused"
             key = app_sk if at_app else start["sk"]
             links = [r["child_sk"] for r in await tx.fetch(kgl.LINKED_CHILDREN, org, key, kgl.LINKS_MAX + 1, hidden)]      # read once: every statement below is handed them
@@ -344,7 +348,7 @@ class KhBrowseMixin(PgBase):
             counts["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
         return counts
 
-    async def _kh_listed(self, rows: list[Any], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
+    async def _kh_listed(self, rows: list[Any], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
                          tops: Callable[[list[Any]], Awaitable[set[int]]] | None, budget: LeadBudget,
                          keep: Callable[[list[Any], int | None, int | None], Awaitable[tuple[list[Any], int | None]]] | None = None, ok: set[str] | None = None,
                          want: int | None = None) -> tuple[list[Any], int]:
@@ -362,7 +366,7 @@ class KhBrowseMixin(PgBase):
                 n = next(i for i, r in enumerate(rows) if r["sk"] == stop)
         return listed, n
 
-    async def _kh_arrows(self, read: tuple | None, rows: list[Any], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
+    async def _kh_arrows(self, read: tuple | None, rows: list[Any], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
                          tops: Callable[[list[Any]], Awaitable[set[int]]] | None, budget: LeadBudget, *, undecided: set[int] | None = None) -> set[int]:
         """Of ``rows``, the sks whose arrow is on (opening the row lists something), from their :meth:`_kh_arrows_read`: the one rule for a page's arrows and its sidebar.
         ``undecided`` collects the rows left off only because the request's budget left a placeholder below them undecided."""
@@ -508,8 +512,8 @@ class KhBrowseMixin(PgBase):
             if len(left) <= UNDECIDED_MAX:
                 c = kgl.Params(list(p.values))
                 c.values[2] = COUNT_CAP + 1
-                sql = kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
-                                           c.add(sets["app_sk"]), links, by_sk=gset.by_sk)
+                sql = kgl.as_sets(kgl.browse_count_sql(where, c.add(sorted(sets["plain"])), c.add(sorted(sets["own"])), c.add(sorted(gset.own)), c.add(sorted(sets["unvouched"])),
+                                                       c.add(sets["app_sk"]), links, by_sk=gset.by_sk), c.values)
                 listed, n = await self._kh_listed(left, *walk)
                 counts, capped = capped_counts(pre[1] if pre is not None else await self._kq_page(sql, tuple(c.values), transaction))
                 for k, v in self._kh_counts(listed).items():
@@ -579,53 +583,75 @@ class KhBrowseMixin(PgBase):
         of the record groups ``groups`` (and of no known group), by its rule (``kh_chain_tops.place_chain_tops``) and the same access check of the same parents and own groups
         (``judges``). The walk reads each grant's row, links and keys in Python, twice; here a grant whose node_parent mark is set has its judges on the grant (that parent and
         its group), and the others' come from one statement over their rows (``grant_marks.ROOT_CHAIN``). So a root whose viewer holds 20,000 files shared alone reads their grants,
-        the keys of their nodes and the few parents and groups they share, and asks the check about those. The record groups of ``top`` were asked already
+        the few parents and groups they share, and asks the check about those, then the keys of the marked grants it lists (only when the grants are ids: kg-key grants are
+        matched by their keys). The record groups of ``top`` were asked already
         (``_kh_open_groups``, in the same snapshot): ``opened`` are the ones the check opened, and they are not asked again."""
-        group_of = {sk: g for g, gs in (top.by_group or {}).items() if g is None or g in groups for sk in gs}
-        fast = sorted(sk for sk, g in group_of.items() if g is not None and sk in top.parents)
-        slow = sorted(sk for sk in group_of if sk not in top.parents or group_of[sk] is None)
-        if not group_of:
+        parent_of = top.parents
+        # a grant of a group with its node_parent mark is judged by that parent and its group (``fast``); every other one, and those of no group, by its row (``slow``)
+        fast = [(g, gs) for g, gs in (top.by_group or {}).items() if g is not None and g in groups]
+        slow = sorted([*(top.by_group or {}).get(None, ()), *(sk for _, gs in fast for sk in gs if sk not in parent_of)])
+        parents = {parent_of[sk] for _, gs in fast for sk in gs if sk in parent_of}
+        fast_groups = {g for g, gs in fast if any(sk in parent_of for sk in gs)}
+        if not slow and not fast_groups:
             return []
 
         # the judges are decided where the page's own check would decide them, by kg's classes, read by their sks; any other answer is the check's, by id, as before
         by_class = (bool(getattr(self._txns.get(transaction), "snapshot", False)) and kg_read.enabled() and current_or_system().kind != "system"
                     and not access.get("probe"))
 
-        async def read(tx: Tx) -> tuple[int, list[Any], dict[int, str], dict[int, int], set[int], set[int], grant_marks.Judged | None]:
-            app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
-            judged = None
+        fast_refs = parents | fast_groups
+
+        async def by_facts(tx: Tx, app_sk: int, epoch: int) -> tuple:
+            """The judging from the connector's root facts at the unit's epoch (``grant_marks.root_facts``: kept by this process, or read) and the per-request reads over them."""
+            facts, refs = await grant_marks.root_facts(tx, org, app_sk, epoch, slow, fast_refs)
+            by_judges: dict[tuple[int, ...], tuple[list[int], list[str]]] = {}
+            for sk in slow:
+                if (c := facts.chains[sk]) is not None:
+                    got = by_judges.setdefault(c[0], ([], []))
+                    got[0].append(sk)
+                    got[1].append(c[1])
+            # the judges' classes from their kept index, as the page's listing judges its rows: only the clauses the viewer's grants meet are tested
+            judged = await grant_marks.decide_sks(tx, org, facts.judges, sorted(refs - top.groups - {app_sk}), access, classes=facts.classes, held=top.granted, app_id=app_id)
+            known = {s: f for s in refs if (f := facts.judges.get(s)) is not None}
+            aliens = {s for s, f in known.items() if f.coll == 2 and f.alien}
+            return [(list(j), sks, ids) for j, (sks, ids) in by_judges.items()], {s: f.id for s, f in known.items()}, {s: f.coll for s, f in known.items()}, aliens, judged
+
+        async def by_keys(tx: Tx, app_sk: int | None) -> tuple:
+            """Every judge's key, for the access check to decide them all by id."""
             async with seeks(tx):
-                by_judges = list(await tx.fetch(grant_marks.ROOT_CHAIN, org, slow, app_sk)) if slow else []
-                refs = {s for r in by_judges for s in r["judges"]} | {s for sk in fast for s in (top.parents[sk], group_of[sk])}
-            if by_class and refs:
-                async def judge(t: Tx) -> grant_marks.Judged:
-                    await t.fetchval(kg_read.PROFILE)
-                    return await grant_marks.decide_sks(t, org, sorted(refs - top.groups - {app_sk}), access)
-                try:
-                    judged = await kg_read.in_savepoint(tx, judge)
-                except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
-                    error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
-            known = judged.rows if judged else {}
-            async with seeks(tx):      # the keys of the fast grants, and of the judges kg did not read
-                k = await tx.fetchrow(kgl.KEYS_OF, org, sorted({s for s in refs if s not in known} | set(fast)))
-            keys = {**{s: r["id"] for s, r in known.items()}, **dict(zip(k["sks"], k["ids"], strict=True))}
-            colls = {**{s: r["coll"] for s, r in known.items()}, **dict(zip(k["sks"], k["colls"], strict=True))}
-            held = [s for s in refs if colls.get(s) == 2]
-            aliens = {s for s in held if s in known and known[s]["alien"]}
-            if rest := [s for s in held if s not in known]:      # a group that carries access only is no parent
-                aliens |= {r["sk"] for r in await tx.fetch(kgl.CHAIN_BY_SK, org, rest) if r["alien"]}
-            hidden = set(await tx.fetchval(kgl.HIDDEN, org, app_sk)) if await tx.fetchval(kgl.HAS_HIDER, org, app_sk) else set()
-            return app_sk, by_judges, keys, colls, aliens, hidden, judged
-        app_sk, by_judges, keys, colls, aliens, hidden, judged = await self._kq(read, transaction)
-        # a marked grant's judges, as ``_chain_nodes`` gives them: its parent unless that is a group that carries access only, and its group
-        rows = [(r["judges"], r["sks"], r["ids"]) for r in by_judges]
-        pairs: dict[tuple[int, int], list[int]] = {}
-        for sk in fast:
-            pairs.setdefault((top.parents[sk], group_of[sk]), []).append(sk)
-        for (p, g), sks in pairs.items():
-            judges = [s for s in (p,) if s in keys and s not in aliens] + [s for s in (g,) if colls.get(s) == 2]
-            rows.append((judges, sks, [keys.get(sk) for sk in sks]))
-        asked = {s: keys[s] for s in {s for judges, _, _ in rows for s in judges} - top.groups - {app_sk} if s in keys}
+                rows = [(r["judges"], r["sks"], r["ids"]) for r in await tx.fetch(grant_marks.ROOT_CHAIN, org, slow, app_sk)] if slow else []
+            refs = {s for r in rows for s in r[0]} | fast_refs
+            k = {"sks": [], "colls": [], "ids": []}
+            if refs:
+                async with seeks(tx):
+                    k = await tx.fetchrow(kgl.KEYS_OF, org, sorted(refs))
+            keys, colls = dict(zip(k["sks"], k["ids"], strict=True)), dict(zip(k["sks"], k["colls"], strict=True))
+            held = [s for s in refs if colls.get(s) == 2]      # a group that carries access only is no parent
+            aliens = {r["sk"] for r in await tx.fetch(kgl.CHAIN_BY_SK, org, held) if r["alien"]} if held else set()
+            return rows, keys, colls, aliens, None
+
+        async def read(tx: Tx) -> tuple[int, list[Any], dict[int, str], dict[int, int], set[int], set[int], grant_marks.Judged | None]:
+            got = None
+            if by_class:
+                head_row = await tx.fetchrow(ROOT_APP, org, app_id)
+                app_sk = head_row["sk"]
+                if app_sk is not None:
+                    try:
+                        got = await kg_read.in_savepoint(tx, lambda t: by_facts(t, app_sk, head_row["epoch"]))
+                    except Exception as e:      # as the check's own kg read: a slow or failed read leaves every judge to the check
+                        error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
+            else:
+                app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
+            rows, keys, colls, aliens, judged = got or await by_keys(tx, app_sk)
+            # a row a group hides is not listed: each grant that could be listed is decided by its own ancestors, never from a set of the connector's hidden rows
+            hider = app_sk if app_sk is not None and await tx.fetchval(kgl.HIDES, org, app_sk) else None
+            hidden = await hidden_among(tx, org, hider, [*slow, *(sk for _, gs in fast for sk in gs)])
+            return app_sk, rows, keys, colls, aliens, hidden, judged
+        app_sk, rows, keys, colls, aliens, hidden, judged = await self._kq(read, transaction)
+        # a marked grant's judges, as ``_chain_nodes`` gives them: its parent unless that is a group that carries access only, and its group; decided once per parent and group
+        by_parent = {p for p in parents if p in keys and p not in aliens}
+        by_group = {g for g in fast_groups if colls.get(g) == 2}
+        asked = {s: keys[s] for s in ({s for judges, _, _ in rows for s in judges} | by_parent | by_group) - top.groups - {app_sk} if s in keys}
         by_kg: set[int] = set()
         if judged is not None:
             # what kg admitted is read from the documents as the check reads them (access.admitted_rows), and a share of kg's answers is repeated by the walk (kg.net)
@@ -639,8 +665,20 @@ class KhBrowseMixin(PgBase):
             asked = {s: i for s, i in asked.items() if s not in judged.admit and s not in judged.deny}
         admitted = (await self.check_access("", org_id, node_ids=set(asked.values()), access=access, transaction=transaction)).node_ids if asked else frozenset()
         opens = by_kg | {s for s, i in asked.items() if i in admitted} | (top.groups & opened) | {app_sk}      # a direct child of the App is listed by the walk from it
-        # rows with a parent or an own group the viewer may open are listed there; the rest of the granted ones under the App
-        return sorted(sk for judges, sks, ids in rows if opens.isdisjoint(judges) for sk, i in zip(sks, ids, strict=True) if top.has(sk, i) and sk not in hidden)
+        # rows with a parent or an own group the viewer may open are listed there; the rest of the granted ones under the App (``TopGrants.has``: kg keys, or ids)
+        own, by_sk = top.granted.own, top.granted.by_sk
+        out = [sk for judges, sks, ids in rows if opens.isdisjoint(judges) for sk, i in zip(sks, ids, strict=True) if (sk if by_sk else i) in own and sk not in hidden]
+        shut_parents, shut_groups = by_parent & opens, by_group & opens
+        listed = [sk for g, gs in fast if g not in shut_groups for sk in gs if sk in parent_of and parent_of[sk] not in shut_parents and sk not in hidden]
+        if by_sk:
+            out += [sk for sk in listed if sk in own]
+        elif listed:      # the grants are ids: the keys of the marked grants left to list, in the page's snapshot (a key's id never changes)
+            async def ids_of(tx: Tx) -> Any:  # noqa: ANN401
+                async with seeks(tx):
+                    return await tx.fetchrow(kgl.KEYS_OF, org, sorted(listed))
+            k = await self._kq(ids_of, transaction)
+            out += [sk for sk, i in zip(k["sks"], k["ids"], strict=True) if i in own]
+        return sorted(out)
 
     # The chain-top walk (``GraphDBProvider._kh_v3_chain_tops``) reads these three; the rule that places what they return is the one every store shares.
     async def _kh_v3_chain_top_groups(self, app_id: str, org_id: str, granted_ids: list[str], only_group: str | None, transaction: str | None) -> list[dict[str, Any]]:
@@ -677,10 +715,11 @@ class KhBrowseMixin(PgBase):
             app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
             if app_sk is None:
                 return set(node_ids)
-            if not await tx.fetchval(kgl.HAS_HIDER, org, app_sk):
+            if not await tx.fetchval(kgl.HIDES, org, app_sk):
                 return set()
-            hidden = set(await tx.fetchval(kgl.HIDDEN, org, app_sk))
-            return {r["id"] for r in await tx.fetch(kgl.CHAIN_ROWS, org, sorted(set(node_ids))) if r["sk"] in hidden}
+            rows = await tx.fetch(kgl.CHAIN_ROWS, org, sorted(set(node_ids)))
+            hidden = await hidden_among(tx, org, app_sk, [r["sk"] for r in rows])      # each by its own ancestors
+            return {r["id"] for r in rows if r["sk"] in hidden}
         return await self._kq(read, transaction)
 
 

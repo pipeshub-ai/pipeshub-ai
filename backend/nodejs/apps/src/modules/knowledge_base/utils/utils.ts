@@ -1,13 +1,21 @@
 import FormData from 'form-data';
+import path from 'path';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { Logger } from '../../../libs/services/logger.service';
 import { FileBufferInfo } from '../../../libs/middlewares/file_processor/fp.interface';
 import axios from 'axios';
 import { installUpstreamLogging } from '../../../libs/http/upstream-call';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { STORAGE_WRITE_FAILED_MESSAGE } from '../../storage/constants/constants';
+import {
+  BUFFER_WRITE_MAX_BYTES,
+  STORAGE_WRITE_FAILED_MESSAGE,
+} from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
+import {
+  BadRequestError,
+  LargePayloadError,
+} from '../../../libs/errors/http.errors';
 import { DefaultStorageConfig } from '../../tokens_manager/services/cm.service';
 import { RecordRelationService } from '../services/kb.relation.service';
 import { IRecordDocument } from '../types/record';
@@ -596,54 +604,72 @@ export const processUploadsInBackground = async (
     const response = await connectorCommand.execute();
 
     if (response.statusCode === 200 || response.statusCode === 201) {
-      // Python may partially fail: a 200 can still carry `failedFiles` (the
-      // exact filePaths it could not create). Split the batch so we only report
-      // the records that truly succeeded as processed, and report the rest as
-      // failed — instead of claiming success for every file.
-      const responseBody = (response.data ?? {}) as {
+      // Python may partially fail: a 200 can still name files it could not
+      // create or skipped. Split the batch so we only report the records that
+      // truly succeeded as processed, and report the rest as failed — instead
+      // of claiming success for every file.
+      type OutcomeLists = {
         failedFiles?: unknown;
+        failedRecordKeys?: unknown;
         skippedFiles?: unknown;
-        data?: { failedFiles?: unknown; skippedFiles?: unknown };
       };
-      const failedPathList =
-        (Array.isArray(responseBody.failedFiles) && responseBody.failedFiles) ||
-        (Array.isArray(responseBody.data?.failedFiles) &&
-          responseBody.data?.failedFiles) ||
-        [];
-      const failedPathSet = new Set(
-        (failedPathList as unknown[]).filter(
-          (p): p is string => typeof p === 'string' && p.length > 0,
-        ),
+      const responseBody = (response.data ?? {}) as OutcomeLists & {
+        data?: OutcomeLists;
+      };
+      const listOf = (field: keyof OutcomeLists): unknown[] | undefined => {
+        const top = responseBody[field];
+        if (Array.isArray(top)) return top as unknown[];
+        const nested = responseBody.data?.[field];
+        return Array.isArray(nested) ? (nested as unknown[]) : undefined;
+      };
+      const nonEmpty = (v: unknown): v is string =>
+        typeof v === 'string' && v.length > 0;
+
+      // One upload can hold two files with the same path (the same name twice),
+      // so outcomes are matched by record key. A path names a file only when no
+      // other file in the batch has it; an ambiguous path-only entry matches
+      // nothing, which keeps both storage documents rather than purging the
+      // one a created record points at.
+      const pathCounts = new Map<string, number>();
+      for (const pf of processedFiles) {
+        pathCounts.set(pf.filePath, (pathCounts.get(pf.filePath) ?? 0) + 1);
+      }
+      const keyOfUniquePath = (path: unknown): string | undefined =>
+        nonEmpty(path) && pathCounts.get(path) === 1
+          ? processedFiles.find((pf) => pf.filePath === path)?.record._key
+          : undefined;
+
+      const failedKeyList = listOf('failedRecordKeys');
+      const failedKeys = new Set<string>(
+        failedKeyList
+          ? failedKeyList.filter(nonEmpty)
+          : (listOf('failedFiles') ?? []).map(keyOfUniquePath).filter(nonEmpty),
       );
 
-      // Files the indexing service SKIPPED because a record with the same name
-      // already exists in the target KB/folder (or collided within the batch).
-      // These are not errors but must be reported so the user knows they were
-      // not added — otherwise they'd wrongly appear as succeeded.
-      const skippedList =
-        (Array.isArray(responseBody.skippedFiles) && responseBody.skippedFiles) ||
-        (Array.isArray(responseBody.data?.skippedFiles) &&
-          responseBody.data?.skippedFiles) ||
-        [];
-      const skippedPathSet = new Set(
-        (skippedList as unknown[])
-          .map((s) =>
-            s && typeof s === 'object'
-              ? (s as { filePath?: unknown }).filePath
-              : s,
-          )
-          .filter((p): p is string => typeof p === 'string' && p.length > 0),
+      // Skipped: a record with the same name already exists in the target
+      // location, or an earlier file in this batch took the name.
+      const skippedKeys = new Set<string>(
+        (listOf('skippedFiles') ?? [])
+          .map((s: unknown) => {
+            if (s === null || typeof s !== 'object') return keyOfUniquePath(s);
+            const entry = s as { recordKey?: unknown; filePath?: unknown };
+            return nonEmpty(entry.recordKey)
+              ? entry.recordKey
+              : keyOfUniquePath(entry.filePath);
+          })
+          .filter(nonEmpty),
       );
 
       const pythonFailedFiles = processedFiles.filter((pf) =>
-        failedPathSet.has(pf.filePath),
+        failedKeys.has(pf.record._key),
       );
       const pythonSkippedFiles = processedFiles.filter(
-        (pf) => !failedPathSet.has(pf.filePath) && skippedPathSet.has(pf.filePath),
+        (pf) =>
+          !failedKeys.has(pf.record._key) && skippedKeys.has(pf.record._key),
       );
       const succeededFiles = processedFiles.filter(
         (pf) =>
-          !failedPathSet.has(pf.filePath) && !skippedPathSet.has(pf.filePath),
+          !failedKeys.has(pf.record._key) && !skippedKeys.has(pf.record._key),
       );
 
       // Stream a terminal per-file event for every file in this batch: success
@@ -795,6 +821,171 @@ export const saveFileToStorageAndGetDocumentId = async (
   };
 };
 
+interface StoredDocumentInfo {
+  _id?: string;
+  documentName?: string;
+  extension?: string;
+  isVersionedFile?: boolean;
+  sizeInBytes?: number;
+}
+
+export interface NextVersionResult extends StorageResponseMetadata {
+  /**
+   * Set when the file was replaced in place: puts the bytes it replaced back,
+   * for a caller whose record update then failed.
+   */
+  restorePrevious?: () => Promise<void>;
+}
+
+const IN_PLACE_RETRY_MS = 500;
+
+const readStoredBuffer = async (
+  storageUrl: string,
+  documentId: string,
+  storageToken: string,
+): Promise<Buffer> => {
+  const response = await axiosInstance.get<ArrayBuffer>(
+    `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
+    {
+      headers: { Authorization: `Bearer ${storageToken}` },
+      responseType: 'arraybuffer',
+      maxContentLength: BUFFER_WRITE_MAX_BYTES,
+    },
+  );
+  return Buffer.from(response.data);
+};
+
+// axios stops a read past `maxContentLength` with this error and no response.
+const exceededReadCap = (error: unknown): boolean =>
+  axios.isAxiosError(error) &&
+  !error.response &&
+  /maxContentLength/.test(error.message);
+
+const bareExtension = (ext: string | undefined): string =>
+  (ext ?? '').trim().replace(/^\./, '').toLowerCase();
+
+const putStoredBuffer = async (
+  storageUrl: string,
+  documentId: string,
+  storageToken: string,
+  buffer: Buffer,
+  filename: string,
+  contentType: string,
+): Promise<void> => {
+  const put = async (): Promise<void> => {
+    const formData = new FormData();
+    formData.append('file', buffer, { filename, contentType });
+    await axiosInstance.put(
+      `${storageUrl}/api/v1/document/internal/${documentId}/buffer`,
+      formData,
+      {
+        headers: {
+          ...formData.getHeaders(),
+          Authorization: `Bearer ${storageToken}`,
+        },
+      },
+    );
+  };
+  try {
+    await put();
+  } catch (error) {
+    // Storage answers 503 when the write meets another on the same path (a folder move, say). The write
+    // replaces the whole file, so one more try is safe; a second 503 is the caller's to retry.
+    const status = (error as { response?: { status?: number } }).response
+      ?.status;
+    if (status !== HTTP_STATUS.SERVICE_UNAVAILABLE) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, IN_PLACE_RETRY_MS));
+    await put();
+  }
+};
+
+/**
+ * Replaces the bytes of a document that keeps no versions, in place. The
+ * stored document keeps its name and extension, so a file of another
+ * extension is refused as storage refuses one for a new version.
+ */
+const replaceStoredFile = async (
+  storageUrl: string,
+  file: FileBufferInfo,
+  document: StoredDocumentInfo,
+  documentId: string,
+  storageToken: string,
+): Promise<NextVersionResult> => {
+  const uploadedExtension = path.extname(file.originalname);
+  if (bareExtension(uploadedExtension) !== bareExtension(document.extension)) {
+    throw new BadRequestError(
+      `Uploaded file extension ${uploadedExtension} does not match the original document extension ${document.extension ?? ''}`,
+    );
+  }
+  // Both the new bytes and the old ones (put back if the record update fails) go through the buffer
+  // route, which takes no more than this.
+  const tooLarge = (): LargePayloadError =>
+    new LargePayloadError(
+      `This file keeps no versions, so it is replaced in place, which works only for files up to ${BUFFER_WRITE_MAX_BYTES / (1024 * 1024)} MB. Upload it as a new file instead.`,
+    );
+  if (
+    Math.max(file.buffer.length, document.sizeInBytes ?? 0) >
+    BUFFER_WRITE_MAX_BYTES
+  ) {
+    throw tooLarge();
+  }
+  // The record update comes after this write; read the old bytes first so a failed update can restore them.
+  // `sizeInBytes` is the row's word, not the object's, so the read itself is capped: a backup the restore
+  // could not write back is refused before anything is replaced.
+  let previousBytes: Buffer;
+  try {
+    previousBytes = await readStoredBuffer(
+      storageUrl,
+      documentId,
+      storageToken,
+    );
+  } catch (error) {
+    if (exceededReadCap(error)) throw tooLarge();
+    throw error;
+  }
+  await putStoredBuffer(
+    storageUrl,
+    documentId,
+    storageToken,
+    file.buffer,
+    file.originalname,
+    file.mimetype,
+  );
+  return {
+    documentId: document._id ?? documentId,
+    documentName: document.documentName ?? file.originalname,
+    restorePrevious: async () => {
+      // Another update may have replaced the file since: its bytes are left alone, not overwritten by ours.
+      const current = await readStoredBuffer(
+        storageUrl,
+        documentId,
+        storageToken,
+      );
+      if (!current.equals(file.buffer)) {
+        logger.warn('Not restoring a file replaced again since', {
+          documentId,
+        });
+        return;
+      }
+      await putStoredBuffer(
+        storageUrl,
+        documentId,
+        storageToken,
+        previousBytes,
+        file.originalname,
+        file.mimetype,
+      );
+    },
+  };
+};
+
+/**
+ * Stores `file` as the document's next version. A document created without
+ * versions (`isVersioned: false`) has none to add, so its file is replaced in
+ * place instead.
+ */
 export const uploadNextVersionToStorage = async (
   _req: AuthenticatedUserRequest,
   file: FileBufferInfo,
@@ -804,7 +995,7 @@ export const uploadNextVersionToStorage = async (
   // Scoped STORAGE_TOKEN — go through the INTERNAL storage route (see
   // createPlaceholderDocument) instead of forwarding the user's token.
   storageToken: string,
-): Promise<StorageResponseMetadata> => {
+): Promise<NextVersionResult> => {
   const formData = new FormData();
 
   // Add the file with proper metadata
@@ -820,19 +1011,61 @@ export const uploadNextVersionToStorage = async (
   );
 
   // A failure propagates unlogged: its call line has the status, and the caller reports it once.
-  const response = await axiosInstance.post(
-    `${storageUrl}/api/v1/document/internal/${documentId}/uploadNextVersion`,
-    formData,
-    {
-      headers: {
-        ...formData.getHeaders(),
-        Authorization: `Bearer ${storageToken}`,
+  try {
+    const response = await axiosInstance.post(
+      `${storageUrl}/api/v1/document/internal/${documentId}/uploadNextVersion`,
+      formData,
+      {
+        headers: {
+          ...formData.getHeaders(),
+          Authorization: `Bearer ${storageToken}`,
+        },
       },
-    },
-  );
+    );
 
-  return {
-    documentId: response.data?._id,
-    documentName: response.data?.documentName,
-  };
+    return {
+      documentId: response.data?._id,
+      documentName: response.data?.documentName,
+    };
+  } catch (error) {
+    const status = (error as { response?: { status?: number } }).response
+      ?.status;
+    if (status === HTTP_STATUS.BAD_REQUEST) {
+      // Storage refuses a new version of an unversioned document with a 400 that shares its status with
+      // other refusals, so the document itself says which this is.
+      let document: StoredDocumentInfo | undefined;
+      try {
+        const info = await axiosInstance.get(
+          `${storageUrl}/api/v1/document/internal/${documentId}`,
+          { headers: { Authorization: `Bearer ${storageToken}` } },
+        );
+        document = info.data as StoredDocumentInfo | undefined;
+      } catch (lookupError) {
+        // A document storage answers for but won't describe leaves its own refusal standing; a storage that can't
+        // answer (5xx, unreachable) is reported as such, never hidden behind that refusal.
+        const lookupStatus = (lookupError as { response?: { status?: number } })
+          .response?.status;
+        // A 401 or 403 refuses our scoped token, so it is passed on to be answered as our failure.
+        if (
+          lookupStatus !== undefined &&
+          lookupStatus < 500 &&
+          lookupStatus !== 401 &&
+          lookupStatus !== 403
+        ) {
+          throw error;
+        }
+        throw lookupError;
+      }
+      if (document && !document.isVersionedFile) {
+        return replaceStoredFile(
+          storageUrl,
+          file,
+          document,
+          documentId,
+          storageToken,
+        );
+      }
+    }
+    throw error;
+  }
 };

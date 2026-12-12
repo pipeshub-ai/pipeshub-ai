@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { RelatedRecords } from '@/app/(main)/graph/components/related-records';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FileIcon } from '@/app/components/ui/file-icon';
@@ -13,7 +14,7 @@ import { VersionSwitcher } from './version-switcher';
 import { useTranslation } from 'react-i18next';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getRendererType, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import {
@@ -47,6 +48,7 @@ export function FilePreviewMobile({
   onVersionChange,
   isSwitchingVersion,
   defaultTab,
+  relatedRecordId,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -247,6 +249,12 @@ export function FilePreviewMobile({
         </Flex>
       </Flex>
 
+      {relatedRecordId ? (
+        <Box px="4" py="2">
+          <RelatedRecords recordId={relatedRecordId} />
+        </Box>
+      ) : null}
+
       {/* Content */}
       <Flex direction="column" style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative' }}>
         {showFileInfo ? (
@@ -326,6 +334,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // The PDF viewer fills its parent (height: 100%) and draws no pages without a
+                  // definite height. Other previews keep an auto height so long ones scroll here.
+                  height: getRendererType(file.type || '', file.name) === 'pdf' ? '100%' : undefined,
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',

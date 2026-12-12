@@ -17,6 +17,7 @@ import pytest
 import app.modules.retrieval.selection_scope as selection_scope
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.agent_versions import versions_beside
+from tests.support.ai_mode_config import resolver_ready
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
@@ -77,7 +78,7 @@ def _services(
         "graph_provider": graph,
         "retrieval_service": MagicMock(),
         "reranker_service": MagicMock(),
-        "config_service": AsyncMock(),
+        "config_service": resolver_ready(AsyncMock()),
         "logger": logging.getLogger("agent-route-test"),
     }
 
@@ -391,3 +392,49 @@ class TestSavingALimit:
         (record,) = [r for r in caplog.records if r.getMessage() == "agent.route.failed"]
         assert record.op == "size_knowledge_limit"
         assert "graph down" not in caplog.text
+
+
+PEOPLE = [{"roles": ["author"], "ids": ["u-priya"]}]
+
+
+class TestPeopleKeepTheSources:
+    """People narrow inside the sources; they never stand for a source list. Only ``apps``/``kb``
+    choose sources: absent means all of the agent's, an empty list means none."""
+
+    @pytest.mark.parametrize("universal", [True, False])
+    def test_people_alone_keep_every_source(self, universal) -> None:
+        from app.api.routes.agent import _filter_knowledge_by_enabled_sources
+        from app.modules.agents.knowledge_scope import resolve_agent_filters
+
+        scope = resolve_agent_filters(
+            AGENT_KNOWLEDGE, {"people": PEOPLE}, is_universal_agent=universal,
+        )
+        assert scope.filters["apps"] == ["jira-1"]
+        assert scope.filters["kb"] == ["kb-1"]
+        assert scope.filters["people"] == PEOPLE
+        assert _filter_knowledge_by_enabled_sources(AGENT_KNOWLEDGE, scope.filters) == AGENT_KNOWLEDGE
+
+    @pytest.mark.parametrize("universal", [True, False])
+    def test_empty_source_lists_still_mean_none_with_people(self, universal) -> None:
+        from app.api.routes.agent import _filter_knowledge_by_enabled_sources
+        from app.modules.agents.knowledge_scope import resolve_agent_filters
+
+        scope = resolve_agent_filters(
+            AGENT_KNOWLEDGE, {"apps": [], "kb": [], "people": PEOPLE}, is_universal_agent=universal,
+        )
+        assert scope.filters["apps"] == []
+        assert scope.filters["kb"] == []
+        assert _filter_knowledge_by_enabled_sources(AGENT_KNOWLEDGE, scope.filters) == []
+
+    async def test_saved_agent_with_people_alone_reaches_the_loop_with_its_knowledge(self) -> None:
+        query_info = await _run(_agent(service_account=False), {"query": "q", "filters": {"people": PEOPLE}})
+        assert query_info["filters"]["apps"] == ["jira-1"]
+        assert query_info["filters"]["kb"] == ["kb-1"]
+        assert [k["connectorId"] for k in query_info["knowledge"]] == ["jira-1", "kb-1"]
+
+    async def test_saved_agent_limited_to_nothing_still_reaches_nothing_with_people(self) -> None:
+        query_info = await _run(
+            _agent(service_account=False), {"query": "q", "filters": {"apps": [], "kb": [], "people": PEOPLE}},
+        )
+        assert query_info["filters"]["apps"] == []
+        assert query_info["knowledge"] == []

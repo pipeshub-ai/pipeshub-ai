@@ -34,15 +34,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from functools import lru_cache
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness_test_inventory import COMPONENTS, ROOT, glob_to_regex, walk  # noqa: E402
+from harness_test_inventory import ROOT, glob_to_regex, load_components, walk  # noqa: E402
 
 BASE = os.environ.get("AFFECTED_TESTS_BASE", "origin/main")
 LANE = os.environ.get("PXH_LANE", "")
@@ -335,7 +335,7 @@ def unclaimed(paths: Sequence[str], components: list[dict]) -> list[str]:
 
 
 def unclaimed_harness_files(cwd: Path = ROOT) -> list[str]:
-    components = json.loads((cwd / COMPONENTS.relative_to(ROOT)).read_text())["components"]
+    components = load_components(cwd)["components"]
     return unclaimed(git("ls-files", *UNCLAIMED_AREAS, cwd=cwd).split(), components)
 
 
@@ -473,8 +473,10 @@ def run(sel: Selection, out: Path, meta: dict, runner: Callable[[list[str], Path
     summary_path = out / "summary.json"
     if summary_path.exists() and not force:
         cached = json.loads(summary_path.read_text())
-        cached["reused"] = True
-        return cached
+        # The sha alone doesn't fix the selection: an untracked extra component map can change it.
+        if cached.get("selection") == json.loads(json.dumps(asdict(sel))):
+            cached["reused"] = True
+            return cached
     out.mkdir(parents=True, exist_ok=True)
     results = []
     docker_image = os.environ.get(DOCKER_IMAGE_ENV)
@@ -524,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="list tracked harness files no component claims (each one selects everything); "
                          "exit 1 if there are any")
     args = ap.parse_args(argv)
-    components = json.loads(COMPONENTS.read_text())["components"]
+    components = load_components()["components"]
     if args.unclaimed:
         files = unclaimed_harness_files()
         if files:

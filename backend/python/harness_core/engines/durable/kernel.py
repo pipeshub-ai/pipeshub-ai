@@ -316,6 +316,8 @@ EXECUTOR_ENGINE: Final = "executor_engine"
 ENGINE_INPUTS: Final = "engine_inputs"
 # WP-70: a normal turn end that still owes the requested file, as the wrap-up words it.
 UNFINISHED_END = cast("CutShort", UNFINISHED)
+# KEEP-ANSWER: a last text this long is an answer, not "done" or "waiting" (the placeholder file bound, reused).
+_ENGINE_ANSWER_MIN_BYTES: Final = PLACEHOLDER_MAX_BYTES
 ENGINE_PROFILE_MISSING = "engine_profile_missing"
 ENGINE_PROFILE_MISMATCH = "engine_profile_mismatch"
 ENGINE_FAILED = "engine_failed"
@@ -373,6 +375,8 @@ class _Wait:
 @dataclass(frozen=True)
 class _Finish:
     turn: TurnRecord
+    # The turn's end was never settled (its approvals expired after it): settle it now, as a normal end is.
+    settle: bool = False
 
 
 class _Halt(Exception):
@@ -1044,6 +1048,10 @@ class _EngineAttemptRun:
                     suspended = await self._suspend_approval(ix)
                     if suspended is not None:
                         return suspended
+                case _Finish(turn=turn, settle=True):
+                    done = await self._settle_after(runtime, turn)
+                    if done is not None:
+                        return done
                 case _Finish(turn=turn):
                     done = await self._complete_after(turn)
                     if done is not None:
@@ -1066,6 +1074,10 @@ class _EngineAttemptRun:
         undecided = state.undecided(deferred)
         if undecided:
             return _Wait(undecided[0])
+        if deferred and not state.queued_inputs and all(state.decision(ix) == "expired" for ix in deferred):
+            # APPROVAL-DEADLINE: nobody decided in time; the turn already answered without the calls, so that answer
+            # stands. Telling the engine would cost a turn and could ask again.
+            return _Finish(last, settle=True)
         parts: list[str] = []
         if deferred:
             parts.append(
@@ -1570,7 +1582,7 @@ class _EngineAttemptRun:
                 # that arrives before this commit is queued input instead, and the run takes it as its next turn.
                 done = await self._complete(events, outcome.final_text or asked[-1].question, outcome="needs_input")
             else:
-                answer, spent, settled = await self._settle_end(runtime, outcome)
+                answer, spent, settled = await self._settle_end(runtime, outcome.final_text, outcome.save_refusals)
                 events[-1:-1] = spent
                 done = await self._complete(events, answer, settled=settled)
             await afailpoint("engine.kernel.after_turn_commit")
@@ -1609,10 +1621,24 @@ class _EngineAttemptRun:
         )
 
     async def _complete_after(self, turn: TurnRecord) -> Disposition | None:
-        text = ""
-        if turn.response_ref is not None:
-            text = decode_assistant(await self.content.get(turn.response_ref)).text
-        return await self._complete([], text)
+        return await self._complete([], await self._turn_text(turn))
+
+    async def _turn_text(self, turn: TurnRecord) -> str:
+        if turn.response_ref is None:
+            return ""
+        return decode_assistant(await self.content.get(turn.response_ref)).text
+
+    async def _settle_after(self, runtime: AssembledEngineRun, turn: TurnRecord) -> Disposition | None:
+        """APPROVAL-DEADLINE: the turn's approvals expired after it ended, so its end is settled now, as a normal end
+        is (WP-70): a file still owed is written from what was gathered or the answer says what exists, and a child's
+        result says whether it answered. The save refusals of that turn were not journaled and are not replayed."""
+        # The settlement's saves are journaled under that turn, in this attempt's fence (as a redriven turn is).
+        self.sink.begin(turn_id_for(self.claim.run_id, turn.index - 1), self.claim.fence)
+        # A "continue" owes the file its open handoff names: read it before the handoff closes (as _turn does).
+        await self._deliverable(runtime)
+        await self._close_handoff(runtime)
+        answer, spent, settled = await self._settle_end(runtime, await self._turn_text(turn))
+        return await self._complete(spent, answer, settled=settled)
 
     async def _cut_short(
         self,
@@ -1693,7 +1719,7 @@ class _EngineAttemptRun:
         return await self._cut_short(runtime, step, outcome, ENGINE_ERROR_CUT, unanswered_fails=code)
 
     async def _settle_end(
-        self, runtime: AssembledEngineRun, outcome: EngineTurnOutcome
+        self, runtime: AssembledEngineRun, final_text: str, refused: Sequence[str] = ()
     ) -> tuple[str, list[NewEvent], _Settled]:
         """WP-70: a turn that ended normally. While the requested file is still missing or a placeholder, the run
         writes it from what was gathered (its wrap-up, on the reserve it holds) and publishes it final over the
@@ -1703,7 +1729,7 @@ class _EngineAttemptRun:
         deliverable = await self._deliverable(runtime)
         calls = await self._done_calls()
         ledger, head = await self._outcome_ledger(
-            runtime, deliverable, calls, limit=None, refused=outcome.save_refusals
+            runtime, deliverable, calls, limit=None, refused=refused
         )
         owed = ledger.owed_at_end(deliverable) if head is not None else None
         if owed is None:
@@ -1711,18 +1737,22 @@ class _EngineAttemptRun:
                 # A short file the engine wrote and called done is its deliverable: the draft it left settles now.
                 _ = await runtime.artifacts.finalize(self.artifacts_binding)
             settled = settle(ledger, file=ledger.written(deliverable), owed=None)
-            return outcome.final_text, [], _Settled(settled, ledger, True)
+            return final_text, [], _Settled(settled, ledger, True)
         self.log.warning("engine.kernel.owed_at_end", wrapUp=runtime.wrap_up is not None)
         answered: str | None = None
         spent: list[NewEvent] = []
         if runtime.wrap_up is not None:
-            answered, spent = await self._wrap_up_answer(runtime, UNFINISHED_END, draft=outcome.final_text.strip())
+            answered, spent = await self._wrap_up_answer(runtime, UNFINISHED_END, draft=final_text.strip())
         file = await self._handoff(
             runtime, ledger, UNFINISHED, answered or "", calls, deliverable, wrote_outputs=False, synthesized=True
         )
-        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger))
-        framed = PRESENTER.frame(settled, body=answered or "")
-        return framed.text, spent, _Settled(settled, ledger, file is not None, framed)
+        # ADR-RUN-03 D6 (KEEP-ANSWER): without a wrap-up answer, the engine's own last text is the answer when it is
+        # long enough to be one, followed by the note that the file is not written; a short remark ("done") is not.
+        whole = final_text.strip() if len(final_text.strip().encode()) >= _ENGINE_ANSWER_MIN_BYTES else ""
+        body = answered or whole
+        settled = settle(ledger, file=file if answered else None, owed=owed, kept=_kept(ledger), answered=bool(body))
+        framed = PRESENTER.frame(settled, body=body)
+        return framed.text, spent, _Settled(settled, ledger, file is not None or bool(framed.prose), framed)
 
     async def _deliverable(self, runtime: AssembledEngineRun) -> Deliverable:
         """What the run owes, read once per attempt (ADR-RUN-01 D1): the deliverable admission pinned (a run admitted

@@ -27,6 +27,8 @@ __all__ = [
     "agent_knowledge_has_code_connector",
     "connector_instances_have_code",
     "has_code_connector_configured",
+    "is_repo_doc_file",
+    "is_repo_file_without_points",
     "normalize_connector_type",
 ]
 
@@ -58,6 +60,27 @@ def normalize_connector_type(value: object) -> str:
 
 
 NORMALIZED_CODE_TYPES = frozenset(normalize_connector_type(t) for t in CODE_CONNECTOR_TYPES)
+
+
+def is_repo_doc_file(connector: object, record_type: object) -> bool:
+    """A non-code file (docs, text, markup) of a repo connector: its code files are CODE_FILE records, the rest FILE."""
+    return (
+        normalize_connector_type(getattr(connector, "value", connector)) in NORMALIZED_CODE_TYPES
+        and str(getattr(record_type, "value", record_type)) == "FILE"
+    )
+
+
+# Translation catalogs and font metrics: in a repository they were a third of all points, each a few words long.
+_NO_POINT_SUFFIXES = (".po", ".mo", ".afm")
+
+
+def is_repo_file_without_points(connector: object, record_type: object, name: object, path: object) -> bool:
+    """A repo file kept as a record but given no vector points: a translation catalog, font metrics, anything under ``locale/``."""
+    if not is_repo_doc_file(connector, record_type):
+        return False
+    name = str(name or "").lower()
+    path = "/" + str(path or "").replace("\\", "/").lower()
+    return name.endswith(_NO_POINT_SUFFIXES) or path.endswith(_NO_POINT_SUFFIXES) or "/locale/" in path
 
 
 def connector_instances_have_code(instances: list[dict[str, Any]] | None) -> bool:

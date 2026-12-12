@@ -13,6 +13,8 @@ import {
   createInitAuthRateLimiter,
   createKeyedRateLimiter,
   createOAuthClientRateLimiter,
+  createSkillCreateWithFilesRateLimiter,
+  createSkillFileUploadRateLimiter,
   createSkillsImportRateLimiter,
   createSlackEventsRateLimiter,
 } from '../../../src/libs/middlewares/rate-limit.middleware'
@@ -388,6 +390,73 @@ describe('Rate Limit Middleware', () => {
       limiter(req1, res1, next1)
     })
 
+    it('keeps skill file uploads in a bucket of their own, apart from imports', (done) => {
+      const imports = createSkillsImportRateLimiter(loggerStub as unknown as Logger, 1)
+      const uploads = createSkillFileUploadRateLimiter(loggerStub as unknown as Logger, 2)
+      const user = { userId: 'skills-file-upload-own-bucket-user' }
+      const request = (path: string) => createMockRequest({ ip: '10.0.5.8', user, path })
+
+      // The import allowance is used up; uploads still have theirs, until it is used up too.
+      void imports(request('/skills/import/npm/save'), createMockResponse(), createMockNext())
+      const allowed = [createMockNext(), createMockNext()]
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[0])
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[1])
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        expect(refused.json.firstCall.args[0].error.message).to.include('skill file uploads')
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void uploads(request('/skills/a/resource/file'), refused, createMockNext())
+      }, 20)
+    })
+
+    it('keeps skill creates with files in a bucket of their own, apart from file uploads', (done) => {
+      const uploads = createSkillFileUploadRateLimiter(loggerStub as unknown as Logger, 1)
+      const creates = createSkillCreateWithFilesRateLimiter(loggerStub as unknown as Logger, 2)
+      const user = { userId: 'skills-create-files-own-bucket-user' }
+      const request = (path: string) => createMockRequest({ ip: '10.0.5.9', user, path })
+
+      // The upload allowance is used up; creates still have theirs, until it is used up too.
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), createMockNext())
+      const allowed = [createMockNext(), createMockNext()]
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[0])
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[1])
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        expect(refused.json.firstCall.args[0].error.message).to.include('skills created with files')
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void creates(request('/skills/with-files'), refused, createMockNext())
+      }, 20)
+    })
+
+    it('admits 10 skill creates with files a minute per user by default', (done) => {
+      const creates = createSkillCreateWithFilesRateLimiter(loggerStub as unknown as Logger)
+      const user = { userId: 'skills-create-files-default-limit-user' }
+      const allowed = Array.from({ length: 10 }, () => createMockNext())
+      for (const next of allowed) {
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), createMockResponse(), next)
+      }
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), refused, createMockNext())
+      }, 20)
+    })
+
     it('should return 429 when authenticated user exceeds the default 10/min skills import limit', (done) => {
       const limiter = createSkillsImportRateLimiter(loggerStub as unknown as Logger)
       const user = { userId: 'skills-import-default-limit-user' }
@@ -685,6 +754,8 @@ describe('Rate Limit Middleware', () => {
       async get<T>(): Promise<T | null> { return null }
       async set(): Promise<void> {}
       async delete(key: string): Promise<void> { this.counts.delete(key) }
+      async take<T>(): Promise<T | null> { return null }
+      async setIfAbsent(): Promise<boolean> { return true }
       async increment(key: string, options?: { ttl?: number }): Promise<number> {
         if (this.fail) throw new Error('redis down')
         const next = (this.counts.get(key) ?? 0) + 1
@@ -706,7 +777,25 @@ describe('Rate Limit Middleware', () => {
     const build = (prefix: string, max: number) =>
       createKeyedRateLimiter(loggerStub as unknown as Logger, { prefix, maxRequestsPerMinute: max, message: 'Slow down', code: 'RATE_LIMITED', shared: true })
 
-    afterEach(() => useRateLimitCache(undefined))
+    // The store counts in fixed windows named by the wall clock, so a run that straddled a minute boundary counted its
+    // last request in a new window (the 11th sign-in answered 200). Every case here runs at the middle of a window.
+    let clock: sinon.SinonFakeTimers
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ now: Date.UTC(2026, 0, 1, 0, 0, 30), toFake: ['Date'] })
+    })
+    afterEach(() => {
+      clock.restore()
+      useRateLimitCache(undefined)
+    })
+
+    it('a run that crosses into the next window counts its last request there: why the cases here pin the clock', async () => {
+      useRateLimitCache(new FakeCache())
+      const limiter = build('crossing', 2)
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+      clock.tick(31_000) // past the window's end
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+    })
 
     it('21 PUTs split across two instances give exactly one 429', async () => {
       useRateLimitCache(new FakeCache())

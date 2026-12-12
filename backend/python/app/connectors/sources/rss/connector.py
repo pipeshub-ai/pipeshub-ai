@@ -212,6 +212,7 @@ class RSSConnector(BaseConnector):
             # Initialize aiohttp session with realistic browser headers
             timeout = aiohttp.ClientTimeout(total=30)
             self.session = create_guarded_session(
+                via_proxy=True,
                 timeout=timeout,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
@@ -396,7 +397,7 @@ class RSSConnector(BaseConnector):
             else:
                 # Personal: create user-app edge only for the creator
                 if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator_user and getattr(creator_user, "email", None):
                         app_users = self.get_app_users([creator_user])
                         await self.data_entities_processor.on_new_app_users(app_users)

@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import {
   BadGatewayError,
+  BadRequestError,
   GatewayTimeoutError,
   InternalServerError,
   ServiceUnavailableError,
@@ -66,6 +67,14 @@ export class MailController {
       }
       assertSmtpConfigured(smtp);
       result = await this.emailSender(body, smtp);
+      // A 5xx would have the caller retry a request that can only fail the same way.
+      if (!result.status && result.invalidTemplateData) {
+        throw new BadRequestError(
+          typeof result.data === 'string'
+            ? result.data
+            : 'The email template could not be rendered',
+        );
+      }
       if (!result.status) {
         // Not logged here: the error middleware writes the request's one line. `data` (the server's reply) quotes the
         // recipient, so it never reaches a log.
@@ -110,6 +119,10 @@ export class MailController {
           data: result.error,
           errorClass: result.errorClass,
           problem: 'problem' in result ? result.problem : undefined,
+          invalidTemplateData:
+            'invalidTemplateData' in result
+              ? result.invalidTemplateData === true
+              : false,
         };
   }
 }

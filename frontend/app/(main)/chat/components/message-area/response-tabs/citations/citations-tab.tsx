@@ -39,7 +39,9 @@ export function CitationsTab({ citationMaps, callbacks, flush = false }: Citatio
         const citation = citations[citationId];
         if (!citation) return null;
         if (citation.unavailable) {
-          return <CitationUnavailableCard key={citationId} chunkIndex={citation.chunkIndex} />;
+          return (
+            <CitationUnavailableCard key={citationId} chunkIndex={citation.chunkIndex} deleted={citation.deleted === true} />
+          );
         }
 
         return (

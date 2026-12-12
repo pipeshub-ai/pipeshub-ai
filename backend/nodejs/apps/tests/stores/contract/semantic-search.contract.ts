@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import type { SemanticSearchRepository } from '../../../src/libs/repositories/semantic-search';
 import type { NewSearchHit } from '../../../src/libs/repositories/semantic-search';
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 export interface SemanticSearchFixture {
   repo: SemanticSearchRepository;
@@ -47,6 +48,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       records: new Map(o.records ?? [['r1', '{"a":1}']]),
     });
   const ids = (rows: Array<{ _id: string }>) => rows.map((r) => r._id);
+  /** Runs `fn` as a request of `orgId` does: methods that take no org argument act for the bound one. */
+  const asOrg = <T>(orgId: string, fn: () => Promise<T>): Promise<T> =>
+    runWithOrgContext(makeOrgContext({ orgId, userId: fx.newId(), kind: 'user', source: 'jwt' }), fn);
 
   let org: string;
   let alice: string;
@@ -57,6 +61,25 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     alice = fx.newId();
     bob = fx.newId();
     carol = fx.newId();
+  });
+
+  describe('a deleted record', () => {
+    it("leaves the org's saved searches that list it, and nothing else", async () => {
+      const a = await make(org, alice, { records: [['gone', '{"name":"salaries.pdf"}'], ['kept', '{"name":"q3.pdf"}']] });
+      // A record filed under its graph document id, as the search stores a result that carries one.
+      const b = await make(org, bob, { records: [['records/gone', '{"name":"salaries.pdf"}']] });
+      const c = await make(org, alice, { records: [['kept', '{"name":"q3.pdf"}']] });
+      const elsewhere = await make(fx.newId(), alice, { records: [['gone', '{"name":"salaries.pdf"}']] });
+
+      expect(await repo.dropRecords(org, ['gone', 'never-listed'])).to.equal(2);
+      expect(await repo.dropRecords(org, ['gone'])).to.equal(0);
+      expect(await repo.dropRecords(org, [])).to.equal(0);
+
+      expect((await repo.findVisible(org, alice, a._id, {}))!.records).to.deep.equal({ kept: '{"name":"q3.pdf"}' });
+      expect((await repo.findVisible(org, bob, b._id, {}))!.records).to.deep.equal({});
+      expect((await repo.findVisible(org, alice, c._id, {}))!.records).to.deep.equal({ kept: '{"name":"q3.pdf"}' });
+      expect((await repo.findVisible(elsewhere.orgId, alice, elsewhere._id, {}))!.records).to.deep.equal({ gone: '{"name":"salaries.pdf"}' });
+    });
   });
 
   describe('create', () => {
@@ -119,17 +142,17 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
 
     it('requires isShared and a membership entry together', async () => {
       const s = await make(org, alice);
-      await repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
       expect((await repo.findVisible(org, bob, s._id))!._id).to.equal(s._id);
       expect(await repo.findVisible(org, carol, s._id)).to.equal(null);
       // members listed but sharing switched off: not visible
-      await repo.setSharing(s._id, { isShared: false, sharedWith: [{ userId: bob, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
       expect(await repo.findVisible(org, bob, s._id)).to.equal(null);
     });
 
     it('does not show archived searches unless asked, and only then', async () => {
       const s = await make(org, alice);
-      await repo.archive(s._id, alice);
+      await asOrg(org, () => repo.archive(s._id, alice));
       expect(await repo.findVisible(org, alice, s._id)).to.equal(null);
       expect((await repo.findVisible(org, alice, s._id, { archived: true }))!._id).to.equal(s._id);
       const live = await make(org, alice);
@@ -148,7 +171,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       const t = new Date('2024-01-01T00:00:00Z');
       for (const s of [a, b, c]) await fx.setCreatedAt(s._id, t);
       const shared = await make(org, bob);
-      await repo.setSharing(shared._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(shared._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'read' }] }));
       await make(org, bob); // not visible
       const r = await repo.listVisible(org, alice, { skip: 0, limit: 10 });
       expect(r.total).to.equal(4);
@@ -193,7 +216,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('honours the owned and shared switches', async () => {
       const mine = await make(org, alice);
       const theirs = await make(org, bob);
-      await repo.setSharing(theirs._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'write' }] });
+      await asOrg(org, () => repo.setSharing(theirs._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'write' }] }));
       expect(ids((await repo.listVisible(org, alice, { skip: 0, limit: 10, owned: true, shared: false })).rows)).to.deep.equal([mine._id]);
       expect(ids((await repo.listVisible(org, alice, { skip: 0, limit: 10, owned: false, shared: true })).rows)).to.deep.equal([theirs._id]);
     });
@@ -218,7 +241,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(from.total).to.equal(1);
       const until = await repo.listVisible(org, alice, { skip: 0, limit: 10, endDate: new Date('2021-01-01') });
       expect(ids(until.rows)).to.deep.equal([old._id]);
-      await repo.setSharing(recent._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(recent._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
       expect(ids((await repo.listVisible(org, alice, { skip: 0, limit: 10, isShared: true })).rows)).to.deep.equal([recent._id]);
       expect(ids((await repo.listVisible(org, alice, { skip: 0, limit: 10, isShared: false })).rows)).to.deep.equal([old._id]);
     });
@@ -226,7 +249,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('leaves archived searches out of rows and total', async () => {
       const a = await make(org, alice);
       await make(org, alice);
-      await repo.archive(a._id, alice);
+      await asOrg(org, () => repo.archive(a._id, alice));
       const r = await repo.listVisible(org, alice, { skip: 0, limit: 10 });
       expect(r.total).to.equal(1);
       expect(ids(r.rows)).to.not.include(a._id);
@@ -256,11 +279,11 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
   describe('setSharing', () => {
     it('stores the sharing fields and returns the row as it was before', async () => {
       const s = await make(org, alice);
-      const before = await repo.setSharing(s._id, {
+      const before = await asOrg(org, () => repo.setSharing(s._id, {
         isShared: true,
         shareLink: 'https://x/api/v1/search/' + s._id,
         sharedWith: [{ userId: bob, accessLevel: 'write' }],
-      });
+      }));
       expect(before!.isShared).to.equal(false);
       expect(before!.sharedWith).to.deep.equal([]);
       const after = await repo.findVisible(org, alice, s._id);
@@ -271,8 +294,8 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
 
     it('can switch sharing off and keep the old link out of the update when none is given', async () => {
       const s = await make(org, alice);
-      await repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] });
-      const prev = await repo.setSharing(s._id, { isShared: false, sharedWith: [] });
+      await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
+      const prev = await asOrg(org, () => repo.setSharing(s._id, { isShared: false, sharedWith: [] }));
       expect(prev!.sharedWith).to.have.length(1);
       expect(prev!.shareLink).to.equal('l');
       const now = await repo.findVisible(org, alice, s._id);
@@ -281,7 +304,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     });
 
     it('returns null for an unknown id', async () => {
-      expect(await repo.setSharing(fx.newId(), { sharedWith: [] })).to.equal(null);
+      expect(await asOrg(org, () => repo.setSharing(fx.newId(), { sharedWith: [] }))).to.equal(null);
     });
   });
 
@@ -289,9 +312,9 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('with no recipient left switches sharing off, removes the link and returns the row after the change', async () => {
       const s = await make(org, alice);
       const link = 'https://x/api/v1/search/' + s._id;
-      await repo.setSharing(s._id, { isShared: true, shareLink: link, sharedWith: [{ userId: bob, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: link, sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
 
-      const after = await repo.unshare(s._id, []);
+      const after = await asOrg(org, () => repo.unshare(s._id, []));
 
       expect(after!.isShared).to.equal(false);
       expect(after!.sharedWith).to.deep.equal([]);
@@ -304,13 +327,13 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     it('with a recipient left keeps the sharing flag and the link', async () => {
       const s = await make(org, alice);
       const link = 'https://x/api/v1/search/' + s._id;
-      await repo.setSharing(s._id, {
+      await asOrg(org, () => repo.setSharing(s._id, {
         isShared: true,
         shareLink: link,
         sharedWith: [{ userId: bob, accessLevel: 'read' }, { userId: carol, accessLevel: 'write' }],
-      });
+      }));
 
-      const after = await repo.unshare(s._id, [{ userId: carol, accessLevel: 'write' }]);
+      const after = await asOrg(org, () => repo.unshare(s._id, [{ userId: carol, accessLevel: 'write' }]));
 
       expect(after!.isShared).to.equal(true);
       expect(after!.shareLink).to.equal(link);
@@ -318,14 +341,32 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
     });
 
     it('returns null for an unknown id', async () => {
-      expect(await repo.unshare(fx.newId(), [])).to.equal(null);
+      expect(await asOrg(org, () => repo.unshare(fx.newId(), []))).to.equal(null);
+    });
+  });
+
+  describe('org of the call', () => {
+    it('sharing, unsharing and archiving by id change nothing of another org', async () => {
+      const other = fx.newId();
+      const s = await make(org, alice);
+      await asOrg(org, () => repo.setSharing(s._id, { isShared: true, shareLink: 'l', sharedWith: [{ userId: bob, accessLevel: 'read' }] }));
+      await asOrg(other, async () => {
+        expect(await repo.setSharing(s._id, { isShared: true, shareLink: 'x', sharedWith: [{ userId: carol, accessLevel: 'write' }] }), 'setSharing').to.equal(null);
+        expect(await repo.unshare(s._id, []), 'unshare').to.equal(null);
+        expect(await repo.archive(s._id, carol), 'archive').to.equal(null);
+      });
+      const stored = await repo.findVisible(org, alice, s._id);
+      expect(stored, 'still live').to.not.equal(null);
+      expect(stored!.isShared).to.equal(true);
+      expect(stored!.shareLink).to.equal('l');
+      expect(stored!.sharedWith.map((m) => [m.userId, m.accessLevel])).to.deep.equal([[bob, 'read']]);
     });
   });
 
   describe('archive and unarchive', () => {
     it('archives, then unarchives only archived rows the viewer can see', async () => {
       const s = await make(org, alice);
-      const prev = await repo.archive(s._id, alice);
+      const prev = await asOrg(org, () => repo.archive(s._id, alice));
       expect(prev!.isArchived).to.equal(false);
       const archived = await repo.findVisible(org, alice, s._id, { archived: true });
       expect(archived!.isArchived).to.equal(true);
@@ -345,13 +386,13 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(await repo.findVisible(org, alice, s._id, { query: { isShared: true } })).to.equal(null);
       expect((await repo.findVisible(org, alice, s._id, { query: { isShared: false } }))?._id).to.equal(s._id);
       expect(await repo.delete(org, alice, s._id, { isShared: true })).to.equal(null);
-      await repo.archive(s._id, alice);
+      await asOrg(org, () => repo.archive(s._id, alice));
       expect(await repo.unarchive(org, alice, s._id, { isShared: true })).to.equal(null);
       expect((await repo.unarchive(org, alice, s._id, { isShared: false }))?._id).to.equal(s._id);
     });
 
     it('archive of an unknown id is null', async () => {
-      expect(await repo.archive(fx.newId(), alice)).to.equal(null);
+      expect(await asOrg(org, () => repo.archive(fx.newId(), alice))).to.equal(null);
     });
   });
 
@@ -370,7 +411,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
 
     it('deletes an archived search by id', async () => {
       const s = await make(org, alice);
-      await repo.archive(s._id, alice);
+      await asOrg(org, () => repo.archive(s._id, alice));
       expect(await repo.delete(org, bob, s._id)).to.equal(null);
       expect((await repo.delete(org, alice, s._id))!._id).to.equal(s._id);
       expect(await repo.findVisible(org, alice, s._id, { archived: true })).to.equal(null);
@@ -408,7 +449,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
 
     it('with owned-only leaves searches shared with the viewer; with defaults it removes them too', async () => {
       const shared = await make(org, bob);
-      await repo.setSharing(shared._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'read' }] });
+      await asOrg(org, () => repo.setSharing(shared._id, { isShared: true, sharedWith: [{ userId: alice, accessLevel: 'read' }] }));
       await make(org, alice);
       expect(await repo.deleteVisible(org, alice, { shared: false })).to.equal(1);
       expect(await repo.findVisible(org, bob, shared._id)).to.not.equal(null);
@@ -420,7 +461,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       const old = await make(org, alice);
       const archived = await make(org, alice);
       await fx.setCreatedAt(old._id, new Date('2020-01-01T00:00:00Z'));
-      await repo.archive(archived._id, alice);
+      await asOrg(org, () => repo.archive(archived._id, alice));
       await make(org, alice);
       expect(await repo.deleteVisible(org, alice, { endDate: new Date('2021-01-01') })).to.equal(1);
       expect(await repo.findVisible(org, alice, archived._id, { archived: true })).to.not.equal(null);
@@ -428,7 +469,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
 
     it('removes archived searches and their hits too', async () => {
       const archived = await make(org, alice);
-      await repo.archive(archived._id, alice);
+      await asOrg(org, () => repo.archive(archived._id, alice));
       await make(org, alice);
       expect(await repo.deleteVisible(org, alice, { shared: false })).to.equal(2);
       expect(await repo.findVisible(org, alice, archived._id, { archived: true })).to.equal(null);

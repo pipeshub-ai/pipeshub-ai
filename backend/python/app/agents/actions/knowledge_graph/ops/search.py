@@ -45,6 +45,7 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
     shown_ids,
     wants_outside_dates,
 )
+from app.agents.actions.knowledge_graph.ops.people_args import with_people_clauses
 from app.agents.actions.knowledge_graph.ops.results import (
     compose_result_tail,
     dedupe_append_final_results,
@@ -56,6 +57,7 @@ from app.agents.actions.knowledge_graph.ops.search_budget import (
     run_response_format,
     search_budget,
 )
+from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.core.org_context import spawn_in_request
@@ -64,8 +66,10 @@ from app.modules.agents.qna.chat_state import (
     remember_record_ids,
     remember_shown_results,
 )
+from app.modules.retrieval.allowed_scope import ScopeFlights
 from app.modules.retrieval.context.builder import KnowledgeContextBuilder
 from app.modules.retrieval.context.ordering import relevance_ordered_context
+from app.modules.retrieval.context.ranking import code_first
 from app.modules.retrieval.context.renderer import KnowledgeRenderer, Selection
 from app.modules.retrieval.context.targeted import (
     PassageCap,
@@ -92,9 +96,16 @@ from app.modules.retrieval.result_merging import (
 )
 from app.modules.retrieval.selection_scope import connection_sources_of
 from app.modules.retrieval.title_hits import (
+    TitleScope,
     UnindexedMatch,
-    find_unindexed_matches,
+    find_title_matches,
     render_title_block,
+)
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_STATE_KEY,
+    intersect_time_ranges,
+    token_user_id_of,
+    turn_record_filters,
 )
 from app.modules.transformers.blob_storage import BlobStorage
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
@@ -499,15 +510,16 @@ _TITLE_LOOKUP_TIMEOUT_SECONDS = SEARCH_DEADLINE_SECONDS + ACCESS_RESOLVE_CAP_SEC
 
 
 async def _unindexed_title_matches(
-    state: "ChatState", query: str, source_ids: list[str] | None, log: logging.Logger,
+    state: "ChatState", query: str, source_ids: list[str] | None, scope: TitleScope, log: logging.Logger,
 ) -> list[UnindexedMatch] | None:
     """Records matching ``query`` by name whose content is not indexed yet, found
-    with the access context and scope the entity tools use. None when the lookup
-    failed or timed out: the content answer stands without it."""
+    with the access context and scope the entity tools use, and held to a
+    delegated caller's access. None when the lookup failed or timed out: the
+    content answer stands without it."""
     try:
         context = await load_entity_access_context(state, source_ids)
         return await asyncio.wait_for(
-            find_unindexed_matches(state["entity_vector_store"], state["graph_provider"], context, query),
+            find_title_matches(state["entity_vector_store"], state["graph_provider"], context, query, scope),
             timeout=_TITLE_LOOKUP_TIMEOUT_SECONDS,
         )
     except Exception as exc:
@@ -611,9 +623,13 @@ async def execute_search(
     scope_virtual_record_ids: list[str] | None = None,
     preamble: str = "",
     response_format: str | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope (see
     `_execute_search`).
+
+    ``people`` are ``filters.people`` clauses the tool's own argument resolved to
+    (``ops/people_args``): they hold with the turn's people, in every search below.
 
     ``response_format`` (``ops/search_budget``): ``concise`` (the default) or
     ``detailed``; anything else is an actionable error and searches nothing.
@@ -648,6 +664,37 @@ async def execute_search(
             created_after=created_after, created_before=created_before,
             modified_after=modified_after, modified_before=modified_before,
         )
+    # One scope computation per filter key for this call, shared by the content searches under people or types
+    # (``allowed_scope``); whatever is still running when the call returns is cancelled.
+    flights = ScopeFlights()
+    try:
+        return await _search_with_flights(
+            state, query, source_ids, flights,
+            created_after=created_after, created_before=created_before,
+            modified_after=modified_after, modified_before=modified_before,
+            entity_ids=entity_ids, scope_virtual_record_ids=scope_virtual_record_ids, preamble=preamble,
+            response_format=response_format, people=people,
+        )
+    finally:
+        await flights.cancel_all()
+
+
+async def _search_with_flights(
+    state: "ChatState",
+    query: str | None,
+    source_ids: list[str] | None,
+    flights: ScopeFlights,
+    *,
+    created_after: str | None,
+    created_before: str | None,
+    modified_after: str | None,
+    modified_before: str | None,
+    entity_ids: list[str] | None,
+    scope_virtual_record_ids: list[str] | None,
+    preamble: str,
+    response_format: str | None,
+    people: list[dict] | None = None,
+) -> str | list[Part]:
     if scope_virtual_record_ids is None:
         from app.agents.actions.knowledge_graph.ops.timeline import (
             automatic_timeline_search,
@@ -657,7 +704,7 @@ async def execute_search(
             state, query,
             created_after=created_after, created_before=created_before,
             modified_after=modified_after, modified_before=modified_before,
-            source_ids=source_ids, entity_ids=entity_ids,
+            source_ids=source_ids, entity_ids=entity_ids, people=people,
         )
         if timeline is not None:
             return timeline
@@ -666,7 +713,7 @@ async def execute_search(
         created_after=created_after, created_before=created_before,
         modified_after=modified_after, modified_before=modified_before,
         entity_ids=entity_ids, scope_virtual_record_ids=scope_virtual_record_ids, preamble=preamble,
-        response_format=response_format,
+        response_format=response_format, scope_flights=flights, people=people,
     )
     return with_json_preamble(result, preamble)
 
@@ -698,6 +745,8 @@ async def _execute_search(
     scope_virtual_record_ids: list[str] | None = None,
     preamble: str = "",
     response_format: str | None = None,
+    scope_flights: ScopeFlights | None = None,
+    people: list[dict] | None = None,
 ) -> str | list[Part]:
     """Run semantic search over the agent's knowledge scope.
 
@@ -736,7 +785,7 @@ async def _execute_search(
 
     from app.agents.actions.knowledge_graph.ops.time_range import parse_time_range
 
-    time_range, time_error = parse_time_range(
+    own_time_range, time_error = parse_time_range(
         created_after=created_after,
         created_before=created_before,
         modified_after=modified_after,
@@ -744,6 +793,9 @@ async def _execute_search(
     )
     if time_error is not None:
         return time_error
+    # The turn's dates hold every search; the tool's own only narrow inside them.
+    turn_time_range = state.get(TURN_TIME_RANGE_STATE_KEY)
+    time_range = intersect_time_ranges(turn_time_range, own_time_range)
 
     # Declared outside the try so the finally can always cancel them.
     pattern_match_task: asyncio.Task[list[dict[str, Any]]] | None = None
@@ -960,11 +1012,15 @@ async def _execute_search(
         # not the tool's own entity filter below, and the retry without that one
         # keeps it.
         request_entity_filters = agent_filters.get("entityFilters")
+        # The turn's people and types, with the people the tool's own argument resolved to: every content search
+        # below carries them. Grep and title matching do not take them yet, so they stay off rather than show
+        # records outside them.
+        turn_records = turn_record_filters(with_people_clauses(agent_filters, people))
         # Grep knows nothing of entity scope, so an entity-scoped search would
         # be widened by its hits; it runs only for unscoped-by-entity searches.
         entity_scoped = bool(
             entity_filter_groups or record_scoped_entities or request_entity_filters
-            or scope_virtual_record_ids is not None
+            or scope_virtual_record_ids is not None or turn_records
         )
         # Filled by each grep command as it finishes, so a search that stops
         # waiting early (`keywordSearchBudget: "short"`) keeps those matches.
@@ -985,6 +1041,8 @@ async def _execute_search(
                     found=grep_found,
                     coverage=grep_coverage,
                     retrieval_service=retrieval_service,
+                    # Dates are applied in the merge, after each connector's cut, which records outside them can fill.
+                    cut_before_filters=bool(time_range),
                 )
             )
 
@@ -994,6 +1052,7 @@ async def _execute_search(
             title_task = spawn_in_request(_unindexed_title_matches(
                 state, query,
                 [*narrowed_scope.app_ids, *narrowed_scope.kb_ids] if narrowed_scope is not None else None,
+                TitleScope(reader_user_id=user_id, caller_user_id=caller_user_id_of(state.get("user_info"))),
                 logger_instance,
             ))
 
@@ -1003,6 +1062,8 @@ async def _execute_search(
         failed_sources = 0
         # Set when a search that answered could not reach part of the index.
         search_incomplete: str | None = None
+        # How a Private mode reranks and cuts these results; set by the searches, None elsewhere.
+        evidence_plan: Any = None
 
         async def _search_one(
             fg: dict[str, list[str]],
@@ -1011,22 +1072,31 @@ async def _execute_search(
             bounds: dict[str, int] | None,
             limit: int,
         ) -> dict[str, Any] | None:
+            nonlocal evidence_plan
             filter_groups_for_call: dict[str, Any] = merge_filter_groups(fg, entity_fg)
             if strict_scope:
                 filter_groups_for_call[STRICT_SCOPE_FILTER_KEY] = True
             if request_entity_filters:
                 filter_groups_for_call["entityFilters"] = request_entity_filters
-            return await retrieval_service.search_with_filters(
+            filter_groups_for_call.update(turn_records)
+            result = await retrieval_service.search_with_filters(
                 queries=[query],
                 org_id=org_id,
                 user_id=user_id,
                 limit=limit,
                 filter_groups=filter_groups_for_call,
-                time_range=bounds,
+                # The search without the tool's dates still keeps the turn's.
+                time_range=intersect_time_ranges(turn_time_range, bounds),
                 virtual_record_ids_from_tool=vrids,
                 caller_user_id=caller_user_id_of(state.get("user_info")),
+                people_self_user_id=token_user_id_of(state),
+                **({"scope_flights": scope_flights} if scope_flights is not None else {}),
                 **({"code_vector_scope": scope} if (scope := state.get("code_vector_scope")) else {}),
+                evidence_for=query,
             )
+            if isinstance(result, dict) and result.get("evidencePlan") is not None:
+                evidence_plan = result["evidencePlan"]
+            return result
 
         async def _attempt(
             entity_fg: dict[str, list[str]],
@@ -1149,7 +1219,8 @@ async def _execute_search(
                 bounds=None, limit=OUTSIDE_DATES_SEARCH_LIMIT, record_gaps=False,
             ), logger_instance))
 
-        if wants_outside_dates(time_range):
+        # Only the tool's own dates have an outside: the turn's are never left.
+        if wants_outside_dates(own_time_range):
             # Beside the main search, so it adds no wait of its own.
             outside_dates_task = _search_without_dates(entity_filter_groups)
         search_results, virtual_to_record_map, error_json = await _attempt(
@@ -1234,13 +1305,18 @@ async def _execute_search(
             user_id=user_id,
             config_service=config_service,
             connection_sources=connection_sources_of(agent_filters),
+            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
         ).build(
             search_results,
             virtual_to_record_map,
             is_multimodal_llm=is_multimodal_llm,
             # A fan-out already gave each source its own limit.
             max_units=None if per_source_fan_out else adjusted_limit,
+            evidence=evidence_plan,
         )
+        ranked = code_first(knowledge.ranked, virtual_to_record_map)
+        reaches_repository = ranked is not knowledge.ranked
+        knowledge.ranked = ranked
         virtual_record_id_to_result = knowledge.virtual_record_id_to_result
         # Before the merge adds grep-only records to the map.
         loaded_grep_hits = grep_hits_on_loaded_records(raw_pattern_records, virtual_record_id_to_result)
@@ -1261,6 +1337,7 @@ async def _execute_search(
                     filters=grep_filters,
                     config_service=config_service,
                     coverage=grep_coverage,
+                    caller_user_id=caller_user_id_of(state.get("user_info")),
                 )
                 if pm_record_entries:
                     logger_instance.info(
@@ -1276,6 +1353,7 @@ async def _execute_search(
                     await keep_record_text_inside_connection(
                         [r for r in grep_records if isinstance(r, dict) and "block_containers" in r],
                         graph_provider, user_id, org_id, limit_sources,
+                        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
                     )
                     graph_docs = [r for r in grep_records if isinstance(r, dict) and "block_containers" not in r]
                     await keep_graph_docs_inside_connection(graph_docs, graph_provider, user_id, org_id, limit_sources)
@@ -1391,7 +1469,8 @@ async def _execute_search(
                 for item in (unit, *unit_children(unit))
                 if is_base64_image(content := item.get("content"))
             ])
-        by_relevance = relevance_ordered_context()
+        # Records read by id would put a repository's docs back ahead of its code.
+        by_relevance = relevance_ordered_context() or reaches_repository
         renderer = KnowledgeRenderer(
             virtual_record_id_to_result,
             ref_mapper=ref_mapper,

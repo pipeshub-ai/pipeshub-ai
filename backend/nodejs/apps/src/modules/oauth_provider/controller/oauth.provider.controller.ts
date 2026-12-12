@@ -53,6 +53,7 @@ import { idOf, isValidId } from '../../../libs/repositories/ids';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import {
   isKnowledgeLimitWithin,
+  readStoredKnowledgeLimit,
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
 import { OAuthDcrService } from '../services/oauth.dcr.service';
@@ -71,6 +72,10 @@ import {
   JWT_BEARER_GRANT,
 } from '../constants/agent-auth.constants';
 import { TokenExchangeService } from '../services/token-exchange.service';
+import {
+  CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
+  clientCredentialsKnowledgeLimit,
+} from '../services/client-credentials-knowledge-limit';
 import {
   clientTags,
   recordEvent,
@@ -663,11 +668,16 @@ export class OAuthProviderController {
         throw new InvalidClientError('client_id is required');
       }
 
-      // RFC 7662: Verify client credentials
-      await this.oauthAppService.verifyClientCredentials(
-        client_id,
-        client_secret as string,
-      );
+      // RFC 7662: authenticate the client. A public client (the first-party
+      // agent app) has no secret and is identified by client_id alone, as in
+      // revoke; introspectToken still answers only for its own tokens.
+      const app = await this.oauthAppService.getAppByClientId(client_id);
+      if (app.isConfidential) {
+        await this.oauthAppService.verifyClientCredentials(
+          client_id,
+          client_secret as string,
+        );
+      }
 
       // RFC 7662: Introspect token with ownership verification
       // The introspectToken method now validates the token was issued to this client
@@ -1039,9 +1049,24 @@ export class OAuthProviderController {
       accountType = org.accountType;
     }
 
-    // Generate tokens (no refresh token for client_credentials)
+    // Three empty lists mean nothing at all, not everything, so a stored
+    // limit that names nothing (or cannot be read) gets no token instead of
+    // falling back to one without a limit.
+    const storedLimit = readStoredKnowledgeLimit(app.knowledgeLimit);
+    if (storedLimit === 'unreadable') {
+      throw new UnauthorizedClientError(
+        CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
+      );
+    }
+
+    // Generate tokens (no refresh token for client_credentials). The token
+    // carries the limit the client_credentials policy gives it, not the app's.
     const tokens = await this.oauthTokenService.generateTokens(
-      app,
+      {
+        ...app,
+        knowledgeLimit:
+          clientCredentialsKnowledgeLimit().tokenLimit(storedLimit),
+      },
       null, // No user
       app.orgId,
       filteredScopes,

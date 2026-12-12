@@ -39,6 +39,8 @@ export { useMemberAccountActions } from '@/app/(main)/workspace/users/components
 export { isMcpInstanceReadOnly, McpInheritedBadge, McpInheritedCallout, McpInstanceBadges } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-inheritance-guards';
 // Who may use an organization MCP server (OSS: everyone, so nothing to manage)
 export { McpManageAccess } from '@/app/(main)/workspace/mcp-servers/team/components/mcp-manage-access';
+// Adding a file to a skill from an upload (OSS: none; skill files are written as text)
+export { SkillFileUpload } from '@/app/(main)/workspace/skills/personal/components/skill-file-upload';
 export { useUserPermission } from '@/lib/hooks/use-user-permission';
 export { PermissionLockIcon } from '@/app/components/ui/permission-lock-icon';
 export { PermissionDeniedDialog, usePermissionDeniedDialog } from '@/app/components/ui/permission-denied-dialog';
@@ -67,6 +69,9 @@ export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/me
 // An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
 export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+// More groups of results in the composer's Filters popover, beside People (OSS: none)
+export { useComposerFilterGroups } from '@/app/(main)/chat/components/composer-filters/filter-groups';
+export type { ComposerFilterGroup, ComposerFilterRow, ComposerFilterChosen, ComposerFilterClause, ComposerFilterExtras, ComposerFilterGroupsInput } from '@/app/(main)/chat/components/composer-filters/filter-groups';
 export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filters-row';
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
@@ -89,6 +94,10 @@ export { EnterpriseFeatureNotice } from '@/app/components/ui/enterprise-badge';
 export { LabsExtras } from '@/app/(main)/workspace/labs/components/labs-extras';
 // Which edition this is, on General settings (OSS: Community Edition, with a link to what Enterprise adds)
 export { WorkspaceEditionSection } from '@/app/(main)/workspace/general/edition-section';
+// What an OAuth app that uses client_credentials may see (OSS: no limit; one it already has can only be removed)
+export { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/app/(main)/workspace/developer-settings/oauth2/components/client-credentials-knowledge-limit';
+// More of a service token's mint form, and more for each listed token (OSS: none)
+export { ServiceTokenMintExtras, ServiceTokenRowExtras } from '@/app/(main)/workspace/service-accounts/components/service-token-extras';
 export { McpAgentApprovalsNotice } from '@/app/(main)/agents/agent-builder/components/mcp-agent-approvals-notice';
 // Rules beyond the usual one that decide who approves an ask, and the card's note for one (OSS: none; nothing shown)
 export { approvalAskRules } from '@/app/(main)/chat/approval-ask-rules';

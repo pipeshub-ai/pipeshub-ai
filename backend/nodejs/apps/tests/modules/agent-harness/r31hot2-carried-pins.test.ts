@@ -112,6 +112,7 @@ describe('R31HOT2: a child inherits its parent\'s first-use MCP pins (ADR-OWD-07
     const parent = await h.claim(run, 'worker-p', 5_000);
     const children = new ChildRunService({
       runs: backend.executionStore,
+      inputs: backend.inputs,
       children: backend.childRuns!,
       journals: new JournalService(backend.payloads, testCipher()),
     });

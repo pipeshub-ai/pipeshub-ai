@@ -151,6 +151,16 @@ def _at(node: Any, path: tuple[Any, ...]) -> Any:
     return node
 
 
+def _referenced(spec: dict[str, Any], node: Any) -> Any:
+    """``node`` with its local ``$ref`` chain followed: a closed object an extension swaps for a reference to a closed
+    schema stays closed."""
+    seen: set[str] = set()
+    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#/") and ref not in seen:
+        seen.add(ref)
+        node = _at(spec, tuple(p.replace("~1", "/").replace("~0", "~") for p in ref[2:].split("/")))
+    return node
+
+
 def _extension_spec_files() -> tuple[list[Path], list[Path]]:
     root = Path(__file__).resolve().parents[2]
     if str(root) not in sys.path:
@@ -183,7 +193,9 @@ def merged_spec(base: dict[str, Any], overlays: list[Path], fragments: list[Path
         spec = merge_fragment(spec, _read_yaml(path))
     for path in _closed_objects(base):
         node = _at(spec, path)
-        if isinstance(node, dict) and node.get("additionalProperties") is not False:
+        if isinstance(node, dict) and node.get("additionalProperties") is not False and not (
+            isinstance(target := _referenced(spec, node), dict) and target.get("additionalProperties") is False
+        ):
             raise ValueError(f"an OpenAPI extension loosens additionalProperties at {'/'.join(map(str, path))}")
     return spec
 

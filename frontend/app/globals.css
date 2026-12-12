@@ -49,6 +49,11 @@
   font-display: swap;
 }
 
+/* A page that embeds the chat sets this to cap the composer's panels; zero specificity, so any value of its own wins. */
+:where(:root) {
+  --chat-input-panel-max-height: none;
+}
+
 /* ========================
    Custom Accent Color Scale
    Base color: #047857 (Emerald)
@@ -929,11 +934,6 @@ input.secret-field-masked::placeholder {
     scrollbar-width: thin;
     scrollbar-color: var(--gray-8) var(--fill-muted);
   }
-}
-
-/* The composer row scrolls when its content outgrows it. */
-.chat-composer-row {
-  overflow-y: auto;
 }
 
 .kb-search-input::placeholder {
@@ -2082,6 +2082,15 @@ th code {
     display: inline-flex;
     align-items: center;
   }
+  /* The boxes that hold the grown controls grow with them, so a label or a typed word sits in the middle of its box, not at the bottom of a box too short for it. */
+  .graph-explorer .rt-SegmentedControlRoot {
+    height: auto;
+    min-height: 44px;
+  }
+  .graph-explorer .rt-TextFieldRoot {
+    height: auto;
+    min-height: 44px;
+  }
 }
 
 /* The repository list's placeholder, darker than Radix's default so it keeps 4.5:1 on white. */
@@ -2168,6 +2177,10 @@ th code {
 /* On a wide row the first thing under a question stands 16 px from it, where it would keep its 24. */
 .answer-lead-tight > :first-child {
   --answer-lead-gap: var(--space-4);
+}
+/* A room's row with no tabs: the gap over the first thing is the question's or the agent line's, none added. */
+.answer-lead-flush > :first-child {
+  --answer-lead-gap: 0px;
 }
 
 /* Expandable trail: the body opens to its own height and fades in; the title
@@ -2433,6 +2446,11 @@ th code {
   padding-inline: var(--space-4);
 }
 
+/* The docked composer's column passes touches through its own box (page.tsx); what is in it takes them. */
+.chat-composer-column > * {
+  pointer-events: auto;
+}
+
 /* ========================
    Chat answers: the typing caret and the right column's tabs.
 
@@ -2520,3 +2538,11 @@ th code {
 .filter-card-hover { transition: background-color 150ms ease, border-color 150ms ease; }
 .filter-card-hover:hover { background-color: var(--gray-a3) !important; border-color: var(--gray-a7) !important; }
 
+/* "View activity" on an answer's steps header: the accent green (step 11, AA on the page in both themes), and step 12
+   on the accent tint of hover and of the open panel, where step 11 falls under AA in the light theme. */
+.rt-BaseButton.view-activity-chip {
+  color: var(--accent-11);
+}
+.rt-BaseButton.view-activity-chip:where(:hover, [aria-expanded='true']) {
+  color: var(--accent-12);
+}

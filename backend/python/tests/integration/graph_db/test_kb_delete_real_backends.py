@@ -219,8 +219,8 @@ async def test_push_vs_trash(env, point, seed, run) -> None:
         assert outcome[1:] in ((409, "RECORD_IN_TRASH"), (409, "PUSH_CONFLICT")), outcome
         assert doc == old["externalRecordId"]
     assert env.live_docs() == {doc}, (env.live_docs(), doc)
-    restored = await env.kb_service.restore_record(env.key(ext), env.user_id, env.org_id)
-    assert restored.get("success") is not False, restored
+    restored = await env.graph.restore_records([{"id": env.key(ext)}], rec["deleteBatchId"])
+    assert restored == [env.key(ext)], restored
     after = await env.record(ext)
     assert not after.get("isDeleted") and after["externalRecordId"] == doc
     assert C.content_rev(env.storage.docs[doc]) == C.parse_revision_id(after["externalRevisionId"])[2]

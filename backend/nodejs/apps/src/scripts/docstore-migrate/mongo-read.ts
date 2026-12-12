@@ -9,8 +9,9 @@ const HEX24 = /^[0-9a-fA-F]{24}$/;
 export const idFilter = (id: string): ObjectId | string =>
   HEX24.test(id) ? new ObjectId(id) : id;
 
-/** Checkpoint text of an `_id`. Every migrated collection has ObjectId ids (the preflight refuses any other), whose text is already lowercase hex. */
-export const idString = (id: unknown): string => String(id).toLowerCase();
+/** Checkpoint text of an `_id`: an ObjectId as lower-case hex; a string id the collection composes (`stringId`) as it is, since MongoDB compares it by case. */
+export const idString = (id: unknown): string =>
+  typeof id === 'string' && !HEX24.test(id) ? id : String(id).toLowerCase();
 
 export interface RawBatch {
   docs: Document[];

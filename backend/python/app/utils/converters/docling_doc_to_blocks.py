@@ -23,6 +23,7 @@ from app.utils.table_enrichment import (
     TableEnrichmentResult,
     enrich_table_grid,
     enrich_tables,
+    header_first_table_enrichment,
     indexing_llm_or_none,
     normalize_grid,
     simple_table_enrichment,
@@ -600,7 +601,12 @@ class DoclingDocToBlocksConverter():
                 valid_refs.append(ref_path)
 
             if grids:
-                if skip_table_enrichment:
+                from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
+
+                if not await indexing_allows(TABLE_LLM):
+                    # The org's AI mode turns table summaries off: no model will say which row is the header.
+                    results = [header_first_table_enrichment(grid) for grid in grids]
+                elif skip_table_enrichment:
                     results = [simple_table_enrichment(grid) for grid in grids]
                 else:
                     llm = await indexing_llm_or_none(self.config, self.logger)

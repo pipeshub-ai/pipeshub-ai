@@ -5,16 +5,19 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from app.api.routes import local_repos
 from app.connectors.sources.local_repo import store
 from app.core.org_context import OrgContext, set_request_context
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 
 KEY = "repo-key-0001"
 
@@ -47,7 +50,8 @@ def world(tmp_path, monkeypatch):
 
     stats = {"data": {"stats": {"total": 0, "indexingStatus": {}}}}
     graph = SimpleNamespace(get_connector_stats=AsyncMock(side_effect=lambda org, cid: stats),
-                            get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)))
+                            get_document=AsyncMock(side_effect=lambda cid, coll, **kw: registry.instances.get(cid)),
+                            get_documents_paginated=AsyncMock(return_value=[]))
     submitted = []
     dispatcher = SimpleNamespace(submit=AsyncMock(side_effect=lambda spec: submitted.append(spec)), is_running=AsyncMock(return_value=False))
     monkeypatch.setattr(local_repos, "create_connector_instance", fake_create)
@@ -180,20 +184,60 @@ def test_never_ready_with_files_pushed_and_no_records(world):
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "indexing"
 
 
-def test_one_failed_file_does_not_fail_the_repository_but_is_never_called_ready(world):
+def test_a_failed_file_leaves_the_repository_ready_with_a_note(world):
     world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     c = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
     world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 3, "FAILED": 1}}
     st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
-    # Searchable, but not "ready": a file that failed is not in the index, and the status must say so.
-    assert st["state"] == "partial" and st["indexing"]["failed"] == 1
+    assert st["state"] == "ready" and st["indexing"]["failed"] == 1
     assert "1 file" in st["note"]
+    # The list, which clients poll, says the same.
+    listed = world.c.get("/api/v1/local-repos").json()
+    assert [(r["state"], r.get("note")) for r in listed["repos"]] == [("ready", st["note"])]
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 4}}
-    assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "ready"
+    world.graph.get_documents_paginated.reset_mock()
+    st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert st["state"] == "ready" and "failedFiles" not in st and "note" not in st
+    world.graph.get_documents_paginated.assert_not_awaited()  # nothing failed: no read
     world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 3, "FAILED": 1}}
     world.stats["data"]["stats"] = {"total": 2, "indexingStatus": {"FAILED": 2}}
     assert world.c.get(f"/api/v1/local-repos/{KEY}").json()["state"] == "failed"
+
+
+def test_a_repository_with_failed_files_names_them_with_their_stored_reasons(world) -> None:
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    c = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 2, "FAILED": 2}}
+    world.graph.get_documents_paginated.return_value = [
+        {"externalRecordId": "img/broken.png", "reason": "The file could not be read."},
+        {"externalRecordId": "doc.pdf", "reason": None},
+        {"externalRecordId": "a%25b.py", "reason": None}]
+    st = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert st["state"] == "ready" and "2 file" in st["note"]
+    # Paths as pushed: the stored id's safe_name encoding is undone (a%25b.py is the file a%b.py).
+    assert st["failedFiles"] == [{"path": "img/broken.png", "reason": "The file could not be read."}, {"path": "doc.pdf", "reason": None},
+                                 {"path": "a%b.py", "reason": None}]
+    args, kwargs = world.graph.get_documents_paginated.await_args
+    assert args == ("records",) and kwargs["raise_on_error"] is True and kwargs["limit"] == local_repos.FAILED_FILES_SHOWN
+    assert kwargs["filters"] == {"orgId": "org1", "connectorId": "c1", "indexingStatus": "FAILED"}
+    assert kwargs["conditions"] == [Cond("isDeleted", NOT_TRUE)]  # a soft-deleted failure is not in indexing.failed either
+    # The list and a push's answer are polled: they keep the count and leave the read to this GET.
+    world.graph.get_documents_paginated.reset_mock()
+    listed = world.c.get("/api/v1/local-repos").json()
+    assert world.graph.get_documents_paginated.await_count == 0
+    assert all("failedFiles" not in r for r in listed["repos"])
+
+
+def test_failed_files_that_cannot_be_read_are_a_503_never_an_empty_list(world) -> None:
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    c = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=c["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=c["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 4, "indexingStatus": {"COMPLETED": 3, "FAILED": 1}}
+    world.graph.get_documents_paginated.side_effect = RuntimeError("bolt://db-host:7687 MATCH (r:Record) secret")
+    r = world.c.get(f"/api/v1/local-repos/{KEY}")
+    assert r.status_code == 503 and "db-host" not in r.text
 
 
 @pytest.mark.parametrize("name", ["<img src=x onerror=alert(1)>", "a>b", "<script>"])
@@ -497,6 +541,26 @@ def test_the_org_is_the_one_bound_for_the_request_not_a_claim_in_the_user_dict_a
     assert world.c.get("/api/v1/local-repos", headers={"x-test-unbound": "1"}).status_code == 401
 
 
+def test_files_a_pushed_gitignore_matches_get_records_and_are_not_counted_as_left_out(world) -> None:
+    from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
+    from tests.unit.connectors.sources.local_repo.test_connector import connector
+
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    # tracked files the repository's own .gitignore matches (it can match itself): pushed, so indexed (the client applied the file before it pushed)
+    put_files(world, **{".gitignore": ".gitignore\n*.local\n", "a.local": "x\n"})
+    commit = world.c.post(f"/api/v1/local-repos/{KEY}/commit").json()
+    sync, records = connector(key=KEY)
+    records.org_id = "org1"
+    with patch.object(mod, "load_connector_filters", AsyncMock(return_value=(FilterCollection(), FilterCollection()))):
+        asyncio.run(sync.run_sync())
+    assert sorted(records.records) == [".gitignore", "a.local"]
+    world.registry.instances["c1"].update(lastSyncStartedAtTimestamp=commit["lastCommitAt"] + 1, lastSyncFinishedAtTimestamp=commit["lastCommitAt"] + 2, lastSyncOutcome="succeeded")
+    world.stats["data"]["stats"] = {"total": 0, "indexingStatus": {}}
+    status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    # a pushed .gitignore is not applied on the server: nothing is left out for it
+    assert "gitignore" not in status["indexing"].get("excluded", {})
+
+
 def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_as_left_out(world):
     from tests.unit.connectors.sources.local_folder.harness import FilterCollection, mod
     from tests.unit.connectors.sources.local_repo.test_connector import connector
@@ -512,3 +576,157 @@ def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_
     world.stats["data"]["stats"] = {"total": len(records.records), "indexingStatus": {"COMPLETED": len(records.records)}}
     status = world.c.get(f"/api/v1/local-repos/{KEY}").json()
     assert status["state"] == "ready" and status["indexing"]["excluded"] == {"sensitive": 1}
+
+
+PENDING = {"QUEUED", "IN_PROGRESS", "NOT_STARTED"}
+OPENAPI = Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml"
+
+
+def _get(world):
+    return world.c.get(f"/api/v1/local-repos/{KEY}").json()
+
+
+def _listed(world):
+    return world.c.get("/api/v1/local-repos").json()["repos"]
+
+
+def _set(world, by: dict[str, int]):
+    world.stats["data"]["stats"] = {"total": sum(by.values()), "indexingStatus": by}
+
+
+def _expected(by: dict[str, int]) -> str:
+    if any(by.get(k) for k in PENDING):
+        return "indexing"
+    if by.get("FAILED") and not by.get("COMPLETED"):
+        return "failed"
+    return "ready"
+
+
+COMBOS = [
+    {"COMPLETED": 3, "FAILED": 1},
+    {"COMPLETED": 1, "FAILED": 9},
+    {"COMPLETED": 2, "FAILED": 1, "FILE_TYPE_NOT_SUPPORTED": 2},
+    {"COMPLETED": 2, "FAILED": 1, "AUTO_INDEX_OFF": 1, "EMPTY": 1},
+    {"COMPLETED": 2, "FAILED": 1, "QUEUED": 1},
+    {"COMPLETED": 2, "FAILED": 1, "IN_PROGRESS": 1},
+    {"COMPLETED": 2, "FAILED": 1, "NOT_STARTED": 1},
+    {"FAILED": 3},
+    {"FAILED": 1, "FILE_TYPE_NOT_SUPPORTED": 2},
+    {"FAILED": 1, "QUEUED": 1},
+    {"COMPLETED": 4},
+    {"FILE_TYPE_NOT_SUPPORTED": 2, "EMPTY": 1},
+]
+
+
+class TestReadyWithFailedFiles:
+    """A repo whose records are all finished, some FAILED, is "ready" with a note (never "partial")."""
+
+    @pytest.mark.parametrize("by", COMBOS, ids=lambda b: "+".join(f"{k}{v}" for k, v in b.items()))
+    def test_every_mix_of_record_states_is_never_partial_with_a_note_only_when_ready_with_failures(self, world, by):
+        """Every mix of record states maps to indexing/failed/ready, never partial; the note shows only on ready with FAILED."""
+        _synced(world)
+        _set(world, by)
+        st = _get(world)
+        assert st["state"] == _expected(by) and st["state"] != "partial"
+        assert ("note" in st) == (st["state"] == "ready" and bool(by.get("FAILED")))
+        assert st["indexing"]["failed"] == by.get("FAILED", 0)
+        assert st["indexing"]["skipped"] == sum(by.get(k, 0) for k in ("FILE_TYPE_NOT_SUPPORTED", "AUTO_INDEX_OFF", "EMPTY"))
+
+    def test_no_records_yet_with_files_pushed_is_indexing_not_ready(self, world):
+        """No records yet (but files pushed) stays indexing, with no note."""
+        _synced(world)
+        _set(world, {})
+        st = _get(world)
+        assert st["state"] == "indexing" and "note" not in st
+
+    @pytest.mark.parametrize("n", [1, 2, 50, 51, 1234])
+    def test_the_note_counts_every_failed_file_not_the_capped_list(self, world, n):
+        """The note's count is indexing.failed, even past the 50-row failedFiles cap."""
+        _synced(world)
+        _set(world, {"COMPLETED": 1, "FAILED": n})
+        st = _get(world)
+        assert st["state"] == "ready" and st["note"].startswith(f"{n} file(s) could not be indexed")
+        assert "GET" in st["note"] and "earlier copy" in st["note"] and "partial" not in st["note"]
+
+    @pytest.mark.parametrize("graph_state", ["never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown"])
+    def test_never_ready_while_the_code_graph_is_not_built_even_with_failures(self, world, monkeypatch, graph_state):
+        """A FAILED file does not let ready (or its note) through while the code graph is still pending."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 1})
+        monkeypatch.setattr(local_repos, "_graph_status", AsyncMock(return_value=(graph_state, None)))
+        st = _get(world)
+        assert st["state"] == "indexing" and "note" not in st and st["codeGraph"] == graph_state
+        assert [r["state"] for r in _listed(world)] == ["indexing"]
+
+    def test_a_graph_stale_against_the_last_push_holds_back_ready_with_failures(self, world):
+        """A build older than the last upload makes it indexing/stale, not ready, even with FAILED files."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 1})
+        world.built.at = 1
+        st = _get(world)
+        assert (st["state"], st["codeGraph"]) == ("indexing", "stale") and "note" not in st
+
+    @pytest.mark.parametrize("graph_state", ["failed", "too_large"])
+    def test_a_failed_graph_still_fails_the_repository(self, world, monkeypatch, graph_state):
+        """A failed code graph is "failed" whatever the FAILED record count; no ready note."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 1})
+        monkeypatch.setattr(local_repos, "_graph_status", AsyncMock(return_value=(graph_state, None)))
+        st = _get(world)
+        assert st["state"] == "failed" and "note" not in st
+
+    def test_no_code_graph_and_kill_switch_off_are_ready_with_the_note(self, world, monkeypatch):
+        """With no code (no_code) or the graph switched off, a repo with a FAILED file is ready with the note."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 2})
+        monkeypatch.setattr(local_repos, "_graph_status", AsyncMock(return_value=("no_code", None)))
+        assert (_get(world)["state"], "2 file" in _get(world)["note"]) == ("ready", True)
+        monkeypatch.setattr(local_repos, "_graph_status", AsyncMock(return_value=("building", None)))
+        monkeypatch.setattr(local_repos, "CODE_GRAPH_ENABLED", False)
+        st = _get(world)
+        assert st["state"] == "ready" and "codeGraph" not in st and st["note"].startswith("2 file(s)")
+
+    @pytest.mark.parametrize("by", COMBOS, ids=lambda b: "+".join(f"{k}{v}" for k, v in b.items()))
+    def test_list_and_single_get_agree_on_state_note_and_counts(self, world, by):
+        """The list (which clients poll) gives the same state, note and counts as the repo's GET; only GET has failedFiles."""
+        _synced(world)
+        _set(world, by)
+        world.graph.get_documents_paginated.return_value = [{"externalRecordId": "x.py", "reason": "boom"}] if by.get("FAILED") else []
+        one, (listed,) = _get(world), _listed(world)
+        for k in ("state", "note", "indexing", "codeGraph"):
+            assert one.get(k) == listed.get(k), k
+        assert "failedFiles" not in listed
+        assert ("failedFiles" in one) == bool(by.get("FAILED"))
+
+    def test_the_register_answer_also_says_ready_with_the_note(self, world):
+        """The re-register (PUT) answer uses the same status: ready + note, never partial, no failedFiles."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 1})
+        reg = world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"}).json()
+        assert reg["state"] == "ready" and reg["note"].startswith("1 file(s)") and "failedFiles" not in reg
+
+    def test_a_failed_file_fixed_by_a_reindex_drops_the_note(self, world):
+        """Once the FAILED record is re-queued and completes, ready has no note and no failedFiles."""
+        _synced(world)
+        _set(world, {"COMPLETED": 3, "FAILED": 1})
+        assert "note" in _get(world)
+        _set(world, {"COMPLETED": 3, "QUEUED": 1})
+        assert (_get(world)["state"], "note" in _get(world)) == ("indexing", False)
+        _set(world, {"COMPLETED": 4})
+        st = _get(world)
+        assert st["state"] == "ready" and "note" not in st and "failedFiles" not in st
+
+    def test_unknown_status_values_count_as_skipped_and_do_not_block_ready(self, world):
+        """A record status the route does not name (e.g. PAUSED) is counted as skipped; ready+note still holds."""
+        _synced(world)
+        _set(world, {"COMPLETED": 2, "FAILED": 1, "PAUSED": 1})
+        st = _get(world)
+        assert st["state"] == "ready" and st["indexing"]["skipped"] == 1 and st["note"].startswith("1 file(s)")
+
+    def test_the_openapi_spec_documents_no_partial_state(self):
+        """The OpenAPI LocalRepoStatus must match the route: no `partial` state, and `note` is described for `ready`."""
+        spec = yaml.safe_load(OPENAPI.read_text())
+        schema = spec["components"]["schemas"]["LocalRepoStatus"]["properties"]
+        assert "partial" not in schema["state"]["enum"]
+        assert "partial" not in schema["note"]["description"]
+        assert "`partial`" not in spec["paths"]["/local-repos/{repoKey}"]["get"]["description"]

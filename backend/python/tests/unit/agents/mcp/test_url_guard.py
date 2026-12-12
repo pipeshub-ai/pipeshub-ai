@@ -190,8 +190,9 @@ class TestGuardedTransport:
             with patch("socket.getaddrinfo", _resolves_to(_PUBLIC_IP)):
                 async with httpx.AsyncClient(transport=transport) as client:
                     await client.post("https://mcp.example.com/mcp", json={})
-            # The name later points inward: the next look-up is checked like the first.
-            transport._resolved_at = 0.0
+            # The name later points inward: the next look-up is checked like the first. Moved back past the TTL
+            # from when it was resolved: time.monotonic() counts from boot, so 0.0 is not expired on a fresh machine.
+            transport._resolved_at -= url_guard._RESOLVE_TTL_SECONDS + 1
             with patch("socket.getaddrinfo", _resolves_to("169.254.169.254")):
                 async with httpx.AsyncClient(transport=transport) as client:
                     with pytest.raises(MCPUrlBlockedError):
@@ -250,7 +251,8 @@ class TestBehindAnEgressProxy:
         with patch("socket.getaddrinfo", _resolves_to(_PUBLIC_IP)):
             async with httpx.AsyncClient(transport=transport) as client:
                 await client.post("https://mcp.example.com/mcp", json={})
-        transport._name_checked_at = 0.0
+        assert transport._name_checked_at is not None
+        transport._name_checked_at -= url_guard._RESOLVE_TTL_SECONDS + 1  # past the TTL, on any machine uptime
         with patch("socket.getaddrinfo", _resolves_to("169.254.169.254")):
             async with httpx.AsyncClient(transport=transport) as client:
                 with pytest.raises(MCPUrlBlockedError):

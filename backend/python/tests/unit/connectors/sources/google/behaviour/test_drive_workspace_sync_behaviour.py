@@ -13,6 +13,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Optional
+from unittest.mock import AsyncMock
 
 import pytest
 from drive_world import FOLDER, DriveWorld, FileState
@@ -320,6 +321,23 @@ async def test_user_group_domain_and_link_sharing_is_mapped(ws: Workspace) -> No
     assert ws.grants("linked") == {(ALICE, "USER", "OWNER"), (BOB, "USER", "WRITE")}, (
         "link sharing names nobody, so it is not stored as a grant"
     )
+
+
+async def test_without_a_licence_key_no_sharing_or_group_is_read_and_the_files_still_sync(ws: Workspace) -> None:
+    ws.world.add_group("eng@example.com", [BOB])
+    ws.world.add_item("shared", "plan.txt", parent="root-alice", owner=ALICE, perms=[
+        {"type": "user", "role": "writer", "emailAddress": BOB},
+        {"type": "group", "role": "reader", "emailAddress": "eng@example.com"},
+    ])
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed: the processor keeps what is stored
+
+    await ws.sync()
+
+    assert "plan.txt" in ws.names()
+    assert not ws.incomplete, "an item whose sharing is not read is not a failed item"
+    assert ws.http.calls("GET", "/drive/v3/files/[^/]+/permissions") == []
+    assert ws.http.calls("GET", "/admin/directory/v1/groups(/[^/]+/members)?") == []
+    assert ws.grants("shared") == set()
 
 
 def discoverable(kind: str, **extra: object) -> dict:
@@ -1011,7 +1029,7 @@ async def test_a_full_read_removes_an_audience_grant_nobody_can_read_the_sharing
 
 
 async def test_a_parked_holder_check_is_asked_again_without_the_reader_it_left_out(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.team.connector import (
+    from app.ee.permission_sync.google_drive_workspace import (
         HOLDER_RECHECK_SYNC_POINT_KEY,
     )
 
@@ -3613,7 +3631,7 @@ async def test_a_person_who_joins_a_members_only_drive_gets_their_own_shares_on_
 
 def _forget_the_member_list(ws: Workspace, drive_id: str) -> None:
     """A members-only drive synced before its member list was remembered: the restrictions stored, no list."""
-    from app.connectors.sources.google.drive.team.connector import (
+    from app.ee.permission_sync.google_drive_workspace import (
         DRIVE_DIRECT_MEMBERS_MARK,
         DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX,
     )
@@ -5143,6 +5161,16 @@ async def test_a_new_record_below_a_folder_removed_with_nothing_stored_is_writte
     assert {p.email for p in written[0][1]} == {erin}, "without Alice, whose feed removed the folder above it"
 
 
+async def test_without_a_licence_key_a_new_record_whose_shares_were_not_read_is_kept(ws: Workspace) -> None:
+    ws.world.add_item("c", "c.txt", parent="root-bob", owner=BOB, perms=[reader(ALICE)])
+    await ws.sync()
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed: the file's shares are not read
+
+    written = await _flush_one(ws, _new_file_record("c", "top"), [], unsettled="top")
+
+    assert [r.external_record_id for r, _ in written] == ["c"], "no shares read is not 'nobody else opens it'"
+
+
 async def test_a_new_record_shared_with_a_group_the_directory_wont_list_is_written_without_the_reporter(
     ws: Workspace,
 ) -> None:
@@ -5331,7 +5359,7 @@ async def test_a_cut_list_of_a_limited_folder_gives_a_reader_who_sees_its_name_o
 
 
 async def test_a_real_list_that_writes_a_new_item_clears_its_empty_list_count(ws: Workspace) -> None:
-    from app.connectors.sources.google.drive.team.connector import (
+    from app.ee.permission_sync.google_drive_workspace import (
         EMPTY_LIST_RUNS_SYNC_POINT_KEY,
     )
 
@@ -5557,6 +5585,36 @@ async def test_a_member_a_domain_share_reaches_from_another_domain_keeps_their_g
     # His own grant stood in for membership and goes; the share with example.com, which reaches him, stays.
     assert ("domain-members:example.com", "GROUP", "READ") in ws.grants("g")
     assert LABS in domain_members(ws, "example.com")
+
+
+async def test_without_a_licence_key_a_due_reach_answer_is_not_asked_and_waits(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    age(ws)  # due to be asked again
+    before = json.dumps(_reach_state(ws, "example.com"), sort_keys=True)
+    ws.records.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+    since = len(ws.http.requests)
+
+    await ws.sync()
+
+    assert not [r.path for r in ws.http.requests[since:] if r.path.endswith("/permissions")], "no sharing read"
+    assert json.dumps(_reach_state(ws, "example.com"), sort_keys=True) == before, "kept for a licensed run"
+    assert LABS in domain_members(ws, "example.com"), "the stored yes still reaches labs"
+    # What "can anyone else open it" asks: without the stored yes, labs would be a definite "nobody".
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
+
+
+async def test_a_licence_that_cannot_be_read_does_not_rewrite_the_domain_groups(ws: Workspace) -> None:
+    two_domains(ws, reach_all=True)
+    await settle(ws)
+    assert LABS in domain_members(ws, "example.com")
+    ws.records.skips_permission_writes = AsyncMock(side_effect=RuntimeError("licence unreadable"))
+
+    # Not taken as "reaches its own domain only": the write fails, and the stored groups and in-run members stand.
+    with pytest.raises(RuntimeError):
+        await ws.connector._write_audience_groups()
+    assert LABS in domain_members(ws, "example.com")
+    assert LABS.lower() in ws.connector._audience_people("domain-members:example.com")[1]
 
 
 async def test_google_answers_that_a_share_with_a_domain_reaches_its_own_people_only(ws: Workspace) -> None:

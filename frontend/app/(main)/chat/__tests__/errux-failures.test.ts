@@ -8,7 +8,8 @@ import type { SSEEvent } from '@/lib/api';
 import { createAGUIEventHandler } from '../agui-event-handler';
 import type { StreamMessageCallbacks } from '../api';
 import { answerErrorText, providerWaitText, runErrorText, toolFailureText } from '../harness-errors';
-import type { MessagePart } from '../types';
+import { loadHistoricalMessages } from '../runtime';
+import type { ConversationMessage, MessagePart } from '../types';
 
 /** EU-7, EU-8, EU-11 (ERR-UX): failures and the provider's wait in the reader's words, in every locale. */
 
@@ -116,6 +117,65 @@ describe('ERR-UX: the live stream', () => {
     expect(spies.onChunk).toHaveBeenLastCalledWith({ chunk: '', accumulated: i18n.t('chatStream.answerError.timeout'), citations: [] });
     expect(spies.onAnswerFinal).toHaveBeenCalled();
     await i18n.changeLanguage('en-US');
+  });
+
+  it("a final error answer shows the provider's reason after the reader's words for its code", async () => {
+    await i18n.changeLanguage('de-DE');
+    const { spies, callbacks: cb } = callbacks();
+    const handle = createAGUIEventHandler(cb);
+    handle(frame('STATE_SNAPSHOT', {
+      snapshot: {
+        final: true,
+        answer: "The AI model's provider rejected its API key.",
+        answerMatchType: 'Error',
+        errorCode: 'auth_error',
+        errorDetail: 'Incorrect API key provided',
+      },
+    }));
+    expect(spies.onChunk).toHaveBeenLastCalledWith({
+      chunk: '',
+      accumulated: `${i18n.t('chatStream.answerError.authError')}\n\n${i18n.t('chatStream.errorDetail', { detail: 'Incorrect API key provided' })}`,
+      citations: [],
+    });
+    await i18n.changeLanguage('en-US');
+  });
+
+  it("a saved error answer reads the words for its code, then the provider's reason", () => {
+    const { messages } = loadHistoricalMessages([
+      { _id: 'u1', messageType: 'user_query', content: 'hi', createdAt: '2026-11-30T12:40:00Z' },
+      {
+        _id: 'e1',
+        messageType: 'error',
+        content: 'worker text',
+        errorCode: 'auth_error',
+        errorDetail: 'Incorrect API key provided',
+        createdAt: '2026-11-30T12:41:00Z',
+      },
+    ] as ConversationMessage[]);
+    expect(messages[1]?.content).toEqual([
+      { type: 'text', text: `${answerErrorText('auth_error')}\n\nThe provider said: Incorrect API key provided` },
+    ]);
+  });
+
+  it("an error answer whose code the web app does not word keeps the server's words, with the reason after them", () => {
+    const { spies, callbacks: cb } = callbacks();
+    const handle = createAGUIEventHandler(cb);
+    const answer = 'Your usage limit for AI models has been reached.';
+    handle(frame('STATE_DELTA', { delta: [{ op: 'replace', path: '/normalizedAnswer', value: answer }] }));
+    handle(frame('STATE_SNAPSHOT', {
+      snapshot: {
+        final: true,
+        answer,
+        answerMatchType: 'Error',
+        errorCode: 'budget_exceeded',
+        errorDetail: 'Budget has been exceeded! Current cost: 12.5, Max budget: 10.0',
+      },
+    }));
+    expect(spies.onChunk).toHaveBeenLastCalledWith({
+      chunk: '',
+      accumulated: `${answer}\n\nThe provider said: Budget has been exceeded! Current cost: 12.5, Max budget: 10.0`,
+      citations: [],
+    });
   });
 
   it('EU-11: waiting_provider shows the wait from the injected clock', async () => {

@@ -63,7 +63,7 @@ function world(
     .stub()
     .resolves(options.decided ?? new Map());
   const service = new SessionInteractionService({
-    executions: { get, interactionDecisions } as never,
+    executions: { get, interactionDecisions, notApprovableAsks: async () => new Map() } as never,
     interactions: { resolveAll, resolve: resolveAll } as never,
     sessions: {
       findStreamAccess: sinon

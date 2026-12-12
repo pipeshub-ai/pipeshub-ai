@@ -11,8 +11,12 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import MissingOrgContext
 from app.exceptions.graph_db_exceptions import GraphQueryError
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.arango.arango_http_provider import (
+    ADDED_EDGE_COLLECTIONS,
+    ArangoHTTPProvider,
+)
 from app.services.graph_db.interface.graph_db_provider import FolderChangedDuringDelete
+from tests.support.log_capture import failure_line
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -169,16 +173,22 @@ class TestGetRecordsByStatus:
         )
         assert result == []
 
-    async def test_with_limit_offset(self, typed_provider):
+    async def test_with_limit(self, typed_provider) -> None:
         typed_provider.http_client.execute_aql.return_value = []
         result = await typed_provider.get_records_by_status(
             org_id="org1", connector_id="conn1", status_filters=["QUEUED"],
-            limit=10, offset=5,
+            limit=10,
         )
         assert result == []
         bind = _get_bind_vars(typed_provider.http_client.execute_aql)
         assert bind["limit"] == 10
-        assert bind["offset"] == 5
+        assert bind["status0"] == "QUEUED" and "offset" not in bind
+
+    async def test_an_offset_is_refused(self, typed_provider) -> None:
+        with pytest.raises(ValueError, match="after_key"):
+            await typed_provider.get_records_by_status(
+                org_id="org1", connector_id="conn1", status_filters=None, limit=10, offset=5,
+            )
 
     async def test_with_record_group_id(self, typed_provider):
         typed_provider.http_client.execute_aql.return_value = []
@@ -1283,7 +1293,7 @@ class TestGetDocumentsPaginated:
 
 class TestGetAppCreatorUser:
     async def test_success(self, connected_provider):
-        app_doc = {"_key": "conn1", "createdBy": "mongo-u1"}
+        app_doc = {"_key": "conn1", "createdBy": "mongo-u1", "orgId": "org1"}
         user_doc = _arango_user()
         connected_provider.http_client.get_document.return_value = app_doc
         connected_provider.http_client.execute_aql.return_value = [user_doc]
@@ -1421,21 +1431,24 @@ class TestUpdateQueuedDuplicatesStatus:
         )
         assert result == 1
 
-    @pytest.mark.parametrize("primary_extraction", ["IN_PROGRESS"])
-    async def test_queued_duplicates_wait_while_the_primarys_enrichment_has_not_ended(
+    @pytest.mark.parametrize("primary_extraction", ["QUEUED", "IN_PROGRESS", "PAUSED"])
+    async def test_queued_duplicates_do_not_wait_for_the_primarys_enrichment(
         self, connected_provider, primary_extraction
     ) -> None:
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "extractionStatus": primary_extraction}
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
         connected_provider.batch_update_nodes = AsyncMock(return_value=True)
+        connected_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))
 
         result = await connected_provider.update_queued_duplicates_status(
-            record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
+            record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1", entities_owed=True,
         )
 
-        assert result == 0
-        connected_provider.batch_update_nodes.assert_not_awaited()
+        assert result == 1
+        written = connected_provider._promote_queued_copies.await_args.args[0][0]
+        assert written["extractionStatus"] == "NOT_STARTED", "never the twin's in-flight value (#3878)"
+        assert written["classifyOwed"] is True and written["entitiesOwed"] is True
 
     async def test_a_primary_from_before_the_status_was_written_still_promotes(self, connected_provider) -> None:
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc"}
@@ -1451,7 +1464,7 @@ class TestUpdateQueuedDuplicatesStatus:
         assert result == 1
         assert connected_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "COMPLETED"
 
-    async def test_promoted_duplicates_take_the_primarys_enrichment_outcome(self, connected_provider) -> None:
+    async def test_promoted_duplicates_owe_their_enrichment_whatever_the_primarys_outcome(self, connected_provider) -> None:
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "extractionStatus": "FAILED"}
         dup = {"_key": "r2", "md5Checksum": "abc", "indexingStatus": "QUEUED"}
         connected_provider.http_client.execute_aql.side_effect = [[ref], [dup]]
@@ -1462,7 +1475,8 @@ class TestUpdateQueuedDuplicatesStatus:
             record_id="r1", new_indexing_status="COMPLETED", virtual_record_id="v-1",
         )
 
-        assert connected_provider._promote_queued_copies.await_args.args[0][0]["extractionStatus"] == "FAILED"
+        written = connected_provider._promote_queued_copies.await_args.args[0][0]
+        assert written["extractionStatus"] == "NOT_STARTED" and written["classifyOwed"] is True
 
     async def test_with_duplicates_empty_status(self, connected_provider):
         ref = {"_key": "r1", "orgId": "org-1", "md5Checksum": "abc", "sizeInBytes": 100}
@@ -2909,15 +2923,18 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo", "permission", "isOfType"]
+        # then the edge collections the build adds, which are no edge definitions of the graph
+        assert result == ["belongsTo", "permission", "isOfType", *ADDED_EDGE_COLLECTIONS]
 
     async def test_success_direct_format(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = {
             "edgeDefinitions": [{"collection": "belongsTo"}]
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
     async def test_no_graph_raises(self, connected_provider):
         connected_provider.http_client.get_graph.return_value = None
@@ -2941,8 +2958,9 @@ class TestGetAllEdgeCollections:
                 ]
             }
         }
+        connected_provider.http_client.has_collection = AsyncMock(return_value=True)
         result = await connected_provider._get_all_edge_collections()
-        assert result == ["belongsTo"]
+        assert result == ["belongsTo", *ADDED_EDGE_COLLECTIONS]
 
 
 # ===================================================================
@@ -4332,3 +4350,76 @@ class TestDeleteEdgesTouchingNodes:
             [], CollectionNames.BLOCKS.value, CollectionNames.RECORD_LINKS.value,
         ) == 0
         connected_provider.http_client.execute_aql.assert_not_awaited()
+
+
+class TestRecordListingIndexHint:
+    """The listing forces the records index it was written for; a missing or dropped index never fails or mis-plans it for good."""
+
+    INDEX = {"type": "persistent", "fields": ["connectorId", "_key"], "name": "idx_conn_key"}
+
+    async def _list(self, provider) -> list:
+        return await provider.get_records_by_status(org_id="org1", connector_id="c1", status_filters=None, limit=5)
+
+    async def test_the_named_index_is_forced(self, typed_provider) -> None:
+        typed_provider.http_client.get_indexes = AsyncMock(return_value=[self.INDEX])
+        typed_provider.http_client.execute_aql.return_value = []
+        await self._list(typed_provider)
+        query = typed_provider.http_client.execute_aql.call_args[0][0]
+        assert 'indexHint: "idx_conn_key", forceIndexHint: true' in query
+
+    async def test_no_such_index_is_looked_for_again_after_the_recheck_interval(self, typed_provider, monkeypatch) -> None:
+        clock = [1000.0]
+        monkeypatch.setattr("app.services.graph_db.arango.arango_http_provider.time.monotonic", lambda: clock[0])
+        typed_provider.http_client.get_indexes = AsyncMock(side_effect=[[], [self.INDEX]])
+        typed_provider.http_client.execute_aql.return_value = []
+        await self._list(typed_provider)
+        assert "indexHint" not in typed_provider.http_client.execute_aql.call_args[0][0]
+        await self._list(typed_provider)                       # inside the interval: not asked again
+        assert typed_provider.http_client.get_indexes.await_count == 1
+        clock[0] += ArangoHTTPProvider._INDEX_MISS_RECHECK_SECONDS + 1
+        await self._list(typed_provider)                       # the schema exists now
+        assert "idx_conn_key" in typed_provider.http_client.execute_aql.call_args[0][0]
+
+    async def test_a_dropped_index_falls_back_to_the_unhinted_statement_and_is_looked_up_again(self, typed_provider) -> None:
+        class Refused(Exception):
+            error_num = ArangoHTTPProvider._FORCED_HINT_REFUSED
+        typed_provider.http_client.get_indexes = AsyncMock(return_value=[self.INDEX])
+        typed_provider.http_client.execute_aql = AsyncMock(side_effect=[Refused("forced index hint"), [], []])
+        assert await self._list(typed_provider) == []
+        first, second = (c[0][0] for c in typed_provider.http_client.execute_aql.call_args_list)
+        assert "forceIndexHint" in first and "forceIndexHint" not in second
+        await self._list(typed_provider)                       # the name was forgotten: the indexes are read again
+        assert typed_provider.http_client.get_indexes.await_count == 2
+
+    async def test_an_unreadable_index_list_is_logged_and_the_listing_runs_unhinted(self, typed_provider, caplog) -> None:
+        typed_provider.logger = logging.getLogger("test.records.index_hint")  # the fixture's is a mock
+        typed_provider.http_client.get_indexes = AsyncMock(side_effect=RuntimeError("secret index text"))
+        typed_provider.http_client.execute_aql.return_value = []
+        with caplog.at_level(logging.DEBUG):
+            assert await self._list(typed_provider) == []
+        assert "indexHint" not in typed_provider.http_client.execute_aql.call_args[0][0]
+        fields = failure_line(caplog.records, "graph.provider.failed", "internal", logging.WARNING, "secret index text")
+        assert (fields["op"], fields["step"]) == ("_records_index_hint", "read_records_indexes")
+
+    async def test_a_refused_forced_hint_is_logged_and_the_listing_retries_unhinted(self, typed_provider, caplog) -> None:
+        class Refused(Exception):
+            error_num = ArangoHTTPProvider._FORCED_HINT_REFUSED
+        typed_provider.http_client.get_indexes = AsyncMock(return_value=[self.INDEX])
+        typed_provider.logger = logging.getLogger("test.records.index_hint")
+        typed_provider.http_client.execute_aql = AsyncMock(side_effect=[Refused("secret hint text"), []])
+        with caplog.at_level(logging.DEBUG):
+            assert await self._list(typed_provider) == []
+        fields = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "secret hint text")
+        assert (fields["op"], fields["step"]) == ("get_records_by_status", "forced_index_hint_refused")
+
+    async def test_any_other_error_is_still_a_failed_listing(self, typed_provider) -> None:
+        typed_provider.http_client.get_indexes = AsyncMock(return_value=[self.INDEX])
+        typed_provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("down"))
+        with pytest.raises(GraphQueryError):
+            await self._list(typed_provider)
+
+
+def test_the_forced_index_refusal_is_the_servers_error_1577_not_the_user_assert_1593() -> None:
+    """The retry that forgets a dropped index only runs when the code matches the one ArangoDB 3.12 sends for an unusable forced hint; the
+    tests above raise whatever the constant is, so the number is pinned here."""
+    assert ArangoHTTPProvider._FORCED_HINT_REFUSED == 1577

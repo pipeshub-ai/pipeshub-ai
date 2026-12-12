@@ -30,6 +30,28 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     playwright install chromium
 
 
+# The Docling PDF models (layout and TableFormer, both table modes), downloaded at build time at pinned commits and
+# checked against the sizes and sha256 in docling_models.py, so the first PDF parse needs no download and an install
+# with no route out parses PDFs with no fill step. BUNDLE_DOCLING_MODELS=0 builds an image without them (Docling then
+# downloads them on first use, or `python -m app.modules.parsers.pdf.docling_models` fills a cache).
+# Runs on the build host's own platform: the files are the same for every architecture. The Hugging Face token, when one
+# is needed, is the build secret HF_TOKEN (--secret id=HF_TOKEN,src=FILE); it is never an ARG or ENV.
+FROM --platform=$BUILDPLATFORM ${PYTHON_DEPS_IMAGE} AS docling-models
+ARG BUNDLE_DOCLING_MODELS=1
+COPY backend/python/app/modules/parsers/pdf/docling_models.py /tmp/docling_models.py
+COPY deployment/docling-models/LICENSES/ /tmp/LICENSES/
+# The files are built under /out and copied from /out/opt: BuildKit gives the parent directories of a COPY --link
+# destination the mtime of the copy, so only a source root that holds /opt and /opt/pipeshub itself, at a fixed mtime,
+# keeps the layer's digest the same across cold builds.
+RUN --mount=type=secret,id=HF_TOKEN,required=false \
+    if [ "$BUNDLE_DOCLING_MODELS" = "1" ]; then \
+      python /tmp/docling_models.py bake /out/opt/pipeshub/docling-models; \
+    else \
+      mkdir -p /out/opt/pipeshub/docling-models; \
+    fi && \
+    chmod 755 /out/opt /out/opt/pipeshub /out/opt/pipeshub/docling-models && \
+    touch -d @0 /out/opt/pipeshub/docling-models /out/opt/pipeshub /out/opt
+
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
@@ -41,6 +63,9 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # base image. LibreOffice uses these when documents reference unavailable fonts.
 # git: the worker's repository_fetch (WP-63) clones public repositories outside the sandbox with the distribution's git.
 # ripgrep: storage search runs grep stages through it (same: until the base has it).
+# Tesseract: the CPU OCR fallback (app/modules/ocr), here so an image on an older published base has it too, with its
+# Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
+# Ghostscript (AGPL); the check keeps it out.
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -50,7 +75,9 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress-nogui fonts-noto-cjk git ripgrep \
-    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+    tesseract-ocr tesseract-ocr-osd tesseract-ocr-eng tesseract-ocr-hin \
+    && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+    && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
 # -----------------------------------------------------------------------------
 # Stage 1: Node.js Backend Build
@@ -68,6 +95,12 @@ RUN --mount=type=cache,target=/root/.npm,sharing=locked \
     npm ci --ignore-scripts
 
 COPY backend/nodejs/apps/src ./src
+# The licence public keys the image trusts, written into the source before it is compiled. Release builds pass
+# both (release-publish.yml) and fail without a key; other builds pass neither and read the key from env at run time.
+ARG PIPESHUB_LICENSE_PUBLIC_KEYS=""
+ARG PIPESHUB_LICENSE_KEYS_REQUIRED=""
+COPY backend/nodejs/apps/docker/pin-license-keys.js ./docker/
+RUN node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts
 RUN npm run build && \
     # Prune dev dependencies after build
     npm prune --production && \
@@ -125,7 +158,7 @@ RUN groupadd --gid 1000 pipeshub && \
     install -d -o 1000 -g 1000 /root/.cache /root/.local /home/user && \
     chown 1000:1000 /root
 ENV HOME=/root
-# Repositories pushed by `pipeshub index` are mirrored on the data volume, so they survive the container being replaced.
+# Repositories pushed through the Local Repository API are mirrored on the data volume, so they survive the container being replaced.
 ENV PIPESHUB_LOCAL_REPO_STORE=/data/pipeshub/local-repos
 # Pinned so the baked models are still found when HOME is overridden (the
 # Helm chart sets HOME=/home/user).
@@ -162,6 +195,10 @@ COPY --chown=1000:1000 --from=python-deps /root/nltk_data /root/nltk_data
 RUN python -c "from huggingface_hub import hf_hub_download; hf_hub_download('docling-project/docling-layout-heron-onnx', 'model.onnx', revision='40bde044036bb181c130ddf6c51792187268748f')" && \
     chown -R 1000:1000 /root/.cache/huggingface/hub/models--docling-project--docling-layout-heron-onnx
 
+# The Docling PDF models, root-owned and read-only to the services (uid 1000). Outside HF_HOME on purpose: an existing
+# volume mounted there would hide them. --link keeps the layer independent of the ones before it.
+COPY --link --from=docling-models /out/opt /opt
+
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
 
@@ -178,6 +215,15 @@ COPY --from=frontend-build /out ./backend/dist/public
 COPY backend/python/app/ /app/python/app/
 COPY backend/python/harness_core/ /app/python/harness_core/
 COPY backend/python/harness_engines/ /app/python/harness_engines/
+# The default CPU OCR engine's models (OnnxTR), pinned by sha256 in app/modules/ocr/models.py, baked in like the
+# embedding and layout models so no OCR model is downloaded at run time. Air-gapped hosts fetch them with the same
+# script and point OCR_MODEL_DIR at the folder.
+RUN python /app/python/app/modules/ocr/models.py fetch /root/.cache/pipeshub-ocr && \
+    chown -R 1000:1000 /root/.cache/pipeshub-ocr
+ENV OCR_MODEL_DIR=/root/.cache/pipeshub-ocr
+# Fail the build, not every scanned file, when an engine is missing: Tesseract and its Hindi model, OnnxTR's models,
+# RapidOCR's models.
+RUN python /app/python/app/modules/ocr/models.py engines /root/.cache/pipeshub-ocr
 # The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
 # `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it
 # could not verify (supply chain DOWNLOAD-HASH). The installer copies them out with harness_engines' allowlist.json and
@@ -220,9 +266,10 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
-# the engine image build files under /app/engine-src.
+# the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
+# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

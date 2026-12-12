@@ -87,7 +87,8 @@ image:
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
   # The default is this chart's own image. Set "none" for an image older than the
   # label: the chart then renders what the upstream chart did for it (SECRET_KEY as
-  # a variable, docker code execution, the agent harness off).
+  # a variable, docker code execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route)
+  # is not in the default: the liveness probe stays on /api/v1/health until you add it.
   capabilities: "sandbox-broker,secret-key-file,agent-harness"
 
 imagePullSecrets: []
@@ -311,8 +312,11 @@ spreadAcrossNodes: false
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
-  # maxUnavailable: 1  # Alternative: allow max 1 pod to be unavailable
+  # One pod may be unavailable at a time. This also holds at replicaCount: 1 (a node drain then
+  # restarts the pod). Set minAvailable (a number or N%) instead to keep that many pods up; the chart
+  # refuses a budget that would allow no disruption at the lowest replica count.
+  maxUnavailable: 1
+  minAvailable: null
 
 # Network isolation (ADR-OPS-04, SEC-D-09). With `hardened` (or enabled: true): a
 # default-deny policy, then one allow per component pair. The app reaches its stores on their client
@@ -404,6 +408,12 @@ healthCheck:
   
   # Liveness probe configuration
   livenessProbe:
+    # Where the liveness probe asks. Empty picks the path from image.capabilities: /api/v1/health/live (answers from
+    # the process alone, no store or service call) when the list has `live-probes`, else /api/v1/health. The deep route
+    # also probes the connectors service (up to 4.5 s), which can push a busy pod's answer past timeoutSeconds and get
+    # it restarted. An image without the live route answers it 404, so name it here only when every image you run
+    # has it. Readiness and the startup probe stay on /api/v1/health.
+    path: null
     initialDelaySeconds: 120
     periodSeconds: 15
     timeoutSeconds: 5
@@ -517,6 +527,11 @@ config:
   # arguments together) before it is stopped as a runaway. "" keeps the
   # built-in 1000000; 0 removes the limit.
   agentMaxTurnOutputChars: ""
+  # Model turns one agent chat may take before it answers (deep research has its
+  # own cap). "" keeps the built-in 15 and 30; at most 200. Classic chat only:
+  # a run on the agent harness keeps its policy's budgets.maxTurns.
+  agentMaxTurns: ""
+  agentMaxTurnsDeepResearch: ""
   # true: features that trade some compute or tokens per question for better
   # answers (keyword hits merged by rank fusion, search results with the
   # most relevant record first, search hits fused deeper and cut by record,
@@ -659,7 +674,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (300000)
+  codeEdgeBuildMaxBlocks: ""  # (3000000)
+  codeEdgeBuildChunkFiles: ""  # (2000)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
@@ -719,6 +735,17 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # "true" sends untrusted web fetches (pages the assistant reads, the Web and RSS connectors)
+  # through HTTP(S)_PROXY too, honouring NO_PROXY; empty: they connect to the checked address
+  # directly. Addresses PipesHub can resolve are still checked; a name only the proxy resolves
+  # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
+  # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
+  webFetchViaProxy: ""
+  # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
+  # the mode and its settings and moves model defaults and roles to models marked local after a health
+  # check; in a Private mode every model call stays on models marked local. Off by default; a mode
+  # already saved stays saved either way.
+  privateAiModes: false
   # "true" lets the Nextcloud connector use an http:// server URL; its app password is sent with
   # every request, so leave empty (https only) unless the network is trusted.
   nextcloudAllowInsecureHttp: ""
@@ -749,6 +776,13 @@ config:
 # The worker is a separate process supervised inside each app pod and uses the
 # same broker abstraction as indexing, so Kafka and Redis Streams have identical
 # semantics. Leases, relay timing and the worker group are code constants.
+# Knowledge Hub read workers: processes in each app pod that serve Knowledge Hub browsing and listing on an internal port
+# (8089), beside the connector service, which keeps serving the same routes. Blank picks by the pod's limits: 2 when the
+# graph is PostgreSQL and the pod has at least 4 CPUs and 12Gi (the limits above give 2), else 0. 0 runs none; at most 8.
+# Each worker is a few hundred MB and opens up to 6 PostgreSQL connections as the connector login.
+khRead:
+  workers: ""
+
 agentHarness:
   # The agent harness (Beta) and its switch (ADR-OPS-06, amended 2026-11-20), on
   # by default: the relay, worker and gateways run idle until an org admin turns
@@ -1273,9 +1307,14 @@ vectorDb:
   searchConcurrency: ""    # VECTOR_SEARCH_CONCURRENCY
   slowCallSeconds: ""      # VECTOR_SLOW_CALL_SECONDS
   qdrantOversampling: ""   # QDRANT_OVERSAMPLING
-  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32). It replaces
-  # qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections; existing ones keep their size.
+  # QDRANT_WAL_CAPACITY_MB: WAL segment size of each collection PipesHub creates (code default 32; entities takes
+  # the smaller of this and 8). It replaces qdrant.env.QDRANT__STORAGE__WAL__WAL_CAPACITY_MB for those collections;
+  # existing ones keep their size.
   qdrantWalCapacityMb: ""
+  # QDRANT_MAX_SEGMENT_SIZE_KB: largest segment Qdrant's optimizer may build in each collection PipesHub creates, in KB
+  # of vector data (code default 300000; 0 leaves it to Qdrant for new collections). The storage reconcile moves existing
+  # collections to it (to 300000 when empty); 0 stops reconcile from setting a cap but does not remove an existing one.
+  qdrantMaxSegmentSizeKb: ""
   # QDRANT_DENSE_DATATYPE: float16 (code default) or float32, the datatype of the dense vectors of each collection
   # PipesHub creates. Qdrant fixes it at creation: existing collections keep theirs.
   qdrantDenseDatatype: ""
@@ -1508,6 +1547,8 @@ neo4j:
     NEO4J_dbms_security_procedures_unrestricted: "apoc.*"
     # A cached plan outlives index-statistics drift this long: the knowledge hub statements take minutes to plan again.
     NEO4J_dbms_cypher_min__replan__interval: "30m"
+    # Transaction logs are read only to recover after a crash: keep two files, not the default of days of them.
+    NEO4J_db_tx__log_rotation_retention__policy: "2 files"
 
 # Parsing in its own pods (off by default; the chart then renders exactly as
 # without this block). When enabled, a Deployment and ClusterIP Service named
@@ -1545,6 +1586,20 @@ parsing:
       memory: 8Gi
   # A parse in flight when a pod is stopped gets this long to finish.
   terminationGracePeriodSeconds: 120
+  # How a pod hands off at shutdown, in this order. The Service keeps routing to a pod for a few seconds after it is told to
+  # stop, so: (1) /health/ready answers 503 and the pod serves as usual for delaySeconds; (2) then it stops accepting and
+  # the requests in flight get up to inflightSeconds, within which (3) a parse still running after answerSeconds is
+  # answered "stopping, send it again" (the caller sends it to another pod); (4) the join of cut parses (20 s) and
+  # Docling's stop (10 s) follow. Whole seconds. Empty inflightSeconds = terminationGracePeriodSeconds - delaySeconds - 30;
+  # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
+  # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
+  # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
+  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
+  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  drain:
+    delaySeconds: ""
+    inflightSeconds: ""
+    answerSeconds: ""
   # Dedicated node pool: select and tolerate its taint here.
   nodeSelector: {}
   tolerations: []
@@ -1569,6 +1624,9 @@ parsing:
       timeoutSeconds: 5
       failureThreshold: 3
     livenessProbe:
+      # Empty: /health/live when image.capabilities lists live-probes (the image answers it without taking any lock),
+      # otherwise the deep /health. A value set here is used as it is.
+      path: ""
       periodSeconds: 20
       timeoutSeconds: 10
       failureThreshold: 6

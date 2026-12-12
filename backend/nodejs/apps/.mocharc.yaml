@@ -18,7 +18,10 @@ require:
   - './tests/helpers/logger-isolation-global.ts'
   - './tests/helpers/stray-async-errors-global.ts'
   - './tests/helpers/access-breakers-hooks.ts'
-spec: 'tests/**/*.test.ts'
+spec:
+  - 'tests/**/*.test.ts'
+  # Tests of the ee/ features this repository ships under their own paths (SAML).
+  - 'ee/tests/**/*.test.ts'
 timeout: 10000
 recursive: true
 exit: true

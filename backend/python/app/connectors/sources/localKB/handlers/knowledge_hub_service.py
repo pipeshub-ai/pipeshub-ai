@@ -35,8 +35,14 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     PaginationInfo,
     ParentRef,
     PermissionsInfo,
+    PersonRef,
     SortField,
     SortOrder,
+)
+from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
+    NO_LISTING,
+    KnowledgeHubListing,
 )
 from app.connectors.sources.localKB.handlers.kh_search import (
     SearchPage,
@@ -53,6 +59,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.models.entities import RecordType, substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
+from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
 from app.services.graph_db.interface.graph_db_provider import (
     KH_SKIP_READS,
@@ -71,6 +78,46 @@ from app.utils.user_lookup import get_caller_user
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
 _T = TypeVar("_T")
+HTTP_SERVER_ERROR = 500
+
+
+#: What a cursor of an active listing may carry in ``filters``: the listing's own keys and its ``ext``. Nothing else, so a
+#: scope built for the request cannot reach a cursor.
+_ACTIVE_CURSOR_FILTER_KEYS = frozenset({
+    "search_query", "node_types", "record_types", "indexing_status", "created_at", "updated_at", "size", "origins",
+    "connector_ids", "author_ids", "record_group_ids", "only_containers", "ext",
+})
+_DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
+
+
+def _cursor_safe(filters: dict[str, Any]) -> None:
+    """Raises when ``filters`` holds a key an active listing's cursor may not carry."""
+    if "ext" in filters and not set(filters) <= _ACTIVE_CURSOR_FILTER_KEYS:
+        raise RuntimeError("a cursor filter outside the listing's keys")
+
+
+def _for_provider(filters: dict[str, Any]) -> dict[str, Any]:
+    """A listing's filters as a provider is given them: ``ext`` stays in the cursor and reaches no provider."""
+    return {k: v for k, v in filters.items() if k != "ext"}
+
+
+def _reconcile_ext(*, url_ext: str | None, outer_ext: str | None, cursor: Any, active: bool) -> str | None:  # noqa: ANN401
+    """The one ``ext`` of a request, from the request's own, a bounded cursor's and the signed cursor's.
+
+    Raises ``BrowseRequestError`` (400, the existing text, no value echoed) when two of them differ, when a cursor carries
+    an ``ext`` that this request's listing is not active for, or when an ``ext`` is given to an inactive listing."""
+    cursor_ext = (cursor.filters or {}).get("ext") if cursor is not None else None
+    given = [value for value in (url_ext, outer_ext, cursor_ext) if value is not None]
+    if not active:
+        if given:
+            raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+        return None
+    if len(set(given)) > 1:
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    if cursor is not None and given and cursor_ext is None:
+        # A cursor issued without the extension, resumed under it.
+        raise BrowseRequestError(_DIFFERENT_LISTING, 400)
+    return given[0] if given else None
 
 
 SCAN_BUDGET_S = 1.0     # how long one request keeps going on from an empty page whose scan stopped at a bound
@@ -238,6 +285,21 @@ class KnowledgeHubService:
             )
         return self._cursor_secret
 
+    async def cursor_ext(self, cursor: str | None, user_id: str, org_id: str) -> str | None:
+        """The ``ext`` a presented cursor carries, or None: no cursor, one that does not verify (the listing refuses it
+        itself, with its own answer), or one that carries none."""
+        if not cursor:
+            return None
+        try:
+            secret = await self._get_cursor_secret()
+            if secret is None:
+                return None
+            issued = decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id)
+        except CursorError:
+            return None
+        value = (issued.filters or {}).get("ext")
+        return value if isinstance(value, str) else None
+
     def _sort_field(self, sort_by: str) -> str:
         return self._SORT_FIELDS.get(sort_by, "name")
 
@@ -258,6 +320,7 @@ class KnowledgeHubService:
         size: dict | None,
         sort_by: str,
         sort_order: str,
+        author_ids: list[str] | None = None,
     ) -> AppliedFilters:
         """The filters this page actually used. A cursor's, when one was sent."""
         if cursor:
@@ -271,6 +334,7 @@ class KnowledgeHubService:
                     recordTypes=stored.get("record_types"),
                     origins=stored.get("origins"),
                     connectorIds=stored.get("connector_ids"),
+                    authorIds=stored.get("author_ids"),
                     indexingStatus=stored.get("indexing_status"),
                     createdAt=stored.get("created_at"),
                     updatedAt=stored.get("updated_at"),
@@ -284,6 +348,7 @@ class KnowledgeHubService:
             recordTypes=record_types,
             origins=origins,
             connectorIds=connector_ids,
+            authorIds=author_ids,
             indexingStatus=indexing_status,
             createdAt=created_at,
             updatedAt=updated_at,
@@ -442,6 +507,8 @@ class KnowledgeHubService:
         has_prev = (cursor is not None) if direction == "next" else part["hasMore"]
         total, total_capped = at_least_shown(total, seen_before + len(rows), capped=total_capped)
 
+        _cursor_safe(filters)
+
         def issue(row: dict[str, Any], next_direction: str, items_seen: int) -> str:
             return encode(
                 KnowledgeHubCursor(
@@ -466,10 +533,11 @@ class KnowledgeHubService:
                 secret,
             )
 
-        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go.
+        # A scan that stopped at a bound before it had a page says where it got to: the page may have no rows and still has somewhere to go, both ways
+        # (every row between the cursor and ``resume`` was looked at and is not listed, so the way back starts at ``resume`` too).
         resume = part.get("resume")
-        next_edge = (rows[-1] if rows else None) if direction == "prev" else (resume or (rows[-1] if rows else None))
-        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else None)
+        next_edge = (rows[-1] if rows else resume) if direction == "prev" else (resume or (rows[-1] if rows else None))
+        prev_edge = (resume or (rows[0] if rows else None)) if direction == "prev" else (rows[0] if rows else resume)
         next_cursor = issue(next_edge, "next", seen_before + len(rows)) if next_edge and has_next else None
         prev_cursor = issue(prev_edge, "prev", seen_before) if prev_edge and has_prev else None
         return SearchPage(
@@ -505,6 +573,9 @@ class KnowledgeHubService:
         excluded: frozenset[str] = frozenset(),
         within: frozenset[str] | None = None,
         limit_apps: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
     ) -> tuple[SearchPage, dict[str, Any] | None]:
         """One page of a listing or search, plus the `scope` a scoped request carries.
 
@@ -536,6 +607,18 @@ class KnowledgeHubService:
             if issued.limit_apps != limit_apps:
                 raise BrowseRequestError("Invalid cursor: issued for a different listing", 400)
             flatten = _flatten_for_cursor(issued.mode, request_flatten=flatten)
+            if (issued_filters.get("ext") is not None):
+                try:
+                    # A cursor of an extended listing is short-lived: its scope is read again on every page.
+                    decode(cursor, secret, expected_user_id=user_id, expected_org_id=org_id, max_age_seconds=EXT_CURSOR_MAX_AGE)
+                except CursorError as exc:
+                    raise BrowseRequestError(f"Invalid cursor: {exc}", 400) from exc
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=issued, active=listing.active)
+        else:
+            ext = _reconcile_ext(url_ext=ext, outer_ext=outer_ext, cursor=None, active=listing.active)
+        if ext is not None:
+            filters = {**filters, "ext": ext}
+            _cursor_safe(filters)
         sort_field = self._sort_field(sort_by)
         sort_dir = "ASC" if sort_order.lower() == "asc" else "DESC"
         mode = _listing_mode(parent_id, flatten)
@@ -557,6 +640,11 @@ class KnowledgeHubService:
 
             async def fetch_global(token: str | None, rows: int, skip: int = 0) -> SearchPage:
                 self._decode_cursor(token, secret, user_id, org_id, mode=mode)
+                if max_depth <= 1:
+                    # Depth 1 from the root reaches the Apps alone and a search lists what lies below them: nothing is in
+                    # reach, and a walk of zero hops is a query the graph store refuses.
+                    return SearchPage(rows=[], total=0, counts_by_type={}, start_index=0, end_index=0,
+                                      next_cursor=None, prev_cursor=None)
                 return await search_page(
                     self.graph_provider,
                     user_key=user_key, user_id=user_id, org_id=org_id,
@@ -598,7 +686,7 @@ class KnowledgeHubService:
                         user_app_ids=access["gated_app_ids"],
                         # Apps are in no record group, and this filter only narrows
                         # collection-origin groups.
-                        **{k: v for k, v in active.items() if k != "record_group_ids"},
+                        **{k: v for k, v in active.items() if k not in ("record_group_ids", "ext")},
                         user_key=user_key, org_id=org_id, limit=rows, sort_field=field, sort_dir=order,
                         after=after, direction=going, include_ids=want_counts and counting,
                     )
@@ -618,7 +706,7 @@ class KnowledgeHubService:
                     sort_dir=order,
                     after=after,
                     direction=going,
-                    filters=active,
+                    filters=_for_provider(active),
                     include_total=counting,
                     start_id=parent_id,
                     start_type=start_type,
@@ -705,6 +793,8 @@ class KnowledgeHubService:
             {"limit": 20, "sort_by": "updatedAt", "sort_order": "desc", "include": ["counts"]},
         ]
         for parent_type, key in (("app", "appId"), ("recordGroup", "groupId"), ("record", "recordId")):
+            if sample.get(key) is None:  # a collection's sample has no record group
+                continue
             parent = {"parent_id": sample[key], "parent_type": parent_type}
             requests.append({**main, **parent})
             if parent_type != "record":
@@ -754,7 +844,7 @@ class KnowledgeHubService:
                                  connector_ids: list[str] | None,
                                  indexing_status: list[str] | None,
                                  created_at: dict | None, updated_at: dict | None,
-                                 size: dict | None) -> bool:
+                                 size: dict | None, *, author_ids: list[str] | None = None) -> bool:
         """Check if any filters that should trigger flattened/recursive search are provided.
 
         These filters should return flattened results (all nested children):
@@ -766,7 +856,7 @@ class KnowledgeHubService:
         an explicit `flattened` flag — see get_nodes() for the precedence rule.
         """
         return any([q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size])
+                    indexing_status, created_at, updated_at, size, author_ids])
 
     async def get_nodes(
         self,
@@ -796,9 +886,17 @@ class KnowledgeHubService:
         cursor: str | None = None,
         is_org_admin: bool | None = None,
         within_app_ids: Iterable[str] | None = None,
+        author_ids: list[str] | None = None,
+        listing: KnowledgeHubListing = NO_LISTING,
+        ext: str | None = None,
+        outer_ext: str | None = None,
     ) -> KnowledgeHubNodesResponse:
         """
         Get nodes for the Knowledge Hub unified browse API
+
+        ``listing``, ``ext`` and ``outer_ext`` belong to an edition's listing extension (``kh_listing_ext``): ``ext`` is the
+        request's own, ``outer_ext`` the one a limited root's cursor carried; the page's ``ext`` is them reconciled with the
+        cursor's. Without an active listing none of them is used.
 
         `is_org_admin` is the caller's org role from the auth token; the root
         permissions block needs it because graph User nodes carry no role.
@@ -843,12 +941,16 @@ class KnowledgeHubService:
             # Otherwise fall back to computing it from which filters are present
             # (any of q/nodeTypes/recordTypes/origins/connectorIds/indexingStatus/
             # createdAt/updatedAt/size triggers the flattened/recursive search).
-            if flattened is not None:
+            # An Author filter lists records only, from the whole subtree: a browse of one level would decide its rows under the
+            # browse's scan bounds, before the access check, and a filter must not depend on what the reader cannot read.
+            if author_ids or listing.active:
+                use_search_mode = True
+            elif flattened is not None:
                 use_search_mode = flattened
             else:
                 use_search_mode = self._has_flattening_filters(
                     q, node_types, record_types, origins, connector_ids,
-                    indexing_status, created_at, updated_at, size
+                    indexing_status, created_at, updated_at, size, author_ids=author_ids,
                 )
 
             # Browse applies filters too: one query serves browse, flatten and
@@ -863,6 +965,7 @@ class KnowledgeHubService:
                 "size": size,
                 "origins": origins,
                 "connector_ids": connector_ids,
+                "author_ids": author_ids,
                 "record_group_ids": record_group_ids,
                 "only_containers": only_containers,
             }
@@ -924,6 +1027,7 @@ class KnowledgeHubService:
                     max_depth=max(1, depth) if depth else 50,
                     within=within,
                     limit_apps=limit_apps,
+                    **({"listing": listing, "ext": ext, "outer_ext": outer_ext} if listing.active or ext or outer_ext else {}),
                 )
             except KnowledgeHubListingTooLarge as too_large:
                 # 422: the request is fine, the view is too wide; the message says to open a folder.
@@ -963,6 +1067,7 @@ class KnowledgeHubService:
 
             await self._stamp_collection_roles(page_result.rows, user_key, org_id)
             items = [self._doc_to_node_item(row) for row in page_result.rows]
+            await self.attach_people(items, org_id, user_key)
             user_email = user.get('email')
             for item in items:
                 if item.webUrl:
@@ -980,11 +1085,13 @@ class KnowledgeHubService:
             applied_filters = await self._applied_filters(
                 cursor, user_id, org_id,
                 q=q, node_types=node_types, record_types=record_types,
-                origins=origins, connector_ids=connector_ids,
+                origins=origins, connector_ids=connector_ids, author_ids=author_ids,
                 indexing_status=indexing_status, created_at=created_at,
                 updated_at=updated_at, size=size,
                 sort_by=sort_by, sort_order=sort_order,
             )
+            # ``authorIds`` is echoed as sent (format-checked, distinct, at most 20 by the route): no lookup of whether an id
+            # names anyone, so the echo depends only on the request.
 
             # Build filters info (without available filters initially)
             filters_info = FiltersInfo(applied=applied_filters)
@@ -1086,9 +1193,16 @@ class KnowledgeHubService:
             return response
 
         except BrowseRequestError as request_error:
+            if listing.active and request_error.status_code >= HTTP_SERVER_ERROR:
+                error_class.log_failure(self.logger, "knowledge_hub.listing.unavailable", request_error, include_error_text=False)
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             self.logger.warning("⚠️ Browse request refused: %s", request_error.message)
             return self._refusal(parent_id, page, limit, request_error.message, request_error.status_code)
         except Exception as e:
+            if listing.active:
+                # Whatever the cause, an extended listing answers one way, so the answer tells nothing of why.
+                error_class.log_failure(self.logger, "knowledge_hub.listing.failed", e, include_error_text=False)
+                return self._refusal(parent_id, page, limit, str(listing.unavailable().detail), 503)
             busy = listing_busy(e)
             if busy is not None or is_out_of_memory(e):
                 # Some other statement of this request found the transaction pool spent, or the deadline passed inside the batch check:
@@ -1350,6 +1464,29 @@ class KnowledgeHubService:
             if item.webUrl:
                 item.webUrl = substitute_user_email(item.webUrl, user_email, item.connector)
         return items
+
+    async def attach_people_for_user(self, items: list[NodeItem], user_id: str, org_id: str) -> None:
+        """:meth:`attach_people` for a page assembled outside :meth:`get_nodes`, by the token's ``userId``."""
+        user = await self._shared(("user", user_id, org_id), lambda: self._resolve_user(user_id, org_id))
+        await self.attach_people(items, org_id, (user or {}).get("_key"))
+
+    async def attach_people(self, items: list[NodeItem], org_id: str, user_key: str | None) -> None:
+        """Author and Last modified by on the record rows of one listed page, from one people read; folders, groups
+        and apps get neither. The rows are already the viewer's. People are display data: a failed read leaves them
+        out (logged) and never fails the listing."""
+        records = [item for item in items if item.nodeType == NodeType.RECORD]
+        if not records:
+            return
+        people = await read_people(
+            [item.id for item in records], graph_provider=self.graph_provider, org_id=org_id, logger=self.logger,
+        )
+        if people is None:
+            return
+        viewer = frozenset([user_key] if user_key else [])
+        for item in records:
+            view = people_view(people.get(item.id), viewer)
+            item.author = PersonRef(**view["author"]) if view["author"] else None
+            item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""

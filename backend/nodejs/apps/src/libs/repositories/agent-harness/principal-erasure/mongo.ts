@@ -229,6 +229,7 @@ const ORG_FILTERS: Readonly<
   chatSessions: objectIdOrg,
   chatSessionMessages: objectIdOrg,
   chatAnswerClosures: objectIdOrg,
+  redactedRecords: objectIdOrg,
   conversations: objectIdOrg,
   agentconversations: objectIdOrg,
   notifications: objectIdOrg,
@@ -376,12 +377,11 @@ export class MongoOrgData implements OrgDataStore<Tx> {
           .limit(SESSION_BATCH)
           .toArray();
         if (batch.length === 0) break;
-        const result = await this.db
-          .collection(name)
-          .deleteMany(
-            { _id: { $in: batch.map((d) => d['_id']) } },
-            MAJORITY_WRITE,
-          );
+        const result = await this.db.collection(name).deleteMany(
+          // The org's filter again: an id of the batch is deleted only while it is still the org's.
+          { $and: [filter, { _id: { $in: batch.map((d) => d['_id']) } }] },
+          MAJORITY_WRITE,
+        );
         removed += result.deletedCount;
       }
       if (name === 'agentErasureBackfillPlans') {

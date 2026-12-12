@@ -68,6 +68,19 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_node_files_the_python_filter_parity_tests_read_run_them(self) -> None:
+        # test_people_filter_contract.py, test_person_roles_contract.py and test_filter_schema.py pin these to Python.
+        for path in (
+            "backend/nodejs/apps/src/libs/validators/person-roles.ts",
+            "backend/nodejs/apps/src/libs/validators/request-filters.ts",
+            "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml",
+            "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
+            "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
+            "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue({"node_unit", "python_unit"} <= runs(path))
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -76,6 +89,11 @@ class TestDecisions(unittest.TestCase):
     def test_the_surface_snapshot_runs_the_node_tests_that_read_it(self) -> None:
         checks = runs("backend/db/surface.snapshot.txt")
         self.assertIn("node_unit", checks)
+        self.assertFalse(checks & {"frontend", "node_build"})
+
+    def test_the_key_value_access_map_test_runs_the_python_unit_job_that_runs_it(self) -> None:
+        checks = runs("backend/db/tests/test_kv_access_map.py")
+        self.assertIn("python_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
 
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
@@ -155,6 +173,10 @@ class TestDecisions(unittest.TestCase):
         checks = runs("frontend/app/(main)/knowledge-base/sort-fields.json")
         self.assertTrue({"frontend", "python_unit"} <= checks)
 
+    def test_the_reason_markers_the_writer_inventory_reads_run_the_python_unit_tests(self) -> None:
+        for path in ("frontend/lib/utils/wait-reason.ts", "frontend/lib/utils/rate-limit-pause.ts"):
+            self.assertTrue({"frontend", "python_unit"} <= runs(path), path)
+
     def test_a_workflow_change_runs_its_own_checks_and_the_actions_scan(self) -> None:
         checks = runs(".github/workflows/unit-test.yml")
         self.assertTrue({"node_unit", "python_unit", "redis_cluster", "codeql_actions"} <= checks)
@@ -188,6 +210,27 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
                 self.assertTrue(
                     runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster", "sandbox_live"}
                 )
+
+    def test_a_change_to_a_shipped_mcp_scopes_list_runs_the_node_unit_tests_that_compare_them(self) -> None:
+        for path in (
+            "backend/env.template",
+            "deployment/docker-compose/env.template",
+            "deployment/docker-compose/hot-reload/docker-compose.dev.arango.yml",
+            "deployment/docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("node_unit", runs(path))
+
+    def test_storage_backends_triggers_on_what_its_mongo_conversation_contract_imports(self) -> None:
+        itest = ROOT / "backend/nodejs/apps/tests/stores/mongo-conversation.itest.ts"
+        imported = re.findall(r"from '\.\./\.\./(src/[^']+)'", itest.read_text())
+        self.assertTrue(imported)
+        globs = self._paths("storage-backends.yml")
+        for module in imported:
+            path = f"backend/nodejs/apps/{module}.ts"
+            with self.subTest(path=path):
+                self.assertTrue(pc.matches(path, globs))
 
     def test_sandbox_live_runs_on_sandbox_changes_only(self) -> None:
         for path in (
@@ -358,14 +401,14 @@ class TestIntegrationShards(unittest.TestCase):
         self.assertNotIn("integration_helpers", runs("backend/python/tests/unit/x.py"))
 
     def test_a_connectors_own_code_runs_its_shard_and_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-4", "core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/gitlab/connector.py"), {"connectors-1", "connectors-4", "core"})
         # The demo connector reads Zendesk's status tables, so its suite runs too.
-        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "core", "demo"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/zendesk/connector.py"), {"connectors-2", "connectors-6", "core", "demo"})
         self.assertEqual(shards("backend/python/app/sources/client/s3/s3.py"), {"connectors-1", "connectors-5", "core"})
         self.assertEqual(shards("backend/python/app/sources/external/google/drive.py"), {"connectors-2", "connectors-4", "connectors-5", "core"})
 
     def test_a_connector_with_no_suite_runs_core(self) -> None:
-        self.assertEqual(shards("backend/python/app/connectors/sources/box/connector.py"), {"core"})
+        self.assertEqual(shards("backend/python/app/connectors/sources/asana/connector.py"), {"core"})
 
     def test_shared_or_unlisted_connector_code_runs_every_shard(self) -> None:
         for path in (
@@ -378,8 +421,81 @@ class TestIntegrationShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(shards(path), ALL_SHARDS)
 
+    def test_the_page_ocr_journeys_and_their_fake_model_run_only_the_page_ocr_shard(self) -> None:
+        for path in (
+            "integration-tests/parsers/test_parsing_service_page_ocr.py",
+            "integration-tests/parsers/fixtures/outlined_40.pdf",
+            "integration-tests/perf/fake_ai/server.py",
+            "deployment/docker-compose/integration/docker-compose.integration.fake-ai.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(shards(path), {"parsing_page_ocr"})
+        # The rest of perf/ has a workflow of its own and starts no stack.
+        self.assertEqual(shards("integration-tests/perf/bench_costclass.py"), set())
+
+    def test_the_container_variant_of_the_page_ocr_shard_runs_only_nightly_and_on_dispatch(self) -> None:
+        """Parsing in its own container is the same journeys on a second stack: no path selects it (the page OCR shard
+        does), and the workflow adds the parsing overlay for it alone."""
+        for path in (
+            "integration-tests/parsers/test_parsing_service_page_ocr.py",
+            "backend/python/app/modules/parsers/pdf/page_ocr.py",
+            "deployment/docker-compose/integration/docker-compose.integration.parsing.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn("parsing_page_ocr_container", shards(path))
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        self.assertIn("PARSING_COMPOSE=-f $IT_COMPOSE/docker-compose.integration.parsing.yml", text)
+        self.assertEqual(text.count('parsing_page_ocr_container) MARKERS="parsing_page_ocr" ;;'), 2)
+        self.assertIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container","ai_agents"]', text)
+        self.assertNotIn('"core","demo","parsing_page_ocr","parsing_page_ocr_container"]', text, "not an it-all shard")
+
+    def test_the_page_ocr_dispatch_choices_run_the_suite_on_the_right_stack(self) -> None:
+        """A one-marker dispatch of either page OCR choice selects the suite's own marker, with the fake model and, for
+        the container choice, the parsing overlay; and the cost workflow uses the overlay the integration stack can start."""
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        self.assertEqual(
+            text.count('dispatch)     MARKERS="${CONNECTORS_INPUT/parsing_page_ocr_container/parsing_page_ocr}" ;;'), 2
+        )
+        wf = yaml.safe_load(text)
+        step = next(s for s in wf["jobs"]["integration-tests"]["steps"] if s.get("name") == "Use the fake model provider")
+        self.assertIn("matrix.shard == 'dispatch'", step["if"])
+        self.assertIn("startsWith(github.event.inputs.connectors, 'parsing_page_ocr')", step["if"])
+        self.assertIn('variant="$CONNECTORS_INPUT"', step["run"])
+        self.assertIn('[ "$variant" = parsing_page_ocr_container ]', step["run"])
+        cost = (ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text()
+        self.assertIn("-f integration/docker-compose.integration.parsing.yml", cost)
+        self.assertNotIn("-f docker-compose.parsing.yml", cost)
+
+    def test_the_page_ocr_runs_configure_the_fake_model_before_the_provider_check_and_skip_the_browser_tests(self) -> None:
+        """The provider check validates what the fake-model step exports, so it comes after it; and the browser tests,
+        which need a model that answers from documents, do not run for the page OCR dispatches."""
+        text = (ROOT / ".github" / "workflows" / "integration-tests.yml").read_text()
+        job = yaml.safe_load(text)["jobs"]["integration-tests"]
+        names = [s.get("name") for s in job["steps"]]
+        self.assertLess(names.index("Use the fake model provider"), names.index("Check the AI model provider"))
+        self.assertLess(names.index("Select the Compose layout"), names.index("Use the fake model provider"))
+        playwright = job["env"]["RUN_PLAYWRIGHT"]
+        self.assertIn("!startsWith(github.event.inputs.connectors, 'parsing_page_ocr')", playwright)
+
+    def test_the_cost_job_seeds_the_model_as_the_admin_session(self) -> None:
+        """The model settings routes refuse an OAuth app token, so the seed helpers must sign in as the admin user."""
+        wf = yaml.safe_load((ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text())
+        env = wf["jobs"]["cost"]["env"]
+        self.assertEqual(env["PIPESHUB_TEST_ENV"], "local")
+        self.assertIn("PIPESHUB_TEST_USER_EMAIL", env)
+        self.assertIn("PIPESHUB_TEST_USER_PASSWORD", env)
+
+    def test_the_cost_workflow_runs_on_its_overlay_fails_on_a_failed_run_and_waits_for_the_services(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "parsing-page-ocr-cost.yml").read_text()
+        paths = yaml.safe_load(text)[True]["pull_request"]["paths"]
+        self.assertIn("deployment/docker-compose/integration/docker-compose.integration.parsing.yml", paths)
+        self.assertIn("set -euo pipefail", text)
+        # The image keeps the application under /app/python; the driver imports it from there.
+        self.assertIn("exec -T -w /app/python -e PYTHONPATH=/app/python", text)
+        self.assertLess(text.index("/api/v1/health/services"), text.index("seed_fake_ai.py"))
+
     def test_a_connectors_tests_run_its_shard(self) -> None:
-        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/test_zendesk_full.py"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("integration-tests/connectors/sharepoint/test_x.py"), {"connectors-1", "connectors-3"})
         self.assertEqual(shards("integration-tests/connectors/demo/test_demo.py"), {"demo"})
         self.assertEqual(shards("integration-tests/connectors/cifs/test_x.py"), {"core"})
@@ -400,11 +516,14 @@ class TestIntegrationShards(unittest.TestCase):
     def test_a_connector_test_helper_other_suites_import_runs_their_shards_too(self) -> None:
         # MinIO subclasses S3's storage helper, and the cleanup tests on core use MinIO's.
         self.assertEqual(shards("integration-tests/connectors/s3/s3_storage_helper.py"), {"connectors-1", "connectors-5", "core"})
-        self.assertEqual(shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-4"})
+        # core: jira_sim runs on dispatch only, which the rules count as core.
+        self.assertEqual(
+            shards("integration-tests/connectors/jira/jira_block_utils.py"), {"connectors-1", "connectors-2", "connectors-4", "core"}
+        )
 
     def test_markdown_the_code_or_tests_read_is_not_docs(self) -> None:
         self.assertEqual(shards("integration-tests/parsers/fixtures/research.md"), {"core"})
-        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2"})
+        self.assertEqual(shards("integration-tests/connectors/zendesk/README.md"), {"connectors-2", "connectors-6"})
         self.assertEqual(shards("backend/python/app/agents/skills/x/SKILL.md"), ALL_SHARDS)
         self.assertEqual(shards("docs/indexing-service.md", "changelog/1.0.0.md"), set())
         self.assertEqual(shards("integration-tests/README.md"), set())
@@ -449,7 +568,7 @@ class TestIntegrationShards(unittest.TestCase):
 
     def test_shards_come_out_in_the_workflows_order(self) -> None:
         listed = list(pc.integration_shards(["frontend/app/page.tsx", "integration-tests/connectors/zendesk/test_x.py"]))
-        self.assertEqual(listed, ["connectors-2", "core"])
+        self.assertEqual(listed, ["connectors-2", "connectors-6", "core"])
 
 
 def _imports(path: Path, package: str) -> set[str]:

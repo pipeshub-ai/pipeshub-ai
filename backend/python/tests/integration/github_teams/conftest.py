@@ -6,11 +6,12 @@ delete) off and on.
 
 import logging
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import pytest
 
+from app.connectors.sources.github_teams import repo_scope
 from tests.integration.github_teams.harness import World, acme
 from tests.integration.github_teams.sim.model import Behaviour
 from tests.support.no_outbound import Violations, git_guard, refuse_public
@@ -27,7 +28,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     if "backend" in metafunc.fixturenames:
-        metafunc.parametrize("backend", ["neo4j", "arango"])
+        # PostgreSQL joins when a migrated database is configured (PG_CORE_URL, scripts/prepare_pg_test_db.sh).
+        metafunc.parametrize("backend", ["neo4j", "arango", *(["postgres"] if os.environ.get("PG_CORE_URL") else [])])
     if "trash" in metafunc.fixturenames:
         both = getattr(metafunc.module, "BOTH_TRASH_MODES", False)
         metafunc.parametrize("trash", [False, True] if both else [False],
@@ -72,3 +74,26 @@ async def org(world: World) -> dict[str, Any]:
     await world.add_pipeshub_user("carol@acme.com")  # a PipesHub user with no GitHub account
     world.configure([people["repo"]])
     return people
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """The reconciler's clock, so a test can let the grace period pass."""
+    now = {"ms": repo_scope.get_epoch_timestamp_in_ms()}
+    monkeypatch.setattr(repo_scope, "get_epoch_timestamp_in_ms", lambda: now["ms"])
+
+    def advance(ms: int) -> None:
+        now["ms"] += ms
+    return advance
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """The scale run takes tens of minutes. backend-matrix fails on any skip, so it is deselected, not
+    skipped, unless asked for (``-m stress`` or ``RUN_STRESS_TESTS=1``). Deselected rather than left
+    uncollected: the graph shards name the file explicitly, and pytest collects an explicit file anyway."""
+    if os.environ.get("RUN_STRESS_TESTS") == "1" or "stress" in (config.getoption("-m") or ""):
+        return
+    scale = [i for i in items if i.path.name == "test_95_scale.py"]
+    if scale:
+        config.hook.pytest_deselected(items=scale)
+        items[:] = [i for i in items if i.path.name != "test_95_scale.py"]

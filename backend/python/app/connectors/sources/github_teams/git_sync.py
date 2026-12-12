@@ -26,6 +26,7 @@ import contextlib
 import dataclasses
 import hashlib
 import ipaddress
+import itertools
 import logging
 import math
 import os
@@ -34,6 +35,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -43,6 +45,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.content_cache import layout, learned, lifecycle
 from app.connectors.core.base.content_cache import owner as owner_mod
 from app.connectors.core.base.content_cache.content_fetch import ContentCache, GitRemote
+from app.connectors.core.base.content_cache.git_spawn import is_sha
 from app.connectors.core.base.content_cache.owner import HeartbeatWatcher
 from app.connectors.core.base.content_cache.probe import probe_git_mode
 from app.connectors.core.base.content_cache.publish_rule import would_publish_for
@@ -55,7 +58,9 @@ from app.connectors.core.base.content_cache.rss_ledger import (
 from app.connectors.core.base.content_cache.size_budget import (
     BOOTSTRAP_P99,
     MAX_WANTS,
+    PLATFORM_MAX_BLOB,
     BootstrapRss,
+    ChunkPlan,
     Need,
     VolumeWatch,
     chunk_floor,
@@ -103,6 +108,7 @@ from app.connectors.core.base.content_cache.types import (
     StoredRow,
 )
 from app.connectors.sources.github_teams.constants import CODE_FILE_MAX_SIZE_BYTES
+from app.connectors.sources.github_teams.git_history import CommitHistory
 from app.connectors.sources.github_teams.git_source import (
     FetchStopped,
     GitFetchRunner,
@@ -119,14 +125,23 @@ from app.connectors.sources.github_teams.models import (
     blob_external_id,
     path_from_external_id,
 )
+from app.connectors.sources.github_teams.prune_guard import FilterTally
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.services.graph_db.common.record_visibility import RecordVisibility
+from app.utils.error_class import log_failure
 from harness_core.repos import git_cli
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+    from collections.abc import (
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from app.connectors.core.base.content_cache.git_spawn import FetchObservation
-    from app.connectors.core.base.content_cache.size_budget import ChunkPlan
     from app.connectors.sources.github_teams.git_source import DiffEntry
     from app.connectors.sources.github_teams.repos import ReposSync
     from app.models.entities import Record
@@ -152,6 +167,30 @@ _TERMINAL_UNKNOWN_TOTAL: Final = 100_000
 _PRIOR_LISTING_BYTES_PER_KB: Final = 2.0
 _PRIOR_LISTING_BYTES_PER_UNIT: Final = 64.0  # a tree-only listing is about 35 bytes a path (linux, chromium); until one is seen
 _MAX_STALL_FACTOR: Final = float(2**20)  # overflow guard only: fetch_limits bounds the effect
+# The most a read waits for its blobs to be fetched from git, and the limit of that fetch, before it goes to REST: fixed, not
+# learned (the sync's stall factor can grow a chunk's limits without bound), and well under the 300 s the indexing side's
+# call to the stream allows.
+READ_FETCH_S: Final = 60.0
+# After a read fetch fails or stalls, reads of that repository go straight to REST for READ_FETCH_S x 2^(failures - 1), at
+# most this long: a dead or slow host costs one bounded wait per window, not one per read. A fetch that succeeds ends it.
+READ_BACKOFF_MAX_S: Final = 1800.0
+# The next batch of read misses is fetched once no miss has joined it for READ_LINGER_S, or READ_LINGER_MAX_S after it began
+# to gather. Each fetch adds one pack to content.git (kept until the next full sync evicts it): taken at once, the batch after
+# a fetch held only the misses that came while it ran, and with a fixed pause the readers it released (their reads queue on
+# the repository's cat-file server, slower as packs grow) missed again after it ended. A lone read waits READ_LINGER_S.
+# content.git has no refs: a future consolidation of these packs must use ``git repack --keep-unreachable`` (a plain
+# ``repack -a -d`` deletes every object).
+READ_LINGER_S: Final = 0.025
+READ_LINGER_MAX_S: Final = 0.15
+# Failures of the host (or of our access to it) that a read fetch backs off from; anything else is local or per-blob.
+_HOST_FAILURES: Final = frozenset({"stalled", "auth", "http_status", "tls", "not_found", "redirect", "transport"})
+# The read fetch running in this context (set by ``_read_fetch``): its git groups are its own to beat for as long as it
+# runs, not a sync run's (no run may be under way, or one may end before the read's fetch does).
+_READ_OWNERS: ContextVar[_OwnerFiles | None] = ContextVar("github_git_read_owners", default=None)
+# How long a measurement of the cache's footprint serves read fetches before the tree is walked again.
+_FOOTPRINT_FRESH_S: Final = 5.0
+
+
 class _Stalled:
     """A listing fetch was killed for silence; the limit has been raised: the same sync tries git once more."""
 
@@ -196,7 +235,7 @@ class _Run:
         self._event = registry.register(key, os.getpid(), 0)
         self._registry = registry
         self.verdict: StopReason | None = None
-        self.owners: dict[Path, owner_mod.OwnerFile] = {}
+        self.owners = _OwnerFiles()
         self.task: asyncio.Task[Any] | None = None
 
     def reason(self) -> StopReason | None:
@@ -205,16 +244,85 @@ class _Run:
     def on_spawn(self, directory: Path, pid: int) -> None:
         target = directory.parent if directory.name == "repo" else directory
         owner = lifecycle.record_group(target, pid, tick_s=WATCH_TICK_S)
-        self.owners[layout.owner_file(target)] = owner
+        self.owners.files[layout.owner_file(target)] = owner  # a plain write: a history walk spawns from a worker thread
 
     def kill_groups(self) -> None:
-        for owner in list(self.owners.values()):
+        for owner in list(self.owners.files.values()):
             owner_mod.kill_owned_group(owner)
 
     def close(self) -> None:
         if self.task is not None:
             self.task.cancel()
         self._registry.deregister(self.key)
+
+
+@dataclass(slots=True)
+class _ReadBatch:
+    """Blobs reads missed (sha -> paths), fetched together; ``done`` answers every read that joined."""
+
+    members: dict[str, list[str]]
+    done: asyncio.Future[bool]
+    joined_at: float  # loop time of the last miss that joined
+
+
+class _ReadStop:
+    """The stop channel of a read's fetch: the connector's delete mark, or the stop of a sync run of the same repository
+    (its watchdog sees a delete as DELETING before any mark is written)."""
+
+    def __init__(self, tombstones: Tombstones, key: RepoKey, runs: Mapping[RepoKey, _Run]) -> None:
+        self._tombstones = tombstones
+        self._key = key
+        self._runs = runs
+
+    def reason(self) -> StopReason | None:
+        if self._tombstones.exists(self._key.org_id, self._key.connector_id):
+            return StopReason.TOMBSTONE
+        run = self._runs.get(self._key)
+        return run.reason() if run is not None else None
+
+
+class _OwnerFiles:
+    """The owner files of the git groups a sync run or one read fetch started, beaten every tick until each is released. A
+    beat still writing while its folder was removed put owner.json back after the removal had listed the folder: the folder
+    stayed, naming this live process, and no sweep on this host removed it. ``release`` returns only once no beat is
+    writing, also when its caller is cancelled (the removal follows at once)."""
+
+    def __init__(self) -> None:
+        self.files: dict[Path, owner_mod.OwnerFile] = {}
+        self._lock = asyncio.Lock()
+
+    async def beat(self) -> None:
+        """One heartbeat of each held file; one whose dir is gone is dropped (its fetch ended and removed it)."""
+        async with self._lock:
+            for path in list(self.files):
+                held = self.files.get(path)
+                if held is None:
+                    continue
+                try:
+                    written = await _uncancelled(
+                        asyncio.get_running_loop().run_in_executor(None, copy_context().run, owner_mod.beat, path, held)
+                    )
+                except FileNotFoundError:
+                    self.files.pop(path, None)
+                    continue
+                except OSError:
+                    continue
+                if path in self.files:  # released while it was written: never held again
+                    self.files[path] = written
+
+    async def beat_forever(self) -> None:
+        while True:
+            await asyncio.sleep(WATCH_TICK_S)
+            await self.beat()
+
+    async def release(self, path: Path) -> None:
+        """No beat touches ``path`` (an owner file) once this returns: it waits for a beat in flight."""
+        self.files.pop(path, None)
+        await _uncancelled(spawn_in_request(self._settled(), name="github-git-owner-release"))
+
+    async def _settled(self) -> None:
+        async with self._lock:
+            return
 
 
 @dataclass(slots=True)
@@ -287,6 +395,7 @@ class GitSync:
         self._held_listing: dict[RepoKey, FetchObservation] = {}
         self._last_sweep: tuple[float, float] | None = None  # (when, how long it took)
         self._synced_at: dict[RepoKey, float] = {}
+        self._retrying: set[RepoKey] = set()  # repositories whose sync is in a retry: the retry is not a new sync (``_note_sync``)
         self._dead: dict[RepoKey, list[int]] = {}  # never-listed repositories whose git host was dead: [syncs still skipped, kills]
         self._size_kb: dict[RepoKey, float] = {}  # the repository's own size as the API reports it (KB), when it does
         self._stall_factor: dict[str, float] = {}  # per fetch kind: how much longer than derived after kills
@@ -295,11 +404,17 @@ class GitSync:
         self._full_window = 5000
         self._runs: dict[RepoKey, _Run] = {}
         self._repos: dict[RepoKey, GhObject] = {}
+        self._next_read: dict[RepoKey, _ReadBatch] = {}  # misses waiting for the read fetch in flight to end
+        self._reading: dict[RepoKey, asyncio.Task[None]] = {}
+        self._read_backoff: dict[RepoKey, tuple[float, int]] = {}  # (monotonic time reads may try git again, failures)
+        self._closed = False
+        self._own_at = float("-inf")  # monotonic time ``_own`` was measured
         self._enabled: bool | None = None
         self._content: ContentCache | None = None
         self._ledger: RssLedger | None = None
         self._last_paths: dict[RepoKey, int] = {}
         self.stats = SyncStats()
+        self.history = CommitHistory(self)  # file dates for the commit-date backfill, from history.git
 
     # -- availability -------------------------------------------------------------------------------------------------
     async def enabled(self) -> bool:
@@ -375,15 +490,29 @@ class GitSync:
 
             self._content = ContentCache(
                 self.cache_root, remote_for, git_bin=self.git_bin, ca_file=self.ca_file, ledger=self.ledger, rss=_LiveRss(self),
-                on_spawn=self._spawn_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
+                on_spawn=self._spawn_hook, on_end=self._end_hook, observer=self._observe, liveness=self._chunk_limits, on_stall=self._learn_chunk_stall, on_retry_end=lambda _plan: self._end_retry("chunk"), server_timeout_s=self._read_timeout,
             )
         return self._content
 
     def _spawn_hook(self, directory: Path, pid: int) -> None:
-        """Records the git group in the owner file of the directory it works in, for the run that owns that repository."""
+        """Records the git group in the owner file of the directory it works in, for the read fetch that started it, else
+        for the run that owns that repository."""
+        reading = _READ_OWNERS.get()
+        if reading is not None:
+            # a read's fetch: the sweep must see its staging dir in use, here (it would remove a deleted connector's dir
+            # under it, and the fetch would put the blobs back) and from another host sharing the volume (by its heartbeat)
+            reading.files[layout.owner_file(directory)] = lifecycle.record_group(directory, pid, tick_s=WATCH_TICK_S)
+            return
         for key, run in self._runs.items():
             if layout.repo_dir(self.cache_root, key) in directory.parents:
                 run.on_spawn(directory, pid)
+
+    async def _end_hook(self, directory: Path) -> None:
+        """A fetch is about to remove ``directory``: whoever beats its owner file (a read's fetch or a sync run) stops first."""
+        path = layout.owner_file(directory)
+        for holder in (_READ_OWNERS.get(), *(run.owners for run in list(self._runs.values()))):
+            if holder is not None and path in holder.files:
+                await holder.release(path)
 
     # -- what the fetches teach the cost model ------------------------------------------------------------------------
     async def _ensure_learned(self) -> None:
@@ -573,7 +702,7 @@ class GitSync:
     async def _refresh_own(self, key: RepoKey | None = None) -> None:
         """Measures (off the loop) this process's footprint in the cache and what the next listing refresh will need:
         its staging copy of the current listing version."""
-        own = await asyncio.to_thread(_tree_stats, self.cache_root)
+        own = await self._footprint()
         need = Need()
         if key is not None:
             pointer = layout.listing_pointer(self.cache_root, key)
@@ -583,6 +712,14 @@ class GitSync:
                     size, files = await asyncio.to_thread(_tree_stats, version)
                     need = Need(disk_bytes=size, inodes=files)
         self._own, self._need = own, need
+        # the commit-date histories are the first to go when space runs short: listings and content need it more
+        if key is not None and await self.history.yield_space(key, lambda: self._measure().disk_bytes):
+            self._own = await asyncio.to_thread(_tree_stats, self.cache_root)
+
+    async def _footprint(self) -> tuple[int, int]:
+        own = await asyncio.to_thread(_tree_stats, self.cache_root)
+        self._own_at = time.monotonic()
+        return own
 
     def _measure(self, *, sample: bool = False) -> Budget:
         """The budget of the moment (no tree walk: the footprint is refreshed between chunks by ``_refresh_own``).
@@ -603,7 +740,7 @@ class GitSync:
             # the listing fetch is held to the same measured disk budget and liveness rule as a content chunk
             fsize_bytes=lambda: self._measure().disk_bytes, limits=lambda: self._listing_limits(key), observer=lambda fetch: self._hold_listing(key, fetch),
         )
-        return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim)
+        return ListingRepo(self.cache_root, runner, git_bin=self.git_bin, home=self.cache_root / ".git-home", claim=lifecycle.claim, on_end=self._end_hook)
 
     # -- the stop channel -----------------------------------------------------------------------------------------------
     async def _app_status(self) -> str | None:
@@ -626,9 +763,7 @@ class GitSync:
         async def watch() -> None:
             while True:
                 reason = await watchdog.tick()
-                for path, held in list(run.owners.items()):
-                    with contextlib.suppress(OSError):
-                        run.owners[path] = await asyncio.to_thread(owner_mod.beat, path, held)
+                await run.owners.beat()
                 if reason is not None:
                     run.verdict = reason
                     run.kill_groups()
@@ -640,7 +775,8 @@ class GitSync:
 
     def _finish(self, run: _Run) -> None:
         run.close()
-        self._runs.pop(run.key, None)
+        if self._runs.get(run.key) is run:  # a later run of the same repository keeps its own entry
+            self._runs.pop(run.key)
 
     @staticmethod
     async def _gate(run: _Run, watchdog: lifecycle.Watchdog) -> None:
@@ -697,6 +833,10 @@ class GitSync:
         return SLACK * SLACK * max(gaps) if gaps else None
 
     def _note_sync(self, key: RepoKey) -> None:
+        if key in self._retrying:
+            # a retry within one sync: its milliseconds since the first attempt are no gap between syncs, and an idle age
+            # learned from them would let the sweep remove the listing this retry has just published
+            return
         now = time.time()
         before = self._synced_at.get(key)
         self._synced_at[key] = now
@@ -705,6 +845,11 @@ class GitSync:
 
     async def close(self) -> None:
         """Closes the content readers; the connector's cleanup (also its deletion) sweeps the cache one last time first."""
+        self._closed = True  # no read starts a fetch from here on
+        reads = list(self._reading.values())
+        for task in reads:
+            task.cancel()
+        await asyncio.gather(*reads, return_exceptions=True)  # their git groups are gone before the cache is swept
         await self.sweep()
         if self._content is not None:
             await self._content.close()
@@ -732,24 +877,29 @@ class GitSync:
         """Runs one attempt and applies the two retries a listing fetch is owed, each at most once whatever the order they
         come in: a fetch killed for time is run again with the limits the kill taught, and one the host redirected
         is run again under the name GitHub now gives the repository. Anything else ends it."""
+        key = self.key_of(repo.id)  # the id, not the name: a renamed repository is the same one
         stalls = renames = 0
-        while True:
-            try:
-                outcome = await run(repo)
-            finally:
-                if stalls:
-                    self._end_retry("listing")  # this was the stall retry: however it ended (even cancelled), its kill rate is spent
-            if isinstance(outcome, _Stalled) and stalls < 1:
-                stalls += 1
-                continue
-            if isinstance(outcome, _Redirected) and renames < 1:
-                renames += 1
-                fresh = await self._note_rename(repo)
-                if fresh is None:
-                    return None
-                repo = fresh
-                continue
-            return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+        try:
+            while True:
+                try:
+                    outcome = await run(repo)
+                finally:
+                    self._retrying.add(key)  # any further attempt is a retry of this sync
+                    if stalls:
+                        self._end_retry("listing")  # this was the stall retry: however it ended (even cancelled), its kill rate is spent
+                if isinstance(outcome, _Stalled) and stalls < 1:
+                    stalls += 1
+                    continue
+                if isinstance(outcome, _Redirected) and renames < 1:
+                    renames += 1
+                    fresh = await self._note_rename(repo)
+                    if fresh is None:
+                        return None
+                    repo = fresh
+                    continue
+                return None if isinstance(outcome, (_Redirected, _Stalled)) else outcome
+        finally:
+            self._retrying.discard(key)
 
     async def full_sync(self, repo: GhObject, head_sha: str) -> bool | None:
         """True / False: git mode ran to its end (False: the checkpoint must not advance). None: use the REST path.
@@ -805,9 +955,15 @@ class GitSync:
             folders: set[str] = set()
             code_on, tests_on = r._code_files_indexing_enabled(), r._test_files_indexing_enabled()
 
+            # The same guard the REST walk applies before a prune (an Include entry that selects nothing, filters that leave no file).
+            tally = FilterTally(r._policy)
+
             def keep_path(raw: bytes) -> bool:
                 # The policy sees the path as git has it (decoded bytes), not the stored, percent-encoded form.
-                return r._keeps_file(raw.decode("utf-8", "surrogateescape"))
+                path = raw.decode("utf-8", "surrogateescape")
+                if tally.active:
+                    tally.add((path,))
+                return r._keeps_file(path)
 
             # ls-tree, its parsing and the index writes run in a worker thread (``stream_listing``): the loop keeps running.
             batches = stream_listing(listing_repo, listing, index, keep_path, counts)
@@ -823,6 +979,7 @@ class GitSync:
             index.mark_complete()
             self._last_paths[key] = counts.kept + counts.folders
             self._dead.pop(key, None)
+            self._read_backoff.pop(key, None)  # the host served a whole listing: reads try git again
             self.rates.observe("paths_total", counts.kept + counts.folders)
             self._settle_listing(key, counts.kept + counts.folders)
             self._top_folders[key] = sum(1 for path in folders if "/" not in path)
@@ -831,6 +988,10 @@ class GitSync:
                 counts.folders, counts.kept, counts.excluded, counts.gitlinks,
             )
 
+            why = tally.refusal(repo.full_name, head_sha)
+            if why is not None:
+                await r._refuse(repo, head_sha, why)
+                return False  # nothing is written for files nor pruned, and the checkpoint stays
             await self._evict_terminal(key, index)
             classified_at = time.monotonic()
             ok = await self._classify_and_persist(repo, head_sha, key, index, run, watchdog, code_on=code_on, tests_on=tests_on)
@@ -991,17 +1152,21 @@ class GitSync:
                 if step.kind is StepKind.OVERSIZE:
                     oversize_bytes += sum(step.sizes.values())
                 call_blobs.update(step.shas)
-                records = []
-                for held in index.held_paths(list(step.shas)):
-                    size = step.sizes.get(held.sha, held.size_est)  # a REST fallback keeps the size the walk measured
-                    records.append(
+                # A step can hold the whole repository: build and save its records a slice at a time, each behind the gate,
+                # so the heap holds one slice of Records, not one per file of the step.
+                for part in itertools.batched(index.held_paths(list(step.shas)), self.c.batch_size * 4):
+                    await self._gate(run, watchdog)
+                    records = [
                         r._build_code_file_record(
-                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on, size=size, commit_sha=head_sha
+                            repo, held.path.decode("utf-8"), held.sha, code_on, tests_on,
+                            size=step.sizes.get(held.sha, held.size_est),  # a REST fallback keeps the size the walk measured
+                            commit_sha=head_sha,
                         )
-                    )
-                if not await r._process_records(records):
-                    complete = False
-                self.stats.persisted += len(records)
+                        for held in part
+                    ]
+                    if not await r._process_records(records):
+                        complete = False
+                    self.stats.persisted += len(part)
         elapsed = max(time.monotonic() - started, 1e-3)
         self.rates.observe("sync_s", elapsed)
         if call_blobs:  # the distinct blobs of this call, not the records persisted over every call so far
@@ -1322,6 +1487,117 @@ class GitSync:
         if not (layout.content_dir(self.cache_root, key) / "HEAD").exists():
             return None
         return await self.content.read_blob(key, sha, max_bytes=max_bytes)
+
+    async def fetch_blobs(self, repo: GhObject, members: Mapping[str, Sequence[str]]) -> bool:
+        """Fetches blobs a read missed (``members``: sha -> paths) into ``content.git`` by sha, for the read to try again.
+        False when git cannot serve them now (git mode off, closed, a host marked dead, the connector being deleted, a read
+        fetch of the repository that failed recently, a failed or slow fetch): the caller reads them by REST. Concurrent
+        misses of a repository share one fetch, a read waits at most ``READ_FETCH_S``, and the fetch teaches the cost
+        model nothing."""
+        wanted = {sha: paths for sha, paths in members.items() if is_sha(sha)}
+        if not wanted or self._closed or not await self.enabled() or self._closed:  # closed while the probe ran
+            return False
+        key = self.key_of(repo.id)
+        dead = self._dead.get(key)
+        if (dead and dead[0] > 0) or self._backing_off(key) or self.tombstones.exists(key.org_id, key.connector_id):
+            return False
+        self._repos[key] = repo
+        loop = asyncio.get_running_loop()
+        batch = self._next_read.get(key)
+        if batch is None:
+            batch = self._next_read[key] = _ReadBatch({}, loop.create_future(), loop.time())
+        for sha, paths in wanted.items():
+            batch.members.setdefault(sha, []).extend(paths)
+        batch.joined_at = loop.time()
+        if key not in self._reading:
+            self._reading[key] = spawn_detached(self._drain_reads(key), name="github-git-read-fetch")
+        try:
+            # shielded: a read that is cancelled or gives up leaves the fetch to the other reads waiting on it
+            return await asyncio.wait_for(asyncio.shield(batch.done), READ_FETCH_S)
+        except TimeoutError:
+            return False
+
+    def _backing_off(self, key: RepoKey) -> bool:
+        backoff = self._read_backoff.get(key)
+        return backoff is not None and time.monotonic() < backoff[0]
+
+    async def _drain_reads(self, key: RepoKey) -> None:
+        """Fetches the batches of ``key`` one at a time: misses that come during a fetch make the next one. Every batch's
+        reads are answered, also when this is cancelled; a batch queued behind a fetch that failed goes to REST."""
+        batch: _ReadBatch | None = None
+        try:
+            if time.monotonic() - self._own_at >= _FOOTPRINT_FRESH_S:
+                self._own = await self._footprint()  # for the disk budget of this run's fetches
+            while (batch := await self._gathered(key)) is not None:
+                ok = not self._backing_off(key) and await self._read_fetch(key, batch.members)
+                batch.done.set_result(ok)
+        finally:
+            self._reading.pop(key, None)
+            for left in (batch, self._next_read.pop(key, None)):
+                if left is not None and not left.done.done():
+                    left.done.set_result(False)
+
+    async def _gathered(self, key: RepoKey) -> _ReadBatch | None:
+        """The next batch of ``key``, taken once no miss has joined it for ``READ_LINGER_S`` (at most ``READ_LINGER_MAX_S``
+        after this began); None when no miss came within ``READ_LINGER_S``."""
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        while True:
+            batch = self._next_read.get(key)
+            # a miss that joined while the last fetch ran counts from now: the reads that fetch released miss next
+            quiet_at = max(batch.joined_at if batch is not None else began, began) + READ_LINGER_S
+            wait = min(quiet_at, began + READ_LINGER_MAX_S) - loop.time()
+            if wait <= 0:
+                return self._next_read.pop(key, None)
+            await asyncio.sleep(wait)
+
+    async def _read_fetch(self, key: RepoKey, members: dict[str, list[str]]) -> bool:
+        shas = tuple(sorted(members))
+        reading = _OwnerFiles()
+        token = _READ_OWNERS.set(reading)
+        beating = spawn_detached(reading.beat_forever(), name="github-git-read-heartbeat")
+        try:
+            budget = self._measure()
+            if budget.disk_bytes <= 0:
+                return False
+            plan = ChunkPlan(-1, shas, 0, fsize_bytes=budget.disk_bytes, unknown=len(shas), floor=PLATFORM_MAX_BLOB)
+            result = await self.content.fetch_chunk(
+                key, plan, stop=_ReadStop(self.tombstones, key, self._runs), budget=budget, members=members,
+                limits=(READ_FETCH_S, READ_FETCH_S), observe=False,
+            )
+        except Exception as exc:  # local (a disk or repository error): the host is not to blame, so no back-off
+            log_failure(logger, "github.git_sync.read_fetch_failed", exc, level=logging.WARNING, include_error_text=False)
+            return False
+        finally:
+            beating.cancel()
+            _READ_OWNERS.reset(token)
+        # the next batch of this drain sizes its budget from ``_own``, which is measured once per drain
+        self._own = (self._own[0] + result.disk_bytes, self._own[1] + result.disk_files)
+        failure = result.failure
+        shown = "none" if failure is None else f"{failure.kind}:{failure.detail}" if failure.detail else failure.kind
+        logger.info("github.git_sync.read_fetch failure=%s blobs=%d", shown, len(shas))
+        if failure is None:
+            self._read_backoff.pop(key, None)
+        elif failure.kind in _HOST_FAILURES:
+            self._back_off(key)
+        return failure is None
+
+    def _back_off(self, key: RepoKey) -> None:
+        failures = self._read_backoff.get(key, (0.0, 0))[1] + 1
+        wait = min(READ_FETCH_S * 2 ** min(failures - 1, 16), READ_BACKOFF_MAX_S)
+        self._read_backoff[key] = (time.monotonic() + wait, failures)
+
+
+async def _uncancelled[T](work: asyncio.Future[T]) -> T:
+    """``work``'s result. A cancel of the caller still waits for ``work`` to end before it is raised: a thread's write
+    cannot be cancelled, and what follows the cancel (a folder's removal) must not run beside it."""
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()  # retrieved: the cancel is what the caller sees
+        raise
 
 
 def _tree_stats(path: Path) -> tuple[int, int]:

@@ -22,6 +22,7 @@ import { AppConfig } from '../../tokens_manager/config/config';
 import { conversationGrantOf } from '../services/conversation/http/conversation-context';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
@@ -40,6 +41,7 @@ import {
   appendMessages,
   asTurnSession,
   buildUserQueryMessage,
+  storedScopeOf,
   formatPreviousConversations,
   mirrorModelInfo,
   patchTurnSession,
@@ -116,7 +118,7 @@ export async function appendPlainFollowUp(
   const authorUserId = idOf(input.userId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    body.appliedFilters,
+    storedScopeOf(body),
     body.chatMode,
     input.attachments,
     input.command,
@@ -146,7 +148,11 @@ export async function appendPlainFollowUp(
   return {
     conversation,
     userRow,
-    run: { requestedBy: authorUserId, inReplyTo: userRow._id },
+    run: {
+      requestedBy: authorUserId,
+      inReplyTo: userRow._id,
+      ...sentRunId(body),
+    },
   };
 }
 

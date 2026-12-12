@@ -140,6 +140,7 @@ async def test_cached_clients_follow_the_collection_width_after_a_rebuild(monkey
     indexing._embedding_read_seq = 0
     indexing._embedding_change_events = 0
     indexing._embedding_published_seq = 0
+    indexing._limits_applied_seq = 0
     indexing._embedding_checked_at = float("-inf")
     indexing._embedding_entry = None
     indexing.embedding_provider = None

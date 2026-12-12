@@ -420,7 +420,7 @@ async def _choose_records(
     readable = await access.readable(row.get("_key") or row.get("id") for row in rows)
     rows = [row for row in rows if (row.get("_key") or row.get("id")) in readable]
     if repo:
-        names = await repo_names(graph_provider, org_id, {row.get("recordGroupId") for row in rows})
+        names = await repo_names(graph_provider, org_id, {repo, *(row.get("recordGroupId") for row in rows)})
         rows = [row for row in rows
                 if _repo_matches(repo, row.get("recordGroupId"), names)]
     keys = [row.get("_key") or row.get("id") for row in rows]
@@ -446,6 +446,9 @@ def _repo_matches(repo: str, group_id: str | None, names: dict[str, str]) -> boo
     if repo == group_id:
         return True
     name = (names.get(group_id) or "").casefold()
+    if repo in names:
+        # A group id stands for exactly its repo's name: a connector can file the repo's non-code files in a sibling group of that name.
+        return bool(name) and name == names[repo].casefold()
     wanted = repo.casefold().strip("/")
     return bool(name) and (name == wanted or name.endswith("/" + wanted))
 

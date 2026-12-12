@@ -20,6 +20,7 @@ import {
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { forkConversation, forkAgentConversation, deleteConversationById } from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 const APP_CONFIG = { connectorBackend: 'http://connectors.test' } as never
 const URI = process.env.FORK_TEST_MONGO_URI
@@ -89,7 +90,9 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     source: Awaited<ReturnType<typeof seedChat>>['source'],
     messageId: string,
     fields: Parameters<typeof copySessionUpToMessage>[4] = { sessionType: 'chat' },
-  ) => {
+  ) =>
+    // As the fork route runs it: in the org of the request.
+    asRequestUser({ orgId: String(orgId), userId: String(owner) }, async () => {
     if (!useTransactions) {
       return copySessionUpToMessage(source, messageId, String(owner), String(orgId), fields, null)
     }
@@ -101,7 +104,7 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     } finally {
       await session.endSession()
     }
-  }
+  })
 
   it('copies a long thread in order across batches, with fresh contiguous seq and no feedback', async () => {
     const total = FORK_COPY_BATCH_SIZE * 2 + 50
@@ -142,6 +145,53 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
     expect(result.messageCount).to.equal(at)
     const last = await ChatSessionMessage.findOne({ sessionId: result.conversation._id }).sort({ seq: -1 }).lean()
     expect(last!.content).to.equal(`message ${at}`)
+  })
+
+  describe("a record already redacted: the fork never keeps its text, which the sweep would no longer find", () => {
+    const preview = 'deleted record preview'
+    const withPreview = [{ type: 'tool', toolName: 'search', resultPreview: preview, resultSummary: 's' }]
+    // What a fork that read the rows before the redaction cleared them, and the citation after it marked it, holds.
+    const seedRedacted = async (unknownRowsBefore: number) => {
+      const source = await ChatSession.create({ sessionType: 'chat', userId: owner, initiator: owner, orgId, title: 'Redacted' })
+      const citationId = (await Citation.create({
+        content: '', chunkIndex: 0, citationType: 'vectordb|document',
+        metadata: { origin: 'UPLOAD', mimeType: 'application/pdf', recordId: 'gone-1', orgId: String(orgId), recordName: '', recordDeleted: true },
+      }))._id
+      const rows = [
+        ...Array.from({ length: unknownRowsBefore }, () => ({ messageType: 'bot_response', content: 'before', parts: withPreview })),
+        { messageType: 'user_query', content: 'q' },
+        { messageType: 'bot_response', content: 'cites', citations: [{ citationId }], parts: withPreview, sourcesRead: { recordIds: ['gone-1'] } },
+        { messageType: 'bot_response', content: 'read it', parts: withPreview, sourcesRead: { recordIds: ['gone-1', 'kept'] } },
+        { messageType: 'bot_response', content: 'other', parts: withPreview, sourcesRead: { recordIds: ['kept'] } },
+        { messageType: 'bot_response', content: 'unknown', parts: withPreview },
+      ].map((r, i) => ({ ...r, seq: i + 1, sessionId: source._id, orgId }))
+      const inserted = await ChatSessionMessage.insertMany(rows, { ordered: true })
+      await ChatSession.updateOne({ _id: source._id }, { $set: { nextSeq: rows.length } })
+      return { source: (await ChatSession.findById(source._id))!, last: inserted[inserted.length - 1]! }
+    }
+
+    it('rows that cite or read it, and rows that cannot say what they read, lose their tool results', async () => {
+      const { source, last } = await seedRedacted(0)
+      const result = await fork(source, String(last._id))
+      const copied = await ChatSessionMessage.find({ sessionId: result.conversation._id as never })
+        .sort({ seq: 1 })
+        .lean<Array<{ content: string; parts?: unknown[] }>>()
+      const kept = copied.filter((m) => JSON.stringify(m.parts ?? []).includes(preview)).map((m) => m.content)
+      expect(kept).to.deep.equal(['other'])
+    })
+
+    it('a row that cannot say what it read, copied before the redacted citation was seen, fails the fork closed', async () => {
+      const { source, last } = await seedRedacted(FORK_COPY_BATCH_SIZE)
+      const before = await ChatSession.countDocuments({})
+      let error: { statusCode?: number } | undefined
+      try {
+        await fork(source, String(last._id))
+      } catch (e) {
+        error = e as { statusCode?: number }
+      }
+      expect(error?.statusCode).to.equal(409)
+      expect(await ChatSession.countDocuments({})).to.equal(before)
+    })
   })
 
   it('refuses a message from another session and leaves no new chat behind', async () => {

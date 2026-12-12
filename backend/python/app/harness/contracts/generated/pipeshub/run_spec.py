@@ -217,7 +217,7 @@ class ForkOf(BaseModel):
             alias='workspaceId',
             description="The parent's workspace the fork was taken from, and that its changes merge back into.",
             max_length=512,
-            pattern='^ws:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     revision: Annotated[
@@ -241,7 +241,7 @@ class Workspace(BaseModel):
             alias='workspaceId',
             description="The child's own workspace: a fork of its parent's, the only workspace it may write.",
             max_length=512,
-            pattern='^ws:\\S+:fork:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+:fork:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     fork_of: Annotated[ForkOf, Field(alias='forkOf')]
@@ -373,7 +373,7 @@ class Repository(BaseModel):
         Field(
             description="The repository's https URL, without credentials (https://github.com/owner/name).",
             max_length=2048,
-            pattern='^https://[^/@?#\\s]+/[^?#@\\s]+$',
+            pattern='^https://[^/@?#\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+/[^?#@\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     base_ref: Annotated[
@@ -423,10 +423,10 @@ class Deliverable1(BaseModel):
 
 
 class WorkerFeature(
-    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_labels', 'vendor_signin', 'workspace_forks']]
+    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
 ):
     root: Annotated[
-        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_labels', 'vendor_signin', 'workspace_forks'],
+        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
         Field(
             description="Every worker feature Node knows (worker-capabilities features): the harness core's run shapes (approval_edits, child_runs, steering, steering_by, steering_references) and PipesHub's. A feature is added here once workers advertise it."
         ),
@@ -444,7 +444,7 @@ class EnvironmentCachePath(RootModel[StrictStr]):
         Field(
             max_length=256,
             min_length=2,
-            pattern='^/\\S+$',
+            pattern='^/[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
             title='EnvironmentCachePath',
         ),
     ]

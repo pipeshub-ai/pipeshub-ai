@@ -32,6 +32,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
+    IncompleteSyncError,
 )
 from app.connectors.core.base.connector.failure_notices import (
     SyncIncompleteError,
@@ -57,6 +58,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -104,6 +107,13 @@ from .users import UsersSync
 
 AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 TOKEN_URL = "https://github.com/login/oauth/access_token"
+
+
+class GitHubSyncIncompleteError(SyncIncompleteError, IncompleteSyncError):
+    """A step of the run failed. It is both the notice class (``SyncIncompleteError``) and the
+    platform's "ran to the end, not everything read" class: the run fails, a full sync does not
+    start over from page 1 for ever (``full_sync_coverage`` below makes it owe one retry), and
+    nothing is unlinked."""
 
 
 @(
@@ -195,6 +205,8 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
             filter_type=FilterType.BOOLEAN, category=FilterCategory.INDEXING, default_value=True,
         ))
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field())
+        .add_filter_field(pinned_revisions_filter_field())
         .add_filter_field(FilterField(
             name=IndexingFilterKey.CODE_FILES.value,
             display_name="Index Code Files",
@@ -313,7 +325,7 @@ class GitHubTeamsConnector(BaseConnector):
         """
         if self.created_by:
             try:
-                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                 if creator and getattr(creator, "email", None):
                     self.creator_email = creator.email
             except Exception as e:
@@ -431,6 +443,7 @@ class GitHubTeamsConnector(BaseConnector):
             self.sync_filters, self.indexing_filters = await load_connector_filters(
                 self.config_service, "githubteams", self.connector_id, self.logger
             )
+            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
             self._require_scope_filter()
             self.logger.info("Starting sync of GitHub org members")
             await self.users.sync_users()
@@ -439,7 +452,7 @@ class GitHubTeamsConnector(BaseConnector):
             await self.projects.sync_all_repos()
             self.repos.timestamps.schedule()
             if self.projects.failures:
-                raise SyncIncompleteError(
+                raise GitHubSyncIncompleteError(
                     "GitHub Teams sync did not complete: " + "; ".join(self.projects.failures[:10])
                 )
         except Exception as e:
@@ -452,9 +465,15 @@ class GitHubTeamsConnector(BaseConnector):
         """An issue or pull request last updated before the "updated since" window is not
         listed, not gone: one created before the window keeps its links after a full
         sync. A sync that skipped part of GitHub raises (``run_sync``), so a full sync
-        that returns read everything it was asked to."""
+        that returns read everything it was asked to, except one that failed a step
+        (``run_sync`` then raises ``GitHubSyncIncompleteError``): that one is incomplete, so
+        nothing is unlinked, the failed repository's records stay, and the platform owes one
+        retry, not one per retry."""
         start = sync_window_start(self.sync_filters)
-        return FullSyncCoverage(window_start_ms=int(start.timestamp() * 1000) if start else None)
+        return FullSyncCoverage(
+            complete=not self.projects.failures,
+            window_start_ms=int(start.timestamp() * 1000) if start else None,
+        )
 
     def _require_scope_filter(self) -> None:
         """Refuse to sync without a repository or organization filter.

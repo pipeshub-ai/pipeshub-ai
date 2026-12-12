@@ -84,7 +84,10 @@ describe('approvals in a shared session, two users (SS2 AP-1, AP-2)', () => {
   /** The real decision service over the store's roles; the resolution itself is recorded. */
   const decide = (run: HarnessRun, actorId: string, decision: PersonDecision) =>
     new SessionInteractionService({
-      executions: { get: (orgId: string, runId: string) => store.get(orgId, runId) } as never,
+      executions: {
+        get: (orgId: string, runId: string) => store.get(orgId, runId),
+        notApprovableAsks: async () => new Map(),
+      } as never,
       interactions: {
         resolve: async (command: { by: string; decision: string }) => {
           resolved.push({ by: command.by, decision: command.decision });

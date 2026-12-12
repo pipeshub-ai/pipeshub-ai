@@ -39,6 +39,9 @@ class AclRead:
     permissions: tuple[Permission, ...] = ()
     # The failed response or exception, for the caller's read-complete bookkeeping (a 401 settles the account).
     failure: Optional[object] = field(default=None, compare=False)
+    # No collaborator was read because there is no licence key: complete for the grants (the processor keeps the
+    # stored ones), but it says nothing about who the item is shared with.
+    gated: bool = False
 
     @property
     def complete(self) -> bool:
@@ -48,6 +51,11 @@ class AclRead:
     def none_listed(cls) -> "AclRead":
         """Box says the item has no collaboration (``has_collaborations`` false): a complete, empty list, read for free."""
         return cls(AclStatus.FULL)
+
+    @classmethod
+    def not_read_without_licence(cls) -> "AclRead":
+        """No collaborator read, by the licence gate: complete and empty for the grants, unknown for ``shared_with``."""
+        return cls(AclStatus.FULL, gated=True)
 
 
 def has_no_collaborations(entry: Mapping[str, Any]) -> bool:

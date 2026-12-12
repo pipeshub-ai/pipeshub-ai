@@ -24,17 +24,21 @@ flowchart LR
 | Path | What it holds |
 | --- | --- |
 | `conftest.py` | Environment, the guard plugin, mocks for absent packages, autouse resets, `mock_graph_provider`, `mock_vector_db_service`, `mock_config_service`, the `stress` skip |
-| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch) |
+| `unit/conftest.py` | Unit-only autouse fixtures (no table-model download, paid-cache writes on, config epoch, the AI mode of a mock config) |
+| `support/mock_config_ai_mode.py` | A mock configuration service reads as cloud to the AI-mode resolver; resets the AI mode's process state after each test |
+| `support/ai_mode_world.py`, `support/fake_llama.py` | A configuration service with a settable AI mode, and a fake llama.cpp (per-slot prompt cache) behind `httpx.MockTransport` |
 | `support/sys_modules_guard.py` | Fails a test or a module import that leaves `sys.modules` changed |
 | `support/fresh_module.py` | `fresh_copy(module)`: a private copy of a module, in place of `importlib.reload` |
-| `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `assert_not_logged_mock` |
+| `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
 | `support/eventually.py` | `until(predicate)` and `done_without_waiting(coro)`: wait without a fixed sleep |
+| `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
+| `support/knowledge_fetch.py` | The knowledge-graph fetch suites' shared setup: stored records, a stand-in context (Cloud or cpu), the fetch run end to end, and readers of what it showed |
 | `support/` (the rest) | Shared fakes and worlds: graph, vector, Redis, Kafka, config, LLM server, storage |
 | `hang_dump.py` | Keeps the `faulthandler_timeout` stack dump armed through a failed test's teardown |
 | `unit/core/test_org_context_guards.py`, `org_context_baseline.json` | Per-file ratchet over all of `app/`: direct org reads and bare `create_task` |
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
-| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py` | Tests of the helpers above |
+| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 
@@ -46,9 +50,13 @@ flowchart LR
 
 **Only absent packages are mocked at import.** `_ensure_module` in `conftest.py` mocks a name in `_OPTIONAL_PACKAGES` only when it does not import. A name added to `_MOCK_PACKAGE_NAMES` directly (as `docling_parse` is) is a mock even when installed, which replaces its real behaviour for the whole suite; stubbing a package in a test trips the guard.
 
-**Check logs with `tests/support/log_capture.py`, not hand-rolled string checks.** `failure_line(records, event, error_class, level, *values, handler=...)` checks a `log_failure` line is the only one, at the right class and level, with no error text or `exc_info`; with `handler` it also checks the failure was logged once. `assert_text_free` and `assert_not_logged` search the message, fields and stack, ignore case, and fail when nothing was logged. Use `assert_not_logged_mock` for a `Mock` logger, and `graph_read_errors.SENTINELS` as the values for a graph read failure. Rules: [docs/logging.md, "Failures"](../../../docs/logging.md#failures) and ["Personal data"](../../../docs/logging.md#personal-data).
+**Check logs with `tests/support/log_capture.py`, not hand-rolled string checks.** `failure_line(records, event, error_class, level, *values, handler=...)` checks a `log_failure` line is the only one, at the right class and level, with no error text or `exc_info`; with `handler` it also checks the failure was logged once. `assert_text_free` and `assert_not_logged` search the message, fields and stack, ignore case, and fail when nothing was logged. `logged_line(records, level, *values)` returns the one line at `level` that holds every value. Use `assert_not_logged_mock` for a `Mock` logger, and `graph_read_errors.SENTINELS` as the values for a graph read failure. Rules: [docs/logging.md, "Failures"](../../../docs/logging.md#failures) and ["Personal data"](../../../docs/logging.md#personal-data).
 
 **Reset process-wide state you add.** A new module-level singleton, memo or budget that one test can change needs a reset, as the autouse fixtures in `conftest.py` do for theirs, or later tests on the same worker inherit it.
+
+**Undo a test's own patches with `monkeypatch.context()`, not `monkeypatch.undo()`.** Autouse fixtures, in `conftest.py` and in the test's own module, patch through the same `monkeypatch` the test gets, so `undo()` also drops their patches: after it, a scope back-fill reached the real membership token store with nothing registered and failed (`test_scope_rewrite_stores.py`, held-up writer).
+
+**Never give an `anyio`-marked test an async fixture.** `pytest.ini` sets `asyncio_mode = auto`, so pytest-asyncio and anyio can both run an async fixture, and which one does depends on the order the plugins are registered. That order is the order of the `dist-info` folders in `site-packages`, which differs between machines. When pytest-asyncio wins, the fixture runs on a different event loop from the test, and a server the fixture started (such as `git_sync_rig`'s host) never answers. Use plain pytest-asyncio (no `anyio` mark) for a test with an async fixture.
 
 **Wait on an event, never a fixed sleep.** Use `until(...)` or `done_without_waiting(...)` from `support/eventually.py`, a done callback or an `asyncio.Event`.
 
@@ -65,6 +73,7 @@ flowchart LR
 | `docker` | The `sandbox-live` job in `unit-test.yml` (`pytest -m docker`); skips elsewhere |
 | `stress` | Skipped unless `-m stress` or `RUN_STRESS_TESTS=1` (`conftest.py`); `stress-nightly.yml` |
 | `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
+| `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
 | `redis_restart` | By hand; deselected in CI |
 
@@ -111,6 +120,11 @@ pytest tests/unit -m stress                                       # what stress-
 ```
 
 Service-backed folders and their environment variables are listed in the workflow that runs them (`backend-matrix.yml`, `pg-runtime.yml`, `permission-conformance.yml`).
+
+The modules shard of `unit-test.yml` also runs two OCR lanes with the real engines installed:
+
+- `tests/unit/modules/ocr/real_tools` with `PIPESHUB_REQUIRE_OCR_TOOLS=1`, so a missing tool fails instead of skipping; the repo-root `scripts/assert_no_skips.py` then checks each suite's test count.
+- `tests/unit/modules/ocr/memory_limit` inside a real memory limit: `scripts/run_in_memory_limit.sh 1500` (repo root) starts a systemd scope (MemoryMax, no swap, OOMPolicy=continue so an OOM kill inside it ends only that process) as the runner's user, and the script refuses to run unless the limit, the swap cap and the uid hold. It runs with `--noconftest`, so nothing the shared conftest loads counts against the limit; the documents come from `python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit DIR`, made before the scope starts. A plain `pytest` run skips it.
 
 ## Keeping this file true
 
