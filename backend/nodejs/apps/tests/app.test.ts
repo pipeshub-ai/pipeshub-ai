@@ -1372,6 +1372,32 @@ describe('Application', () => {
       expect(mockLogger.warn.calledWithMatch('Stopped answers still running after the drain', { stopped: 1, drainMs: 30 })).to.be.true;
     });
 
+    it('j16: keeps the answers\' event streams open until each run has finished or been stopped', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '30';
+      const order: string[] = [];
+      (app as any).drains.splice(0, Infinity, {
+        drain: async (_deadlineMs: number, streamsUntil?: Promise<unknown>) => {
+          order.push('listener closed');
+          await streamsUntil;
+          order.push('streams cut');
+        },
+      });
+      const finishes = trackRun(async () => { order.push('stopped early'); });
+      trackRun(async () => { order.push('run stopped'); });
+      sandbox.stub(editionBoot, 'stop').callsFake(async () => { order.push('edition stopped'); });
+      // This one ends within the drain: its last frame is written on a stream still open.
+      setTimeout(() => {
+        order.push('run finished');
+        finishes();
+      }, 5);
+
+      await app.stop();
+
+      // Cutting the streams first would lose both runs' last frames (RUN_FINISHED, and the stopped run's RUN_ERROR).
+      expect(order).to.deep.equal(['listener closed', 'run finished', 'run stopped', 'streams cut', 'edition stopped']);
+    });
+
     it('waits at most 10 s for a schedule-repair pass, however long the drain (Helm drains 240 s of a 300 s grace)', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';
