@@ -2862,6 +2862,20 @@ EOF
   out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=16G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)"
   [[ "$out" != *"is below the"* ]] && pass "the 26B model with a 16G limit passes the floor" \
     || fail "the 26B model with a 16G limit passes the floor"
+  # A new install sizes the app for the model's limit before it writes anything: a limit the model cannot run under
+  # is refused there, and no app limit sized for it is saved.
+  rm -f "$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MODEL_FILE=gemma-4-26B_q4_0-it.gguf bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && fail "a new install with the 26B model under the default limit is refused" \
+    || check "a new install with the 26B model under the default limit is refused" "$out" "below the 16384 MB gemma-4-26B_q4_0-it.gguf holds"
+  [[ ! -f "$work/.env" ]] || ! grep -q '^APP_MEMORY_LIMIT=' "$work/.env" && pass "and saves no app memory limit" \
+    || fail "and saves no app memory limit: $(grep '^APP_MEMORY_LIMIT=' "$work/.env")"
+  # The accepted run reads this machine's memory (a CI runner may have 16 GB): a limit any test host has.
+  rm -f "$work/.env"
+  out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=8G bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
+    && pass "a new install with a limit that holds the model installs" \
+    || fail "a new install with a limit that holds the model installs: $(tail -3 <<<"$out")"
+  check "and sizes the app around the model's 8G limit" "$out" "and 8192M for the local model"
   # 0 is no limit to Compose: accepted, with a warning that the model may then be swapped out.
   fresh; out="$(cd "$work" && LOCAL_LLM_MEMORY_LIMIT=0 bash ./install.sh --ai-mode cpu --yes --print-env-only 2>&1)" \
     && pass "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted" || fail "LOCAL_LLM_MEMORY_LIMIT=0 (no limit) is accepted"
@@ -3222,6 +3236,11 @@ ai_keys='^(PIPESHUB_AI_MODE|PIPESHUB_PRIVATE_AI_MODES|PIPESHUB_LOCAL_LLM_URL|LOC
     [[ "$out" != *"$key"* ]] && pass "$label never prints the key" || fail "$label never prints the key"
   done
   check_exact "a re-run writes a lost key file again, with the same key" "$(cat "$work/local-ai/api-key" 2>/dev/null)" "$key"
+  # A setting the admin saved as an export line is kept too, even when the shell holds the same name.
+  printf 'export LOCAL_LLM_THREADS=6\n' >>"$work/.env"
+  (cd "$work" && LOCAL_LLM_THREADS=2 bash ./install.sh --reconfigure --yes --print-env-only </dev/null >/dev/null 2>&1)
+  check_exact "--reconfigure keeps a Private AI mode setting saved as an export line" \
+    "$(grep -E '^(export )?LOCAL_LLM_THREADS=' "$work/.env" | tail -1)" "LOCAL_LLM_THREADS=6"
 )
 (
   work="$TMP_ROOT/model-url-keep"; mkdir -p "$work/scripts"
@@ -3630,6 +3649,93 @@ echo "== In-tree installer: prefetch_private_models (real function, stubbed Dock
   first="$(grep -n -E '^  prefetch_private_models( --build)?$' "$INNER_INSTALLER" | head -1 | cut -d: -f1)"
   [[ -n "$env_only" && -n "$first" && "$env_only" -lt "$first" ]] && pass "--print-env-only stops before any fetch" \
     || fail "--print-env-only stops before any fetch"
+)
+
+# The app's memory recommendation leaves out the bundled local model server's limit when that server runs on this
+# host: it keeps its weights in memory with no swap. Without it the recommendation is what it always was.
+(
+  for f in _parse_mem_mb local_llm_resident_mb local_llm_memory_mb recommended_app_memory_mb ai_mode_uses_bundled_server \
+           launch_env_val env_assignments; do
+    eval "$(extract_fn "$f" "$INNER_INSTALLER")"
+  done
+  eval "$(grep -E '^(_SIBLING_MEMORY_RESERVE|_APP_MEMORY_FLOOR|_APP_MEMORY_CAP|LOCAL_LLM_RESIDENT)_MB=' "$INNER_INSTALLER")"
+  warn() { printf 'WARN %s\n' "$*"; }
+  _saved_env_val() { :; }
+  _unquote() { printf '%s' "$1"; }
+  ai_mode_floor() { printf '%s' "${FLOOR:-}"; }
+  IS_MACOS=false; IS_WINDOWS=false; CLI_AI_MODE=""; CLI_MODEL_URL=""; unset LOCAL_LLM_MEMORY_LIMIT LOCAL_LLM_MODEL_FILE ENV_FILE PIPESHUB_ENV_EXTRA
+  rec() { recommended_app_memory_mb 2>/dev/null; }
+  for pair in 8192:6144 16384:12288 32768:28672 65536:32768; do
+    out="$(FLOOR=""; TOTAL_RAM_MB="${pair%%:*}"; rec)"
+    check_exact "no local model: ${pair%%:*} MB of RAM still gives the app ${pair#*:} MB" "$out" "${pair#*:}"
+  done
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; CLI_MODEL_URL=http://10.0.0.5:8080/v1; rec)"
+  check_exact "cpu mode with the model on another machine reserves nothing for it" "$out" "12288"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; rec)"
+  check_exact "cpu mode on 32 GB: the local model's default 12G limit is left out" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=24576; LOCAL_LLM_MEMORY_LIMIT=8G; rec)"
+  check_exact "cpu mode: the local model's own LOCAL_LLM_MEMORY_LIMIT is left out" "$out" "12288"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=0; rec)"
+  check_exact "cpu mode with no model limit still leaves out what the model holds" "$out" "22528"
+  # A saved .env is sourced over the shell's variables before launch: its model, limit and URL are the ones that run.
+  # The saved .env as a file, read by the installer's own _saved_env_val: a key given as empty is written as KEY=.
+  saved() {
+    ENV_FILE="$TMP_ROOT/saved-$BASHPID.env"; : > "$ENV_FILE"
+    [[ -n "${S_LIMIT+x}" ]] && echo "LOCAL_LLM_MEMORY_LIMIT=$S_LIMIT" >> "$ENV_FILE"
+    [[ -n "${S_MODEL+x}" ]] && echo "LOCAL_LLM_MODEL_FILE=$S_MODEL" >> "$ENV_FILE"
+    [[ -n "${S_URL+x}" ]] && echo "PIPESHUB_LOCAL_LLM_URL=$S_URL" >> "$ENV_FILE"
+    [[ -n "${S_RAW+x}" ]] && printf '%s\n' "$S_RAW" >> "$ENV_FILE"
+    eval "$(grep -E '^_saved_env_(val|has)\(\) \{' "$INNER_INSTALLER")"
+  }
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=20G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over an exported one" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_LIMIT=0; S_MODEL=gemma-4-26B_q4_0-it.gguf; saved; rec)"
+  check_exact "no model limit: the saved model's resident size is left out" "$out" "12288"
+  printf 'LOCAL_LLM_MEMORY_LIMIT=20G\n' > "$TMP_ROOT/env-extra"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT from PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
+  printf "NOTE='first\nLOCAL_LLM_MEMORY_LIMIT=8G\nlast'\n" > "$TMP_ROOT/env-extra-multiline"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=20G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-multiline"; rec)"
+  check_exact "a line inside a multi-line PIPESHUB_ENV_EXTRA value is not a setting" "$out" "8192"
+  # An escaped quote does not end a double-quoted value; a single-quoted one has no escapes.
+  printf '%s\n' 'NOTE="first' '\"' "FAKE='payload" 'last"' 'LOCAL_LLM_MEMORY_LIMIT=20G' 'A="x \\"' "C='a\\'" 'D=2' \
+    > "$TMP_ROOT/env-extra-escaped"
+  check_exact "env_assignments reads past an escaped quote, not into the payload" \
+    "$(env_assignments "$TMP_ROOT/env-extra-escaped" | cut -d= -f1 | tr '\n' ' ')" "NOTE LOCAL_LLM_MEMORY_LIMIT A C D "
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra-escaped"; rec)"
+  check_exact "a limit after a value with an escaped quote in PIPESHUB_ENV_EXTRA is the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; PIPESHUB_ENV_EXTRA="$TMP_ROOT/env-extra"; S_LIMIT=8G; saved; rec)"
+  check_exact "a saved LOCAL_LLM_MEMORY_LIMIT wins over PIPESHUB_ENV_EXTRA" "$out" "20480"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW='export LOCAL_LLM_MEMORY_LIMIT=20G'; saved; rec)"
+  check_exact "a saved export LOCAL_LLM_MEMORY_LIMIT line is the one sized for" "$out" "8192"
+  # Past the pipe buffer: the key comes first and 48 KB of other assignments follow it.
+  _filler="$(for i in $(seq 1 1600); do printf 'FILLER_%04d=0123456789abcdef0123\n' "$i"; done)"
+  out="$(set -o pipefail; FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G
+    S_RAW="export LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"$_filler"; saved; rec)"
+  check_exact "a saved limit before 48 KB of other settings is still the one sized for" "$out" "8192"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_RAW="NOTE='first"$'\n'"LOCAL_LLM_MEMORY_LIMIT=20G"$'\n'"last'"; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT line inside a saved multi-line value is not a setting" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; LOCAL_LLM_MEMORY_LIMIT=8G; S_LIMIT=; saved; rec)"
+  check_exact "a LOCAL_LLM_MEMORY_LIMIT saved as empty is the default 12G, not an exported one" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; S_URL=http://local-llm:8080/v1/; saved; rec)"
+  check_exact "a saved bundled URL with a trailing slash is the local model" "$out" "16384"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=32768; CLI_MODEL_URL=http://local-llm:8080/v1/; rec)"
+  check_exact "an explicit --model-url is taken as given" "$out" "28672"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; recommended_app_memory_mb 2>&1 >/dev/null)"
+  check "cpu mode on a small host says the limits add up to more than the machine has" "$out" \
+    "This machine has 16384 MB of memory, less than the 22528 MB the app (at least 6144 MB), the local model (12288 MB, LOCAL_LLM_MEMORY_LIMIT)"
+  out="$(FLOOR=cpu; TOTAL_RAM_MB=16384; rec)"
+  check_exact "cpu mode on a small host keeps the app's floor" "$out" "6144"
+  out="$(FLOOR=""; TOTAL_RAM_MB=8192; recommended_app_memory_mb 2>&1 >/dev/null)"
+  check_exact "no local model: a small host gets the floor without a new warning" "$out" ""
+  # Called while the wizard runs, before the rest of the script is read: every function it needs is defined above it.
+  call="$(grep -n '_derived_app_mem_mb="$(recommended_app_memory_mb)"' "$INNER_INSTALLER" | cut -d: -f1)"
+  for f in _parse_mem_mb local_llm_memory_mb local_llm_resident_mb ai_mode_floor ai_mode_uses_bundled_server launch_env_val \
+           env_assignments; do
+    def="$(grep -n "^${f}() {" "$INNER_INSTALLER" | cut -d: -f1)"
+    [[ -n "$def" && -n "$call" && "$def" -lt "$call" ]] && pass "$f is defined before the app's memory is sized" \
+      || fail "$f is defined before the app's memory is sized"
+  done
 )
 
 PASS="$(wc -l <"$PASS_FILE" | tr -d ' ')"

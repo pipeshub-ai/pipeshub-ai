@@ -124,9 +124,25 @@ INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
+# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# Inside double quotes \" and \\ are escapes, so an escaped quote does not end the value; single quotes have none.
+env_assignments() {
+  awk '
+    function closes(s, c) { if (c == "\"") { gsub(/\\\\/, "", s); gsub(/\\"/, "", s) } return index(s, c) }
+    q != "" { if (closes($0, q)) q = ""; next }
+    { sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$1"
+}
+
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
-_saved_env_val() { [[ -f "$ENV_FILE" ]] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+# Read through env_assignments, as Compose reads the file: an `export KEY=` line counts, a line inside a quoted value does not.
+_saved_env_val() { [[ -f "$ENV_FILE" ]] && env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -1 | cut -d= -f2- || true; }
+# Whether the saved .env assigns KEY, even to an empty value. The stream is read to its end: under pipefail a grep -q
+# that stops at the first match would leave awk writing into a closed pipe, and a large .env would read as "absent".
+_saved_env_has() { [[ -f "$ENV_FILE" && -n "$(env_assignments "$ENV_FILE" | grep -E "^$1=" | tail -n 1)" ]]; }
 # A .env value as Compose reads it: KEY="value" and KEY='value' without the quotes (and anything after the closing
 # one, such as a comment), an unquoted value without a ` # comment` and the blanks before it.
 _unquote() {
@@ -684,16 +700,6 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
-env_assignments() {
-  awk '
-    q != "" { if (index($0, q)) q = ""; next }
-    { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
-}
-
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
 get_existing_val() {
   local key="$1" default="$2" val=""
@@ -771,11 +777,61 @@ _APP_MEMORY_CAP_MB=32768
 # OOM-killing the container.
 _APP_SWAP_HEADROOM_MB=6144
 
+# A setting as the launch will read it, for code that runs before .env is written and sourced over the shell's
+# variables: the saved .env's value (the wizard keeps it), else the PIPESHUB_ENV_EXTRA file's (appended to a new .env,
+# and refused there for a key the installer writes), else the shell's.
+# A key written with no value (KEY=) is set to empty there and wins as such: the caller applies its own default.
+launch_env_val() {
+  local line
+  if [[ -n "${ENV_FILE:-}" ]] && _saved_env_has "$1"; then
+    _unquote "$(_saved_env_val "$1")"
+    return 0
+  fi
+  if [[ -n "${PIPESHUB_ENV_EXTRA:-}" && -f "$PIPESHUB_ENV_EXTRA" ]]; then
+    # Through env_assignments: a line inside a multi-line quoted value is part of that value, not a setting.
+    line="$(env_assignments "$PIPESHUB_ENV_EXTRA" | grep -E "^$1=" | tail -1 || true)"
+    if [[ -n "$line" ]]; then
+      _unquote "${line#*=}"
+      return 0
+    fi
+  fi
+  printf '%s' "${!1:-}"
+}
+
+# The bundled local model server's memory limit in MB when it runs on this host (profile local-ai, as opt_in_profiles
+# decides), else 0. It keeps its weights in memory with no swap, so none of it is the app's. A limit of 0 (none) still
+# holds the model's resident size; a size Compose cannot read counts as the default, which apply_ai_mode then refuses.
+local_llm_memory_mb() {
+  if [[ "$(ai_mode_floor)" != cpu ]] || ! ai_mode_uses_bundled_server; then echo 0; return 0; fi
+  local limit model mb
+  limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; limit="${limit:-12G}"
+  model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"; model="${model:-gemma-4-E4B_q4_0-it.gguf}"
+  mb="$(_parse_mem_mb "$limit")" || mb="$(_parse_mem_mb 12G)"
+  (( mb > 0 )) || mb="$(local_llm_resident_mb "$model")"
+  echo "$mb"
+}
+
+# Refuse a local model memory limit the server cannot run under (args: limit model_file). No swap: a limit below what
+# the server holds restarts it in a loop, and a host smaller than the limit takes memory from the other services or
+# kills them. A size this cannot read is refused, so the floor always holds. 0 is no limit, and passes.
+check_local_llm_memory_limit() {
+  local limit_mb floor_mb
+  floor_mb="$(local_llm_resident_mb "$2")"
+  limit_mb="$(_parse_mem_mb "$1")" || die "LOCAL_LLM_MEMORY_LIMIT ($1) is not a size Compose reads (a number, then \
+optionally b, k, m, g, t or p, with or without i and b, such as 12G or 12GiB). Fix it in .env or unset it (default 12G)."
+  [[ "$limit_mb" == 0 ]] && return 0
+  (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT ($1) is below the ${floor_mb} MB $2 holds in memory (it \
+gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
+  (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
+than the local model's LOCAL_LLM_MEMORY_LIMIT ($1), which it keeps in memory with no swap. Use a larger machine, \
+or run the model on its own machine (deployment/model-server, --model-url)."
+}
+
 # Largest APP_MEMORY_LIMIT this machine can give the app container, in MB.
 # Echoes nothing when the available memory cannot be determined, so the caller
 # falls back to the compose default rather than guessing.
 recommended_app_memory_mb() {
-  local available_mb=0 derived
+  local available_mb=0 derived llm_mb
   # On Docker Desktop the VM is the real ceiling, not host RAM: the host may
   # have 64 GB while the VM is capped at 8.
   if $IS_MACOS || $IS_WINDOWS; then
@@ -786,11 +842,51 @@ recommended_app_memory_mb() {
   fi
   (( available_mb > 0 )) || return 0
 
-  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB ))
-  (( derived < _APP_MEMORY_FLOOR_MB )) && derived=$_APP_MEMORY_FLOOR_MB
+  llm_mb="$(local_llm_memory_mb)"
+  derived=$(( available_mb - _SIBLING_MEMORY_RESERVE_MB - llm_mb ))
+  if (( derived < _APP_MEMORY_FLOOR_MB )); then
+    # Without the local model the floor is the historical default and says nothing; with it the limits add up to more
+    # than the machine has, and the kernel kills one of them under load.
+    (( llm_mb > 0 )) && warn "This machine has ${available_mb} MB of memory, less than the $(( _APP_MEMORY_FLOOR_MB \
++ _SIBLING_MEMORY_RESERVE_MB + llm_mb )) MB the app (at least ${_APP_MEMORY_FLOOR_MB} MB), the local model \
+(${llm_mb} MB, LOCAL_LLM_MEMORY_LIMIT) and the datastores (${_SIBLING_MEMORY_RESERVE_MB} MB) need together. Use a larger \
+machine, or run the model on its own machine (deployment/model-server, --model-url)." >&2
+    derived=$_APP_MEMORY_FLOOR_MB
+  fi
   (( derived > _APP_MEMORY_CAP_MB )) && derived=$_APP_MEMORY_CAP_MB
   # Whole gigabytes: the value goes into .env for humans to read and edit.
   echo $(( derived / 1024 * 1024 ))
+}
+
+# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
+# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
+# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
+# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
+# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
+_parse_mem_mb() {
+  local v="$1" num sfx mul
+  [[ "$v" == *[0-9.\ ]* ]] || return 1
+  sfx="${v##*[0-9. ]}"
+  num="${v%"$sfx"}"
+  [[ "$num" == *" " ]] && num="${num% }"
+  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
+  case "$sfx" in
+    ""|b) mul=1 ;;
+    k|kb|kib) mul=1024 ;;
+    m|mb|mib) mul=1048576 ;;
+    g|gb|gib) mul=1073741824 ;;
+    t|tb|tib) mul=1099511627776 ;;
+    p|pb|pib) mul=1125899906842624 ;;
+    *) return 1 ;;
+  esac
+  awk -v n="$num" -v m="$mul" 'BEGIN {
+    b = n * m
+    if (b < 0 || b > 9223372036854775808) exit 1
+    b = int(b); mib = int(b / 1048576)
+    if (mib == 0 && b > 0) mib = 1
+    printf "%.0f\n", mib
+  }'
 }
 
 optional_env_line() {
@@ -917,7 +1013,8 @@ LOCAL_LLM_KEY_STARTED="${SCRIPT_DIR}/local-ai/.key-started"
 # Whether this install runs its own model server (profile local-ai) rather than one on another machine.
 ai_mode_uses_bundled_server() {
   local url="$CLI_MODEL_URL"
-  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")"
+  # The saved URL is compared as apply_ai_mode reads it (no trailing slash); an explicit --model-url is taken as given.
+  [[ -z "$url" && -z "$CLI_AI_MODE" ]] && url="$(_unquote "$(_saved_env_val PIPESHUB_LOCAL_LLM_URL)")" && url="${url%/}"
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
@@ -1060,23 +1157,11 @@ whose image labels cannot be read, set PIPESHUB_IMAGE_CAPABILITIES."
 which you are not in, or which cannot be checked. Re-run with sudo (the key then belongs to the model server's own \
 user, 0600), or set LOCAL_LLM_GID to a group only you are in."
     fi
-    # No swap: a limit below what the server holds restarts it in a loop, and a host smaller than the limit takes
-    # memory from the other services or kills them. A size this cannot read is refused, so the floor always holds.
-    local limit_mb floor_mb model_file="${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
-    floor_mb="$(local_llm_resident_mb "$model_file")"
-    limit_mb="$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT}) \
-is not a size Compose reads (a number, then optionally b, k, m, g, t or p, with or without i and b, such as 12G or \
-12GiB). Fix it in .env or unset it (default 12G)."
-    if [[ "$limit_mb" == 0 ]]; then
+    check_local_llm_memory_limit "${LOCAL_LLM_MEMORY_LIMIT:-12G}" "${LOCAL_LLM_MODEL_FILE:-gemma-4-E4B_q4_0-it.gguf}"
+    if [[ "$(_parse_mem_mb "${LOCAL_LLM_MEMORY_LIMIT:-12G}")" == 0 ]]; then
       # Compose reads 0 as no limit: nothing can restart the server for its size, but its memory may be swapped out.
       warn "LOCAL_LLM_MEMORY_LIMIT=${LOCAL_LLM_MEMORY_LIMIT} sets no memory limit on the local model, so its weights \
 may be swapped out and answers slow to a crawl. Set a size (default 12G) to keep it in memory."
-    else
-      (( limit_mb >= floor_mb )) || die "LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}) is below the \
-${floor_mb} MB ${model_file} holds in memory (it gets no swap). Raise it in .env, or unset it (default 12G) for the default model."
-      (( ${TOTAL_RAM_MB:-0} == 0 || TOTAL_RAM_MB >= limit_mb )) || die "This machine has ${TOTAL_RAM_MB} MB of RAM, less \
-than the local model's LOCAL_LLM_MEMORY_LIMIT (${LOCAL_LLM_MEMORY_LIMIT:-12G}), which it keeps in memory with no swap. \
-Use a larger machine, or run the model on its own machine (deployment/model-server, --model-url)."
     fi
   fi
   ai_mode_set_env PIPESHUB_AI_MODE "$(ai_mode_floor)"
@@ -3855,7 +3940,7 @@ if ! ${SKIP_WIZARD:-false}; then
             LOCAL_LLM_GID LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR LOCAL_LLM_SLOTS LOCAL_LLM_CTX LOCAL_LLM_THREADS \
             LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
             EMBEDDING_SERVER_THREADS; do
-    if [[ -f "$ENV_FILE" ]] && grep -qE "^${_k}=" "$ENV_FILE"; then
+    if _saved_env_has "$_k"; then
       AI_MODE_ENV_LINES="${AI_MODE_ENV_LINES}${_k}=$(get_existing_val "$_k" "")"$'\n'
     fi
   done
@@ -3870,10 +3955,17 @@ if ! ${SKIP_WIZARD:-false}; then
   APP_MEMORY_LIMIT="$(get_existing_val APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
   APP_MEMSWAP_LIMIT="$(get_existing_val APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
+    # The size leaves room for the local model's limit: one apply_ai_mode would refuse later is refused here, before
+    # anything is written, so no app limit sized for it is saved.
+    if [[ "$(local_llm_memory_mb)" != 0 ]]; then
+      _llm_limit="$(launch_env_val LOCAL_LLM_MEMORY_LIMIT)"; _llm_model="$(launch_env_val LOCAL_LLM_MODEL_FILE)"
+      check_local_llm_memory_limit "${_llm_limit:-12G}" "${_llm_model:-gemma-4-E4B_q4_0-it.gguf}"
+    fi
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
       APP_MEMORY_LIMIT="$(( _derived_app_mem_mb / 1024 ))G"
-      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
+      _llm_mem_mb="$(local_llm_memory_mb)"
+      info "Sizing app container memory: APP_MEMORY_LIMIT=${APP_MEMORY_LIMIT} (reserving $(( _SIBLING_MEMORY_RESERVE_MB / 1024 ))G for the datastores and OS$( (( _llm_mem_mb > 0 )) && printf ', and %sM for the local model' "$_llm_mem_mb")). Override by setting APP_MEMORY_LIMIT before running, or edit .env."
       if [[ -z "$APP_MEMSWAP_LIMIT" ]]; then
         APP_MEMSWAP_LIMIT="$(( (_derived_app_mem_mb + _APP_SWAP_HEADROOM_MB) / 1024 ))G"
       fi
@@ -4263,36 +4355,6 @@ PROJECT_NAME="$_project_name"
 # otherwise only surface as a cryptic Docker error at container start. Only
 # checked for sizes _parse_mem_mb reads — anything else (e.g. -1) is left to
 # Docker's own validation.
-# Whole MiB in a size as Compose reads it (go-units RAMInBytes): a decimal number (a fraction or exponent allowed), an
-# optional space, then optionally b, or k, m, g, t or p followed by nothing, b or ib, in any case; binary multiples; a
-# bare number is bytes. 0 means no limit and prints 0; any other size under 1 MiB prints 1. Status 1 for anything
-# Compose refuses: no number, a negative one, another suffix, or more bytes than fit in 64 bits.
-# shortcut: hexadecimal floats (0x1p4g), which Go also parses, are refused; nobody writes a memory size so.
-_parse_mem_mb() {
-  local v="$1" num sfx mul
-  [[ "$v" == *[0-9.\ ]* ]] || return 1
-  sfx="${v##*[0-9. ]}"
-  num="${v%"$sfx"}"
-  [[ "$num" == *" " ]] && num="${num% }"
-  [[ "$num" =~ ^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
-  sfx="$(printf '%s' "$sfx" | tr 'A-Z' 'a-z')"
-  case "$sfx" in
-    ""|b) mul=1 ;;
-    k|kb|kib) mul=1024 ;;
-    m|mb|mib) mul=1048576 ;;
-    g|gb|gib) mul=1073741824 ;;
-    t|tb|tib) mul=1099511627776 ;;
-    p|pb|pib) mul=1125899906842624 ;;
-    *) return 1 ;;
-  esac
-  awk -v n="$num" -v m="$mul" 'BEGIN {
-    b = n * m
-    if (b < 0 || b > 9223372036854775808) exit 1
-    b = int(b); mib = int(b / 1048576)
-    if (mib == 0 && b > 0) mib = 1
-    printf "%.0f\n", mib
-  }'
-}
 _app_mem_mb="$(_parse_mem_mb "${APP_MEMORY_LIMIT:-10G}")" || _app_mem_mb=""
 _app_memswap_mb="$(_parse_mem_mb "${APP_MEMSWAP_LIMIT:-16G}")" || _app_memswap_mb=""
 # 0 is Docker's "not set" (no swap limit of its own): only a positive swap limit is compared.
