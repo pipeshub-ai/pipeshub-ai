@@ -993,7 +993,9 @@ class SystemResourceProbe:
                 mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
             )
         except Exception as exc:
-            from app.utils.error_class import log_failure  # imported here: the lane child processes import this module and must print nothing
+            from app.utils.error_class import (
+                log_failure,  # imported here: the lane child processes import this module and must print nothing
+            )
 
             log_failure(logger, "probe.peek_failed", exc, note="falling back to a default snapshot")
             return ResourceSnapshot(

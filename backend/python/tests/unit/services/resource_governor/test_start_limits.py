@@ -523,7 +523,7 @@ async def test_the_looks_peek_and_never_take_a_snapshot() -> None:
 
 def test_a_collapsed_pool_stays_at_zero_on_a_hot_start() -> None:
     snap = _snap(0.85, cpus=4.0, limit_gib=6.5)
-    ceilings = resolve_ceilings(snap, None, 1, reserve_embedding_cpus=True)  # MAX_CONCURRENT_INDEXING=1: no room for a light tier
+    ceilings = resolve_ceilings(snap, None, 1, reserve_embedding_cpus=True)  # MAX_CONCURRENT_INDEXING=1: no room for a light pool
     assert ceilings.index_light == 0
     limits = start_limits(snap, ceilings)
     assert limits.get(Pool.INDEX_LIGHT) == 0
