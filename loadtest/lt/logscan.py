@@ -201,6 +201,11 @@ class AllowRule:
 # --------------------------------------------------------------------------
 
 
+def class_id(key: dict) -> str:
+    """One id per distinct key: JSON of the fields, so a `|` inside a field cannot make two keys one."""
+    return json.dumps([key[f] for f in KEY_FIELDS], separators=(",", ":"))
+
+
 class ClassTable:
     """Counts of event classes, capped per (service, level, event) and overall.
     Thread-safe: one table is shared by every container's scanners."""
@@ -223,7 +228,8 @@ class ClassTable:
             per[level] = per.get(level, 0) + 1
 
     def count_line(self, service: str) -> None:
-        self.lines[service] = self.lines.get(service, 0) + 1
+        with self._lock:
+            self.lines[service] = self.lines.get(service, 0) + 1
 
     def add_unparsed(self, service: str, text: str) -> None:
         with self._lock:
@@ -233,7 +239,7 @@ class ClassTable:
                 ex.append(text[:MAX_LINE_CHARS])
 
     def add(self, key: dict, ts: float, kind: str, stream: str, raw: list) -> None:
-        cid = "|".join(key[f] for f in KEY_FIELDS)
+        cid = class_id(key)
         minute = int(ts // 60)
         with self._lock:
             self.levels.setdefault(key["service"], {})
@@ -395,7 +401,7 @@ class LogScanner:
                 return None
             try:
                 obj = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 return None
             if isinstance(obj, dict) and isinstance(obj.get("level"), str):
                 level = obj["level"].upper()
@@ -585,7 +591,8 @@ class LogScanner:
             error_class = ""
         elif p.kind == "bare":
             name = "fatal"
-            error_class, error_type = "", p.message.split(":")[0].split()[0] if p.message else ""
+            head = p.message.split(":")[0].split()
+            error_class, error_type = "", head[0] if head else ""
             message = p.message
         else:
             name = message if message and " " not in message.strip() else (p.logger or message)

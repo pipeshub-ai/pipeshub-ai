@@ -52,7 +52,7 @@ def _class(level: str, name: str, **kw) -> dict:
         "message": name,
         **kw,
     }
-    cid = "|".join(key[f] for f in logscan.KEY_FIELDS)
+    cid = logscan.class_id(key)
     return {
         cid: {"key": key, "kind": "header", "stream": "stdout", "count": 3, "minutes": {}, "first": ["x"], "last": []}
     }
@@ -481,3 +481,74 @@ def test_a_pss_reading_beats_a_pss_error_whatever_the_row_order(tmp_path: Path, 
     # an error with no reading stays an error
     only = soak_report.load(fx.write_run(tmp_path / "only-error", [err_sample, error], ticks=2))
     assert next(iter(only.procs.values())).pss_err == "permission_denied"
+
+
+# -- review follow-ups ------------------------------------------------------------------------------------
+
+
+def test_a_mark_a_few_seconds_into_a_run_leaves_no_phase_before_it(tmp_path: Path) -> None:
+    marks = [{"t": T + 5, "kind": "load", "label": "go"}]
+    run = fx.quiet_run(tmp_path / "r", ticks=4320, marks=marks)
+    labels = [(p.kind, p.label) for p in soak_report.phases(soak_report.load(run))]
+    assert labels == [("load", "go")]
+    late = fx.quiet_run(tmp_path / "late", ticks=4320, marks=[{"t": T + 1800, "kind": "load", "label": "go"}])
+    assert [p.label for p in soak_report.phases(soak_report.load(late))] == ["run", "go"]
+
+
+def test_each_oom_episode_in_the_container_state_counts(tmp_path: Path) -> None:
+    rows = [fx.cgroup("db", k, anon_mb=10) for k in range(10)]
+    for i, flag in enumerate([False, True, True, False, True]):
+        rows.append(
+            {"type": "state", "container": "db", "t": T + 1000 * i, "id": "x", "restart_count": 0, "oom_killed": flag}
+        )
+    run = soak_report.load(fx.write_run(tmp_path / "o", rows, ticks=10))
+    assert len(soak_report.oom_events(run)) == 2
+
+
+def test_a_container_restart_can_be_declared_by_its_compose_service(tmp_path: Path) -> None:
+    rows = [fx.cgroup("proj-parsing-1", k, anon_mb=100) for k in range(60)]
+    rows += [fx.sample("proj-parsing-1", "parsing", 1, 1, k, rss_mb=100, cpu_s=0) for k in range(60)]
+    rows += [
+        {
+            "type": "membership",
+            "t": T,
+            "event": "added",
+            "container": "proj-parsing-1",
+            "service": "parsing",
+            "id": "a",
+        },
+        {"type": "state", "container": "proj-parsing-1", "t": T + 100, "id": "a", "restart_count": 0},
+        {"type": "state", "container": "proj-parsing-1", "t": T + 200, "id": "a", "restart_count": 1},
+    ]
+    marks = [{"t": T, "kind": "fault", "label": "kill", "expect": {"restart": {"parsing": 1}}}]
+    v = soak_report.build(fx.write_run(tmp_path / "r", rows, marks=marks, ticks=60))
+    assert _status(v, "restarts") == ["pass"] and [e["state"] for e in v.expectations] == ["used"]
+
+
+def test_an_idle_streak_does_not_span_a_sampling_gap(tmp_path: Path) -> None:
+    rows, cum = [], 0.0
+    for k in [*range(0, 30), *range(60, 90)]:  # 150 s of nothing in the middle
+        cum += 5.0 if k in (29, 60) else 0.0  # a full core for one interval on each side of the gap
+        rows.append(fx.sample("app", "indexing", 10, 100, k, rss_mb=100, cpu_s=cum))
+    marks = [{"t": T, "kind": "idle", "label": "quiet"}]
+    v = soak_report.build(fx.write_run(tmp_path / "g", rows, marks=marks, ticks=90))
+    assert _status(v, "idle_cpu") == ["pass"]
+
+
+def test_a_memory_cap_without_memory_counters_is_not_a_clean_ceiling(tmp_path: Path) -> None:
+    rows = [{**fx.cgroup("app", k, anon_mb=0), "anon": None} for k in range(60)]
+    v = soak_report.build(fx.write_run(tmp_path / "m", rows, ticks=60))
+    assert _status(v, "memory_ceiling") == ["inconclusive"]
+
+
+def test_logs_that_were_never_read_are_not_a_clean_log(tmp_path: Path) -> None:
+    rows = [fx.sample("app", "indexing", 10, 100, k, rss_mb=100, cpu_s=0) for k in range(60)]
+    rows.append({"type": "gap", "container": "app", "t": T, "reason": "logs_start_failed: boom"})
+    ok_table = _table()
+    ok_table["lines"] = {"indexing": 50}
+    v = soak_report.build(fx.write_run(tmp_path / "l", rows, ticks=60, table=ok_table))
+    assert _status(v, "log_errors") == ["pass"]  # the gap alone, with lines read elsewhere, is not blindness
+    blind = _table()
+    blind["lines"] = {}
+    v = soak_report.build(fx.write_run(tmp_path / "l2", rows, ticks=60, table=blind))
+    assert _status(v, "log_errors") == ["inconclusive"]

@@ -312,3 +312,23 @@ def test_streams_are_independent() -> None:
     t, _ = scan(lines)
     got = sorted((c["key"]["name"], c["key"]["error_type"], c["kind"]) for c in t.classes.values())
     assert got == [("bare_traceback", "KeyError", "bare"), ("job.failed", "", "header")]
+
+
+def test_class_ids_keep_field_boundaries() -> None:
+    a = {
+        "service": "s",
+        "level": "ERROR",
+        "name": "n",
+        "error_class": "timeout",
+        "error_type": "",
+        "frame": "",
+        "message": "sync|retry",
+    }
+    b = {**a, "error_class": "retry|timeout", "message": "sync"}
+    assert logscan.class_id(a) != logscan.class_id(b)
+
+
+def test_deep_json_and_empty_shell_prefix_do_not_stop_the_reader() -> None:
+    deep = "{" + '"level":"error","message":"x","a":' + "[" * 5000 + "]" * 5000 + "}"
+    table, scanner = scan([("stdout", 0, deep), ("stderr", 1, ": line 5: 42 Killed")])
+    assert any(c["key"]["name"] == "fatal" for c in table.classes.values())

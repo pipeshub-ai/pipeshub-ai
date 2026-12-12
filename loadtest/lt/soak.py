@@ -330,7 +330,11 @@ def run_soak(
 
     def is_app(ref: ContainerRef) -> bool:
         if ref.name not in python_ok:
-            python_ok[ref.name] = target.has_python(ref.name)
+            # a container still starting or a busy daemon can fail one probe: ask three times
+            for attempt in range(3):
+                python_ok[ref.name] = target.has_python(ref.name)
+                if python_ok[ref.name] or stop.wait(1.0 if attempt < 2 else 0):
+                    break
         return ref.name in classified or (auto and python_ok[ref.name])
 
     app = [r for r in refs if is_app(r)]
@@ -348,6 +352,8 @@ def run_soak(
         ),
         encoding="utf-8",
     )
+    if (out_dir / "samples.jsonl").exists() and (out_dir / "samples.jsonl").stat().st_size:
+        raise SoakRefused(f"{out_dir} already holds a run; use a new --out directory (a second run would append to it)")
     writer = BoundedWriter(out_dir / "samples.jsonl", int(plan.max_output_mb * 1024 * 1024))
     table = ClassTable()
     scanners: dict = {}
@@ -437,8 +443,11 @@ def run_soak(
         ensure(ref, ref.name == vm_name)
 
     def snapshot() -> None:
-        _write_json(out_dir / "logs.json", table.to_dict())
-        writer.flush()
+        try:
+            _write_json(out_dir / "logs.json", table.to_dict())
+            writer.flush()
+        except (OSError, RuntimeError) as exc:  # a failed snapshot must not end the run
+            sink({"type": "gap", "container": "*", "t": clock.now(), "reason": f"snapshot_failed: {exc}"[:200]})
 
     deadline = clock.monotonic() + plan.duration_s
     next_round = clock.monotonic() + plan.round_s
@@ -469,6 +478,23 @@ def run_soak(
                         ensure(ref, False)
                 for cid, w in list(workers.items()):
                     if cid not in ids:
+                        try:  # a container that died (OOM-killed and left stopped) still has a last state to record
+                            st = target.container_state(w.ref.name)
+                            sink(
+                                {
+                                    "type": "state",
+                                    "t": clock.now(),
+                                    "container": w.ref.name,
+                                    "id": st.id,
+                                    "restart_count": st.restart_count,
+                                    "oom_killed": st.oom_killed,
+                                    "exit_code": st.exit_code,
+                                    "running": st.running,
+                                    "started_at": st.started_at,
+                                }
+                            )
+                        except Exception:  # the container is gone for good
+                            pass
                         sink(
                             {
                                 "type": "membership",

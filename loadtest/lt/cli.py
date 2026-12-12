@@ -375,8 +375,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def bootstrap_default(key: str) -> str:
-    from .bootstrap import DEFAULTS
-
+    try:
+        from .bootstrap import DEFAULTS
+    except ImportError:  # `lt soak` must build its parser with the standard library alone
+        return "see bootstrap.py"
     return DEFAULTS[key]
 
 

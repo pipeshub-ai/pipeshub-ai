@@ -361,3 +361,31 @@ def test_the_cli_reads_the_attach_window_from_the_thresholds(stub, tmp_path: Pat
     )  # fmt: skip
     assert proc.returncode in (0, 1, 3), proc.stderr
     assert _levels(tmp_path / "run") == [("WARNING", "header")]
+
+
+def test_a_second_run_into_the_same_directory_is_refused(stub, tmp_path: Path, monkeypatch) -> None:
+    docker, d, env = stub
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    out = tmp_path / "run"
+    plan = soak.SoakPlan(duration_s=2, interval_s=1, segment_s=600, round_s=1, state_s=1, stop_grace_s=5)
+    target = Target(base_url="", container="", docker=str(docker))
+    soak.run_soak(target, soak.RealClock(), out, plan, threading.Event())
+    with pytest.raises(soak.SoakRefused):
+        soak.run_soak(target, soak.RealClock(), out, plan, threading.Event())
+
+
+def test_the_soak_parser_builds_without_the_bootstrap_module(monkeypatch) -> None:
+    import builtins
+
+    real = builtins.__import__
+
+    def refuse(name, *a, **k):
+        if name.endswith("bootstrap") or name == "requests":
+            raise ImportError(name)
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", refuse)
+    from lt import cli
+
+    cli.build_parser().parse_args(["soak", "report", "--out", "x"])

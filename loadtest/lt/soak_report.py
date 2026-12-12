@@ -70,6 +70,7 @@ class Run:
     cgroups: dict = field(default_factory=lambda: defaultdict(list))
     states: dict = field(default_factory=lambda: defaultdict(list))
     gaps: list = field(default_factory=list)
+    log_start_failed: int = 0
     membership: list = field(default_factory=list)
     vm: list = field(default_factory=list)
     marks: list = field(default_factory=list)
@@ -162,6 +163,8 @@ def _ingest(run: Run, r: dict) -> None:
         run.states[r["container"]].append(r)
     elif kind == "gap":
         run.gaps.append(r)
+        if str(r.get("reason", "")).startswith("logs_start_failed"):
+            run.log_start_failed += 1
     elif kind == "membership":
         run.membership.append(r)
     elif kind == "vm":
@@ -353,12 +356,13 @@ def oom_events(run: Run) -> list:
                 events.extend([(r["t"], container)] * (cur - prev[1]))
             prev = (r.get("cg_id"), cur)
     for container, rows in run.states.items():
-        seen = False
+        was = False
         for r in sorted(rows, key=lambda x: x["t"]):
-            if r.get("oom_killed") and not seen:
-                seen = True
+            flagged = bool(r.get("oom_killed"))
+            if flagged and not was:  # each episode (OOMKilled turning true) counts once
                 if not any(abs(t - r["t"]) < 120 and c == container for t, c in events):
                     events.append((r["t"], container))
+            was = flagged
     return sorted(events)
 
 
@@ -390,9 +394,13 @@ class Phase:
     warmup_s: Optional[float]
 
 
-def phases(run: Run) -> list:
+def phases(run: Run, min_lead_s: float = 900.0) -> list:
     out = []
     bounds = [(run.started_at, "run", "run", {}, None, None)]
+    # The unmarked stretch before the first mark is a phase only if it is longer than a warm-up: a mark a few seconds into
+    # a run must not leave a sliver whose leak check can only be inconclusive.
+    if run.marks and run.marks[0]["t"] - run.started_at < min_lead_s:
+        bounds = []
     for m in run.marks:
         bounds.append((m["t"], m["kind"], m["label"], m.get("expect") or {}, m.get("until_s"), m.get("warmup_s")))
     for i, (t0, kind, label, expect, until, warm) in enumerate(bounds):
@@ -402,7 +410,8 @@ def phases(run: Run) -> list:
 
 
 def apply_expectations(events: list, what: str, ph: list) -> tuple:
-    """Match events (t, target) to declared expectations. Returns (unexpected, usage)
+    """Match events (t, target) or (t, target, alias) to declared expectations; an event may be declared under either
+    name (a container, or the compose service it runs). Returns (unexpected, usage)
     where usage is [{phase, target, expected, used, state}]."""
     usage = []
     budget: dict = {}
@@ -410,12 +419,14 @@ def apply_expectations(events: list, what: str, ph: list) -> tuple:
         for target, n in (p.expect.get(what) or {}).items():
             budget[(i, target)] = [n, 0]
     unexpected = []
-    for t, target in events:
+    for event in events:
+        t, target = event[0], event[1]
+        alias = event[2] if len(event) > 2 else None
         placed = False
         for i, p in enumerate(ph):
             if not (p.t0 <= t < p.t1 or (i == len(ph) - 1 and t >= p.t0)):
                 continue
-            b = budget.get((i, target))
+            b = budget.get((i, target)) or (budget.get((i, alias)) if alias else None)
             in_window = p.until_s is None or t <= p.t0 + p.until_s
             if b is not None and in_window and b[1] < b[0]:
                 b[1] += 1
@@ -624,6 +635,16 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
             if target == c
         ]
         sr = [(t, v) for t, v in ceiling_series(run, c) if not any(a <= t < b for a, b in skip)]
+        if not sr and not skip:
+            checks.append(
+                Check(
+                    f"memory_ceiling {c}",
+                    "inconclusive",
+                    "a memory ceiling needs memory.stat samples",
+                    "memory.max is readable but no anon/kernel counters were sampled",
+                )
+            )
+            continue
         peak = max((v for _, v in sr), default=0.0)
         used = peak / mx * 100.0
         reported_peak = max((r.get("mem_peak") or 0) for r in rows) / MB
@@ -662,8 +683,9 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
         for t, svc, container in _service_restart_events(run)
         if not any(c == container and abs(t - tc) <= 120 for tc, c in c_restarts)
     ]
-    restarts = s_restarts + c_restarts
-    unexpected_re, usage_re = apply_expectations(sorted(restarts), "restart", ph)
+    services = {m["container"]: m.get("service") for m in run.membership if m.get("event") == "added"}
+    restarts = s_restarts + [(t, c, services.get(c)) for t, c in c_restarts]
+    unexpected_re, usage_re = apply_expectations(sorted(restarts, key=lambda e: e[0]), "restart", ph)
     pm_not_running = sum(
         c["count"]
         for c in run.table.classes.values()
@@ -693,7 +715,11 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
         for svc, pts in service_cpu(run).items():
             for p in idle:
                 run_start = None
+                last_t = None
                 for t, v in _slice(pts, p.t0, p.t1):
+                    if last_t is not None and t - last_t > 3 * run.interval_s:
+                        run_start = None  # sampling lost coverage: the streak does not span the gap
+                    last_t = t
                     if v > limit_pct:
                         run_start = t if run_start is None else run_start
                         if t - run_start > limit_s:
@@ -734,6 +760,17 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
         )
     elif err_over:
         checks.append(Check("log_errors", "inconclusive", "the ERROR class map overflowed", f"overflow {err_over}"))
+    elif blind := sorted(s for s in run.classified if not run.table.lines.get(s) and run.log_start_failed):
+        (
+            checks.append(
+                Check(
+                    "log_errors",
+                    "inconclusive",
+                    "a classified service whose logs were never read cannot show a clean log",
+                    f"no lines read for {blind}; docker logs failed to start {run.log_start_failed} time(s)",
+                )
+            ),
+        )
     else:
         checks.append(
             Check(
