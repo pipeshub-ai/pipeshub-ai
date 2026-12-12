@@ -35,7 +35,12 @@ const K = 'workspace.connectors.progress';
 
 // Failures and missing models need someone; the rest is how the content is.
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
-const NOT_INDEXED: IndexingStatus[] = ['EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF'];
+// The four Records cells split every status between them, so they add up to the total and each click
+// opens exactly the records its number counts. BEING_INDEXED is the progress view's waiting + in progress.
+const BEING_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'QUEUED', 'PAUSED', 'IN_PROGRESS'];
+const NOT_INDEXED: IndexingStatus[] = [
+  'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
+];
 // Long lists start short: the biggest few, the rest on request.
 const ROWS_SHOWN = 3;
 
@@ -231,11 +236,11 @@ export function ConnectorOverview({
 
   // The live view leads; until it answers, the stored counts stand in.
   const indexing = view?.indexing;
-  const backlog = indexing ? indexing.waiting + indexing.inProgress : (records ? records.queued + records.inProgress : 0);
+  const byStatus: Partial<Record<IndexingStatus, number>> = { ...stats?.stats?.indexingStatus };
+  const countOf = (statuses: IndexingStatus[]) => statuses.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
+  const backlog = indexing ? indexing.waiting + indexing.inProgress : countOf(BEING_INDEXED);
   const failed = indexing?.failed ?? records?.failed ?? 0;
-  const notIndexed = records
-    ? records.empty + records.unsupported + records.passwordProtected + records.autoIndexOff
-    : 0;
+  const notIndexed = countOf(NOT_INDEXED);
 
   const byReason = stats?.byReason ?? [];
   let attentionGroups: ReasonGroup[] = byReason.filter((g) => NEEDS_ATTENTION.has(g.indexingStatus));
@@ -243,7 +248,7 @@ export function ConnectorOverview({
   if (!attentionGroups.length && records && records.failed > 0) {
     attentionGroups = [{ indexingStatus: 'FAILED', reason: null, count: records.failed }];
   }
-  const notIndexedGroups = byReason.filter((g) => !NEEDS_ATTENTION.has(g.indexingStatus));
+  const notIndexedGroups = byReason.filter((g) => NOT_INDEXED.includes(g.indexingStatus as IndexingStatus));
   const classifyFailed = classification?.failed ?? 0;
   const entitiesFailed = entities?.failed ?? 0;
   const permissionProblems = permissionProblemCount(permissions.data);
@@ -468,7 +473,7 @@ export function ConnectorOverview({
               sub={backlog > 0
                 ? (indexing?.etaSeconds != null ? etaLabel(t, indexing.etaSeconds) : t(`${K}.eta.unknown`))
                 : undefined}
-              onClick={onViewRecords ? () => onViewRecords(['QUEUED', 'IN_PROGRESS']) : undefined}
+              onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED) : undefined}
             />
             <Stat
               label={t(`${K}.count.failed`)}

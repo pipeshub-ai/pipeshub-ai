@@ -129,6 +129,27 @@ describe('OverviewTab: record status', () => {
     expect(records.getByText('3')).toBeTruthy();
   });
 
+  it('splits every status between the four counts, and each opens the records it counts', () => {
+    const instance = makeInstance({ isActive: true });
+    renderInTheme(
+      <OverviewTab
+        instance={instance}
+        stats={stats({ COMPLETED: 10, NOT_STARTED: 1, QUEUED: 2, PAUSED: 4, IN_PROGRESS: 8, FAILED: 16, SKIPPED: 32, EMPTY: 64 }, 137)}
+      />
+    );
+    const records = section('Records');
+    const open = (label: string) => {
+      routerPush.mockClear();
+      fireEvent.click(records.getByText(label).closest('button')!);
+      return decodeURIComponent(routerPush.mock.calls[0][0]).split('indexingStatus=')[1];
+    };
+
+    expect(records.getByText('15')).toBeTruthy();
+    expect(records.getByText('96')).toBeTruthy();
+    expect(open('Being indexed')).toBe('NOT_STARTED,QUEUED,PAUSED,IN_PROGRESS');
+    expect(open('Not indexed')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS');
+  });
+
   it('shows placeholders instead of numbers while stats load', () => {
     renderInTheme(
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />
