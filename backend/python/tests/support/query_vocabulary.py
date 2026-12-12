@@ -518,8 +518,14 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     for call, caller, path in calls:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
-        offset = 1 if positional and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute) else 0
-        if not _binds(call, fn, offset):
+        is_method = bool(positional) and positional[0] in ("self", "cls") and isinstance(call.func, ast.Attribute)
+        # ``obj.f(x)`` binds the receiver; ``C.f(obj, x)`` passes it as the first argument. Which it is cannot be told from the call, so the
+        # call binds if either reading fits the signature, and the one that fits picks the argument.
+        # The second reading is for a call through a class (``C.f(obj, x)``, a name in CamelCase): an instance's ``obj.f(a, b, ...)`` with
+        # more arguments than the method takes is another function's call, not this one with its receiver passed twice.
+        through_a_class = is_method and isinstance(call.func.value, ast.Name) and call.func.value.id[:1].isupper()  # type: ignore[attr-defined]
+        offset = next((o for o in ((1, 0) if through_a_class else (1,) if is_method else (0,)) if _binds(call, fn, o)), None)
+        if offset is None:
             continue  # a call by the same name of another function: it could not be a call of this one
         bound += 1
         passed: ast.AST | None = None
