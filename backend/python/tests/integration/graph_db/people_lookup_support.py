@@ -796,11 +796,18 @@ async def _load_in_chunks(store: Store, world: World) -> None:
         await analyze()
 
 
-async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10) -> list[dict]:
+async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10, hidden_decides: bool = False) -> list[dict]:
     """Bench on a real store: at each size, the broad prefix "person" (every one of the 200 people), a rare
     name, the hidden-only person and no match, through the route; each answer checked, then the median and worst of
     ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name. Hidden Heavy's
-    unreadable records sit in an app the reader reaches, so past the scan cap the lookup may only fail closed (503)."""
+    unreadable records sit in an app the reader reaches, so past the scan cap the lookup may only fail closed (503).
+    ``hidden_decides``: below that cap (``size // 10`` unreadable records, at most ``ENTITY_CANDIDATE_SCAN_CAP``) the lookup must decide it,
+    every round, as nobody and inside the deadline; a 503 there is the regression this bench exists for (the contract: ``people_lookup``'s
+    docstring, only the deadline stops a probe and then it fails closed, so a person whose few unreadable records cost a deadline is a slow
+    statement, not a refusal). A store whose cost for that is not yet bounded leaves it off."""
+    from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
+    from app.services.graph_db.common.utils import ENTITY_CANDIDATE_SCAN_CAP
+
     out = []
     for size in sizes:
         world = scale_world(size)
@@ -812,7 +819,8 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
             for label, q, want in (("broad prefix", "person", 20), ("rare name", "person 7", 1),
                                    ("hidden-only", "hidden heavy", 0), ("no match", "zebedee", 0)):
                 got = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
-                if label == "hidden-only" and got == 503:
+                decided = label != "hidden-only" or (hidden_decides and size // 10 <= ENTITY_CANDIDATE_SCAN_CAP)
+                if not decided and got == 503:
                     # Past the store's scan cap of a person's unreadable records the probe cannot decide them: the
                     # lookup fails closed (the generic 503), never "no one" from a part. Recorded, not a pass.
                     row["hidden-only answer"] = 503
@@ -823,13 +831,12 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
                     t = time.monotonic()
                     again = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
                     times.append((time.monotonic() - t) * 1000)
-                    # Every round answers as the first did: a call that ran into the deadline answers 503, the first may not have.
-                    # hidden-only may answer 503 (past the scan cap, or a deadline) or nobody, whichever round: each is a valid answer
-                    ok = again in ([], 503) if label == "hidden-only" else again == got
+                    # Every round answers as the first did. Where the answer is not required to be decided, hidden-only may answer 503
+                    # (past the scan cap, or a deadline) or nobody, whichever round.
+                    ok = again == got if decided else again in ([], 503)
                     assert ok, (size, q, "a later round answered differently", again)
                 row[label] = {"p50_ms": round(statistics.median(times), 1), "max_ms": round(max(times), 1)}
-                if label != "hidden-only":  # its answer is 503 by design past the scan cap
-                    from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
+                if decided:
                     assert statistics.median(times) < 0.5 * DEADLINE_SECONDS * 1000 and max(times) < DEADLINE_SECONDS * 1000, (
                         size, q, f"rounds took {row[label]} against a {DEADLINE_SECONDS} s deadline")
         finally:

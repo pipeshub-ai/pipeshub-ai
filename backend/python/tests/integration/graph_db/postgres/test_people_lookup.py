@@ -151,7 +151,7 @@ async def test_generated_worlds(store: Store) -> None:
 async def test_broad_prefix_at_scale(store: Store) -> None:
     """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]
-    await cases.check_broad_prefix_at_scale(store, sizes)
+    await cases.check_broad_prefix_at_scale(store, sizes, hidden_decides=True)
 
 
 async def test_empty_name_lists_the_caller_alone(store: Store) -> None:
