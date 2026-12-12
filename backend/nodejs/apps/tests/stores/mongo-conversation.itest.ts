@@ -8,6 +8,7 @@ import 'reflect-metadata';
 import { randomUUID } from 'crypto';
 import { expect } from 'chai';
 import mongoose from 'mongoose';
+import { RedactedRecord } from '../../src/modules/enterprise_search/schema/redacted.record.schema';
 import sinon from 'sinon';
 import { ChatSession } from '../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../src/modules/enterprise_search/schema/chat.session.message.schema';
@@ -71,6 +72,13 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         { $set: { appliedFilters } },
       );
       expect(matchedCount).to.be.greaterThan(0);
+    },
+    storeRawRedactionVersion: async (orgId, recordId, version) => {
+      const { matchedCount } = await RedactedRecord.collection.updateOne(
+        { _id: `${orgId}/${recordId}` as never },
+        { $set: { version, doneAt: new Date() } },
+      );
+      expect(matchedCount).to.equal(1);
     },
   });
 
@@ -349,7 +357,8 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect(rawCitation!.metadata).to.include({ recordId: 'gone', recordDeleted: true });
     const rawRows = await mongoose.connection.collection('chatSessionMessages').find({ sessionId: new mongoose.Types.ObjectId(s._id) }).toArray();
     expect(JSON.stringify(rawRows)).to.not.include('185000');
-    expect(rawRows.map((r) => r.content)).to.include('the answer');
+    // Its only source was deleted: the whole answer goes, and the row says so.
+    expect(rawRows.find((r) => r.messageType === 'bot_response')).to.deep.include({ content: '', sourceRemoved: { scope: 'whole' } });
 
     // Other answers of the org that read other records: an org-wide plan reads them all, the record-reading index none.
     await repo.appendMessages(s._id, org, Array.from({ length: 60 }, (_, i) => ({
@@ -393,10 +402,53 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     for (const [model, id] of [[Conversation, chat.insertedId], [AgentConversation, agentChat.insertedId]] as const) {
       const raw = await (model as typeof Conversation).collection.findOne({ _id: id });
       expect(JSON.stringify(raw)).to.not.include('185000');
-      expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'the answer' }]);
+      // It cites only the deleted record, and cannot say what else it read: its whole text goes.
+      expect(raw!.messages[1].parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: '' }]);
+      expect(raw!.messages[1]).to.deep.include({ content: '', sourceRemoved: { scope: 'whole' } });
+      expect(raw!.messages[2]).to.deep.include({ content: 'older', sourceRemoved: { scope: 'part' } });
     }
     expect(JSON.stringify(await Conversation.collection.findOne({ _id: other.insertedId }))).to.include('185000');
     expect(await repo.redactRecordText(org.toHexString(), ['gone'])).to.deep.equal({ citations: 0, messages: 0 });
+  });
+
+  it("a concurrent change to an answer's references is read again, never overwritten with what the redaction read before it", async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [row] = await repo.appendMessages(s._id, org, [{
+      messageType: 'bot_response', content: 'An answer.', createdAt: new Date(), updatedAt: new Date(),
+      sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+      referenceData: [{ id: 'gone', name: 'gone.pdf' }, { id: 'kept', name: 'Q3 deck' }],
+    } as never]);
+    const realFind = ChatSessionMessage.find.bind(ChatSessionMessage);
+    let landed = false;
+    // Between the page read and the write, another redaction removes the other entry; parts and content stay as read.
+    const find = sinon.stub(ChatSessionMessage, 'find').callsFake(((...args: Parameters<typeof ChatSessionMessage.find>) => {
+      const query = realFind(...args);
+      const projection = args[1] as Record<string, unknown> | undefined;
+      if (projection?.['referenceData'] !== 1 || landed) return query;
+      landed = true;
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const rows = await exec();
+        // row-writer-exempt: the test plays a concurrent redaction
+        await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!._id) }, { $set: { referenceData: [] } });
+        return rows;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      await repo.redactRecordText(org, ['gone']);
+    } finally {
+      find.restore();
+    }
+    const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(row!._id) });
+    expect(raw!.referenceData).to.deep.equal([]);
+    expect(raw!.sourceRemoved).to.include({ scope: 'part' });
   });
 
   it("a regenerate that replaced an answer's parts while a deleted record was being redacted is kept, not overwritten with the old parts", async () => {
@@ -410,7 +462,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const [row] = await repo.appendMessages(s._id, org, [{
       messageType: 'bot_response', content: 'old answer', createdAt: new Date(), updatedAt: new Date(),
       parts: [{ type: 'tool_call', toolName: 'search', resultPreview: 'old text' }, { type: 'text', content: 'old answer' }],
-      sourcesRead: { recordIds: ['gone'], complete: true },
+      sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
     } as never]);
     const regenerated = [{ type: 'tool_call', toolName: 'search', resultPreview: 'new text' }, { type: 'text', content: 'new answer' }];
     const realFind = ChatSessionMessage.find.bind(ChatSessionMessage);
@@ -437,6 +489,65 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     }
     const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(row!._id) });
     expect(raw!.parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: 'new answer' }]);
+  });
+
+  it('an answer that gains an earlier-deleted source between its page read and its write is judged on what it holds then', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    // `old` was deleted by an earlier request.
+    await repo.redactRecordText(org, ['old']);
+    const [cit] = await repo.createCitations([{
+      content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document',
+      metadata: { orgId: org, recordId: 'gone', mimeType: 'm', recordName: 'n', origin: 'UPLOAD' },
+    }] as never);
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const text = 'Carol earns 185k [1]. In short, both reports agree.';
+    let rowId = '';
+    const realFind = ChatSessionMessage.find.bind(ChatSessionMessage);
+    // The last row pass reads the answer while `kept` is live (only part of it would go); its write then lands, reading
+    // `old` instead, which an earlier request deleted.
+    let landed = false;
+    const find = sinon.stub(ChatSessionMessage, 'find').callsFake(((...args: Parameters<typeof ChatSessionMessage.find>) => {
+      const query = realFind(...args);
+      const projection = args[1] as Record<string, unknown> | undefined;
+      if (projection?.['parts'] !== 1 || rowId === '' || landed) return query;
+      landed = true;
+      const exec = query.exec.bind(query);
+      query.exec = (async () => {
+        const rows = await exec();
+        // row-writer-exempt: the test plays an answer write landing mid-redaction
+        await ChatSessionMessage.collection.updateOne(
+          { _id: new mongoose.Types.ObjectId(rowId) },
+          { $set: { sourcesRead: { recordIds: ['gone', 'old'], complete: true } } },
+        );
+        return rows;
+      }) as never;
+      return query;
+    }) as never);
+    try {
+      await repo.redactRecordText(org, ['gone'], {
+        // The answer is written between the two row passes, so only the last one reaches it.
+        beforeMarking: async () => {
+          const [row] = await repo.appendMessages(s._id, org, [{
+            messageType: 'bot_response', content: text, createdAt: new Date(), updatedAt: new Date(),
+            citations: [{ citationId: cit!._id }], parts: [{ type: 'text', content: text }],
+            sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+          } as never]);
+          rowId = row!._id;
+        },
+      });
+    } finally {
+      find.restore();
+    }
+    expect(landed).to.equal(true);
+    const raw = await ChatSessionMessage.collection.findOne({ _id: new mongoose.Types.ObjectId(rowId) });
+    // Every source it used is deleted, the one it gained included: the whole answer goes.
+    expect(raw!.sourceRemoved).to.deep.equal({ scope: 'whole' });
+    expect(raw!.content).to.not.include('both reports agree');
   });
 
   it('a row pass that fails after the saved searches were dropped leaves the citations unmarked, so the sweep finds the record again', async () => {

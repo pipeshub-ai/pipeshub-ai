@@ -49,6 +49,7 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import { appliedMarkers } from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -701,6 +702,7 @@ const askReadable = async (
 /** What a check reads of a cited document's metadata. */
 interface CitedMeta {
   recordId?: string;
+  recordDeleted?: boolean;
   webUrl?: string;
   origin?: string;
   sourceKind?: string;
@@ -713,6 +715,8 @@ const isPage = (meta: CitedMeta | undefined): boolean =>
 /** A cited document: populated, or just an id. Only its metadata is read. */
 interface CitedDoc {
   _id?: { toString: () => string };
+  /** The citation's marker number in the answer's text. */
+  chunkIndex?: number;
   metadata?: CitedMeta;
 }
 interface CitationEntry {
@@ -1101,6 +1105,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
   }
   const docOfCitation = new Map<string, CitedMeta>();
+  const markerOfCitation = new Map<string, number>();
   if (bare.size > 0) {
     const docs = await getConversationRepository().getCitations(
       [...bare],
@@ -1109,11 +1114,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const d of docs) {
       const meta = d.metadata as CitedMeta | undefined;
       if (d._id) docOfCitation.set(d._id, meta ?? {});
+      if (d._id && typeof d.chunkIndex === 'number')
+        markerOfCitation.set(d._id, d.chunkIndex);
     }
   }
   const metaOf = (c: CitationEntry | null): CitedMeta | undefined => {
     const d = citedDoc(c);
     return typeof d === 'string' ? docOfCitation.get(d) : d?.metadata;
+  };
+  const markerOf = (c: CitationEntry | null): number | undefined => {
+    const d = citedDoc(c);
+    return typeof d === 'string' ? markerOfCitation.get(d) : d?.chunkIndex;
   };
   // A file a harness tool read straight from its connector (P1b C-18) names a temporary `live:` id, never a
   // record key: the query service's record check cannot decide it, only the harness's per-viewer check can.
@@ -1159,6 +1170,47 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       unknown: live || !read.complete,
     };
   };
+
+  // A deleted record whose redaction finished everywhere took its text out of the row (`sourceRemoved`): that is no
+  // access loss, so the answer is judged on its other sources. The row (a deleted citation, or a removed source it read)
+  // and the store must both say so; a redaction still pending, or not yet finished, still hides the answer.
+  // Each row qualifies only its own ids, and only with proof in the text it returns: another row, or this row as read
+  // before a pass rewrote it, still holds the record and is judged as before.
+  const removedFrom = (m: M): boolean =>
+    (m as { sourceRemoved?: { scope?: unknown } }).sourceRemoved?.scope !==
+    undefined;
+  const clearedWhole = (m: M): boolean =>
+    (m as { sourceRemoved?: { scope?: unknown } }).sourceRemoved?.scope ===
+      'whole' && (m.content ?? '') === '';
+  const removedMarkers = new Map<M, ReadonlySet<number>>();
+  const markersRemovedFrom = (m: M): ReadonlySet<number> => {
+    let out = removedMarkers.get(m);
+    if (out === undefined) {
+      out = appliedMarkers(m);
+      removedMarkers.set(m, out);
+    }
+    return out;
+  };
+  const goneAsked = new Set<string>();
+  for (const m of checked) {
+    for (const c of m.citations ?? [])
+      if (metaOf(c)?.recordDeleted === true) {
+        const id = recordIdOf(c);
+        if (id !== undefined) goneAsked.add(id);
+      }
+    if (removedFrom(m)) for (const id of readOf(m).ids) goneAsked.add(id);
+  }
+  const gone = new Set(
+    goneAsked.size === 0
+      ? []
+      : await getConversationRepository().listRedactedRecordIds(
+          viewer.orgId,
+          [...goneAsked],
+          {
+            finished: true,
+          },
+        ),
+  );
 
   // One batched check for every record the viewer is shown a reference to. It never asks for provenance: the
   // verdicts take the time they take without it, and `withShownProvenance` adds it after them.
@@ -1230,8 +1282,15 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       }
       const id = recordIdOf(c);
       const url = webUrlOf(c);
-      if (id !== undefined) ids.push(id);
-      else if (url !== undefined) {
+      if (id !== undefined) {
+        const marker = markerOf(c);
+        const removed =
+          metaOf(c)?.recordDeleted === true &&
+          gone.has(id) &&
+          (clearedWhole(m) ||
+            (marker !== undefined && markersRemovedFrom(m).has(marker)));
+        if (!removed) ids.push(id);
+      } else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
       } else if (metaOf(c) === undefined) unknown = true;
     }
@@ -1250,7 +1309,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const [, l] of filterLists(m.appliedFilters))
       ids.push(...l.flatMap(refIds));
     const read = readOf(m);
-    ids.push(...read.ids);
+    // A record only read leaves no marker to prove its text went: only an answer cleared whole proves it.
+    ids.push(...read.ids.filter((id) => !(clearedWhole(m) && gone.has(id))));
     if (read.unknown) unknown = true;
     return { ids, urls, unknown, denied };
   };

@@ -480,7 +480,11 @@
     "clearFilters": "清除筛选",
     "gridView": "网格视图",
     "listView": "列表视图",
-    "closeSearch": "关闭搜索"
+    "closeSearch": "关闭搜索",
+    "sourceRemoved": {
+      "label": "来源已删除",
+      "hint": "由于其来源已被删除，内容已移除。重新运行聊天即可重新生成。"
+    }
   },
   "notifications": {
     "title": "通知",
@@ -2245,6 +2249,10 @@
       "retry": "重试"
     },
     "responseTabs": "回答视图",
+    "sourceRemoved": {
+      "part": "此回答的部分内容来自已删除的来源，因此已被移除。",
+      "whole": "此回答仅来自已删除的来源，因此已被移除。"
+    },
     "notFound": {
       "title": "在您的知识库中找不到关于“{{subject}}”的任何内容。",
       "nothing": "此回答并非基于您关于该主题的任何文档。",

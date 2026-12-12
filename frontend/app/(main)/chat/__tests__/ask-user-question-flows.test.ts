@@ -101,6 +101,17 @@ describe('answering a card', () => {
     expect(noResumeBubble(loaded)).toBe(true);
   });
 
+  it("a reply a deleted record's redaction emptied still puts its removal notice on the row that asked", () => {
+    const loaded = loadHistoricalMessages([
+      user('u1', 'plan the launch'), savedCard('t1', card(region)), bot('b1', 'Pick a region.'),
+      answerQuery('sel', '"Which region?" → EU'),
+      message({ _id: 'b2', messageType: 'bot_response', content: '', sourceRemoved: { scope: 'whole' } } as Partial<ConversationMessage>),
+    ]);
+
+    expect(custom(loaded, 'b1').sourceRemoved).toEqual({ scope: 'whole' });
+    expect(textOf(loaded, 'b1')).toBe('');
+  });
+
   it('two questions in one card: each answer goes to its own question', () => {
     const loaded = loadHistoricalMessages([
       user('u1', 'report please'), savedCard('t1', card(region, format)), bot('b1'),

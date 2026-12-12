@@ -87,6 +87,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'runOutcome',
     'notFound',
     'limits',
+    'sourceRemoved',
     'earlierResults',
     'sourcesRead',
   ]);

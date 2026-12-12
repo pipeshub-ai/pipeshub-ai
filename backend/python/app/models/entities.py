@@ -3025,6 +3025,8 @@ class LifecycleStatus(str, Enum):
     ARCHIVED = "ARCHIVED"
     REJECTED = "REJECTED"
     UNKNOWN = "UNKNOWN"
+    # Made from a record since deleted: its content is gone, the artifact stays as a tombstone.
+    SOURCE_REMOVED = "SOURCE_REMOVED"
 
 
 class ArtifactVisibility(str, Enum):

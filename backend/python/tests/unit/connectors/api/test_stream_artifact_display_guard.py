@@ -125,3 +125,16 @@ def test_internal_stream_source_does_not_apply_display_policy():
     """STAGING artifacts remain readable on the agent-internal path."""
     assert "ArtifactDisplayPolicy" in inspect.getsource(stream_record)
     assert "ArtifactDisplayPolicy" not in inspect.getsource(stream_record_internal)
+
+
+@pytest.mark.asyncio
+async def test_user_stream_of_an_artifact_whose_source_was_deleted_is_gone_and_reads_no_bytes() -> None:
+    from app.models.entities import LifecycleStatus
+
+    record = _artifact_record(lifecycle_status=LifecycleStatus.SOURCE_REMOVED)
+    with patch("app.connectors.api.router._resolve_record_content_response", new_callable=AsyncMock) as resolve:
+        with pytest.raises(HTTPException) as exc:
+            await _call_stream(record, _graph_with_record(record))
+        resolve.assert_not_awaited()
+    assert exc.value.status_code == HttpStatusCode.GONE.value
+    assert exc.value.detail["code"] == "ARTIFACT_SOURCE_REMOVED"

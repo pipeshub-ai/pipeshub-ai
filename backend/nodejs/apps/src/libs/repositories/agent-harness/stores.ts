@@ -62,6 +62,7 @@ export const HARNESS_STORES: Readonly<Record<string, HarnessStoreEntry>> = {
   'agent-harness/sandbox-snapshots': { postgres: true },
   'agent-harness/retention-store': { postgres: true },
   'agent-harness/run-admission-store': { postgres: true },
+  'agent-harness/run-history-redaction': { postgres: true },
   'agent-harness/run-state': { postgres: true },
   'agent-harness/run-status': { postgres: true },
   'agent-harness/schedule-notifier': { postgres: true },

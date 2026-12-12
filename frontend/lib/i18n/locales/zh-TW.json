@@ -480,7 +480,11 @@
     "clearFilters": "清除篩選",
     "gridView": "格狀檢視",
     "listView": "清單檢視",
-    "closeSearch": "關閉搜尋"
+    "closeSearch": "關閉搜尋",
+    "sourceRemoved": {
+      "label": "來源已刪除",
+      "hint": "由於其來源已被刪除，內容已移除。重新執行聊天即可重新產生。"
+    }
   },
   "notifications": {
     "title": "通知",
@@ -2245,6 +2249,10 @@
       "retry": "重試"
     },
     "responseTabs": "回答檢視",
+    "sourceRemoved": {
+      "part": "此回答的部分內容來自已刪除的來源，因此已被移除。",
+      "whole": "此回答僅來自已刪除的來源，因此已被移除。"
+    },
     "notFound": {
       "title": "在您的知識庫中找不到關於「{{subject}}」的任何內容。",
       "nothing": "此回答並非根據您關於該主題的任何文件。",

@@ -6,9 +6,17 @@ import { Conversation } from '../../../enterprise_search/schema/conversation.sch
 import { AgentConversation } from '../../../enterprise_search/schema/agent.conversation.schema';
 import { ChatSession } from '../../../enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../enterprise_search/schema/chat.session.message.schema';
-import { partsWithoutToolResults } from '../../../../libs/repositories/conversation/record-redaction';
-import { withoutToolResultsOf } from '../../../../libs/repositories/conversation/mongo';
+import {
+  goneRecordsOf,
+  partsWithoutToolResults,
+  rowWithoutRecords,
+} from '../../../../libs/repositories/conversation/record-redaction';
+import {
+  REDACT_ROW_FIELDS,
+  withoutToolResultsOf,
+} from '../../../../libs/repositories/conversation/mongo';
 import Citation from '../../../enterprise_search/schema/citation.schema';
+import { RedactedRecord } from '../../../enterprise_search/schema/redacted.record.schema';
 
 type LegacyModel = Model<any>;
 
@@ -41,14 +49,15 @@ interface CollectionSpec {
 }
 
 /**
- * Whether a deleted record's redaction reached this legacy chat: it marked a citation the chat names (it finished, as
- * when this is a retry after a copy whose check failed), or it cleared tool results from the chat after this copy read
- * it (it is running). Read after the copy is written, so either this sees the redaction or the redaction's pass over
- * the copies (`redactRecordText`, which clears the legacy chat before it, and marks the citations after it) sees the copy.
+ * Whether a deleted record's redaction reached this legacy chat: a redaction was requested for the record of a citation
+ * the chat names (recorded before the redaction reads any row, so a running one is seen too, whatever the copy holds),
+ * it marked such a citation, or it cleared tool results from the chat after this copy read it. Read after the copy is
+ * written, so either this sees the redaction or the redaction's pass over the copies (`redactRecordText`, which clears
+ * the legacy chat before it, and marks the citations after it) sees the copy.
  */
 async function redactionReached(
   legacy: LegacyModel,
-  legacyId: unknown,
+  legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
   copied: Array<CopiedMessage>,
 ): Promise<boolean> {
   const cited = copied.flatMap((m) =>
@@ -67,46 +76,110 @@ async function redactionReached(
   const holding = copied.filter(
     (m) => partsWithoutToolResults(m.parts) !== null,
   );
-  if (holding.length === 0) return false;
-  const now = (await legacy.collection.findOne(
-    { _id: legacyId as never },
-    { projection: { 'messages._id': 1, 'messages.parts': 1 } },
-  )) as { messages?: Array<{ _id?: unknown; parts?: unknown }> } | null;
-  if (now === null) return false;
-  const current = new Map(
-    (now.messages ?? []).map((m) => [String(m._id), m.parts] as const),
-  );
-  return holding.some((m) => {
-    const id = String(m._id);
-    return current.has(id) && partsWithoutToolResults(current.get(id)) === null;
+  if (holding.length > 0) {
+    const now = (await legacy.collection.findOne(
+      { _id: legacyDoc._id },
+      { projection: { 'messages._id': 1, 'messages.parts': 1 } },
+    )) as { messages?: Array<{ _id?: unknown; parts?: unknown }> } | null;
+    const current = new Map(
+      (now?.messages ?? []).map((m) => [String(m._id), m.parts] as const),
+    );
+    if (
+      holding.some((m) => {
+        const id = String(m._id);
+        return (
+          current.has(id) && partsWithoutToolResults(current.get(id)) === null
+        );
+      })
+    )
+      return true;
+  }
+  // A running redaction a copy with no tool results gave no sign of: its request is recorded before it reads any row.
+  if (cited.length === 0) return false;
+  const citations = await Citation.find(
+    { _id: { $in: cited } },
+    { _id: 1, metadata: 1 },
+  ).lean();
+  const records = citations.flatMap((c) => {
+    const r = (c.metadata as { recordId?: unknown } | undefined)?.recordId;
+    return typeof r === 'string' && r !== ''
+      ? [`${String(legacyDoc.orgId)}/${r}`]
+      : [];
   });
+  return (
+    records.length > 0 &&
+    (await RedactedRecord.exists({ _id: { $in: records } })) !== null
+  );
 }
 
 /**
- * A legacy chat the redaction reached loses the tool results of its copied rows, by the redaction's rule for rows
- * without `sourcesRead`; each row is cleared over the parts it holds now, so an answer regenerated since keeps its own.
+ * A legacy chat the redaction reached loses, in its copied rows, what the redaction removes from rows without
+ * `sourcesRead` (`rowWithoutRecords`) for the records of its citations a redaction was requested for (recorded before
+ * any row is read); each row is cleared over what it holds now, so an answer regenerated since keeps its own.
  */
 async function followLegacyRedaction(
   legacy: LegacyModel,
   legacyDoc: { _id: Types.ObjectId; orgId: Types.ObjectId },
   copied: Array<CopiedMessage>,
 ): Promise<void> {
-  if (!(await redactionReached(legacy, legacyDoc._id, copied))) return;
+  if (!(await redactionReached(legacy, legacyDoc, copied))) return;
   const rows = await ChatSessionMessage.find(
     {
       _id: { $in: copied.map((m) => m._id) },
       orgId: legacyDoc.orgId,
       sourcesRead: { $exists: false },
-      'parts.0': { $exists: true },
     },
-    { _id: 1, parts: 1, sourcesRead: 1 },
+    REDACT_ROW_FIELDS,
   ).lean();
-  // A row regenerated since says what its new answer read: it keeps its own tool results.
+  const linked = rows.flatMap((r) =>
+    (r.citations ?? []).flatMap((c) =>
+      c.citationId === undefined ? [] : [c.citationId],
+    ),
+  );
+  const citations =
+    linked.length === 0
+      ? []
+      : await Citation.find(
+          { _id: { $in: linked } },
+          { _id: 1, chunkIndex: 1, metadata: 1 },
+        ).lean();
+  const recordOf = (c: { metadata?: unknown }): string =>
+    String((c.metadata as { recordId?: unknown } | undefined)?.recordId);
+  const requested = new Set(
+    citations.length === 0
+      ? []
+      : (
+          await RedactedRecord.find(
+            {
+              _id: {
+                $in: citations.map(
+                  (c) => `${String(legacyDoc.orgId)}/${recordOf(c)}`,
+                ),
+              },
+            },
+            { recordId: 1 },
+          ).lean()
+        ).map((r) => r.recordId),
+  );
+  const gone = goneRecordsOf(
+    requested,
+    citations
+      .filter((c) => requested.has(recordOf(c)))
+      .map((c) => ({
+        id: String(c._id),
+        chunkIndex: c.chunkIndex,
+        metadata: c.metadata,
+      })),
+  );
+  // A row regenerated since says what its new answer read: it keeps its own text and tool results.
   for (const row of rows)
     await withoutToolResultsOf(
       legacyDoc.orgId,
       row,
       (now) => now.sourcesRead === undefined,
+      requested.size > 0
+        ? (now) => rowWithoutRecords(now, gone, true)
+        : undefined,
     );
 }
 

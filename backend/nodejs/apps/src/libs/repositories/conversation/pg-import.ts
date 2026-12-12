@@ -234,7 +234,16 @@ export function redactedRecordRow(d: NeutralDoc): Row | null {
   const recordId = str(d.recordId);
   if (org === null || recordId === null || d._id !== `${org}/${recordId}`)
     return null;
-  return { org_id: org, id: d._id, record_id: recordId, at: d.at };
+  return {
+    org_id: org,
+    id: d._id,
+    record_id: recordId,
+    at: d.at,
+    // Absent while its redaction is unfinished (the sweep runs it again).
+    version: typeof d.version === 'number' ? d.version : null,
+    done_at: d.doneAt ?? null,
+    request: typeof d.request === 'string' ? d.request : null,
+  };
 }
 
 export async function importConversationDocs(

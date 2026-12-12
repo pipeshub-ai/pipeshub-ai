@@ -73,7 +73,13 @@ export interface JournalRecordIndex<Tx = unknown> {
    * and any the run's events carry, and never lowering one. A reader that meets a `rev` above the highest it holds, on
    * any page of a read, reads the run again; two rewrites never stamp the same value.
    */
-  markRewritten(orgId: string, streamId: string, runId: string): Promise<void>;
+  markRewritten(
+    orgId: string,
+    streamId: string,
+    runId: string,
+    /** The transaction of a content rewrite the stamp commits with; absent: its own. */
+    tx?: Tx,
+  ): Promise<void>;
   /** Deletes stored payloads by their payload store refs (a ref of another org or store is ignored). */
   dropPayloads(tx: Tx, orgId: string, refs: readonly string[]): Promise<void>;
 }

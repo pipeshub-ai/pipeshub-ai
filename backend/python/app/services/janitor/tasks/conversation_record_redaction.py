@@ -49,18 +49,27 @@ NAME = "conversationRecordRedaction"
 CITED_PATH = "/api/v1/conversations/internal/records/cited"
 READ_PATH = "/api/v1/conversations/internal/records/read"
 REDACTED_PATH = "/api/v1/conversations/internal/records/redacted"
+UNFINISHED_PATH = "/api/v1/conversations/internal/records/unfinished"
 # Record ids Node is asked about in one call (`REDACT_RECORDS_MAX`).
 REDACTED_PAGE = 200
 # Citations Node reads for one page; it answers the distinct record ids among them.
 PAGE = 1000
 # Answers Node reads for one page of the records they read (`READ_RECORD_ROWS_MAX` in Node).
 READ_PAGE = 500
+# Requested records Node reads for one page of the unfinished redactions (`UNFINISHED_RECORDS_MAX` in Node).
+UNFINISHED_PAGE = 1000
 # Delete intents settled per batch, before the sweep's page.
 INTENTS_PER_BATCH = 20
 # The records unredacted citations name, then those answers read without citing (`sourcesRead`): an answer's tool
 # results can hold a record it never cites. Then the agent journal's: its older streams indexed, then its record index.
 _PHASES = ("citations", "readers", "journalIndex", "journal")
-_PATHS = {"citations": CITED_PATH, "readers": READ_PATH, "journalIndex": CITED_PATH, "journal": CITED_PATH}
+# The records whose redaction a request left unfinished, or an older release finished before a later step existed: a
+# walk of its own, first in every run, so a discovery page that keeps failing never holds them back.
+_UNFINISHED = ("unfinished",)
+_PATHS = {
+    "citations": CITED_PATH, "readers": READ_PATH, "journalIndex": CITED_PATH, "journal": CITED_PATH,
+    "unfinished": UNFINISHED_PATH,
+}
 # The journal phases ask the cited route for another `source`.
 _SOURCES = {"journalIndex": "journalIndex", "journal": "journal"}
 _RECORDS = CollectionNames.RECORDS.value
@@ -84,7 +93,9 @@ class ConversationRecordRedactionTask:
         only_org: str | None = None,
     ) -> None:
         self._transport = transport
-        self._pages = {"citations": page, "readers": read_page, "journalIndex": page, "journal": page}
+        self._pages = {
+            "citations": page, "readers": read_page, "journalIndex": page, "journal": page, "unfinished": UNFINISHED_PAGE,
+        }
         # The operator command's `--org`: this org's intents and records only, never another's by a cursor's fallback.
         self._only_org = only_org
 
@@ -114,7 +125,18 @@ class ConversationRecordRedactionTask:
                 )
             if len(due) >= INTENTS_PER_BATCH:
                 more_intents = due[-1][0]
-        following = None if swept else await self._sweep_page(ctx, graph, cursor, result)
+        # A cursor already in the discovery walk, from a release without the unfinished walk, is past it.
+        unfinished = cursor.pop("unfinished", True if "org" in cursor else None)
+        if swept:
+            following = None
+        elif unfinished is not True:
+            walked = await self._sweep_page(
+                ctx, graph, unfinished if isinstance(unfinished, dict) else {}, result, _UNFINISHED,
+            )
+            following = {**cursor, "unfinished": walked if walked is not None else True}
+        else:
+            discovered = await self._sweep_page(ctx, graph, cursor, result, _PHASES)
+            following = {**discovered, "unfinished": True} if discovered is not None else None
         if more_intents is not None:
             result.cursor = {**(following or {"swept": True}), "intents": more_intents}
             result.more = True
@@ -125,12 +147,13 @@ class ConversationRecordRedactionTask:
 
     async def _sweep_page(
         self, ctx: JanitorContext, graph: IGraphDBProvider, cursor: dict[str, Any], result: BatchResult,
+        phases: tuple[str, ...],
     ) -> dict[str, Any] | None:
-        """One page of the sweep from ``cursor``; the cursor of the next page, None at the end."""
+        """One page of the walk over ``phases`` from ``cursor``; the cursor of the next page, None at the end."""
         orgs = await org_ids(graph)
         if self._only_org is not None:
             orgs = [o for o in orgs if o == self._only_org]
-        where = position(cursor, orgs, _PHASES)
+        where = position(cursor, orgs, phases)
         if where is None:
             return None
         org, phase, after = where
@@ -151,8 +174,11 @@ class ConversationRecordRedactionTask:
             if not isinstance(record_ids, list) or not (nxt is None or isinstance(nxt, str)):
                 raise SweepFailedError("Node answered no page of records")
             result.processed = len(record_ids)
-            # An outage is not a deletion: a failed graph read raises, and nothing is redacted.
-            gone = await _gone(graph, org, [r for r in record_ids if isinstance(r, str) and r])
+            ids = [r for r in record_ids if isinstance(r, str) and r]
+            # A requested record was deleted (its delete asked for the redaction): it is finished whatever the graph
+            # holds now, as the delete's own step would. Any other: an outage is not a deletion, a failed graph read
+            # raises, and nothing is redacted.
+            gone = ids if phase == "unfinished" else await _gone(graph, org, ids)
             if gone is None:
                 # An org whose graph holds no record: only the records a redaction was already requested for (its last
                 # records' delete) are redacted again, text journaled after it; any other may only be missing from a
@@ -170,7 +196,7 @@ class ConversationRecordRedactionTask:
                 result.deleted += len(gone)
                 ctx.logger.info("janitor.conversation_redaction.redacted", extra={"records": len(gone)})
 
-        return advance(orgs, _PHASES, org, phase, nxt, page_full=nxt is not None) or None
+        return advance(orgs, phases, org, phase, nxt, page_full=nxt is not None) or None
 
     async def _already_redacted(self, ctx: JanitorContext, org: str, record_ids: list[str]) -> list[str]:
         """The ids a redaction of the org was already asked for, as Node keeps them. Raises when Node cannot answer."""
@@ -202,4 +228,7 @@ async def _gone(graph: IGraphDBProvider, org: str, record_ids: list[str]) -> lis
     return gone
 
 
-__all__ = ["CITED_PATH", "NAME", "READ_PATH", "REDACTED_PATH", "ConversationRecordRedactionTask", "SweepFailedError"]
+__all__ = [
+    "CITED_PATH", "NAME", "READ_PATH", "REDACTED_PATH", "UNFINISHED_PATH", "ConversationRecordRedactionTask",
+    "SweepFailedError",
+]

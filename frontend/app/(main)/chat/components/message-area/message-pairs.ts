@@ -64,6 +64,8 @@ export interface MessagePair {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact (its final part may be a live one). */
   notFound?: unknown;
+  /** A deleted record's text left the saved answer: what went. */
+  sourceRemoved?: unknown;
   /** R32REPO-FU-1: the saved message's "could not do" fact. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run (live turns only). */
@@ -101,6 +103,7 @@ type AssistantCustom = {
   truncatedBy?: CutShortReason;
   budgetScope?: BudgetScope;
   notFound?: unknown;
+  sourceRemoved?: unknown;
   limits?: unknown;
   streamError?: ChatStreamErrorInfo;
   copied?: boolean;
@@ -289,6 +292,7 @@ export function buildMessagePairs(
         truncatedBy: metadata?.truncatedBy,
         budgetScope: metadata?.budgetScope,
         notFound: metadata?.notFound,
+        sourceRemoved: metadata?.sourceRemoved,
         limits: metadata?.limits,
         streamError: metadata?.streamError,
         answerHidden: metadata?.answerHidden,

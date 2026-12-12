@@ -88,6 +88,7 @@ export const MESSAGE_HARNESS_FIELDS = [
   'runOutcome',
   'notFound',
   'limits',
+  'sourceRemoved',
   'command',
   'earlierResults',
   'sourcesRead',
@@ -403,6 +404,11 @@ export const redactedRecords: CollectionMapping = {
     { col: 'org_id', path: 'orgId', type: 'oid' },
     { col: 'record_id', path: 'recordId', type: 'text' },
     { col: 'at', path: 'at', type: 'date' },
+    // The redaction version it finished at, and when; absent while unfinished (conversation_0015).
+    { col: 'version', path: 'version', type: 'int' },
+    { col: 'done_at', path: 'doneAt', type: 'date' },
+    // The request that reached it last, which only its caller finishes.
+    { col: 'request', path: 'request', type: 'text' },
   ],
   derived: [],
 };

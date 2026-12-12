@@ -123,9 +123,17 @@ import {
   REDACT_PAGE,
   namesGraphRecord,
   readRecordIds,
-  partsWithoutToolResults,
   redactableRecordIds,
   redactedCitationMetadata,
+  goneRecordsOf,
+  mentionsAny,
+  rowWithoutRecords,
+  redactionExpiredApprovals,
+  uniqueApprovals,
+  unknownSourcesOf,
+  type SettledApproval,
+  toolsWithoutResults,
+  CURRENT_REDACTION_VERSION,
 } from './record-redaction';
 import { kernelTx } from '../pg';
 
@@ -3795,38 +3803,66 @@ export class PgConversationRepository
     });
   }
 
+  async requestRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+    opts: { ifAbsent?: boolean } = {},
+  ): Promise<void> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return;
+    // A new request makes the record unfinished until the caller's every step ran again (`finishRedaction`);
+    // `ifAbsent` records only a record nobody requested, leaving a stored request (maybe a later caller's) alone.
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.mark_redacted_records */ INSERT INTO conversation.redacted_records (org_id, id, record_id, at, request)
+          SELECT $1, $1 || '/' || r, r, now(), $3 FROM unnest($2::text[]) AS r
+          ON CONFLICT (org_id, id) DO UPDATE SET version = NULL, done_at = NULL, request = excluded.request
+          WHERE NOT $4::boolean`,
+        [k.orgId, ids, request, opts.ifAbsent === true],
+      );
+    });
+  }
+
   async redactRecordText(
     orgId: string,
     recordIds: readonly string[],
-    opts: { beforeMarking?: () => Promise<void> } = {},
+    opts: { beforeMarking?: () => Promise<void>; request?: string } = {},
   ): Promise<RecordRedactionDto> {
     const ids = redactableRecordIds(recordIds);
     if (!oidOf(orgId) || ids.length === 0) return { citations: 0, messages: 0 };
     // Committed before the rows are read: a sweep of an org whose graph is empty redacts again only these records, and a
     // copy committed after this (a fork or Compare branch) finds them requested (`redactMarkedCitationRows`).
-    await inUnit(undefined, { write: true }, async (k) => {
-      assertOrg(k, orgId);
-      await k.query(
-        `/* pipeshub:conversation.mark_redacted_records */ INSERT INTO conversation.redacted_records (org_id, id, record_id, at)
-          SELECT $1, $1 || '/' || r, r, now() FROM unnest($2::text[]) AS r ON CONFLICT DO NOTHING`,
-        [k.orgId, ids],
-      );
+    // A caller's own request was recorded before its other steps: a later request since then stays the one to finish.
+    await this.requestRedaction(orgId, ids, opts.request ?? randomUUID(), {
+      ifAbsent: opts.request !== undefined,
     });
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const done: RecordRedactionDto = { citations: 0, messages: 0 };
       // Every citation of the records, redacted ones too: a call that stopped after them must still find their rows.
-      const cited = (
-        await k.query<{ id: string }>(
-          `/* pipeshub:conversation.redact_cited */ SELECT c.id FROM conversation.citations c
+      const citations = (
+        await k.query<{ id: string; chunk_index: number; metadata: unknown }>(
+          `/* pipeshub:conversation.redact_cited */ SELECT c.id, c.chunk_index, c.metadata FROM conversation.citations c
             WHERE c.org_id = $1 AND c.record_id = ANY($2::text[]) ORDER BY c.id`,
           [k.orgId, ids],
         )
-      ).rows.map((r) => r.id);
+      ).rows;
+      const cited = citations.map((r) => r.id);
       const sessions = new Set<string>();
       const gone = new Set<string>(ids);
       const citing = new Set(cited);
+      const goneRecords = goneRecordsOf(
+        gone,
+        citations.map((c) => ({
+          id: c.id,
+          chunkIndex: c.chunk_index,
+          metadata: c.metadata,
+        })),
+      );
       const now = new Date();
+      const approvals: SettledApproval[] = [];
       // The rows that cite or read the records, and the rows beside a citing row that cannot say what they read.
       const rowPass = async (): Promise<void> => {
         const rowIds = new Set<string>();
@@ -3856,29 +3892,77 @@ export class PgConversationRepository
           // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
           const { rows } = await k.query<{ id: string }>(
             `/* pipeshub:conversation.redact_unknown_rows */ SELECT m.id FROM conversation.chat_messages m
-              WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.parts <> '[]'::jsonb
+              WHERE m.org_id = $1 AND m.session_id = ANY($2::text[])
+                AND (m.parts <> '[]'::jsonb OR m.reasoning <> '[]'::jsonb OR m.follow_up_questions <> '[]'::jsonb
+                  OR m.reference_data <> '[]'::jsonb)
                 AND (m.harness IS NULL OR NOT m.harness ? 'sourcesRead')`,
             [k.orgId, sessionIds.slice(i, i + REDACT_PAGE)],
           );
           for (const r of rows) rowIds.add(r.id);
         }
         const rowList = [...rowIds];
+        // The runs and questions of the answers that named the records: their cards showed what those runs read.
+        const runs = new Map<
+          string,
+          { runIds: Set<string>; asks: Set<string> }
+        >();
         for (let i = 0; i < rowList.length; i += REDACT_PAGE) {
           const { rows } = await k.query<{
             id: string;
             session_id: string;
+            message_type: string;
+            content: string | null;
             parts: unknown;
+            reasoning: unknown;
+            follow_up_questions: unknown;
+            reference_data: unknown;
             citations: unknown;
             sources_read: unknown;
             has_sources_read: boolean;
+            source_removed: unknown;
+            label_ver: string | null;
+            provenance: unknown;
+            run_id: string | null;
+            in_reply_to: string | null;
           }>(
-            // Locked to the end of the unit: a regenerate waits, and is never overwritten with the old answer's parts.
-            `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.parts, m.citations,
-                m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read
+            // Locked to the end of the unit: a regenerate waits, and is never overwritten with the old answer's text.
+            `/* pipeshub:conversation.redact_row_parts */ SELECT m.id, m.session_id, m.message_type, m.content, m.parts,
+                m.reasoning, m.follow_up_questions, m.reference_data, m.citations,
+                m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
+                m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
               WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
           );
+          // What earlier redactions removed of the rows' other sources, so an answer whose last source this request
+          // deletes goes whole.
+          const unknown = unknownSourcesOf(
+            rows.map((r) => ({
+              citations: r.citations,
+              ...(r.has_sources_read && {
+                sourcesRead: { recordIds: r.sources_read },
+              }),
+            })),
+            goneRecords,
+          );
+          if (unknown.citations.length > 0) {
+            const marked = await k.query<{ id: string }>(
+              `/* pipeshub:conversation.redact_earlier_citations */ SELECT c.id FROM conversation.citations c
+                WHERE c.org_id = $1 AND c.id = ANY($2::text[]) AND c.metadata @> '{"recordDeleted": true}'::jsonb`,
+              [k.orgId, unknown.citations],
+            );
+            for (const c of marked.rows)
+              goneRecords.earlier.citations.add(c.id);
+          }
+          if (unknown.records.length > 0) {
+            const requested = await k.query<{ record_id: string }>(
+              `/* pipeshub:conversation.redact_earlier_records */ SELECT r.record_id FROM conversation.redacted_records r
+                WHERE r.org_id = $1 AND r.id = ANY($2::text[])`,
+              [k.orgId, unknown.records.map((id) => `${k.orgId}/${id}`)],
+            );
+            for (const r of requested.rows)
+              goneRecords.earlier.records.add(r.record_id);
+          }
           for (const r of rows) {
             // The rules that found the row, judged again on the locked row: a regenerate that committed before the lock
             // may have replaced its answer with one that reads another record only.
@@ -3893,12 +3977,104 @@ export class PgConversationRepository
             const legacySibling =
               !r.has_sources_read && sessions.has(r.session_id);
             if (!reads && !cites && !legacySibling) continue;
-            const parts = partsWithoutToolResults(r.parts);
-            if (parts === null) continue;
+            const at = runs.get(r.session_id) ?? {
+              runIds: new Set<string>(),
+              asks: new Set<string>(),
+            };
+            if (r.run_id) at.runIds.add(r.run_id);
+            if (r.in_reply_to) at.asks.add(r.in_reply_to);
+            runs.set(r.session_id, at);
+            const change = rowWithoutRecords(
+              {
+                messageType: r.message_type,
+                content: r.content ?? undefined,
+                parts: r.parts,
+                reasoning: r.reasoning,
+                followUpQuestions: r.follow_up_questions,
+                referenceData: r.reference_data,
+                citations: r.citations,
+                ...(r.has_sources_read && {
+                  sourcesRead: { recordIds: r.sources_read },
+                }),
+                sourceRemoved: r.source_removed ?? undefined,
+                labelVer: r.label_ver ?? undefined,
+                provenance: r.provenance ?? undefined,
+              },
+              goneRecords,
+              reads || !r.has_sources_read,
+            );
+            // The approvals a redaction expired on it, this one or an earlier one, for the caller to refuse in their
+            // own stores.
+            approvals.push(
+              ...redactionExpiredApprovals(change?.parts ?? r.parts),
+            );
+            if (change === null) continue;
+            const json = (key: keyof typeof change): string | null =>
+              key in change ? JSON.stringify(change[key]) : null;
             await k.query(
               `/* pipeshub:conversation.redact_row_write */ UPDATE conversation.chat_messages
-                SET parts = $3::jsonb, updated_at = $4 WHERE org_id = $1 AND id = $2`,
-              [k.orgId, r.id, JSON.stringify(parts), now],
+                SET content = coalesce($3, content), parts = coalesce($4::jsonb, parts),
+                  reasoning = coalesce($5::jsonb, reasoning), follow_up_questions = coalesce($6::jsonb, follow_up_questions),
+                  reference_data = coalesce($7::jsonb, reference_data), provenance = coalesce($8::jsonb, provenance),
+                  harness = CASE WHEN $9::jsonb IS NULL THEN harness
+                    ELSE coalesce(harness, '{}'::jsonb) || jsonb_build_object('sourceRemoved', $9::jsonb) END,
+                  updated_at = $10
+                WHERE org_id = $1 AND id = $2`,
+              [
+                k.orgId,
+                r.id,
+                'content' in change ? (change.content as string) : null,
+                json('parts'),
+                json('reasoning'),
+                json('followUpQuestions'),
+                json('referenceData'),
+                json('provenance'),
+                json('sourceRemoved'),
+                now,
+              ],
+            );
+            done.messages += 1;
+          }
+        }
+        // The cards of those runs lose their results; a card that names no run or question, when its result names one of
+        // the records.
+        const runSessions = [...runs.keys()];
+        for (let i = 0; i < runSessions.length; i += REDACT_PAGE) {
+          const { rows } = await k.query<{
+            id: string;
+            session_id: string;
+            tools: unknown;
+            run_id: string | null;
+            in_reply_to: string | null;
+          }>(
+            `/* pipeshub:conversation.redact_card_rows */ SELECT m.id, m.session_id, m.tools, m.harness->>'runId' AS run_id, m.in_reply_to
+              FROM conversation.chat_messages m
+              WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.message_type = 'tool_call'
+                AND jsonb_path_exists(m.tools, '$[*].toolResult')
+              FOR UPDATE`,
+            [k.orgId, runSessions.slice(i, i + REDACT_PAGE)],
+          );
+          for (const card of rows) {
+            const at = runs.get(card.session_id);
+            const linked =
+              (card.run_id !== null && at?.runIds.has(card.run_id) === true) ||
+              (card.in_reply_to !== null &&
+                at?.asks.has(card.in_reply_to) === true);
+            if (
+              !linked &&
+              !(
+                card.run_id === null &&
+                card.in_reply_to === null &&
+                mentionsAny(card.tools, gone)
+              )
+            )
+              continue;
+            const tools = toolsWithoutResults(card.tools);
+            if (tools === null) continue;
+            await k.query(
+              `/* pipeshub:conversation.redact_card_write */ UPDATE conversation.chat_messages
+                SET tools = $3::jsonb, updated_at = $4 WHERE org_id = $1 AND id = $2`,
+              [k.orgId, card.id, JSON.stringify(tools), now],
             );
             done.messages += 1;
           }
@@ -3934,6 +4110,7 @@ export class PgConversationRepository
           done.citations += written.rowCount ?? 0;
         }
       }
+      if (approvals.length > 0) done.approvals = uniqueApprovals(approvals);
       return done;
     });
   }
@@ -3999,6 +4176,7 @@ export class PgConversationRepository
   async listRedactedRecordIds(
     orgId: string,
     recordIds: readonly string[],
+    opts: { finished?: boolean } = {},
   ): Promise<string[]> {
     const ids = redactableRecordIds(recordIds);
     if (!oidOf(orgId) || ids.length === 0) return [];
@@ -4006,11 +4184,80 @@ export class PgConversationRepository
       assertOrg(k, orgId);
       const { rows } = await k.query<{ record_id: string }>(
         `/* pipeshub:conversation.redacted_records */ SELECT r.record_id FROM conversation.redacted_records r
-          WHERE r.org_id = $1 AND r.id = ANY($2::text[])`,
-        [k.orgId, ids.map((id) => `${k.orgId}/${id}`)],
+          WHERE r.org_id = $1 AND r.id = ANY($2::text[]) AND (NOT $3::boolean OR r.version >= $4)`,
+        [
+          k.orgId,
+          ids.map((id) => `${k.orgId}/${id}`),
+          opts.finished === true,
+          CURRENT_REDACTION_VERSION,
+        ],
       );
       const redacted = new Set(rows.map((r) => r.record_id));
       return ids.filter((id) => redacted.has(id));
+    });
+  }
+
+  async finishRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request?: string,
+  ): Promise<void> {
+    const ids = redactableRecordIds(recordIds);
+    if (!oidOf(orgId) || ids.length === 0) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:conversation.finish_redaction */ UPDATE conversation.redacted_records
+          SET version = $3, done_at = now()
+          WHERE org_id = $1 AND id = ANY($2::text[]) AND ($4::text IS NULL OR request = $4)`,
+        [
+          k.orgId,
+          ids.map((id) => `${k.orgId}/${id}`),
+          CURRENT_REDACTION_VERSION,
+          // A later request reached the record: it is that caller's to finish.
+          request ?? null,
+        ],
+      );
+    });
+  }
+
+  async listUnfinishedRedactions(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }> {
+    if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // shortcut: walks the org's requested records in id order, finished ones too; a partial index on unfinished rows
+      // when an org's requested records outgrow one sweep.
+      const { rows } = await k.query<{ record_id: string }>(
+        `/* pipeshub:conversation.unfinished_redactions */ SELECT r.record_id FROM conversation.redacted_records r
+          WHERE r.org_id = $1 AND ($2::text IS NULL OR r.id > $1 || '/' || $2::text)
+            AND (r.version IS NULL OR r.version < $4)
+          ORDER BY r.id LIMIT $3`,
+        [k.orgId, after, limit, CURRENT_REDACTION_VERSION],
+      );
+      const last = rows[rows.length - 1];
+      return {
+        recordIds: rows.map((r) => r.record_id),
+        next:
+          rows.length === limit && last !== undefined ? last.record_id : null,
+      };
+    });
+  }
+
+  async redactionsSince(orgId: string, sinceMs: number): Promise<boolean> {
+    if (!oidOf(orgId)) return false;
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ found: boolean }>(
+        `/* pipeshub:conversation.redactions_since */ SELECT EXISTS (SELECT 1 FROM conversation.redacted_records r
+          WHERE r.org_id = $1 AND (r.version IS NULL OR r.version < $2 OR r.done_at >= to_timestamp($3::double precision / 1000)))
+          AS found`,
+        [k.orgId, CURRENT_REDACTION_VERSION, sinceMs],
+      );
+      return rows[0]?.found === true;
     });
   }
 

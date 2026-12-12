@@ -7,6 +7,7 @@ import type { SourcesRead } from '../../agent-harness/domain/sources-read';
 import type { CutShortReason } from '../../agent-harness/contracts/generated/core/enums';
 import type { OutcomeView } from '../../agent-harness/projection/outcome-view';
 import type { CouldNotDoView, NotFoundView } from '../../agent-harness/projection/timeline';
+import type { SourceRemoved } from '../../../libs/repositories/conversation/record-redaction';
 import type {
   AnswerProvenance,
   LabelHistoryEntry,
@@ -351,6 +352,8 @@ export interface IMessage {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web app words it, the content starts with its `line`. */
   limits?: CouldNotDoView;
+  /** A deleted record's text left this answer (`rowWithoutRecords`): the web app words it; no English is stored. */
+  sourceRemoved?: SourceRemoved;
   /**
    * A durable run's answer: the turn's confidentiality label (P2.5a). Never
    * read unless selected by name (it names sources a reader may not see).
