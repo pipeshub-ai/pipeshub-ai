@@ -4343,7 +4343,7 @@
         "authFirst": "Completa primero la autenticación para guardar la configuración"
       },
       "authCard": {
-        "title": "Authenticate {{name}} to proceed",
+        "title": "Autentica {{name}} para continuar",
         "description": "Conecta tu cuenta de {{name}} para continuar con la configuración",
         "loading": "Authenticating...",
         "successBadge": "{{name}} se ha autenticado",
@@ -4351,9 +4351,9 @@
       },
       "successDialog": {
         "title": "¡La instancia está configurada y lista para sincronizar!",
-        "description": "You can start syncing your {{name}} data with PipesHub now,",
+        "description": "Ya puedes empezar a sincronizar tus datos de {{name}} con PipesHub,",
         "descriptionSuffix": "o elige hacerlo más tarde desde los ajustes.",
-        "later": "I'll do it later",
+        "later": "Lo haré más tarde",
         "startSync": "Empezar a sincronizar ahora"
       },
       "syncSaveConfirm": {
@@ -4527,7 +4527,7 @@
         "statTotalSub": "Registros totales",
         "statFailedSub": "Errores (problemas de API o de permisos)",
         "statUnsupported": "Unsupported",
-        "statUnsupportedSub": "Can't be processed",
+        "statUnsupportedSub": "No se pueden procesar",
         "statPasswordProtected": "Protegido con contraseña",
         "statPasswordProtectedSub": "No se puede leer sin contraseña",
         "statInProgressSub": "Aún indexándose",
@@ -5650,7 +5650,7 @@
         "signingSecretPlaceholder": "Introduce el secreto de firma",
         "agent": "Agent",
         "agentPlaceholder": "Selecciona un agente",
-        "typeNameToConfirm": "Type \"{{name}}\" to confirm",
+        "typeNameToConfirm": "Escribe \"{{name}}\" para confirmar",
         "deleteBotBodyLine1": "¿Seguro que quieres eliminar {{name}}? Esta acción no se puede deshacer.",
         "deleteBotBodyLine2": "Se eliminarán de forma permanente todas las configuraciones y credenciales asociadas a este bot."
       },
@@ -5812,7 +5812,7 @@
       "imagesCostWarning": "Cada imagen aumenta el coste y el tiempo de lectura de una página.",
       "imageSettingsUnavailable": "No se pudieron cargar los ajustes de imagen, así que aún no se pueden cambiar.",
       "toasts": {
-        "providerAdded": "{{label}} is added",
+        "providerAdded": "Se ha añadido {{label}}",
         "providerAddedDescription": "Búsqueda web configurada correctamente. Para usar {{label}}, desactiva los demás métodos de búsqueda web",
         "onlyOneActive": "Solo puede haber un proveedor de búsqueda web activo a la vez",
         "saveSuccess": "Ajustes de búsqueda web guardados",
