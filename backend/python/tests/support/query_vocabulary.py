@@ -504,6 +504,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     seen = seen | {("param", id(fn), name)}
     args = fn.args
     positional = [a.arg for a in (*args.posonlyargs, *args.args)]
+    posonly = {a.arg for a in args.posonlyargs}
     if args.vararg and args.vararg.arg == name or args.kwarg and args.kwarg.arg == name:
         return False
     # the default, where a call leaves the argument out
@@ -524,22 +525,22 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         # another function's call, not this one with its receiver passed twice. Every reading that fits is checked: the parameter is closed only if
         # each of them passes it closed.
         receiver = call.func.value if is_method else None  # type: ignore[attr-defined]
-        through_a_class = (isinstance(receiver, ast.Name) and (receiver.id[:1].isupper() or receiver.id == "cls")) or (
-            isinstance(receiver, ast.Attribute) and (receiver.attr[:1].isupper() or receiver.attr == "__class__")) or (
+        through_a_class = (isinstance(receiver, ast.Name) and (receiver.id.lstrip("_")[:1].isupper() or receiver.id == "cls")) or (
+            isinstance(receiver, ast.Attribute) and (receiver.attr.lstrip("_")[:1].isupper() or receiver.attr == "__class__")) or (
             isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name) and receiver.func.id == "type")
         readings = (1, 0) if through_a_class else (1,) if is_method else (0,)
         fits = [o for o in readings if _binds(call, fn, o)]
         if not fits and _signature_is_the_defs(fn):
             continue  # a call by the same name of another function: it could not be a call of this one
         if not fits:
-            fits = [readings[0]]  # a decorator may change what a call passes: the call counts, read as the usual one
+            return False  # a signature the scan does not trust, and no reading of this call fits it: what it passes is unknown
         bound += 1
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
         for offset in fits:
             passed: ast.AST | None = None
             if name in positional and positional.index(name) - offset >= 0 and positional.index(name) - offset < len(call.args):
                 passed = call.args[positional.index(name) - offset]
-            else:
+            elif name not in posonly:
                 passed = next((k.value for k in call.keywords if k.arg == name), None)
             if passed is not None:
                 if not _closed(passed, scope, seen, depth + 1):
@@ -563,7 +564,8 @@ def _signature_is_the_defs(fn: ast.AST) -> bool:
         if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == "functools":
             ok = target.attr in SIGNATURE_PRESERVING_FUNCTOOLS
         elif isinstance(target, ast.Name):
-            ok = target.id in SIGNATURE_PRESERVING and not _defs_of(target.id)
+            ok = target.id in SIGNATURE_PRESERVING and not any(
+                not d_fn.args.args or d_fn.args.args[0].arg not in ("self", "cls") for d_fn, *_ in _defs_of(target.id))
         else:
             ok = False
         if not ok:
@@ -580,13 +582,17 @@ def _binds(call: ast.Call, fn: ast.AST, offset: int) -> bool:
     positional = [a.arg for a in (*args.posonlyargs, *args.args)][offset:]
     if len(call.args) > len(positional) and not args.vararg:
         return False
-    names = {*positional, *(a.arg for a in args.kwonlyargs)}
+    posonly = {a.arg for a in args.posonlyargs}
+    names = {*(a for a in positional if a not in posonly), *(a.arg for a in args.kwonlyargs)}  # what a keyword may name
+    keywords = [k.arg for k in call.keywords if k.arg]
     by_position = set(positional[: len(call.args)])
-    if by_position & {k.arg for k in call.keywords if k.arg} or len({k.arg for k in call.keywords if k.arg}) != len([k for k in call.keywords if k.arg]):
-        return False  # one parameter given twice: not a call of this function
-    given = by_position | {k.arg for k in call.keywords if k.arg}
-    if not args.kwarg and any(k.arg and k.arg not in names for k in call.keywords):
+    # A keyword that names a parameter already given by position is given twice (a TypeError), unless the parameter is positional-only and
+    # the function takes ``**kwargs``: Python then puts the keyword in kwargs, and the positional argument is the parameter's.
+    if (by_position - posonly) & set(keywords) or len(set(keywords)) != len(keywords):
         return False
+    if not args.kwarg and any(k not in names for k in keywords):
+        return False
+    given = by_position | {k for k in keywords if k in names}
     required = {a for a, d in zip(reversed(positional), [*reversed(args.defaults), *[None] * len(positional)], strict=False) if d is None}
     required |= {a.arg for a, d in zip(args.kwonlyargs, args.kw_defaults, strict=True) if d is None}
     return required <= given or any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords)
