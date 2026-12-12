@@ -72,12 +72,57 @@ class JvmHeapWithinLimit(unittest.TestCase):
         self.assertEqual(heap_opts(pod("kafka", "--set", "kafka.heapOpts=-Xmx700m -Xms300m")), "-Xmx700m -Xms300m")
         self.assertEqual(heap_opts(pod("zookeeper", "--set", "zookeeper.heapOpts=-Xmx300m")), "-Xmx300m")
 
-    def test_a_limit_the_chart_cannot_read_is_refused(self) -> None:
-        proc = subprocess.run(["helm", "template", "ci", ".", *BASE, *LOCAL, "--set-string", "kafka.resources.limits.memory=lots"],
+    def render_limit(self, limit: str, *, string: bool = True) -> subprocess.CompletedProcess:
+        flag = "--set-string" if string else "--set"
+        return subprocess.run(["helm", "template", "ci", ".", *BASE, *LOCAL, flag, f"kafka.resources.limits.memory={limit}"],
                               cwd=CHART, capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("kafka.resources.limits.memory", proc.stderr)
-        self.assertIn("kafka.heapOpts", proc.stderr)
+
+    def heap_for(self, limit: str, *, string: bool = True) -> str:
+        proc = self.render_limit(limit, string=string)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (doc,) = [d for d in yaml.safe_load_all(proc.stdout)
+                  if d and d["kind"] == "StatefulSet" and d["metadata"]["name"].endswith("-kafka")]
+        (main,) = [c for c in doc["spec"]["template"]["spec"]["containers"] if c["name"] == "kafka"]
+        return heap_opts(main)
+
+    def test_the_limit_is_read_with_the_kubernetes_quantity_grammar(self) -> None:
+        for limit, heap in (("1.5Gi", "768"), ("1Gi", "512"), ("1G", "476"), ("2G", "953"), ("2000000k", "953"),
+                            ("1073741824", "512"), ("512Mi", "256"), ("1Ti", "524288")):
+            with self.subTest(limit=limit):
+                self.assertEqual(self.heap_for(limit), f"-Xmx{heap}m -Xms{heap}m")
+
+    def test_a_yaml_number_is_a_byte_count(self) -> None:
+        # helm --set parses 1073741824 as a number, which a template sees as 1.073741824e+09.
+        self.assertEqual(self.heap_for("1073741824", string=False), "-Xmx512m -Xms512m")
+
+    def test_decimal_kilo_is_lowercase_and_uppercase_K_is_refused(self) -> None:
+        # 1000k is 1,000,000 bytes (under 256Mi), so it is refused as too small, not as unreadable; 1000K is not a quantity.
+        small = self.render_limit("1000k")
+        self.assertIn("too small", small.stderr)
+        unreadable = self.render_limit("1000K")
+        self.assertNotEqual(unreadable.returncode, 0)
+        self.assertIn("not a memory quantity", unreadable.stderr)
+
+    def test_a_limit_the_chart_cannot_read_is_refused(self) -> None:
+        for limit in ("lots", "1Gb", "1e", "-1Gi"):
+            with self.subTest(limit=limit):
+                proc = self.render_limit(limit)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("kafka.resources.limits.memory", proc.stderr)
+                self.assertIn("kafka.heapOpts", proc.stderr)
+
+    def test_the_heap_fits_across_the_boundary(self) -> None:
+        for limit in ("255Mi", "120Mi", "128Mi", "255.5Mi", "500m"):
+            with self.subTest(limit=limit):
+                proc = self.render_limit(limit)
+                self.assertNotEqual(proc.returncode, 0, "a limit under 256Mi cannot hold a 128 MiB heap with headroom")
+                self.assertIn("at least 256Mi", proc.stderr)
+                self.assertIn("kafka.heapOpts", proc.stderr)
+        for limit, mib in (("256Mi", 256), ("256.5Mi", 256), ("300Mi", 300), ("257Mi", 257), ("1Gi", 1024), ("1.5Gi", 1536)):
+            with self.subTest(limit=limit):
+                heap = xmx_mib(self.heap_for(limit))
+                self.assertGreaterEqual(heap, 128)
+                self.assertLessEqual(heap, mib * 0.6, f"{limit}: heap {heap}m leaves no headroom")
 
 
 if __name__ == "__main__":
