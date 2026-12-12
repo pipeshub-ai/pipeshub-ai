@@ -324,7 +324,7 @@ class TestKafkaConsumer:
 
 class TestCompanyOutlivesItsEntry:
     async def test_the_set_of_a_dead_process_lives_as_long_as_an_entry_that_names_it(self, tracker) -> None:
-        """QA-S3P-12: a record's hash is refreshed by every later attempt, so an older process's running set must be too, or the
+        """A record's hash is refreshed by every later attempt, so an older process's running set must be too, or the
         crash that process left is charged as if the record had been alone. The time is the key's own TTL, not a wait."""
         for record in ("r", "a", "b", "c", "d", "e"):
             await tracker.start_charged_attempt(record, "p1")  # p1 dies with six records running
@@ -403,7 +403,7 @@ class TestReviewPoints:
 
 class TestAtomicFinish:
     """One script settles a finish, so no interleaving of another attempt's start can lose its count or its entry, and a failure
-    cannot leave half a cleanup (QA-S3P-14, QA-S3P-18)."""
+    cannot leave half a cleanup ."""
 
     async def test_a_start_between_the_compare_and_the_deletes_cannot_lose_its_count_or_entry(self, tracker) -> None:
         """A starts, A's finish begins, B (same record, same epoch) starts before A's writes: with one script B starts before or after
