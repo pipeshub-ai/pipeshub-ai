@@ -9684,6 +9684,7 @@
       "files_one": "{{count}} फ़ाइल संपादित की",
       "files_other": "{{count}} फ़ाइलें संपादित कीं",
       "askedYou": "आपसे एक प्रश्न पूछा",
+      "askedName": "{{name}} से एक प्रश्न पूछा",
       "approvals_one": "{{count}} अनुमति",
       "approvals_other": "{{count}} अनुमतियाँ",
       "costSoFar": "अब तक {{cost}}"
