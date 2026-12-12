@@ -4,7 +4,6 @@ on the suites that need a service (they fail on purpose without one) and a new i
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 from tests.cohesion.support import REPO_ROOT
 
