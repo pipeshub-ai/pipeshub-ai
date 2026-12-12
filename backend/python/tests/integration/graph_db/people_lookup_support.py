@@ -821,9 +821,15 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
                 times = []
                 for _ in range(rounds):
                     t = time.monotonic()
-                    await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
+                    again = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
                     times.append((time.monotonic() - t) * 1000)
+                    # Every round answers as the first did: a call that ran into the deadline answers 503, the first may not have.
+                    assert again == got or (label == "hidden-only" and again == 503), (size, q, "a later round answered differently", again)
                 row[label] = {"p50_ms": round(statistics.median(times), 1), "max_ms": round(max(times), 1)}
+                if label != "hidden-only":  # its answer is 503 by design past the scan cap
+                    from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
+                    assert statistics.median(times) < 0.5 * DEADLINE_SECONDS * 1000 and max(times) < DEADLINE_SECONDS * 1000, (
+                        size, q, f"rounds took {row[label]} against a {DEADLINE_SECONDS} s deadline")
         finally:
             await store.clear(world)
         print(f"people lookup scale {row}")

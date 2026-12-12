@@ -42,9 +42,9 @@ class Store:
         await self.analyze()
 
     async def analyze(self) -> None:
-        """A bulk load leaves the planner without statistics, which plans the person's edge join as a nested loop over
-        every record; a served database has them. Run as the admin, outside the store's transaction: ANALYZE run inside one
-        that is rolled back leaves the statistics as they were."""
+        """A served database has statistics, and a bulk load leaves the planner without them, which plans the person's edge join as a
+        nested loop over every record. This ran as the store's role before, which may not analyse: ``permission denied to analyze``, a
+        warning, nothing done. Run as the admin, once the whole world is in."""
         admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
             for table in ("graph.nodes", "graph.edges"):

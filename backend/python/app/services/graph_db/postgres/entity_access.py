@@ -143,21 +143,41 @@ _PERSON_READ_SQL = """/* pipeshub:graph.get_entity_candidate_records_person_any 
                 LIMIT $6"""
 
 
-# The ``e.to_id = ANY($7 || $10)`` (``from_id``) lines repeat what the collection test below them already says, as a condition on one
-# column: ``edges_er_by_person_out`` and ``_in`` (org, id, type) are seekable by it, and are not by an OR of two (collection, id)
-# pairs, which read every entity relation of the org once per person (22,000 rows per statement at 20,000 records).
-# The any-order read joins each edge's record by its key, edges first. Written as a plain join the planner may choose either side
-# to drive: on a store whose statistics have not caught up with a bulk load (every row estimated at 1) it drove from the records
-# and re-read the person's edges once per record, 0.9 s for 2,000 records and quadratic after (``test_broad_prefix_at_scale``
-# answered 503). A LATERAL subquery that ``OFFSET 0`` keeps from being pulled up into the join cannot be reordered: the edges
-# stream out (UNION ALL, so ``LIMIT`` stops them) and each record is one primary-key read.
+# The any-order read starts at the person's edges and reads each record by its key. Estimates for an org that has just been bulk loaded
+# are far too low (no statistics, or those of other orgs' rows), and the planner then drove the join from the records and re-read the
+# person's edges once per record (4.6 million buffers for 2,000 records), or read the person's node and each record through an index on
+# the org alone. So the shape leaves it no such choice, as far as SQL can: the edges are read by the person's id (a condition on one
+# column, which the edge indexes (org, id, type) seek on, not an OR of two (collection, id) pairs); the person's node is read once, in a
+# MATERIALIZED CTE, not per edge; each record is a LATERAL subquery that ``OFFSET 0`` keeps from being pulled up into the join, so the
+# edges stream out (UNION ALL, so ``LIMIT`` stops them), and ``ORDER BY`` the key ... ``LIMIT 1`` makes the primary key the cheap way
+# to read it. ``test_person_any_order_plan`` reads the plan with no statistics, with other orgs' and with its own.
+def _person_edges(*, record_side: str, person_side: str, person_coll: str, ids: str, types: str) -> str:
+    """The edges of a person (``person_coll`` is a literal) to records, with the record on ``record_side`` ("from" or "to"): the edges of
+    the person ids by the edge index, kept when the person is one of ``persons`` (read once, below)."""
+    return f"""SELECT e.{record_side}_id AS id FROM graph.edges e
+                    WHERE e.org_id = $1 AND e.coll = 'entityRelations' AND e.{record_side}_coll = 'records' AND e.{person_side}_coll = '{person_coll}'
+                      AND e.{person_side}_id = ANY({ids}::text[]) AND e.{person_side}_id IN (SELECT id FROM persons WHERE coll = '{person_coll}')
+                      AND e.doc->>'edgeType' = ANY({types}::text[])"""
+
+
 _PERSON_ANY_ORDER_SQL = (
     _PERSON_READ_SQL
+    .replace("SELECT r.id, r.doc FROM (\n", """WITH persons AS MATERIALIZED (
+                  SELECT p.coll, p.id FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'users' AND p.id = ANY($7::text[]) AND p.doc->>'orgId' = $2
+                  UNION ALL SELECT p.coll, p.id FROM graph.nodes p WHERE p.org_id = $1 AND p.coll = 'person' AND p.id = ANY($10::text[]) AND p.doc->>'orgId' = $2)
+                SELECT r.id, r.doc FROM (\n""", 1)
+    .replace(_PERSON_READ_SQL[_PERSON_READ_SQL.index("SELECT e.from_id AS id"):_PERSON_READ_SQL.index(") l\n")],
+             "\n                  UNION ALL ".join((
+                 _person_edges(record_side="from", person_side="to", person_coll="users", ids="$7", types="$8"),
+                 _person_edges(record_side="from", person_side="to", person_coll="person", ids="$10", types="$8"),
+                 _person_edges(record_side="to", person_side="from", person_coll="users", ids="$7", types="$9"),
+                 _person_edges(record_side="to", person_side="from", person_coll="person", ids="$10", types="$9"),
+             )))
     .replace("JOIN graph.nodes r ON r.org_id = $1 AND r.coll = 'records' AND r.id = l.id\n                WHERE ",
              "CROSS JOIN LATERAL (SELECT r.id, r.doc FROM graph.nodes r\n                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = l.id AND ")
-    .replace("\n                LIMIT $6", "\n                OFFSET 0) r\n                LIMIT $6")
+    .replace("\n                LIMIT $6", "\n                ORDER BY r.org_id, r.coll, r.id LIMIT 1) r\n                LIMIT $6")
 )
-assert "CROSS JOIN LATERAL" in _PERSON_ANY_ORDER_SQL and _PERSON_ANY_ORDER_SQL.count("OFFSET 0) r\n                LIMIT $6") == 1
+assert "CROSS JOIN LATERAL" in _PERSON_ANY_ORDER_SQL and _PERSON_ANY_ORDER_SQL.count("UNION ALL SELECT e.") == 3 and _PERSON_ANY_ORDER_SQL.count("LIMIT 1) r\n                LIMIT $6") == 1
 
 
 # ``by_key``: a person's candidate records in id order (byte order) after the cursor $11, the first $6 of them. The
