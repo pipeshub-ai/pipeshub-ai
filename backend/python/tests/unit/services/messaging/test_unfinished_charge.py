@@ -39,7 +39,12 @@ from tests.unit.services.messaging.test_unfinished_attempts import (
 )
 
 pytest.importorskip("fakeredis.aioredis")
+from typing import TYPE_CHECKING
+
 from fakeredis.aioredis import FakeRedis
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 LOGGER = logging.getLogger("test-unfinished-charge")
 LIMIT = concurrency.UNFINISHED_LIMIT
@@ -409,21 +414,27 @@ class TestAtomicFinish:
         """A starts, A's finish begins, B (same record, same epoch) starts before A's writes: with one script B starts before or after
         the whole finish. Before: A's token does not match, so only A's own count is taken back. After: B counts afresh."""
         await tracker.start_charged_attempt("r", "p1", "tokA")
-        original = tracker._client().eval
+        original = tracker._script
         interleaved: list[bool] = []
 
-        async def eval_then_start(script: str, *args: object, **kwargs: object) -> object:  # B starts right before A's finish script runs
-            if not interleaved and "HDEL" in script and "DECR" in script:
+        def script_then_start(source: str) -> Callable[..., Awaitable[object]]:  # B starts right before A's finish script runs
+            script = original(source)
+            if interleaved or "'DECR'" not in source:
+                return script
+
+            async def run(**kwargs: object) -> object:
                 interleaved.append(True)
                 await tracker.start_charged_attempt("r", "p1", "tokB")
-            return await original(script, *args, **kwargs)
+                return await script(**kwargs)
 
-        tracker._client().eval = eval_then_start  # type: ignore[method-assign]
+            return run
+
+        tracker._script = script_then_start  # type: ignore[method-assign]
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="tokA")
-        tracker._client().eval = original  # type: ignore[method-assign]
+        tracker._script = original  # type: ignore[method-assign]
         assert interleaved
         assert await tracker.unfinished_attempts("r") == 1  # B's attempt is still counted
-        assert await tracker._client().hget(tracker._entries_key("r"), "p1") == b"2:tokB"
+        assert (await tracker._client().hget(tracker._entries_key("r"), "p1")).endswith(b":tokB")
         assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # B, alone, if the process dies now
 
     async def test_an_unsettled_finish_leaves_the_history_it_found(self, tracker) -> None:
@@ -467,3 +478,76 @@ class TestUnreadableCompany:
         assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
         await tracker.start_charged_attempt("r", "p1")  # the next start does not raise either
         assert await tracker.unfinished_score("r") < LIMIT
+
+
+class TestSettle:
+    """A settle means the record succeeded, so its crash history goes; never a newer live attempt's state."""
+
+    async def test_a_settle_with_its_own_token_leaves_no_key(self, tracker) -> None:
+        await _die_running(tracker, ["r", "a", "b"], "p0")
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="t1")
+        client = tracker._client()
+        assert await client.exists(tracker._build_key("r", prefix=RetryManager.UNFINISHED_KEY_PREFIX), tracker._entries_key("r")) == 0
+        assert await tracker.unfinished_attempts("a") == 1  # the other records' histories are theirs
+
+    async def test_a_settle_with_a_stale_token_ends_the_history_but_keeps_the_newer_attempt(self, tracker) -> None:
+        await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p0")  # a crash in company of six
+        await tracker.start_charged_attempt("r", "p1", "old")
+        await tracker.start_charged_attempt("r", "p1", "new")  # a delivery that started during the old one's cleanup
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="old")
+        assert await tracker.unfinished_attempts("r") == 1  # the history (p0) is gone; the newer attempt is counted once
+        entries = await tracker._client().hgetall(tracker._entries_key("r"))
+        assert sorted(k.decode() for k in entries) == ["_seq", "p1"] and entries[b"p1"].endswith(b":new")
+        # the newer attempt crashes now: scored as a first attempt, alone in its process
+        assert await tracker.unfinished_score("r") == attempt_charge(0, first=True)
+
+    async def test_a_settle_whose_entry_is_gone_leaves_no_key(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        await tracker._client().delete(tracker._entries_key("r"))
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="t1")
+        assert await tracker.unfinished_attempts("r") == 0
+
+
+class TestScripts:
+    async def test_a_script_cache_that_was_flushed_still_works(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        await tracker._client().script_flush()  # a failover or a restart: the server forgot every script
+        await tracker.finish_charged_attempt("r", settled=False, epoch="p1", token="t1")
+        await tracker.start_charged_attempt("r", "p2", "t2")
+        assert await tracker.unfinished_attempts("r") == 1
+
+    async def test_the_scripts_are_registered_once_per_client(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        first = {source: script for source, (_client, script) in tracker._scripts.items()}
+        await tracker.finish_charged_attempt("r", settled=False, epoch="p1", token="t1")
+        await tracker.start_charged_attempt("r", "p2", "t2")
+        assert all(tracker._scripts[source][1] is script for source, script in first.items())
+
+
+class TestHousekeeping:
+    async def test_a_failed_ttl_refresh_of_an_older_set_does_not_fail_the_start(self, tracker, caplog) -> None:
+        await _die_running(tracker, ["r", "a"], "p0")
+        await _die_running(tracker, ["r"], "p1")
+        client = tracker._client()
+        real_expire = client.expire
+
+        async def expire(key: str, *args: object, **kwargs: object) -> object:
+            if key.endswith(":p0"):
+                raise ConnectionError("down")
+            return await real_expire(key, *args, **kwargs)
+
+        client.expire = expire  # type: ignore[method-assign]
+        with caplog.at_level(logging.WARNING):
+            score = await tracker.start_charged_attempt("r", "p2")
+        client.expire = real_expire  # type: ignore[method-assign]
+        assert score == attempt_charge(1, first=True) + attempt_charge(0, first=False)  # company of two, then alone
+        assert [r for r in caplog.records if r.getMessage() == "retry.running_set_ttl_refresh_failed"]
+
+    async def test_an_unreadable_company_is_logged_through_the_failure_logger_and_charges_the_floor(self, tracker, caplog) -> None:
+        await tracker.start_charged_attempt("r", "p0")
+        await tracker._client().set(tracker._build_key("p0", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "not a hash")
+        with caplog.at_level(logging.WARNING):
+            assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
+        lines = [r for r in caplog.records if r.getMessage() == "retry.running_set_unreadable"]
+        assert len(lines) == 1 and lines[0].outcome == "failure" and lines[0].error_class

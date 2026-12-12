@@ -5,7 +5,10 @@ Ensures retry counts survive restarts and are consistent across consumer instanc
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, override
+import logging
+from typing import TYPE_CHECKING, Any, Optional, override
+
+from redis.commands.core import AsyncScript
 
 from app.services.distributed.interface import (
     ATTEMPT_UNIT,
@@ -14,6 +17,7 @@ from app.services.distributed.interface import (
 )
 from app.services.messaging.config import messaging_env
 from app.services.messaging.redis_client import RedisClientRegistry
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -68,10 +72,14 @@ redis.call('EXPIRE', KEYS[2], ARGV[3])
 return {before, entries}
 """
 
-# One attempt's finish, on the same two keys. ARGV: epoch, token, settled (1 or 0). The token is compared, the entry taken back and the
-# count updated in one step, so no other attempt's start can come between them and no failure can leave half of it done. A finish whose
-# entry a newer attempt of the same record in the same epoch has replaced leaves the entry alone and settles nothing: it only takes back
-# its own count. Returns 1 when the entry was this attempt's, else 0.
+# One attempt's finish, on the same two keys. ARGV: epoch, token, settled (1 or 0), ttl. The token is compared, the entry taken back and the
+# count updated in one step, so no other attempt's start can come between them and no failure can leave half of it done.
+#   * Not settled: the attempt's own entry and count are taken back; an entry a newer attempt of the same record in the same epoch has
+#     written is left alone.
+#   * Settled (the record succeeded, so its crash history goes): with no newer live attempt, both keys are deleted. When a newer attempt of the
+#     same epoch is running (its token is on the entry), every earlier entry goes and that attempt's entry stays, with a count of one, so a
+#     crash of it is scored as a first attempt.
+# Returns 1 when the entry was this attempt's, else 0.
 _FINISH_SCRIPT = """
 local current = 1
 local stored = redis.call('HGET', KEYS[2], ARGV[1])
@@ -84,9 +92,18 @@ if ARGV[2] ~= '' then
 else
   redis.call('HDEL', KEYS[2], ARGV[1])
 end
-if ARGV[3] == '1' and current == 1 then
-  redis.call('DEL', KEYS[1])
-  redis.call('DEL', KEYS[2])
+if ARGV[3] == '1' then
+  if current == 1 or not stored then
+    redis.call('DEL', KEYS[1])
+    redis.call('DEL', KEYS[2])
+  else
+    local sequence = redis.call('HGET', KEYS[2], '_seq')
+    redis.call('DEL', KEYS[2])
+    if sequence then redis.call('HSET', KEYS[2], '_seq', sequence) end
+    redis.call('HSET', KEYS[2], ARGV[1], stored)
+    redis.call('EXPIRE', KEYS[2], ARGV[4])
+    redis.call('SET', KEYS[1], 1, 'EX', ARGV[4])
+  end
 else
   local count = redis.call('DECR', KEYS[1])
   if count <= 0 then redis.call('DEL', KEYS[1]) end
@@ -159,6 +176,7 @@ class RetryManager(IRetryTracker):
         self.logger = logger
         self._redis: Optional[Redis] = redis_client
         self._registry: Optional[RedisClientRegistry] = None
+        self._scripts: dict[str, tuple[Any, AsyncScript]] = {}  # script source -> (the client it is registered on, the script)
         self._redis_config = redis_config
         self._owns_client = redis_client is None
         self.ttl_seconds = ttl_seconds
@@ -337,8 +355,8 @@ class RetryManager(IRetryTracker):
         """How many records the epoch was running; 0 when the set is gone, and when it cannot be read (the floor is charged then)."""
         try:
             return int(await self._client().hlen(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)))
-        except Exception:
-            self.logger.warning("Could not read the records a process was running; charging a crash at its floor", exc_info=True)
+        except Exception as exc:  # the floor is charged, which counts the crash rather than dropping it
+            log_failure(self.logger, "retry.running_set_unreadable", exc, level=logging.WARNING, note="charging a crash at its floor")
             return 0
 
     async def _charge(self, entries: dict[str, int], count: int) -> tuple[int, list[str]]:
@@ -369,6 +387,15 @@ class RetryManager(IRetryTracker):
         count = await self.unfinished_attempts(work_key)
         return (await self._charge(await self._entries(work_key), count))[0] if count > 0 else 0
 
+    def _script(self, source: str) -> AsyncScript:
+        """The script registered once for the calling loop's client (redis-py's Script: EVALSHA, loading the script again after a NOSCRIPT)."""
+        client = self._client()
+        cached = self._scripts.get(source)
+        if cached is None or cached[0] is not client:
+            cached = (client, AsyncScript(client, source))
+            self._scripts[source] = cached
+        return cached[1]
+
     @override
     async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
         """Count the attempt as started by *epoch*; see ``IRetryTracker``."""
@@ -376,34 +403,38 @@ class RetryManager(IRetryTracker):
         # The running set first: an entry then never names a set that was not yet written.
         await self._client().hset(running_key, work_key, token or "-")
         await self._client().expire(running_key, self.ttl_seconds)
-        before, flat = await self._client().eval(
-            _START_SCRIPT, 2, self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key),
-            epoch, token, self.ttl_seconds,
+        before, flat = await self._script(_START_SCRIPT)(
+            keys=[self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key)],
+            args=[epoch, token, self.ttl_seconds],
         )
         pairs = [(_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2)]
         entries = {epoch_name: _sequence(value) for epoch_name, value in pairs if epoch_name != _SEQUENCE_FIELD}
         score_before, named = await self._charge(entries, int(before)) if int(before) > 0 else (0, [])
-        # The hash just lived on, and an older epoch it names still needs the set that says who that process was running:
-        # keep each such set at least as long as the entry that points at it.
+        # The hash just lived on, and an older epoch it names still needs the set that says who that process was running: keep each such set
+        # at least as long as the entry that points at it. Housekeeping: a failure here costs only the older set's earlier expiry (the floor
+        # is then charged), so it never fails the start.
         for earlier in named:
-            await self._client().expire(self._build_key(earlier, prefix=self.EPOCH_RUNNING_KEY_PREFIX), self.ttl_seconds)
+            try:
+                await self._client().expire(self._build_key(earlier, prefix=self.EPOCH_RUNNING_KEY_PREFIX), self.ttl_seconds)
+            except Exception as exc:
+                log_failure(self.logger, "retry.running_set_ttl_refresh_failed", exc, level=logging.WARNING)
         return score_before
 
     @override
     async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         """Count the attempt as finished; *epoch* is no longer running it. See ``IRetryTracker``.
 
-        The count and the record's entry are updated by one script (``_FINISH_SCRIPT``). With a *token* the entry is taken back only while
+        The count and the record's entries are updated by one script (``_FINISH_SCRIPT``). With a *token* the entry is taken back only while
         it is still this attempt's: a newer attempt of the same record in the same epoch (a delivery that started during this one's cleanup)
-        has replaced it, and a finish that finds it replaced leaves it alone and settles nothing (the newer attempt's count stands). The epoch's
-        running set is then released for this attempt only; a failure between the two leaves a member that only expires.
+        has replaced it, and its entry and a count of one stand. A settled finish ends the record's crash history. The epoch's running set is
+        released for this attempt only, by a second script; a failure between the two leaves a member that only expires.
         """
-        await self._client().eval(
-            _FINISH_SCRIPT, 2, self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key),
-            epoch, token, 1 if settled else 0,
+        await self._script(_FINISH_SCRIPT)(
+            keys=[self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key)],
+            args=[epoch, token, 1 if settled else 0, self.ttl_seconds],
         )
-        await self._client().eval(
-            _HDEL_IF_TOKEN_SCRIPT, 1, self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX), work_key, token or "",
+        await self._script(_HDEL_IF_TOKEN_SCRIPT)(
+            keys=[self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)], args=[work_key, token or ""],
         )
 
     async def _incr_with_ttl(self, key: str) -> int:
