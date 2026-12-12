@@ -142,6 +142,7 @@ jobs:
 
       - name: Start a MongoDB replica set
         run: |
+          .github/scripts/docker_pull_retry.sh mongo:8.0.17
           # mongod keeps a file open per collection and index; at Docker's default of 1024 it crashed mid-itest.
           docker run -d --name mongo --ulimit nofile=64000:64000 -p 27017:27017 mongo:8.0.17 mongod --replSet rs0 --bind_ip_all
           for _ in $(seq 1 30); do
@@ -906,7 +907,9 @@ jobs:
 
       - name: Start Redis Cluster
         working-directory: deployment/docker-compose
-        run: docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
+        run: |
+          ../../.github/scripts/docker_pull_retry.sh --compose integration/docker-compose.integration.redis-cluster.yml
+          docker compose -f integration/docker-compose.integration.redis-cluster.yml up -d --wait
 
       - name: Run Redis Cluster integration tests
         working-directory: backend/python
