@@ -66,6 +66,13 @@ def test_unsetting_the_mark_on_a_name_that_only_looks_generated_still_leaves_out
     assert decide("gen/bundle.js", lambda: MINIFIED, rules)[2] == "generated"
     assert decide("third_party/lib.js", lambda: MINIFIED, rules)[2] == "generated"
     assert decide("gen/router.js", lambda: b"export const a = 1;\n", rules)[0] is True
+    # Python is never minified: long lines there are hand-written expressions or literals, so the forced-in file is kept.
+    assert decide("gen/consts.py", lambda: b"x = " + b"1 + " * 3000 + b"1\n", rules) == (True, FileRole.SOURCE, None)
+
+
+@pytest.mark.parametrize("rel", ["gen/foo.py", "pkg/foo_pb2.py"])
+def test_a_python_look_alike_with_long_lines_and_no_header_is_admitted(rel: str) -> None:
+    assert decide(rel, lambda: b"x = " + b"1 + " * 3000 + b"1\n") == (True, FileRole.SOURCE, None)
 
 
 def test_no_gitattributes_line_brings_in_a_credential_file() -> None:
