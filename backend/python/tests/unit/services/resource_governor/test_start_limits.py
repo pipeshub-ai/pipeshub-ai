@@ -31,6 +31,7 @@ from app.services.resource_governor.policy import (
     MEM_HARD,
     MEM_SOFT,
     SAMPLE_INTERVAL_SECONDS,
+    floor_for,
     next_limits,
     pressure_floor,
     resolve_ceilings,
@@ -556,3 +557,19 @@ async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_
     lines = [r for r in caplog.records if "governor.startup_look" in r.getMessage() or getattr(r, "event", "") == "governor.startup_look"]
     assert len(lines) == 2  # one per look, each through log_failure, none through logger.exception
     assert all(r.exc_info is None or r.levelno >= logging.WARNING for r in lines)
+
+
+@pytest.mark.parametrize(("pressure", "cpus", "limit_gib"), [(0.78, 4.0, 6.5), (0.71, 3.0, 2.0), (0.90, 8.0, 6.5)])
+def test_a_memory_incident_never_raises_heavy_parse_after_a_hot_start(pressure: float, cpus: float, limit_gib: float) -> None:
+    """A hot start can put heavy parse at 1, under its warm floor of 2; the incident halves it and must not lift it back to the floor."""
+    governor = _governor(_snap(pressure, cpus=cpus, limit_gib=limit_gib))
+    assert governor.limit(Pool.HEAVY_PARSE) == 1
+    governor.report_memory_incident("test")
+    assert governor.limit(Pool.HEAVY_PARSE) == 1
+
+
+def test_a_memory_incident_still_halves_a_pool_that_is_above_its_floor() -> None:
+    governor = _governor(_snap(0.30, cpus=16.0, limit_gib=64.0))
+    before = governor.limit(Pool.HEAVY_PARSE)
+    governor.report_memory_incident("test")
+    assert governor.limit(Pool.HEAVY_PARSE) <= max(before // 2, floor_for(Pool.HEAVY_PARSE, governor.ceilings.heavy))

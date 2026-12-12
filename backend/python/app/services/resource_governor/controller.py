@@ -1094,7 +1094,7 @@ class ResourceGovernor:
             self._incident_pending = True  # the next record tick cuts the index pools it owns
             floor = floor_for(Pool.HEAVY_PARSE, self._ceilings.heavy)
             current = self._registry.get(Pool.HEAVY_PARSE)
-            self._registry.set(Pool.HEAVY_PARSE, max(floor, current // 2))
+            self._registry.set(Pool.HEAVY_PARSE, min(current, max(floor, current // 2)))  # an incident never raises a pool a hot start put below its floor
             before = self._state
             self._state = self._state.with_update(Pool.HEAVY_PARSE, replace(
                 self._state.get(Pool.HEAVY_PARSE),
