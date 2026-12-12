@@ -27172,8 +27172,12 @@ components:
           type: string
     ConnectorFilterValue:
       type: object
-      description: A saved filter. Sync parses only entries that carry `operator` and `type`; one without
-        `type` is saved but skipped when the connector syncs.
+      description: A saved filter. A save or a create is refused with 400 when a submitted row cannot be read by the connector's sync.
+        For GitHub, GitHub Teams, Box and SharePoint Online, whose sync reads every saved filter strictly, that is any submitted sync or
+        indexing row without `operator` and `type`, a null row, an empty operator over values, an operator its type does not take, or a
+        date that is not a `{start, end}` range; for the other connectors only a pinned revisions or include paths row is checked. A row identical to
+        the stored one is left as it is instead of refused, and rows that are not part of the request are not checked. A connector that does not
+        read strictly skips, when it syncs, an entry that lacks `operator` or `type`; one that does read strictly stops the sync.
       required:
         - operator
         - value

@@ -9,6 +9,8 @@ Covers:
 """
 from __future__ import annotations
 
+import contextlib
+import importlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -227,6 +229,26 @@ class TestPersonalConnectorLifecycle:
         c.projects.sync_all_repos.assert_awaited_once()
         c.repos.timestamps.schedule.assert_called_once()
         assert c.record_sync_point.org_id == c.data_entities_processor.org_id
+
+    @pytest.mark.parametrize("connector_cls", [GithubConnector, GitHubTeamsConnector], ids=["personal", "teams"])
+    async def test_run_sync_reads_the_saved_filters_strictly(self, monkeypatch: pytest.MonkeyPatch, connector_cls: type) -> None:
+        """A saved Include row a lenient read skips reads as removed entries and would widen the repository to every file: an unreadable row stops the run."""
+        c = make_mock_connector()
+        c.creator_email = "me@example.com"
+        c.created_by = "user-1"
+        c.repos.timestamps.cancel = AsyncMock()
+        c.repos.timestamps.schedule = MagicMock()
+        c.projects.sync_all_repos = AsyncMock()
+        c.projects.failures = []
+        c.ensure_creator_user_app_relation = AsyncMock()
+        loader = AsyncMock(return_value=({}, {}))
+        monkeypatch.setattr(importlib.import_module(connector_cls.__module__), "load_connector_filters", loader)
+
+        with contextlib.suppress(Exception):      # the mock connector is not built for the rest of a run; the filters are read first
+            await connector_cls.run_sync(c)
+
+        loader.assert_awaited_once()
+        assert loader.await_args.kwargs.get("strict") is True
 
     async def test_run_sync_forgets_the_previous_runs_pin_targets_once_the_filters_are_reloaded(
         self, monkeypatch: pytest.MonkeyPatch
