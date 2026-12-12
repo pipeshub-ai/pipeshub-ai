@@ -66,6 +66,7 @@ from app.agents.agent_loop.skills.graph_store import (
 from app.agents.agent_loop.skills.graph_tracker import GraphUsageTracker
 from app.agents.agent_loop.skills.offer import skill_viewers
 from app.agents.agent_loop.skills.semantic_index import SemanticSkillIndex
+from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org
 from app.services.featureflag.platform_settings import is_skills_enabled
 from app.utils.env_flags import (
@@ -77,7 +78,7 @@ from app.utils.env_flags import (
 from app.utils.logging_fields import log_event, log_once
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillProvenance
     from app.agent_loop_lib.transport.registry import TransportRegistry
@@ -99,6 +100,7 @@ __all__ = [
     "build_management_skill_manager",
     "runtime_visibility",
     "run_user_key",
+    "vetted_owner_aliases",
 ]
 
 logger = logging.getLogger(__name__)
@@ -282,6 +284,26 @@ def _reserved_skill_names() -> frozenset[str]:
     return frozenset(os.path.basename(path) for path, _category, _sub in iter_skill_dirs(_BUILTIN_PACKS_ROOT))
 
 
+async def vetted_owner_aliases(
+    graph_provider: "IGraphDBProvider", owner_id: str, aliases: "Collection[str | None]",
+) -> tuple[str, ...]:
+    """The caller's own ids a stored row may carry besides the owner key. An alias is the
+    caller's account id; nothing guarantees it is not also somebody's graph user key, and
+    then it would match that person's rows. It is kept only when no user has it as a key
+    (any org, so a clash can never widen access); a lookup that fails drops it. The read
+    asks to raise on a database error: the providers otherwise answer None, which would
+    read as "no clash". One read per alias when the store is built; the result is the store's for its life."""
+    vetted: list[str] = []
+    for alias in dict.fromkeys(a for a in aliases if a and a != owner_id):
+        try:
+            clash = await graph_provider.get_document(alias, CollectionNames.USERS.value, raise_on_error=True)
+        except Exception:
+            continue
+        if clash is None:
+            vetted.append(alias)
+    return tuple(vetted)
+
+
 async def _build_manager(
     graph_provider: "IGraphDBProvider",
     org_id: str,
@@ -307,9 +329,12 @@ async def _build_manager(
         **store_options,
     )
     index = SemanticSkillIndex(retrieval_service)
-    tracker = GraphUsageTracker(graph_provider, org_id, user_id)
+    # Usage answers only for what the store lets the caller see.
+    tracker = GraphUsageTracker(graph_provider, org_id, user_id, visible=store.can_see)
     extractor = None
-    if extractor_transport is not None and config.learning_enabled:
+    # No user, no learning: a run whose runner could not be identified cannot queue a candidate,
+    # so the extractor is not called (no model call that ends in a refused write).
+    if extractor_transport is not None and config.learning_enabled and user_id:
         from app.agent_loop_lib.transport.registry import LazyTransport
 
         extractor = LLMSkillExtractor(LazyTransport(extractor_transport, "langchain"))
@@ -329,13 +354,38 @@ def runtime_visibility(context: "AgentContext") -> SkillVisibility:
     return SkillVisibility.of(skill_viewers(context), shared=context.agent_skills or ())
 
 
+async def _is_callers_user_here(context: "AgentContext", key: str) -> bool:
+    """Whether `key` names the caller's own user record in the run's org: the record's org is this org and its
+    account id is the caller's. A failed read answers no."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.core.org_context import org_of
+
+    if not context.org_id or not context.user_id:
+        return False
+    try:
+        user = await context.graph_provider.get_document(key, CollectionNames.USERS.value)
+    except Exception:
+        return False
+    return isinstance(user, dict) and org_of(user) == context.org_id and user.get("userId") == context.user_id
+
+
 async def run_user_key(context: "AgentContext") -> str | None:
     """The asker's graph user key, the kind of id a skill's `createdBy` holds: the one the route read
     with the user's details, else read from the user record (and kept on the context). None when there
-    is no such user or the read failed. `context.user_id` is the account id, never a stand-in for it."""
-    key = getattr(context, "user_key", "") or ""
-    if key:
-        return key
+    is no such user, the user is in another org, or the read failed. `context.user_id` is the account id,
+    never a stand-in for it."""
+    from app.core.org_context import org_of
+
+    # A key the route read (kept on the context, or in the user's details) is used only when it names the caller's
+    # own user in this org: one account can have a user in several orgs, and the route's details may carry another.
+    info = getattr(context, "user_info", None)
+    read = [getattr(context, "user_key", "")]
+    if isinstance(info, dict):
+        read += [info.get("_key"), info.get("userKey")]
+    for key in dict.fromkeys(k for k in read if isinstance(k, str) and k):
+        if await _is_callers_user_here(context, key):
+            context.user_key = key
+            return key
     from app.edition_config import user_lookup_scope
     from app.utils.user_lookup import get_caller_user
 
@@ -348,6 +398,8 @@ async def run_user_key(context: "AgentContext") -> str | None:
         return None
     key = user.get("_key") if isinstance(user, dict) else None
     if not isinstance(key, str) or not key:
+        return None
+    if context.org_id and org_of(user) not in (None, context.org_id):
         return None
     context.user_key = key
     return key
@@ -373,14 +425,25 @@ async def build_runtime_skill_manager(
         return None
 
     config = skills_manager_config()
+    # One owner id for everything the runtime stamps (skill `createdBy`, the OWNER edge, candidates,
+    # usage): the graph user key, as the REST routes stamp it. A skill already stored under the
+    # account id stays the same person's through the vetted alias. No resolved key, no write
+    # identity: the store gets an empty user id, which owns nothing and refuses every write.
+    owner_key = await run_user_key(context)
+    if not owner_key and config.learning_enabled:
+        log_event(logger, "skills.learning_skipped", level=logging.INFO, reason="runner_unresolved")
+    aliases = await vetted_owner_aliases(context.graph_provider, owner_key, (context.user_id,)) if owner_key else ()
     manager = await _build_manager(
-        context.graph_provider, context.org_id, context.user_id, config,
+        context.graph_provider, context.org_id, owner_key or "", config,
         retrieval_service=context.retrieval_service,
         extractor_transport=transport_registry,
-        visibility=runtime_visibility(context),
+        # Never the raw account id unvetted, and never the org-wide view: a skill reaches another
+        # person's run only through the agent's assignment.
+        visibility=SkillVisibility.of([owner_key, *aliases], shared=getattr(context, "agent_skills", None) or ()),
         provenance=provenance,
         origins=origins,
         own_skills=own_skills,
+        account_id=aliases[0] if aliases else None,
     )
     schedule_builtin_skill_reconcile(context.graph_provider, context.org_id)
     return manager

@@ -625,7 +625,7 @@ class TestMigrationRaces:
         original = skill_blobs.put
 
         async def activated_meanwhile(*args: object) -> str:
-            await GraphUsageTracker(graph, "org-1", "user-1").record_activation(_NAME, "conv-1")
+            await GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True).record_activation(_NAME, "conv-1")
             return await original(*args)
 
         skill_blobs.put = activated_meanwhile  # type: ignore[method-assign]
@@ -646,7 +646,7 @@ class TestMigrationRaces:
         original = graph.update_node_fields_if_match
 
         async def activated_first(*args: object, **kwargs: object) -> bool:
-            await GraphUsageTracker(graph, "org-1", "user-1").record_activation(_NAME, "conv-1")
+            await GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True).record_activation(_NAME, "conv-1")
             return await original(*args, **kwargs)
 
         graph.update_node_fields_if_match = activated_first  # type: ignore[method-assign]

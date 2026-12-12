@@ -207,6 +207,14 @@ class TestSyncBuiltinSkills:
         manager.refresh.assert_not_called()
 
 
+# Graph users by key: the caller "u" in org "o", the same account in another org, another member of "o".
+_USERS = {
+    "key-u": {"_key": "key-u", "orgId": "o", "userId": "u"},
+    "key-u-elsewhere": {"_key": "key-u-elsewhere", "orgId": "other-org", "userId": "u"},
+    "key-other": {"_key": "key-other", "orgId": "o", "userId": "someone-else"},
+}
+
+
 class TestBuildRuntimeSkillManager:
     @pytest.mark.asyncio
     async def test_returns_none_when_no_graph_provider(self) -> None:
@@ -274,54 +282,100 @@ class TestBuildRuntimeSkillManager:
 
     @pytest.mark.asyncio
     async def test_runtime_reads_the_users_own_and_the_agents_shared_skills(self) -> None:
-        """CPS SK-1/SK-2: the running user under both of their ids, plus what the agent assigns (A-7)."""
+        """CPS SK-1/SK-2: the running user by their graph key and their vetted account id, plus what the agent
+        assigns (A-7)."""
         from types import SimpleNamespace
 
         from app.agents.agent_loop.skills.manager_factory import (
             build_runtime_skill_manager,
         )
 
+        graph = MagicMock()
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
         context = SimpleNamespace(
-            graph_provider=MagicMock(), org_id="o", user_id="colleague", retrieval_service=None,
-            user_info={"_key": "colleague-key"}, agent_skills=["authors-skill"],
-        )
-        with patch(
-            "app.agents.agent_loop.skills.manager_factory._build_manager",
-            new_callable=AsyncMock,
-            return_value=MagicMock(),
-        ) as build, patch(
-            "app.agents.agent_loop.skills.manager_factory.sync_builtin_skills",
-            new_callable=AsyncMock,
-        ):
-            await build_runtime_skill_manager(context, MagicMock())
-        assert build.await_args.kwargs["visibility"] == SkillVisibility.of(
-            ["colleague", "colleague-key"], shared=["authors-skill"]
-        )
-
-
-    @pytest.mark.asyncio
-    async def test_a_run_reads_only_the_persons_own_skills_and_its_agents(self) -> None:
-        """A skill can hold what only its writer could open: another person's run never loads it,
-        unless the agent's creator assigned it to the agent."""
-        from types import SimpleNamespace
-
-        from app.agents.agent_loop.skills.manager_factory import (
-            build_runtime_skill_manager,
-        )
-
-        context = SimpleNamespace(
-            graph_provider=MagicMock(), org_id="o", user_id="u", user_info={"_key": "key-u"},
-            retrieval_service=MagicMock(), agent_skills=["team-playbook"],
+            graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
+            agent_skills=["team-playbook"],
         )
         with patch(
             "app.agents.agent_loop.skills.manager_factory._build_manager", new_callable=AsyncMock,
         ) as build, patch("app.agents.agent_loop.skills.manager_factory.schedule_builtin_skill_reconcile"):
             await build_runtime_skill_manager(context, MagicMock())
         args, kwargs = build.call_args
-        # Stamped with the runtime's user id; read as the person by each id their skills are stamped under
-        # (the account id, the graph user key), with the agent's assigned skills shared.
-        assert args[2] == "u"
-        assert kwargs["visibility"] == SkillVisibility.of(["u", "key-u"], shared=["team-playbook"])
+        # Stamped by the graph user key, the kind a skill's `createdBy` holds; the account id only matches a
+        # skill an earlier run stamped with it, and only once no user holds it as a key.
+        assert args[2] == "key-u"
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u", "u"], shared=["team-playbook"])
+        assert kwargs["account_id"] == "u"
+
+    @pytest.mark.asyncio
+    async def test_a_key_from_the_request_is_used_only_when_it_is_the_callers_user_in_this_org(self) -> None:
+        """The key the route read (on the context or in the details) is checked against its user record: another
+        member's key, the caller's own user in another org, or no record at all falls back to the org-scoped
+        lookup, which here finds the caller only in another org."""
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.skills.manager_factory import run_user_key
+
+        graph = MagicMock()
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: _USERS.get(key))
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "key-u-elsewhere", "orgId": "other-org", "userId": "u"})
+        for cached, info in (
+            ("key-other", {}), ("key-u-elsewhere", {}), ("key-gone", {}),
+            ("", {"_key": "key-other", "orgId": "o"}), ("", {"userKey": "key-u-elsewhere", "orgId": "o"}),
+        ):
+            context = SimpleNamespace(graph_provider=graph, org_id="o", user_id="u", user_key=cached, user_info=info)
+            assert await run_user_key(context) is None, (cached, info)
+        for cached, info in (("key-u", {}), ("", {"_key": "key-u"}), ("key-u-elsewhere", {"userKey": "key-u"})):
+            context = SimpleNamespace(graph_provider=graph, org_id="o", user_id="u", user_key=cached, user_info=info)
+            assert await run_user_key(context) == "key-u", (cached, info)
+            assert context.user_key == "key-u"
+
+    @pytest.mark.asyncio
+    async def test_an_account_id_that_is_someones_key_is_not_an_alias(self) -> None:
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.skills.manager_factory import (
+            build_runtime_skill_manager,
+        )
+
+        graph = MagicMock()
+        graph.get_document = AsyncMock(side_effect=lambda key, *_a, **_k: {**_USERS, "u": {"_key": "u", "orgId": "o"}}.get(key))
+        context = SimpleNamespace(
+            graph_provider=graph, org_id="o", user_id="u", user_key="key-u", retrieval_service=MagicMock(),
+            agent_skills=None,
+        )
+        with patch(
+            "app.agents.agent_loop.skills.manager_factory._build_manager", new_callable=AsyncMock,
+        ) as build, patch("app.agents.agent_loop.skills.manager_factory.schedule_builtin_skill_reconcile"):
+            await build_runtime_skill_manager(context, MagicMock())
+        args, kwargs = build.call_args
+        assert args[2] == "key-u"
+        assert kwargs["visibility"] == SkillVisibility.of(["key-u"])
+        assert kwargs["account_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_an_unresolved_runner_writes_as_nobody(self) -> None:
+        """No graph key, no write identity: the store gets an empty user id and the raw account id is never a viewer."""
+        from types import SimpleNamespace
+
+        from app.agents.agent_loop.skills.manager_factory import (
+            build_runtime_skill_manager,
+        )
+
+        context = SimpleNamespace(
+            graph_provider=MagicMock(), org_id="o", user_id="u", user_key="", retrieval_service=MagicMock(),
+            agent_skills=None,
+        )
+        with patch(
+            "app.agents.agent_loop.skills.manager_factory.run_user_key", new_callable=AsyncMock, return_value=None,
+        ), patch(
+            "app.agents.agent_loop.skills.manager_factory._build_manager", new_callable=AsyncMock,
+        ) as build, patch("app.agents.agent_loop.skills.manager_factory.schedule_builtin_skill_reconcile"):
+            await build_runtime_skill_manager(context, MagicMock())
+        args, kwargs = build.call_args
+        assert args[2] == ""
+        assert kwargs["visibility"] == SkillVisibility.of([])
+        assert kwargs["account_id"] is None
 
 
 class TestBuildManagerInternal:
