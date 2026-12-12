@@ -666,3 +666,28 @@ class TestPreviousRegistrationShape:
         await tracker.finish_charged_attempt("r", settled=True, epoch="p0", token="old")
         await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="new")
         assert [k.decode() async for k in client.scan_iter("*") if b"unfinished" in k] == []
+
+
+class TestWaitingDeliveryIsNotASuspect:
+    """Distributed concurrency off: a delivery that waits for the in-process claim reads the tracker while the previous attempt of the record
+    is still unfinished. That running attempt is no crash, so the delivery is not a suspect and does not queue on the suspect lock."""
+
+    async def test_redis_consumer(self, tracker) -> None:
+        consumer = _consumer(tracker, Sink(), Indexer(tracker))
+        await consumer._suspects.acquire()  # another suspect is running: a suspect would wait here
+        await tracker.start_charged_attempt("r1", concurrency.process_epoch(), "live")  # the running attempt of this process
+        assert await asyncio.wait_for(consumer._process_message_wrapper("t", "1-0", _fields("r1")), 5) is True
+
+    async def test_kafka_consumer(self, tracker) -> None:
+        consumer = _kafka_consumer(tracker, Sink(), Indexer(tracker))
+        await consumer._suspects.acquire()
+        await tracker.start_charged_attempt("r1", concurrency.process_epoch(), "live")
+        assert await asyncio.wait_for(_run(consumer, "r1"), 5) is True
+
+    async def test_a_record_that_really_crashed_is_still_a_suspect(self, tracker) -> None:
+        """The control: the same lock held, but the record has a crash behind it: it waits for the suspect lock."""
+        consumer = _consumer(tracker, Sink(), Indexer(tracker))
+        await consumer._suspects.acquire()
+        await _die_running(tracker, ["r1"], "p0")
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(consumer._process_message_wrapper("t", "1-0", _fields("r1")), 0.5)
