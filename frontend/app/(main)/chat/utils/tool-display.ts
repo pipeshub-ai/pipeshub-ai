@@ -271,10 +271,13 @@ export function toolSubject(toolName: string | undefined, displayName?: string):
 }
 
 /** What a step did (timeline rows, the steps header, the activity drawer): a built-in's translated action, else
- * the tool's written display name, else its humanized id. */
-export function toolActivityLabel(toolName: string | undefined, displayName?: string): string {
+ * the tool's written display name, else its humanized id. A built-in still waiting on the person's approval has not
+ * run, so its action is said as under way ("Forgetting a memory"), never as done. */
+export function toolActivityLabel(toolName: string | undefined, displayName?: string, status?: string): string {
   const tool = describeTool(toolName, displayName);
-  return tool.key ? i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label }) : tool.label;
+  if (!tool.key) return tool.label;
+  if (status === 'awaiting_approval') return i18n.t(`toolNames.${tool.key}.present`, { defaultValue: tool.present });
+  return i18n.t(`toolNames.${tool.key}.past`, { defaultValue: tool.label });
 }
 
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;

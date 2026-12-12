@@ -8,7 +8,7 @@ import { approvalSendKey } from '../../approvals';
 import { cardSendRunning, sendCard } from '../../card-send';
 import { CardSendNotice } from './card-send-notice';
 import { runStillActive, withRunEnded } from '../../durable-run-ui';
-import { withEngineSteps } from '../../engine-steps';
+import { withEngineSteps, withHeldAsks, type HeldAsk } from '../../engine-steps';
 import { useDecisionAuthority } from '../../hooks/use-decision-authority';
 import { approvalAskRules } from '@/config';
 import type { DurableSessionRoute } from '../../hooks/use-run-timeline';
@@ -105,25 +105,6 @@ export function stepsOf(parts: MessagePart[], ended: boolean): { steps: MessageP
   );
   const answer = rows.find((part) => part.type === 'text' && part.isFinal) ?? null;
   return { steps: rows.filter((part) => part !== answer), answer };
-}
-
-/** An ask as the job's stream or timeline last told it: what the step it holds reads as. */
-export type HeldAsk = Pick<PendingApproval, 'interactionId'> & { status: string };
-
-/**
- * A call that waits on its ask reads as waiting on it, not running; a refused one as blocked (FUQUICK-FU-2). The
- * Activity panel folds the ask into its step the same way (`engineRunTools`); here the ask's card stays where it is.
- */
-export function withHeldAsks(steps: MessagePart[], asks: ReadonlyArray<HeldAsk>): MessagePart[] {
-  if (asks.length === 0) return steps;
-  const status = new Map(asks.map((ask) => [ask.interactionId, ask.status] as const));
-  return steps.map((step) => {
-    if (step.type !== 'tool_call' || !step.interactionId || step.status !== 'running') return step;
-    const ask = status.get(step.interactionId);
-    if (ask === 'pending' || ask === 'sending') return { ...step, status: 'awaiting_approval' };
-    if (ask === 'denied') return { ...step, status: 'blocked' };
-    return step;
-  });
 }
 
 /**

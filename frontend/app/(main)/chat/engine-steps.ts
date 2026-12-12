@@ -1,7 +1,7 @@
 import { plainTerminalText } from './code-tasks';
 import { skillNames } from './utils/tool-display';
 import { copiedRepository, isOpenPullRequest, pullRequestActivity, pushActivity, type RepoActivity } from './repository-steps';
-import type { ChatArtifact, CodeTaskFile, MessagePart, SSEEngineProgressEvent, ToolStepAction, ToolStepFacts } from './types';
+import type { ChatArtifact, CodeTaskFile, MessagePart, PendingApproval, SSEEngineProgressEvent, ToolStepAction, ToolStepFacts } from './types';
 
 /**
  * A coder (engine) run's work as the answer's timeline shows it (CTL-4), read from its progress frames, live or
@@ -407,6 +407,26 @@ function stepPart(step: EngineStep, ctx: StepContext): MessagePart {
         ...run,
       };
   }
+}
+
+/** An ask as the run's stream or timeline last told it: what the step it holds reads as. */
+export type HeldAsk = Pick<PendingApproval, 'interactionId'> & { status: string };
+
+/**
+ * A call that waits on its ask reads as waiting on it, not running; a refused one as blocked (FUQUICK-FU-2). An
+ * engine's journal names the ask on its call but never says the call waits, so every view of engine steps folds the
+ * asks in here: the job's body, the reply's timeline, and the Activity panel (`engineRunTools`).
+ */
+export function withHeldAsks(steps: MessagePart[], asks: ReadonlyArray<HeldAsk>): MessagePart[] {
+  if (asks.length === 0) return steps;
+  const status = new Map(asks.map((ask) => [ask.interactionId, ask.status] as const));
+  return steps.map((step) => {
+    if (step.type !== 'tool_call' || !step.interactionId || step.status !== 'running') return step;
+    const ask = status.get(step.interactionId);
+    if (ask === 'pending' || ask === 'sending') return { ...step, status: 'awaiting_approval' };
+    if (ask === 'denied') return { ...step, status: 'blocked' };
+    return step;
+  });
 }
 
 /** Rows with every engine helper's steps in its place instead of the helper: for views that list steps flat. */

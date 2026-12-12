@@ -388,6 +388,37 @@ describe('AgentActivityTimeline — tool call grouping', () => {
   });
 });
 
+describe('an engine step held by an ask in the reply', () => {
+  const ASK = 'ix.read';
+  const frame = (kind: string, data: Record<string, unknown>) => ({ tool: 'code_task', taskId: 'run_1', kind, text: 'web_scrape', data });
+  const parts: MessagePart[] = [
+    {
+      type: 'engine_task',
+      runId: 'run_1',
+      taskId: 'run_1',
+      frames: [
+        frame('tool', { callId: 'c1', step: { action: 'readPage', target: 'example.com' } }),
+        frame('approval', { callId: 'c1', interactionId: ASK }),
+      ],
+    } as MessagePart,
+  ];
+  const draw = (heldAsks?: { interactionId: string; status: string }[]) =>
+    render(h(Theme, null, h(AgentActivityTimeline, { parts, isStreaming: true, heldAsks })));
+
+  it('reads as waiting on its ask, its action said as under way, while the ask is open', () => {
+    draw([{ interactionId: ASK, status: 'pending' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(document.body.textContent).not.toContain('Read a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('runs on as the engine tells it once its ask is answered', () => {
+    draw([{ interactionId: ASK, status: 'approved' }]);
+    expect(document.body.textContent).not.toContain('Reading a page');
+    expect(screen.queryByText(testI18n.t('chat.toolCard.needsApproval'))).toBeNull();
+  });
+});
+
 describe('toolActivityLabel — derived, model-independent labels', () => {
   it('uses backend-provided displayName when present', () => {
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'web_search', displayName: 'Searched the web' })).toBe(
@@ -401,6 +432,18 @@ describe('toolActivityLabel — derived, model-independent labels', () => {
       }),
     ).toBe('Searched the knowledge base');
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'run_code', displayName: 'Ran code' })).toBe('Ran code');
+  });
+
+  it('a built-in paused on the person’s answer says what it is about to do, and what it did only once it ran', () => {
+    const forget = { type: 'tool_call', toolName: 'pipeshub@memory/forget_memory', displayName: 'Forgot a memory' } as const;
+    expect(toolActivityLabel({ ...forget, status: 'awaiting_approval' })).toBe('Forgetting a memory');
+    expect(toolActivityLabel({ ...forget, status: 'completed' })).toBe('Forgot a memory');
+  });
+
+  it('a typed step held for approval says its action as under way, and as done once it ran', () => {
+    const read = { type: 'tool_call', toolName: 'web_scrape', step: { action: 'readPage' } } as unknown as MessagePart;
+    expect(toolActivityLabel({ ...read, status: 'awaiting_approval' })).toBe('Reading a page');
+    expect(toolActivityLabel({ ...read, status: 'completed' })).toBe('Read a page');
   });
 
   it('names a built-in by its action when displayName is absent (TOOLNAMES)', () => {

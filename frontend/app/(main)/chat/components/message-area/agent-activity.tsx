@@ -55,7 +55,7 @@ import { connectReceipt } from './connect-card';
 import { ToolUnavailableRows, uniqueUnavailable, unavailableFromSearch } from './tool-unavailable-rows';
 import { JobCard, type JobCardVariant } from './job-card/job-card';
 import { isJobPart, useIsJobPart } from './job-card/job-parts';
-import { withEngineSteps, withoutHelpers, type ChangedFile } from '../../engine-steps';
+import { withEngineSteps, withHeldAsks, withoutHelpers, type ChangedFile, type HeldAsk } from '../../engine-steps';
 import { partAnchors } from '../../interactions';
 import { waitingSinceTime } from '../../interaction-wording';
 import { ToolCallDetails, toolStatus, type ToolStatus } from './tool-result';
@@ -106,6 +106,8 @@ interface AgentActivityTimelineProps {
   unanchored?: React.ReactNode;
   /** The anchors (`run:<childRunId>`, a tool call's id) with a card open: those rows wait on the person, not work. */
   waiting?: ReadonlySet<string>;
+  /** The reply's asks as last told: an engine's call one holds reads as waiting on it, not running (`withHeldAsks`). */
+  heldAsks?: ReadonlyArray<HeldAsk>;
   /** What a question closed by someone else's message in the chat says (`ChatResponseExtension.repliedByOther`). */
   repliedByOther?: string;
 }
@@ -466,18 +468,23 @@ const estimateTimelineRow = (item: RenderItem): number => (item.kind === 'part' 
 const groupPartKey = (part: MessagePart, index: number): string => part.toolCallId ?? `call-${index}`;
 const estimateToolCard = (): number => 40;
 
-export function AgentActivityTimeline({ parts, liftJobs = false, isNested = false, isStreaming = false, currentStatus = null, citationMaps, citationCallbacks, plan = null, anchored, unanchored = null, waiting, repliedByOther }: AgentActivityTimelineProps) {
+const NO_ASKS: ReadonlyArray<HeldAsk> = [];
+
+export function AgentActivityTimeline({ parts, liftJobs = false, isNested = false, isStreaming = false, currentStatus = null, citationMaps, citationCallbacks, plan = null, anchored, unanchored = null, waiting, heldAsks = NO_ASKS, repliedByOther }: AgentActivityTimelineProps) {
   const checklist = !isNested ? shownPlan(plan) : null;
   const isJob = useIsJobPart();
   const visible = useMemo(() => {
     // The hand-off's own call goes with its job, so it is left out before the job is (one card hides one call).
     const handedOff = withoutHandedOffCalls(
-      isNested ? withEngineSteps(parts, !isStreaming).filter((part) => !isRefusedQuestion(part)) : getVisibleRootParts(parts, isStreaming),
+      withHeldAsks(
+        isNested ? withEngineSteps(parts, !isStreaming).filter((part) => !isRefusedQuestion(part)) : getVisibleRootParts(parts, isStreaming),
+        heldAsks,
+      ),
     );
     const shown = liftJobs && !isNested ? handedOff.filter((part) => !isJob(part)) : handedOff;
     // UXINT-1: a saved approval is drawn at its tool row by the caller, as the live card is.
     return anchored ? shown.filter((part) => part.type !== 'approval') : shown;
-  }, [parts, isNested, isStreaming, anchored, liftJobs, isJob]);
+  }, [parts, isNested, isStreaming, anchored, liftJobs, isJob, heldAsks]);
   // Don't show status alongside live text with content (the text itself
   // signals progress), or when the last visible entry already covers the
   // status visually (a reasoning block = "Thinking", a running tool call
@@ -1239,11 +1246,16 @@ const TOOL_STATUS_COLOR: Record<ToolStatus, string> = {
 };
 
 
-export function toolActivityLabel(part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'>): string {
+export function toolActivityLabel(
+  part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'> & Partial<Pick<MessagePart, 'status'>>,
+): string {
   if (part.skills) return skillReadLabel(part.skills);
-  // A step with typed facts names its action, whatever the engine called the tool (WP-112).
-  if (part.step) return i18n.t(`toolNames.${part.step.action}.past`);
-  return toolActivityLabelUtil(part.toolName, part.displayName);
+  // A step with typed facts names its action, whatever the engine called the tool (WP-112); held for approval, it
+  // has not run yet.
+  if (part.step) {
+    return i18n.t(`toolNames.${part.step.action}.${part.status === 'awaiting_approval' ? 'present' : 'past'}`);
+  }
+  return toolActivityLabelUtil(part.toolName, part.displayName, part.status);
 }
 
 function extractSourcesFromSummary(summary: string | undefined): string | undefined {

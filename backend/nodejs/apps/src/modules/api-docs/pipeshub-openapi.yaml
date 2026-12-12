@@ -22611,19 +22611,22 @@ components:
       description: |
         Body of `POST /chat/speak`. No gateway validator reads it; the speech
         service does. Fields it does not know are ignored rather than refused.
-      required:
-        - text
+        `text` is required by the route, not by this schema: a missing, null,
+        empty or whitespace-only `text` is answered `400` ("text is required"),
+        never `422`.
       properties:
         text:
           type: string
+          nullable: true
           minLength: 1
           maxLength: 4096
           pattern: '\S'
           description: |
-            UTF-8 text to synthesize. Capped at 4096 characters to match the
-            underlying provider limit (OpenAI TTS) and avoid unbounded cost
-            (longer text is answered `413`). Empty or whitespace-only text is
-            answered `400`; a missing or non-string `text` is answered `422`.
+            UTF-8 text to synthesize; required by the route. Capped at 4096
+            characters to match the underlying provider limit (OpenAI TTS) and
+            avoid unbounded cost (longer text is answered `413`). A missing,
+            null, empty or whitespace-only `text` is answered `400` ("text is
+            required"); a `text` that is not a string is answered `422`.
           example: "Hello, this is a PipesHub voice test."
         voice:
           type: string
@@ -62319,7 +62322,10 @@ paths:
         - oauth2: [conversation:chat]
       requestBody:
         required: true
-        description: Text to synthesize and optional voice, format, and speed parameters.
+        description: |
+          Text to synthesize (required: a missing, null, empty or whitespace-only
+          `text` is answered `400`, "text is required") and optional voice,
+          format, and speed parameters.
         content:
           application/json:
             schema:
@@ -62370,7 +62376,7 @@ paths:
                 format: binary
         '400':
           description: |
-            The `text` field is empty or only whitespace.
+            The `text` field is missing, null, empty or only whitespace ("text is required").
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -62407,8 +62413,8 @@ paths:
                 $ref: '#/components/schemas/SpeechProxyError'
         '422':
           description: |
-            The JSON body fails the speech service's validation - `text` is missing, or a
-            field has the wrong type. `detail` carries the one-line summary of what to fix.
+            The JSON body fails the speech service's validation - a field has the wrong
+            type. `detail` carries the one-line summary of what to fix.
           content:
             application/json:
               schema:

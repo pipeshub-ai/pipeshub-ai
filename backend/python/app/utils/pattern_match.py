@@ -1011,6 +1011,24 @@ async def _fetch_container_group_rows(
     return list(rows or [])
 
 
+async def _searchable_sources(
+    graph_provider: IGraphDBProvider,
+    containers: AccessibleContainers | None,
+    group_rows: list[dict[str, Any]] | None,
+    logger_instance: logging.Logger,
+) -> frozenset[str] | None:
+    """The connectors the user may search: the apps they reach and those holding a group they reach. None when that
+    cannot be told: no answer, a fallback, or records shared with them directly, which may sit in any connector."""
+    if containers is None or containers.fallback_reason or containers.direct_records:
+        return None
+    try:
+        rows = group_rows if group_rows is not None else await _fetch_container_group_rows(graph_provider, containers)
+    except Exception:
+        logger_instance.debug("pattern_match: group lookup for coverage failed", exc_info=True)
+        return None
+    return containers.app_ids | frozenset(str(row["connectorId"]) for row in rows if row.get("connectorId"))
+
+
 def _accessible_groups_for_connector(
     containers: AccessibleContainers,
     group_rows: list[dict[str, Any]],
@@ -1801,8 +1819,6 @@ async def run_pattern_match(
     if not valid:
         logger_instance.warning("Pattern match command rejected: %s", err)
         return []
-    if coverage is not None:
-        coverage.sources.update(connector_ids)
 
     containers: AccessibleContainers | None = None
     try:
@@ -1850,6 +1866,14 @@ async def run_pattern_match(
             group_rows = await _fetch_container_group_rows(graph_provider, containers)
         except Exception:
             logger_instance.debug("RG lookup failed, falling back to full grep", exc_info=True)
+
+    # The coverage note counts only the sources the user may search: a hit anywhere else is dropped when the results
+    # are merged, so a source they cannot reach is neither searched for them nor theirs to be told about.
+    counted = connector_ids
+    if coverage is not None:
+        reachable = await _searchable_sources(graph_provider, containers, group_rows, logger_instance)
+        counted = [cid for cid in connector_ids if reachable is None or cid in reachable]
+        coverage.sources.update(counted)
 
     async def _run_grep(
         connector_id: str, cmd: str, *, allowed_vrids: frozenset[str] | None = None,
@@ -2063,7 +2087,7 @@ async def run_pattern_match(
                 all_records.extend(result)
     finally:
         if coverage is not None:
-            _record_outcomes(coverage, connector_ids, outcomes)
+            _record_outcomes(coverage, counted, outcomes)
     logger_instance.info("Pattern match total raw records: %d", len(all_records))
     return all_records
 
