@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 from app.connectors.core.base.connector.failure_notices import SyncRunState
 from app.connectors.sources.gitlab import deleted_work_items as dwi
 from app.connectors.sources.gitlab.deleted_work_items import ISSUES, DeletedWorkItems
+from app.connectors.sources.gitlab.runtime import _CALL_POLICY
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.external.gitlab.gitlab_data_source import (
     WorkItemCount,
@@ -315,6 +316,7 @@ class Harness:
         self.sp = FakeSyncPoint()
         self.problems: list[str] = []
         self.timeouts: list[Any] = []
+        self.policies: list[Any] = []               # the call policy each call ran under
         self.rows_seen: list[tuple[str, list[WorkItemRow]]] = []
         self.ingested: list[list[int]] = []
         self.ingest_ok = True
@@ -343,10 +345,12 @@ class Harness:
 
     async def _ds_call(self, method: Any, *a: Any, _gitlab_timeout: Any = None, _flag_rate_limit: bool = True, **kw: Any) -> GitLabResponse:  # noqa: ANN401
         self.timeouts.append(_gitlab_timeout)
+        self.policies.append(_CALL_POLICY.get())
         return self._flag(method(*a, **kw), _flag_rate_limit)
 
     async def _ds_call_async(self, method: Any, *a: Any, _gitlab_timeout: Any = None, _flag_rate_limit: bool = True, **kw: Any) -> GitLabResponse:  # noqa: ANN401
         self.timeouts.append(_gitlab_timeout)
+        self.policies.append(_CALL_POLICY.get())
         res = method(*a, **kw)
         return self._flag(await res if inspect.isawaitable(res) else res, _flag_rate_limit)
 

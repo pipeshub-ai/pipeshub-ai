@@ -380,7 +380,13 @@ class DeletedWorkItems:
                 self._check_stop(run, None)          # the pace slot may fall past the deadline
             run.calls += 1
             runner = c.runtime.ds_call_async if inspect.iscoroutinefunction(method) else c.runtime.ds_call
-            res = await runner(method, *args, _flag_rate_limit=False, **{"_gitlab_timeout": DELETION_CALL_TIMEOUT_S, **kwargs})
+            try:
+                # The policy also covers the attempts the runtime adds (a retry after a refresh, the credential check).
+                with call_policy(CallPolicy(DELETION_CALL_TIMEOUT_S, lambda: self._attempt_stop(run))):
+                    res = await runner(method, *args, _flag_rate_limit=False,
+                                       **{"_gitlab_timeout": DELETION_CALL_TIMEOUT_S, **kwargs})
+            except CallsStopped as e:
+                raise CheckStopped(e.cause) from None
             reason = _rate_stop(c, res)
             if reason:
                 raise CheckStopped(reason)
@@ -410,6 +416,10 @@ class DeletedWorkItems:
                 return await run.ingest(items)
         except CallsStopped as e:
             raise CheckStopped(e.cause) from None
+
+    def _attempt_stop(self, run: _Run) -> str | None:
+        """Why one more attempt of a call already admitted must not start (the boost allowance counted the call)."""
+        return _rate_stop(self.c, None) or ("deadline" if self.clock.monotonic() >= run.deadline else None)
 
     def _check_stop(self, run: _Run, res: object) -> None:
         reason = _rate_stop(self.c, res)

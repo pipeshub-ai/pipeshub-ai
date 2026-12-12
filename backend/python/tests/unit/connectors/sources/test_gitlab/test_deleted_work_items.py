@@ -535,6 +535,18 @@ async def test_every_call_has_a_60_second_budget() -> None:
     assert len(h.timeouts) > 3 and set(h.timeouts) <= {60.0, dwi.DELETION_COUNT_TIMEOUT_S}
 
 
+async def test_every_attempt_of_a_check_call_stops_at_the_deadline() -> None:
+    """The runtime may add attempts to a call (a retry after a token refresh, the credential check). Each call runs
+    under the check's policy, which gives those attempts the same budget and refuses them past the deadline."""
+    h = stored_world(250)
+    h.world.delete(5)
+    await h.run()
+    assert len(h.policies) > 3 and all(p is not None and p.timeout == 60.0 for p in h.policies)
+    assert h.policies[-1].stop() is None
+    h.clock.advance(dwi.DELETION_KIND_SECONDS + 1)
+    assert h.policies[-1].stop() == "deadline"
+
+
 async def test_no_call_starts_when_its_pace_slot_is_past_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Other checks of the same account took the next slots: the wait for this one would end past the run deadline."""
     h = stored_world(250)

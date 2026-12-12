@@ -12,6 +12,8 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,6 +26,7 @@ from app.connectors.sources.gitlab.runtime import (
     call_policy,
 )
 from app.sources.client.gitlab.gitlab import GitLabResponse
+from tests.support.eventually import until
 
 from .conftest import make_mock_connector
 
@@ -639,7 +642,7 @@ class TestRunOutcome:
         limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
 
         async def slow() -> GitLabResponse:
-            await asyncio.sleep(30)
+            await asyncio.Event().wait()                  # pending until the budget cancels it
             return limited
 
         with call_policy(CallPolicy(0.05, lambda: None)):
@@ -662,6 +665,25 @@ class TestRunOutcome:
                 pytest.raises(CallsStopped):
             await runtime.call_with_auth_retry(op)
         assert op.call_count == 1 and c.data_source.get_user.call_count == 0
+
+    async def test_a_call_queued_for_a_worker_does_not_start_past_the_deadline(self) -> None:
+        """Every worker is busy; the deadline passes while the call waits for one, so the call never starts."""
+        _, runtime = _make_runtime()
+        runtime._executor = ThreadPoolExecutor(max_workers=1)
+        busy, release = threading.Event(), threading.Event()
+        runtime._executor.submit(lambda: (busy.set(), release.wait(5)))
+        busy.wait(5)
+        past: list[bool] = []
+        op = MagicMock(return_value=GitLabResponse(success=True, data=1))
+        with call_policy(CallPolicy(60.0, lambda: "deadline" if past else None)):
+            call = asyncio.ensure_future(runtime.call_with_auth_retry(op))
+            assert await until(lambda: runtime._executor._work_queue.qsize() == 1)   # queued behind the busy worker
+            past.append(True)
+            release.set()
+            with pytest.raises(CallsStopped):
+                await call
+        assert op.call_count == 0
+        runtime._executor.shutdown(wait=True)
 
     async def test_no_call_starts_under_a_policy_that_says_stop(self) -> None:
         _, runtime = _make_runtime()

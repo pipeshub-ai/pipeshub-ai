@@ -365,6 +365,10 @@ class RuntimeHelper:
             coro: Awaitable[GitLabResponse] = _async_op()
         else:
             def _invoke_sync_op() -> GitLabResponse:
+                # Checked again where the op starts: it may have waited in the executor's queue past the deadline.
+                cause = policy.stop() if policy is not None else None
+                if cause:
+                    raise CallsStopped(cause)
                 outcome = op()
                 if inspect.isawaitable(outcome):
                     raise RuntimeError(
