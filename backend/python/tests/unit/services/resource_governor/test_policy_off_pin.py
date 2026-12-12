@@ -125,8 +125,13 @@ EDITED = {
         "downstream_read_pause", "read_pausing_services", "held_pools", "held_downstream",
         # A planned stop releases the records its drain cut short and lets their attempts finish (TS2-1B): crash
         # bookkeeping in a consumer's stop and a record's way out; no gate, permit or memory charge.
-        "finish_attempt", "_finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
+        "finish_attempt", "assign:RELEASE_TIMEOUT_S", "class RecordTasks", "RecordTasks:Expr",
         "RecordTasks.__init__", "RecordTasks.track", "RecordTasks._cancel_and_wait", "RecordTasks.release",
+        # Crash bookkeeping, no gate, permit or memory charge: an attempt's unfinished count is read and written through its process's
+        # epoch (``unfinished_score``, ``start_charged_attempt``, ``finish_charged_attempt``) in place of the three plain wrappers
+        # (``unfinished_attempts``, ``start_attempt``, ``finish_attempt``), and a crash is charged by the records that process was running.
+        "unfinished_attempts", "start_attempt", "unfinished_score", "start_charged_attempt", "finish_charged_attempt", "_finish_charged_attempt",
+        "process_epoch", "assign:_EPOCH", "assign:UNFINISHED_LIMIT",
         # A wait for capacity wrapped by a reader's own error is found again at the handler boundary and handed back,
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,
         # permit or memory charge.

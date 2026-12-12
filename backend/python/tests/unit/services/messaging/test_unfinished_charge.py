@@ -1,0 +1,335 @@
+"""A crash is charged to a record by the company it kept when the process died.
+
+A kill of the process that ran six records at once says little about each of them, so it charges each a share instead
+of a whole attempt: a host that dies under load no longer convicts every record in flight after two kills, while a
+record that was alone (or that keeps being running when the process dies) is still given up on after two, or five,
+kills. The company is the number of records the dying process was running (its epoch's set in Redis), read by the
+process that meets the attempt, not the number running when the record started. Built on the same fake Redis as
+``test_unfinished_attempts.py``.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.services.distributed.interface import (
+    ATTEMPT_UNIT,
+    FIRST_CHARGE_FLOOR,
+    LATER_CHARGE_FLOOR,
+    attempt_charge,
+)
+from app.services.messaging import consumer_concurrency as concurrency
+from app.services.messaging.fail_safe_retry_tracker import FailSafeRetryTracker
+from app.services.messaging.retry_manager import RetryManager
+from tests.unit.services.messaging.test_indexing_consumer_delivery import InMemoryRetryTracker
+from tests.unit.services.messaging.test_unfinished_attempts import (
+    Indexer,
+    Sink,
+    _consumer,
+    _fields,
+    _kafka_consumer,
+    _run,
+)
+
+pytest.importorskip("fakeredis.aioredis")
+from fakeredis.aioredis import FakeRedis
+
+LOGGER = logging.getLogger("test-unfinished-charge")
+LIMIT = concurrency.UNFINISHED_LIMIT
+
+
+@pytest.fixture
+def tracker() -> RetryManager:
+    return RetryManager(LOGGER, redis_client=FakeRedis())
+
+
+async def _die_running(tracker: RetryManager, records: list[str], epoch: str) -> None:
+    """A process (*epoch*) that is running *records* when it is killed: each attempt started, none finished."""
+    for record in records:
+        await tracker.start_charged_attempt(record, epoch)
+
+
+async def _crashes_survived(tracker: RetryManager, record_id: str, company: int) -> int:
+    """Kill the process, with *company* records running, until the record is given up on; how many kills it ran through."""
+    survived = 0
+    while True:
+        epoch = f"p{survived}"
+        others = [f"{record_id}-{epoch}-other{i}" for i in range(company - 1)]
+        score_before = await tracker.start_charged_attempt(record_id, epoch)
+        if score_before >= LIMIT:
+            return survived
+        await _die_running(tracker, others, epoch)
+        survived += 1
+        assert survived < 50, "a record that keeps crashing the process must be given up on"
+
+
+class TestCharge:
+    def test_the_table(self) -> None:
+        first = [attempt_charge(True, others) for others in (0, 1, 2, 3, 4, 5, 20)]
+        later = [attempt_charge(False, others) for others in (0, 1, 2, 3, 4, 5, 20)]
+        assert first == [6000, 3000, 2000, 1500, 1200, 1200, 1200]
+        assert later == [6000, 3000, 3000, 3000, 3000, 3000, 3000]
+        assert (ATTEMPT_UNIT, FIRST_CHARGE_FLOOR, LATER_CHARGE_FLOOR, LIMIT) == (6000, 1200, 3000, 12000)
+
+    @pytest.mark.parametrize(("company", "survived"), [(1, 2), (2, 4), (3, 5), (4, 5), (6, 5), (30, 5)])
+    async def test_a_record_that_keeps_crashing_the_process_is_given_up_on_after_at_most_five_kills(
+        self, tracker, company: int, survived: int
+    ) -> None:
+        assert await _crashes_survived(tracker, "poison", company) == survived
+
+    async def test_a_host_that_dies_under_load_does_not_convict_the_records_it_took_down(self, tracker) -> None:
+        records = [f"r{i}" for i in range(6)]
+        for crash in range(3):  # three kills of a process that was running all six
+            await _die_running(tracker, records, f"p{crash}")
+        scores = [await tracker.unfinished_score(r) for r in records]
+        counts = [await tracker.unfinished_attempts(r) for r in records]
+        assert all(0 < score < LIMIT for score in scores)
+        assert counts == [3] * 6  # the whole-attempt rule would have given each up after two kills
+
+    async def test_the_company_is_who_was_running_when_the_process_died_not_when_the_record_started(self, tracker) -> None:
+        await tracker.start_charged_attempt("first", "p1")  # alone when it started
+        for other in ("a", "b", "c", "d", "e"):
+            await tracker.start_charged_attempt(other, "p1")  # the process then took on five more
+        assert await tracker.unfinished_score("first") == FIRST_CHARGE_FLOOR
+
+    async def test_records_that_finished_before_the_process_died_are_not_its_company(self, tracker) -> None:
+        for record in ("r", "a", "b", "c", "d", "e"):
+            await tracker.start_charged_attempt(record, "p1")
+        for record in ("a", "b", "c", "d", "e"):
+            await tracker.finish_charged_attempt(record, settled=False, epoch="p1")
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # alone at the crash
+
+    async def test_an_attempt_the_process_lives_through_leaves_no_charge_and_no_company(self, tracker) -> None:
+        await _die_running(tracker, ["r1"], "p0")
+        before = await tracker.unfinished_score("r1")
+        await tracker.start_charged_attempt("r1", "p1")
+        await tracker.finish_charged_attempt("r1", settled=False, epoch="p1")
+        assert await tracker.unfinished_score("r1") == before
+        assert await tracker._client().scard(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
+        await tracker.finish_charged_attempt("r1", settled=True, epoch="p1")
+        assert await tracker.unfinished_score("r1") == 0
+
+    async def test_the_company_expires_like_the_count(self, tracker) -> None:
+        await _die_running(tracker, ["r1"], "p0")
+        for prefix, key in ((RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX, "r1"), (RetryManager.EPOCH_RUNNING_KEY_PREFIX, "p0")):
+            ttl = await tracker._client().ttl(tracker._build_key(key, prefix=prefix))
+            assert 0 < ttl <= tracker.ttl_seconds
+
+
+class TestMixedFleet:
+    async def test_a_count_an_image_without_epochs_left_scores_a_whole_attempt_each(self, tracker) -> None:
+        await tracker.start_attempt("r1")
+        await tracker.start_attempt("r1")
+        assert await tracker.unfinished_score("r1") == 2 * ATTEMPT_UNIT
+
+    async def test_epochs_an_older_image_left_when_it_settled_the_record_never_count(self, tracker) -> None:
+        await _die_running(tracker, [f"x{i}" for i in range(5)] + ["r1"], "p0")
+        await tracker.finish_attempt("r1", settled=True)  # what an image without epochs does: the count only
+        assert await tracker.unfinished_score("r1") == 0
+        assert await tracker.start_charged_attempt("r1", "p1") == 0
+        assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT  # alone in p1: the stale entry is gone
+
+    async def test_an_attempt_an_older_image_started_counts_beside_the_epochs(self, tracker) -> None:
+        await tracker.start_attempt("r1")  # an older image: one unfinished attempt, no epoch
+        assert await tracker.start_charged_attempt("r1", "p1") == ATTEMPT_UNIT
+        assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT + attempt_charge(True, 0)
+
+    async def test_a_poison_record_seen_by_both_images_is_still_bounded(self, tracker) -> None:
+        for _ in range(2):
+            await tracker.start_attempt("poison")  # two kills an older image counted
+        assert await _crashes_survived(tracker, "poison", 6) == 0  # already at the limit
+
+
+class TestRestartLoop:
+    """V1: one consumer, killed over and over with its records still running, restarted each time.
+
+    After a restart the entries a dead consumer held are redelivered first, so the recovered records start before the
+    fresh ones. Whoever starts first is alone for a moment; the charge is by who was running when the process died.
+    """
+
+    @staticmethod
+    async def _loop(slots: int, order: str, crashes: int = 20, parts: int = 83, seed: int = 7) -> dict[str, int]:
+        tracker = RetryManager(LOGGER, redis_client=FakeRedis())
+        rng = random.Random(seed)
+        fresh = [f"part{i:03d}" for i in range(parts)]
+        pending: list[str] = []
+        survived: dict[str, int] = {}  # a given-up record: the kills it ran through
+        kills: dict[str, int] = {}
+        for crash in range(crashes):
+            queue = pending + fresh if order == "recovered-first" else fresh + pending
+            if order == "random":
+                rng.shuffle(queue)
+            running: list[str] = []
+            suspect_running = False
+            started: set[str] = set()
+            for record in queue:
+                if len(running) >= slots:
+                    break
+                score = await tracker.unfinished_score(record)
+                suspect = 0 < score < LIMIT
+                if suspect and suspect_running:
+                    continue  # waits for the suspect lock without a permit: not charged
+                before = await tracker.start_charged_attempt(record, f"p{crash}")
+                started.add(record)
+                if before >= LIMIT:
+                    survived[record] = kills.get(record, 0)
+                    await tracker.finish_charged_attempt(record, settled=True, epoch=f"p{crash}")
+                    continue
+                running.append(record)
+                suspect_running = suspect_running or suspect
+            for record in running:
+                kills[record] = kills.get(record, 0) + 1
+            fresh = [r for r in fresh if r not in started]
+            pending = [r for r in pending if r not in started and r not in survived] + running
+        return survived
+
+    @pytest.mark.parametrize("slots", [2, 6])
+    @pytest.mark.parametrize("order", ["recovered-first", "fresh-first", "random"])
+    async def test_a_part_survives_at_least_four_kills_in_a_crash_loop(self, slots: int, order: str) -> None:
+        survived = await self._loop(slots, order)
+        assert all(kills >= 4 for kills in survived.values()), survived  # the whole-attempt rule gives up after two
+
+    @pytest.mark.parametrize("slots", [2, 6])
+    async def test_the_whole_attempt_rule_would_have_given_parts_up_after_two_kills(self, slots: int) -> None:
+        """The control: with the company ignored (every crash charged as if alone) the same loop convicts after two."""
+        original = attempt_charge
+        try:
+            import app.services.messaging.retry_manager as manager
+
+            manager.attempt_charge = lambda first, others: ATTEMPT_UNIT  # type: ignore[assignment]
+            survived = await self._loop(slots, "recovered-first")
+        finally:
+            manager.attempt_charge = original
+        assert survived
+        assert max(survived.values()) <= 2
+
+
+class TestTrackerContract:
+    async def test_a_tracker_that_does_not_weight_charges_a_whole_attempt_per_unfinished_one(self) -> None:
+        class Plain(InMemoryRetryTracker):
+            def __init__(self) -> None:
+                super().__init__()
+                self.n = 0
+
+            async def unfinished_attempts(self, work_key: str) -> int:
+                return self.n
+
+            async def start_attempt(self, work_key: str) -> int:
+                self.n += 1
+                return self.n - 1
+
+        plain = Plain()
+        assert await plain.start_charged_attempt("k", "p0") == 0
+        assert await plain.unfinished_score("k") == ATTEMPT_UNIT
+        await plain.finish_charged_attempt("k", settled=False, epoch="p0")
+
+    async def test_an_unreachable_store_never_gives_up_on_a_record(self) -> None:
+        store = AsyncMock(spec=RetryManager)
+        store.unfinished_score.side_effect = TimeoutError("down")
+        store.start_charged_attempt.side_effect = TimeoutError("down")
+        store.finish_charged_attempt.side_effect = TimeoutError("down")
+        fail_safe = FailSafeRetryTracker(store, LOGGER, ttl_seconds=60)
+        assert await fail_safe.unfinished_score("r1") == 0
+        assert await fail_safe.start_charged_attempt("r1", "p0") == 0
+        await fail_safe.finish_charged_attempt("r1", settled=False, epoch="p0")
+
+    async def test_the_wrappers_turn_a_failure_into_unknown(self) -> None:
+        host = SimpleNamespace(logger=LOGGER, _distributed_log_times={}, retry_manager=AsyncMock())
+        host.retry_manager.unfinished_score.side_effect = TimeoutError("down")
+        host.retry_manager.start_charged_attempt.side_effect = TimeoutError("down")
+        assert await concurrency.unfinished_score(host, "k") == 0
+        assert await concurrency.start_charged_attempt(host, "k") == 0
+
+    def test_a_forked_process_is_another_epoch(self, monkeypatch) -> None:
+        first = concurrency.process_epoch()
+        assert concurrency.process_epoch() == first
+        monkeypatch.setattr(concurrency.os, "getpid", lambda: -1)
+        assert concurrency.process_epoch() != first
+
+
+class TestRedisConsumer:
+    async def test_a_record_the_process_died_under_in_company_runs_again(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _consumer(tracker, sink, indexer)
+        for crash in range(2):  # two kills of a six-record process
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is True
+
+        assert indexer.seen == ["r1"]
+        assert sink.abandoned == []
+
+    async def test_a_record_that_keeps_being_running_when_the_process_dies_is_given_up_on(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _consumer(tracker, sink, indexer)
+        for crash in range(5):
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is False
+
+        assert indexer.seen == []
+        assert [record for record, _ in sink.abandoned] == ["r1"]
+        assert await tracker.unfinished_score("r1") == 0
+
+    async def test_a_record_that_was_alone_for_two_kills_is_given_up_on_as_before(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _consumer(tracker, sink, indexer)
+        for crash in range(2):
+            await _die_running(tracker, ["r1"], f"p{crash}")
+
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is False
+        assert sink.abandoned == [("r1", 2)]
+
+    async def test_the_records_running_together_are_one_company_and_leave_none_behind(self, tracker) -> None:
+        indexer = Indexer(tracker)
+        consumer = _consumer(tracker, Sink(), indexer)
+        epoch = concurrency.process_epoch()
+
+        await asyncio.gather(*(consumer._process_message_wrapper("t", f"{i}-0", _fields(f"f{i}")) for i in range(3)))
+
+        assert await tracker._client().scard(tracker._build_key(epoch, prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
+        assert [await tracker.unfinished_score(f"f{i}") for i in range(3)] == [0, 0, 0]
+
+
+class TestKafkaConsumer:
+    async def test_a_record_the_process_died_under_in_company_runs_again(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _kafka_consumer(tracker, sink, indexer)
+        for crash in range(2):
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+
+        assert await _run(consumer, "r1") is True
+
+        assert indexer.seen == ["r1"]
+        assert sink.abandoned == []
+
+    async def test_a_record_that_keeps_being_running_when_the_process_dies_is_given_up_on(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _kafka_consumer(tracker, sink, indexer)
+        for crash in range(5):
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+
+        assert await _run(consumer, "r1") is False
+
+        assert indexer.seen == []
+        assert [record for record, _ in sink.abandoned] == ["r1"]
+
+
+class TestCompanyOutlivesItsEntry:
+    async def test_the_set_of_a_dead_process_lives_as_long_as_an_entry_that_names_it(self) -> None:
+        """QA-S3P-12: a record's hash is refreshed by every later attempt, so an older process's running set must be too, or the
+        crash that process left is charged as if the record had been alone."""
+        tracker = RetryManager(LOGGER, redis_client=FakeRedis(), ttl_seconds=2)
+        for record in ("r", "a", "b", "c", "d", "e"):
+            await tracker.start_charged_attempt(record, "p1")  # p1 dies with six records running
+        await asyncio.sleep(1.2)
+        await tracker.start_charged_attempt("r", "p2")  # refreshes r's entries (p2 dies too, alone)
+        await asyncio.sleep(1.2)  # p1's own keys (last written 2.4 s ago) are gone; r's hash and the set it names are not
+        assert await tracker._client().exists(tracker._build_key("a", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX)) == 0
+        assert await tracker._client().scard(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 6
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + attempt_charge(False, 0)

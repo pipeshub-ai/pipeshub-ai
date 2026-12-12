@@ -11,6 +11,28 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 
+#: One unfinished attempt, in the units a crash is charged in (see ``attempt_charge``). Divisible by 1 to 6 and by 5, so the
+#: company shares below are exact.
+ATTEMPT_UNIT = 6000
+#: The least a record's first unfinished attempt costs it, however many records ran beside it.
+FIRST_CHARGE_FLOOR = 1200
+#: The least any later unfinished attempt costs it.
+LATER_CHARGE_FLOOR = 3000
+
+
+def attempt_charge(first: bool, others: int) -> int:
+    """What one crash charges a record that was one of ``others + 1`` records running together when the process died.
+
+    A crash that took several records down together says little about each of them: it is shared by the company the
+    record kept, down to a floor, so that a host that dies under load does not convict every record in flight. A record
+    that was alone is charged a whole attempt. The first crash may cost less than the later ones (``first``), so a record
+    that keeps being running when the process dies is given up on after at most five crashes however crowded the process
+    was, and after two when it was alone.
+    """
+    share = ATTEMPT_UNIT // (1 + max(0, others))
+    return max(share, FIRST_CHARGE_FLOOR if first else LATER_CHARGE_FLOOR)
+
+
 class IDistributedLeaseManager(ABC):
     """Cluster-wide expiring leases, used to cap concurrency and enforce
     mutual exclusion across replicas (see ``LeaseKind`` in
@@ -111,3 +133,20 @@ class IRetryTracker(ABC):
         """Mark one attempt at *work_key* finished. ``settled``: nothing will run it
         again (indexed, or given up on), so every earlier unfinished attempt is
         forgotten with it."""
+
+    async def unfinished_score(self, work_key: str) -> int:
+        """What *work_key*'s unfinished attempts have been charged, in ``ATTEMPT_UNIT``: a whole attempt each unless the
+        tracker weights them by the company the record kept when the process died (``attempt_charge``)."""
+        return await self.unfinished_attempts(work_key) * ATTEMPT_UNIT
+
+    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+        """Mark an attempt at *work_key* as started by the process *epoch*; returns ``unfinished_score`` before it.
+
+        The tracker remembers which records each epoch is running, so that a crash is charged by who was running when the
+        process died, not by who was running when this record started.
+        """
+        return await self.start_attempt(work_key) * ATTEMPT_UNIT
+
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+        """Mark the attempt ``start_charged_attempt`` began as finished; the epoch is no longer running it."""
+        await self.finish_attempt(work_key, settled=settled)

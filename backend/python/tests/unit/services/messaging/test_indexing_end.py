@@ -85,6 +85,15 @@ class _Tracker(_Counts):
     async def finish_attempt(self, work_key: str, *, settled: bool) -> None:
         return None
 
+    async def unfinished_score(self, work_key: str) -> int:
+        return 0
+
+    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+        return 0
+
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+        return None
+
 
 class _Exhausted(_Tracker):
     """Two failures already counted: this one is the last."""
@@ -827,6 +836,9 @@ class _CrashLooping(_ChargeCounter):
 
     async def start_attempt(self, work_key: str) -> int:
         return concurrency.MAX_UNFINISHED_ATTEMPTS
+
+    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+        return concurrency.UNFINISHED_LIMIT
 
 
 async def _incomplete(message) -> AsyncGenerator[PipelineEvent, None]:

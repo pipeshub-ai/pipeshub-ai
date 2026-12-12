@@ -5,9 +5,10 @@ Ensures retry counts survive restarts and are consistent across consumer instanc
 """
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Optional, override
 
-from app.services.distributed.interface import IRetryTracker
+from app.services.distributed.interface import ATTEMPT_UNIT, IRetryTracker, attempt_charge
 from app.services.messaging.config import messaging_env
 from app.services.messaging.redis_client import RedisClientRegistry
 
@@ -31,6 +32,10 @@ return count
 """
 
 
+def _text(value: object) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
 class RetryManager(IRetryTracker):
     """Redis-based retry tracking for message consumers.
 
@@ -48,6 +53,11 @@ class RetryManager(IRetryTracker):
     HANDBACK_KEY_PREFIX = "messaging:handbacks"
     # Per work key, not per message id, so not in _COUNTER_PREFIXES.
     UNFINISHED_KEY_PREFIX = "messaging:unfinished"
+    # Which process (epoch) started each unfinished attempt, when (a hash per work key), and which work keys each epoch is
+    # running (a set per epoch): the company a crash found a record in is the size of its epoch's set, read when the next
+    # process meets the attempt. The count above stays what an image that does not weight reads.
+    UNFINISHED_EPOCHS_KEY_PREFIX = "messaging:unfinished_e"
+    EPOCH_RUNNING_KEY_PREFIX = "messaging:running"
     _COUNTER_PREFIXES = (KEY_PREFIX, DELIVERY_KEY_PREFIX, HANDBACK_KEY_PREFIX)
     DEFAULT_TTL_SECONDS = 86400  # 24 hours
 
@@ -240,6 +250,59 @@ class RetryManager(IRetryTracker):
             await self._client().delete(key)
         else:
             await self._client().eval(_DECR_OR_DELETE_SCRIPT, 1, key)
+
+    async def unfinished_score(self, work_key: str) -> int:
+        """What *work_key*'s unfinished attempts are charged, by the company each found when its process died."""
+        if self._redis is None and self._registry is None:
+            raise RuntimeError("RetryManager not initialized. Call initialize() first.")
+        count = await self.unfinished_attempts(work_key)
+        return (await self._score(work_key, count))[0] if count > 0 else 0
+
+    async def _score(self, work_key: str, count: int) -> tuple[int, list[str]]:
+        """The charge of *count* unfinished attempts, and the epochs they name: each epoch's by the number of records it was
+        running; attempts an image that does not record epochs started count a whole attempt."""
+        entries = await self._client().hgetall(self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX))
+        started = sorted(((_text(epoch), int(at)) for epoch, at in entries.items()), key=lambda e: e[1])
+        started = started[max(0, len(started) - count):]  # a count that fell below the entries: the oldest are stale
+        total = max(0, count - len(started)) * ATTEMPT_UNIT
+        for index, (epoch, _) in enumerate(started):
+            running = await self._client().scard(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX))
+            total += attempt_charge(index == 0, max(1, int(running)) - 1)
+        return total, [epoch for epoch, _ in started]
+
+    @override
+    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+        """Count the attempt as started by *epoch*; see ``IRetryTracker``."""
+        unfinished = await self.start_attempt(work_key)
+        epochs_key = self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX)
+        running_key = self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX)
+        named: list[str] = []
+        if unfinished <= 0:
+            score_before = 0
+            # Nothing is unfinished, so what an image that does not record epochs left when it settled the record is stale.
+            await self._client().delete(epochs_key)
+        else:
+            score_before, named = await self._score(work_key, unfinished)
+        await self._client().sadd(running_key, work_key)
+        await self._client().expire(running_key, self.ttl_seconds)
+        await self._client().hset(epochs_key, epoch, int(time.time() * 1000))
+        await self._client().expire(epochs_key, self.ttl_seconds)
+        # The hash just lived on, and an older epoch it names still needs the set that says who that process was running:
+        # keep each such set at least as long as the entry that points at it.
+        for earlier in named:
+            await self._client().expire(self._build_key(earlier, prefix=self.EPOCH_RUNNING_KEY_PREFIX), self.ttl_seconds)
+        return score_before
+
+    @override
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+        """Count the attempt as finished; *epoch* is no longer running it. See ``IRetryTracker``."""
+        await self.finish_attempt(work_key, settled=settled)
+        epochs_key = self._build_key(work_key, prefix=self.UNFINISHED_EPOCHS_KEY_PREFIX)
+        if settled:
+            await self._client().delete(epochs_key)
+        else:
+            await self._client().hdel(epochs_key, epoch)
+        await self._client().srem(self._build_key(epoch, prefix=self.EPOCH_RUNNING_KEY_PREFIX), work_key)
 
     async def _incr_with_ttl(self, key: str) -> int:
         """INCR *key* and (re)set its TTL atomically; returns the new count.

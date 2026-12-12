@@ -698,7 +698,7 @@ class _GatedTracker:
         self.entered, self.gate = asyncio.Event(), asyncio.Event()
         self.finished: list[tuple[str, bool]] = []
 
-    async def finish_attempt(self, work_key: str, *, settled: bool) -> None:
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
         self.entered.set()
         await self.gate.wait()
         self.finished.append((work_key, settled))
@@ -709,7 +709,7 @@ class TestFinishAttempt:
         """A stop's release can land on a record already finishing; it waits for the task, not for the write."""
         tracker = _GatedTracker()
         task = asyncio.ensure_future(
-            concurrency.finish_attempt(SimpleNamespace(retry_manager=tracker), "r1", settled=True)
+            concurrency.finish_charged_attempt(SimpleNamespace(retry_manager=tracker), "r1", settled=True)
         )
         await tracker.entered.wait()
 
