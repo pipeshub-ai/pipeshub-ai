@@ -5,6 +5,7 @@ import { Theme } from '@radix-ui/themes';
 
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { RecordMetadataPanel } from '@/app/(main)/record/components/record-metadata-panel';
 import { FileDetailsTab } from '../file-details-tab';
 
 const WEB_URL = 'https://jira.acme-demo.example/browse/INC-2031';
@@ -57,6 +58,19 @@ describe('FileDetailsTab graph link', () => {
   it('has no graph link while it is off', () => {
     useFeatureFlagsStore.setState({ flags: {} });
     const { container } = render(<Theme><FileDetailsTab recordDetails={details(false)} /></Theme>);
+    expect(graphLink(container)).toBeNull();
+  });
+
+  // A connector ticket opens Record details, not File details.
+  it('is on the Record details panel a connector record opens', () => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } });
+    const { container } = render(<Theme><RecordMetadataPanel recordDetails={details(false)} /></Theme>);
+    expect(graphLink(container)).not.toBeNull();
+  });
+
+  it('is not on the Record details panel while it is off', () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    const { container } = render(<Theme><RecordMetadataPanel recordDetails={details(false)} /></Theme>);
     expect(graphLink(container)).toBeNull();
   });
 });
