@@ -185,9 +185,14 @@ async def _digest(w: W) -> str:
 
 async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     try:
-        return await connect_neo4j(log, mp)
+        g = await connect_neo4j(log, mp)
     except Exception as exc:
         backend_unavailable("neo4j", exc)
+    # connect_neo4j hands the provider a bare MagicMock as its config service, which cannot be awaited: the listing's flag reads
+    # (`_kh_listing_state_ready`) raised TypeError and logged a failure every minute. An awaitable service with no flag set is what a
+    # store that was never stamped has, and the listing derives its state per request, as it did.
+    g.config_service = MagicMock(get_config=AsyncMock(return_value=None))
+    return g
 
 
 # Seeding the 6,200-record world takes seconds, so the tests that only read it share one (`w`). A test that writes to the world (a stamp,
