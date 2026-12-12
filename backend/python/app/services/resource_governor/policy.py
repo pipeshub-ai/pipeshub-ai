@@ -755,6 +755,85 @@ def warm_start_limits(ceilings: Ceilings) -> Limits:
     })
 
 
+def start_limits(
+    snap: ResourceSnapshot,
+    ceilings: Ceilings,
+    worker_count: int = 1,
+    heavy_working_set_gb: float | None = None,
+) -> Limits:
+    """Where a process's pools begin, from the reading it takes at start.
+
+    A start below ``MEM_SOFT`` (or one whose pressure is unknown) is exactly
+    ``warm_start_limits``: the half-ceiling start of the index pools is
+    deliberate, so the pipeline fills at once. A start that already reads
+    ``MEM_SOFT`` or more (a restart into a container another service has
+    filled, or one that was just killed for memory) must not commit that width
+    before the first sample: a limit only bounds new admissions, so work
+    admitted at the warm width is never recalled. There the index pools begin
+    at ``pressure_floor`` and the parse pools at what free memory can hold
+    now. Growth from there is the ordinary growth, which needs pressure under
+    ``MEM_SOFT``.
+    """
+    warm = warm_start_limits(ceilings)
+    pressure = snap.mem_pressure_raw
+    if pressure is None or pressure < MEM_SOFT:
+        return warm
+    values: dict[Pool, int] = {}
+    for pool in Pool:
+        start = warm.get(pool)
+        if _is_index_pool(pool):
+            start = min(start, pressure_floor(pool, ceiling_for(pool, ceilings), worker_count))
+        else:
+            start = min(start, _target_for(pool, snap, ceilings, worker_count, heavy_working_set_gb))
+        values[pool] = max(1, start)
+    return Limits(values=values)
+
+
+def start_state(start: Limits, warm: Limits) -> ControllerState:
+    """The pools' state at start: a pool that began below its warm width (a hot start) grows by the linear step, not by slow start.
+
+    Slow start doubles (1, 2, 4, ...) and is sized for a pool that has just been shrunk with its records' memory already
+    landed. A pool that began narrow because the container was already full has admitted too little yet for its growth to have
+    been measured: doubling from 2 passes the width the container can hold before the records it admitted show in the memory
+    reading. It widens one step per sample, as a pool does after slow start, until the policy shrinks it and re-arms slow
+    start. A pool at its warm width starts as it always did.
+    """
+    return ControllerState(pools={
+        pool: PoolState(in_slow_start=False, linear_start=True) if start.get(pool) < warm.get(pool) else PoolState() for pool in Pool
+    })
+
+
+def startup_brake(
+    current: Limits,
+    snap: ResourceSnapshot,
+    ceilings: Ceilings,
+    now: float,
+    interval: float,
+    worker_count: int = 1,
+    heavy_working_set_gb: float | None = None,
+) -> Limits:
+    """What the memory rules alone would shrink each pool to, for the looks the governor takes before its first full
+    sample.
+
+    Each pool goes through ``_next_pool_limit`` itself, so the figure is the one a full sample would shrink it to (the
+    same rules and steps), with nothing else in play: no demand, no feedback, no CPU reading (a reading over a third of an
+    interval says little) and no host yield, and no pool is raised. Only the limits come back. The caller holds them
+    down until the first full sample and then decides from the limits it had before the looks (see
+    ``ResourceGovernor._startup_brake_once``), so the looks change no state and the full sample decides exactly as it
+    would have without them: no pool is ever wider than today's loop would have left it, and a pool a look shrank is
+    never grown from a lower base than the policy itself has.
+    """
+    sterile = replace(snap, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None)
+    state = ControllerState.initial()
+    return Limits(values={
+        pool: min(current.get(pool), _next_pool_limit(
+            pool, current.get(pool), sterile, ceilings, state.get(pool), PoolDemand.empty(), now, interval, None,
+            worker_count, heavy_working_set_gb, host_yield=False, may_raise=False,
+        )[0])
+        for pool in Pool
+    })
+
+
 def ceiling_for(pool: Pool, ceilings: Ceilings) -> int:
     return {
         Pool.HEAVY_PARSE: ceilings.heavy,
@@ -1235,6 +1314,12 @@ def _next_pool_limit(
             else max(state.cooldown_until, now + SHRINK_COOLDOWN_SECONDS)
         )
         next_state = _reset_for_shrink(state, cooldown_until=cooldown_until)
+        if state.linear_start and shrink_to >= current:
+            # A hold at the floor shrinks nothing, so it must not re-arm slow start for a pool that began narrow: after
+            # relief it would double (2, 3, 5, 8) and out-run the records it admitted, whose memory has not landed yet.
+            next_state = replace(next_state, in_slow_start=False, slow_start_step=state.slow_start_step)
+        elif state.linear_start:
+            next_state = replace(next_state, linear_start=False)  # a real shrink: slow start is re-armed as always
         if downstream_shrink:
             next_state = replace(next_state, downstream_holdoff=DOWNSTREAM_GROW_CONFIRM_SAMPLES)
         if yielding:

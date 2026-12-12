@@ -44,6 +44,10 @@ EDITED = {
         # Record concurrency: pure readers of the same figures (``memory_target``, ``growth_hold``); ``next_limits`` takes the pools another
         # controller raises and answers throttles for (none by default).
         "memory_target", "growth_hold", "assign:GROW_HOLD_RULES", "if:TYPE_CHECKING",
+        # Where a process starts when it already reads the soft memory line: `start_limits` is `warm_start_limits` below it (test_start_limits.py
+        # pins the equality), and `startup_brake` is the memory rules alone, run before the first full sample. The two recorded governor scenarios
+        # that start at 75 % (4/3 and 2/1.5) now record index_heavy 2 where the recorded sources had 7 and 5; nothing else in the trace moves.
+        "start_limits", "start_state", "startup_brake",
         "resolve_ceilings",  # two keyword arguments (cells, profile); profile="legacy" (the default) runs the old body, so the capacity-profile test pins the equality
     },
     "memory_budget.py": {
@@ -134,6 +138,8 @@ EDITED = {
     },
     "controller.py": {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
+        # The memory-only look before the first full sample (policy.startup_brake): reads the probe and writes the registry, drains nothing.
+        "ResourceGovernor._startup_brake_once", "assign:STARTUP_BRAKE_STEPS",
         # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
         # limits), and ``stats`` gains one read-only section, ``records``.
         "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",
