@@ -280,16 +280,15 @@ async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeyp
     assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
-async def test_the_seeds_read_names_the_app_by_id_so_the_walk_starts_at_each_granted_node(fresh_w) -> None:
-    """The seeds read asks, of each granted node, whether the walk from the App reaches it. With the App bound by node identity at the far end of
-    that walk (`WHERE kh_ot = app`), Neo4j may plan the walk from the App down and expand every child of every parent below it for each granted id:
-    154 million db hits for 6,213 ids, 35 s here and 10 minutes of test time on a CI runner (`test_unplaced[3]`). Named by id it is a few
-    expansions per id, 0.3 s.
+async def test_the_seeds_read_binds_no_far_end_so_the_walk_starts_at_each_granted_node(fresh_w) -> None:
+    """The seeds read asks, of each granted node, whether the walk from the App reaches it. With the App bound at the far end of that walk (by node
+    identity, `WHERE kh_ot = app`, or by id, `kh_ot.id = app.id`) Neo4j may plan the walk from the App down and expand every child of every parent
+    below it: 154 million db hits for 6,213 ids on the first, an out-of-memory plan (4 million page hits, 195 MiB) on the second, each as the plan the
+    server compiled first and keeps (`replan=skip`). The statement now collects the ids of the tops each walk reaches and looks for the App's id in
+    them, so the walk has no end to start from.
 
-    This pins the statement's text, not a measurement. The plan the server runs is the one it compiled first: the statement carries
-    `replan=skip`, so it keeps whatever the store's statistics made of it at that moment (just after a bulk load they lag), and `PROFILE` or
-    `EXPLAIN` of the same text plan afresh and show a different one. A db-hits or wall-time bound would then pass on a plan that is not the
-    one in use, or depend on the runner's speed; the 886 s of `test_unplaced[3]` is the behavioural check."""
+    This pins the statement's text, not a measurement: `PROFILE` and `EXPLAIN` plan afresh and show a plan other than the one in use, and the plan
+    in use depends on the statistics at the moment it was compiled. `test_unplaced[3]` and the kh-browse-cost job are the behavioural checks."""
     w = fresh_w
     rows = await w.g.client.execute_query("MATCH (n) WHERE (n:Record OR n:RecordGroup) AND n.connectorId = $a RETURN n.id AS id", parameters={"a": w.app})
     seen: list[str] = []
@@ -303,7 +302,9 @@ async def test_the_seeds_read_names_the_app_by_id_so_the_walk_starts_at_each_gra
     finally:
         del w.g._kh_query
     assert len(seen) == 1, len(seen)
-    assert "WHERE kh_ot:App AND kh_ot.id = app.id" in seen[0] and "kh_ot = app" not in seen[0], " ".join(seen[0].split())[:400]
+    text = " ".join(seen[0].split())
+    assert "app.id IN COLLECT { MATCH" in text and "RETURN DISTINCT kh_ot.id }" in text, text[:400]
+    assert "kh_ot = app" not in text and "kh_ot.id = app.id" not in text, text[:400]
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
