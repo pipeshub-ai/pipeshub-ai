@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import type { NextFunction } from 'express';
 import sinon from 'sinon';
 import { readFileSync } from 'node:fs';
 import nodePath from 'node:path';
@@ -83,11 +84,12 @@ describe('internal-route-guard: trusted peers reach only the listed prefixes', (
     });
   }
   it('forwarded headers never make a request trusted', () => {
-    for (const headers of [
+    const forwardedHeaders: Record<string, string>[] = [
       { 'x-forwarded-for': '10.244.1.7' },
       { forwarded: 'for=10.244.1.7' },
       { 'x-real-ip': '10.244.1.7' },
-    ]) {
+    ];
+    for (const headers of forwardedHeaders) {
       const r = run('deny', `${PAID}presign`, { ...o, headers });
       expect(r.res.statusCode).to.equal(404);
     }
@@ -167,25 +169,27 @@ describe('internal-route-guard: trusted CIDRs must be private address space', ()
   const accepted = (cidrs: string, ip: string) =>
     run('deny', '/internal/y', { ip, cidrs }).next.calledOnce;
   it('refuses public and over-wide ranges', () => {
-    for (const [cidrs, ip] of [
+    const publicRanges: [string, string][] = [
       ['64.0.0.0/2', '93.184.216.34'],
       ['160.0.0.0/3', '172.217.0.1'],
       ['0.0.0.0/5', '1.1.1.1'],
       ['10.0.0.0/7', '11.2.3.4'],
       ['11.0.0.0/8', '11.2.3.4'],
       ['169.254.0.0/16', '169.254.169.254'],
-    ]) {
+    ];
+    for (const [cidrs, ip] of publicRanges) {
       expect(accepted(cidrs, ip), `${cidrs} ${ip}`).to.equal(false);
     }
   });
   it('accepts RFC 1918, CGNAT and unique-local ranges', () => {
-    for (const [cidrs, ip] of [
+    const privateRanges: [string, string][] = [
       ['10.244.0.0/16', '10.244.3.3'],
       ['172.16.0.0/12', '172.20.1.1'],
       ['192.168.0.0/16', '192.168.1.1'],
       ['100.64.0.0/10', '100.100.1.1'],
       ['fd00::/8', 'fd00::9'],
-    ]) {
+    ];
+    for (const [cidrs, ip] of privateRanges) {
       expect(accepted(cidrs, ip), `${cidrs} ${ip}`).to.equal(true);
     }
   });
@@ -206,7 +210,7 @@ describe('internal-route-guard: log mode throttles by route family, not by recor
         headers: {},
         socket: { remoteAddress: '10.244.1.7' },
       };
-      void guard(req, {} as any, sinon.stub());
+      void guard(req, {} as any, sinon.stub() as unknown as NextFunction);
     }
     // all of them are admitted (trusted peer on a listed prefix), so none is logged
     expect(logger.warn.callCount).to.equal(0);
@@ -277,7 +281,11 @@ describe('internal-route-guard: the environment wiring', () => {
       INTERNAL_ROUTES_TRUSTED_PATHS: '',
     });
     const refused = res();
-    void guard(req(`${PAID}presign`, '10.244.1.7'), refused, sinon.stub());
+    void guard(
+      req(`${PAID}presign`, '10.244.1.7'),
+      refused,
+      sinon.stub() as unknown as NextFunction,
+    );
     expect(refused.statusCode).to.equal(404);
   });
   it('app.ts builds the guard through that function', () => {
