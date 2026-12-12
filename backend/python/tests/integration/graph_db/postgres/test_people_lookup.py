@@ -44,11 +44,15 @@ class Store:
     async def analyze(self) -> None:
         """A served database has statistics, and a bulk load leaves the planner without them, which plans the person's edge join as a
         nested loop over every record. This ran as the store's role before, which may not analyse: ``permission denied to analyze``, a
-        warning, nothing done. Run as the admin, once the whole world is in."""
+        warning, nothing done. Run as the admin, once the whole world is in, and only on the partitions that hold this store's orgs, so
+        the statistics of the rest of the shared database are as the other tests left them."""
         admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
         try:
+            orgs = list(self.org_ids.values())
             for table in ("graph.nodes", "graph.edges"):
-                await admin.execute(f"ANALYZE {table}")
+                leaves = [r[0] for r in await admin.fetch(f"SELECT DISTINCT tableoid::regclass::text FROM {table} WHERE org_id = ANY($1)", orgs)]
+                for leaf in leaves:
+                    await admin.execute(f"ANALYZE {leaf}")
         finally:
             await admin.close()
 
@@ -143,7 +147,7 @@ async def test_generated_worlds(store: Store) -> None:
 
 
 @pytest.mark.stress
-@pytest.mark.timeout(7200)
+@pytest.mark.timeout(1800)  # the nightly's own limit; a larger PEOPLE_SCALE_SIZES run by hand raises it
 async def test_broad_prefix_at_scale(store: Store) -> None:
     """Bench (stress-nightly; PEOPLE_SCALE_SIZES sets the sizes, default 2,000 and 20,000 records)."""
     sizes = [int(n) for n in (os.environ.get("PEOPLE_SCALE_SIZES") or "2000 20000").split()]

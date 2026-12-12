@@ -46,10 +46,15 @@ jobs:
         run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/stress.xml" --min-tests 1
 
   # The integration stress tests that need a PostgreSQL: the people lookup's broad prefix at 2,000 and 20,000 records
-  # (`PEOPLE_SCALE_SIZES`), which no pull-request lane runs (pg-runtime selects `not stress`). Nothing here blocks a pull request.
+  # (`PEOPLE_SCALE_SIZES`), which no pull-request lane runs (pg-runtime runs `-m integration`, where `skip_stress_tests` skips a stress test).
+  # Both PostgreSQL versions the product supports. Nothing here blocks a pull request.
   pg-stress:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['17', '18']
 
     steps:
       - name: Checkout code
@@ -69,11 +74,16 @@ jobs:
 
       - name: Start and migrate PostgreSQL
         env:
-          IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+          IMAGE: ${{ matrix.pg == '17' && 'pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd' || 'pgvector/pgvector:0.8.7-pg18-bookworm@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782' }}
         run: |
           set -euo pipefail
           docker run -d --name pg-stress-it -p 127.0.0.1:5443:5432 -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE"
-          for _ in $(seq 1 60); do pg_isready -h 127.0.0.1 -p 5443 -U postgres && break; sleep 1; done
+          ready=0
+          for _ in $(seq 1 60); do
+            if pg_isready -h 127.0.0.1 -p 5443 -U postgres; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1 || { echo "::error::PostgreSQL did not start"; docker logs pg-stress-it; exit 1; }
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
           # an assignment, not eval "$(...)": a failing helper fails the step instead of leaving the variables empty
