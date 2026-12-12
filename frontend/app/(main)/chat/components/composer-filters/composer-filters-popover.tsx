@@ -20,7 +20,7 @@ import { toast } from '@/lib/store/toast-store';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-composer-filters';
 
-/** The lookup needs two letters; an empty one returns the caller and, once the server has them, recent authors. */
+/** The lookup needs two letters; an empty one lists the caller and recent authors. */
 const MIN_QUERY = 2;
 /** How long typing pauses before the people lookup runs. */
 const SEARCH_DEBOUNCE_MS = 250;

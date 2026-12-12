@@ -288,6 +288,8 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/notes", self.mr_notes,
             {"page", "per_page", "sort", "order_by", "activity_filter"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/changes", self.mr_changes, {"access_raw_diffs"})
+        add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/diffs", self.mr_diffs,
+            {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/commits", self.mr_commits, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches", self.branches, {"search", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches/(?P<branch>[^/]+)", self.branch, set())
@@ -562,6 +564,12 @@ class Api:
         body["changes"] = [dict(f) for f in m.files]
         body["overflow"] = False
         return body
+
+    def mr_diffs(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
+        """Paged, one entry per file, patches expanded (GitLab 15.7+, ``lib/api/merge_requests.rb``)."""
+        m = self._mr(me, id, iid)
+        chunk, h = self.paginate(m.files, q, f"/api/v4/projects/{id}/merge_requests/{iid}/diffs")
+        raise Reply(200, [dict(f) for f in chunk], h)
 
     def mr_commits(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
         m = self._mr(me, id, iid)

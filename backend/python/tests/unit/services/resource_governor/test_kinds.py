@@ -38,7 +38,7 @@ def oracle(kind: str, size: int, covered: bool = False) -> int:
     if kind == "render":
         return int(0.65 * GIB)
     if kind == "ocr":
-        return int(1.1 * GIB)
+        return int((1.1 + 0.25) * GIB)  # the engine job and its pdfium process
     if kind in SLOPE:
         return int(min(max(0.064 * GIB + SLOPE[kind] * size, 0.10 * GIB), 1.75 * GIB))
     if kind == "excel_load":
@@ -458,6 +458,6 @@ def test_the_docs_say_what_a_waiting_growth_holds_and_that_the_flat_figure_cover
 def test_an_ocr_engine_job_is_charged_for_its_model_and_a_raster_batch_as_before() -> None:
     """OnnxTR or RapidOCR with its page images peaks at about 1.06 GB; a raster batch for the vision model (cloud
     VLM OCR, chat attachments) at about 0.55 GiB keeps its 0.65 GiB charge."""
-    assert lane_charge_bytes(ParseKind.OCR, MIB) == int(1.1 * GIB)
+    assert lane_charge_bytes(ParseKind.OCR, MIB) == int((1.1 + 0.25) * GIB)  # the engine and its pdfium process
     assert lane_charge_bytes(ParseKind.RENDER, MIB) == int(0.65 * GIB)
     assert parent_working_set_gb(ParseKind.OCR) == parent_working_set_gb(ParseKind.RENDER)

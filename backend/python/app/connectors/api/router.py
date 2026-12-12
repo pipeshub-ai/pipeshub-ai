@@ -153,6 +153,10 @@ from app.connectors.core.registry.code_indexing_flags import (
     indexing_filters_changed,
     sync_filters_changed_beyond_branch,
 )
+from app.connectors.core.registry.code_repo_entries import (
+    entries_awaiting_lookup,
+    entry_problems,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.connector_registry import (
     ConnectorInstanceNotDeletedError,
@@ -1826,8 +1830,28 @@ async def _validate_sync_filter_selections(
     sync_values = ((config.get("filters") or {}).get("sync") or {}).get("values") or {}
     # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
     # pattern git reads differently is stored (and stored values are never judged again).
-    path_problems = exclude_path_problems(sync_values, stored_sync_values) if new_folder_rules and isinstance(sync_values, dict) else []
+    path_problems = (
+        exclude_path_problems(sync_values, stored_sync_values) + entry_problems(sync_values, stored_sync_values)
+        if new_folder_rules and isinstance(sync_values, dict) else []
+    )
     metadata = await connector_registry.get_connector_metadata(connector_type)
+    if new_folder_rules and isinstance(sync_values, dict):
+        declared = {
+            f.get("name")
+            for f in (
+                (metadata.get("config", {}).get("filters", {}).get("sync", {}).get("schema", {}).get("fields", []))
+                if isinstance(metadata, dict) else []
+            )
+            if isinstance(f, dict)
+        }
+        # Pinned revisions and Include paths are repository filters: another connector type has no repository to look up, so the entries are refused
+        # here instead of failing later in the lookup.
+        added = set(entries_awaiting_lookup(sync_values)) - set(entries_awaiting_lookup(stored_sync_values))
+        if added and not {SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value} <= declared:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail="Pinned Revisions and Include Paths are not available for this connector.",
+            )
     if not isinstance(metadata, dict):
         if path_problems:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=path_problems[0])
@@ -1858,6 +1882,51 @@ async def _validate_sync_filter_selections(
         problems += connector_cls.sync_filter_problems(sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
+
+
+async def _canonicalise_code_entries(
+    *,
+    container: ConnectorAppContainer,
+    connector_id: str,
+    instance: dict[str, Any],
+    connector_registry: ConnectorRegistry,
+    graph_provider: IGraphDBProvider,
+    user_id: str,
+    org_id: str,
+    is_admin: bool,
+    new_config: dict[str, Any],
+    stored_sync_values: dict[str, Any],
+    logger: logging.Logger,
+) -> None:
+    """Write the pin and include entries of ``new_config`` in their stored form (repository id, qualified ref).
+
+    One function for every route that saves filters. It does nothing (no connector is built, no call is made) unless an
+    entry is new or changed in this save. A repository, branch or tag that does not exist is a 400 naming the entry.
+    """
+    from app.connectors.core.registry.code_repo_canonical import (
+        CanonicalisationError,
+        canonicalise_entries,
+        needs_canonicalisation,
+    )
+
+    sync = ((new_config.get("filters") or {}).get("sync") or {})
+    values = sync.get("values") if isinstance(sync, dict) else None
+    if not isinstance(values, dict) or not needs_canonicalisation(values, stored_sync_values):
+        return
+    connector = _get_connector_from_container(container, connector_id) or await _ensure_connector_initialized(
+        container=container, connector_id=connector_id, connector_type=instance.get("type", ""),
+        connector_registry=connector_registry, graph_provider=graph_provider, user_id=user_id, org_id=org_id,
+        is_admin=is_admin, logger=logger,
+    )
+    if connector is None or not getattr(connector, "data_source", None):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="Sign in to this connector before saving pinned revisions or include paths: the repositories are looked up on save.",
+        )
+    try:
+        await canonicalise_entries(values, connector, stored_sync_values)
+    except CanonicalisationError as why:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(why)) from why  # user-written message
 
 
 async def _validate_sync_custom_fields(
@@ -5845,9 +5914,16 @@ async def create_connector_instance(
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
-            create_problems = exclude_path_problems(_saved_sync_values(config), {})
+            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(_saved_sync_values(config), {})
             if create_problems:
                 raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
+            if entries_awaiting_lookup(_saved_sync_values(config)):
+                # The repositories are looked up on save, which needs a signed-in connector; a new one has none, and an entry stored as typed
+                # (with an id the client wrote) would never be checked again.
+                raise HTTPException(
+                    status_code=HttpStatusCode.BAD_REQUEST.value,
+                    detail="Create the connector and sign in before adding pinned revisions or include paths: the repositories are looked up when they are saved.",
+                )
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -6829,6 +6905,10 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, instance.get("type", ""), new_config, "saving",
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
+        await _canonicalise_code_entries(
+            container=container, connector_id=connector_id, instance=instance, connector_registry=connector_registry,
+            graph_provider=graph_provider, user_id=user_id, org_id=org_id, is_admin=is_admin, new_config=new_config, stored_sync_values=stored_sync_values, logger=logger,
+        )
 
         # Sync points and edges are deleted only when the filters change what is indexed (one rule for every
         # route that saves filters).
@@ -6910,6 +6990,7 @@ async def update_connector_instance_filters_sync_config(
 async def update_connector_instance_config(
     connector_id: str,
     request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 ) -> dict[str, Any]:
     """
     Update configuration for a connector instance.
@@ -7053,6 +7134,10 @@ async def update_connector_instance_config(
                 connector_registry, instance.get("type", ""), new_config, "saving",
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
+        await _canonicalise_code_entries(
+            container=container, connector_id=connector_id, instance=instance, connector_registry=connector_registry,
+            graph_provider=graph_provider, user_id=user_id, org_id=org_id, is_admin=is_admin, new_config=new_config, stored_sync_values=stored_sync_values, logger=logger,
+        )
 
         if auth_updated and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
             _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH])

@@ -5,6 +5,7 @@ import { Types } from 'mongoose'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { ConversationNotFoundError } from '../../../../src/modules/enterprise_search/services/conversation/domain/errors'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { chatListScope, withListScope } from '../helpers/list-scope'
@@ -35,7 +36,7 @@ async function call<T = Record<string, unknown>>(
   // The auth middleware puts string ids on `req.user`; ownership is decided by comparing them as strings.
   const reqUser = user ? { userId: String(user.userId), orgId: String(user.orgId) } : undefined
   const req = { headers: { authorization: 'Bearer token' }, params, query, body: {}, user: reqUser, context: { requestId: 'req-pin' } }
-  await handler(req as never, res as never, next as never)
+  await asRequestUser(reqUser, () => handler(req as never, res as never, next as never))
   await settle()
   return { status: res.statusCode, body: res.jsonBody as T, error: next.firstCall?.args[0] as Outcome<T>['error'] }
 }

@@ -330,6 +330,38 @@
           }
         }
       }
+    },
+    "/api/v4/projects/{id}/merge_requests/{merge_request_iid}/diffs": {
+      "get": {
+        "x-source": "docs/merge_requests.md 'List merge request diffs'",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "type": "integer"
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "type": "integer"
+          },
+          {
+            "name": "unidiff",
+            "in": "query",
+            "type": "boolean"
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/API_Entities_Diff"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "extra_query_params": {

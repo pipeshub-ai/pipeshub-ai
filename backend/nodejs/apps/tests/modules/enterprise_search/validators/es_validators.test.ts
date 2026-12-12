@@ -449,6 +449,18 @@ describe('enterprise_search/validators/es_validators', () => {
       expect((agent as any).data.body.toolApproval).to.deep.equal({ approvalId: 'ap-2', decision: 'deny' })
     })
 
+    it('never takes the card\'s row from the caller: the turn guard sets it', () => {
+      const conversationId = '650000000000000000000c01'
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      for (const [route, result] of [
+        ['chat', addMessageStreamParamsSchema.safeParse({ params: { conversationId }, body: { query: 'Tool approval: allow', chatMode: 'agent', toolApproval } })],
+        ['agent', agentAddMessageParamsSchema.safeParse({ params: { agentKey: 'a1', conversationId }, body: { query: 'Tool approval: allow', chatMode: AGENT_CHAT_MODES[0], toolApproval } })],
+      ] as const) {
+        expect(result.success, route).to.be.true
+        expect((result as any).data.body.toolApproval, route).to.deep.equal({ approvalId: 'ap-1', decision: 'allow' })
+      }
+    })
+
     it('refuses a decision a card doesn\'t offer', () => {
       for (const decision of ['run_anything', 'allow_once', 'allow_chat', 'always']) {
         const result = agentStreamCreateSchema.safeParse({

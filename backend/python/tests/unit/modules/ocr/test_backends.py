@@ -245,3 +245,23 @@ def test_a_failed_render_leaves_no_queued_page_behind(monkeypatch: pytest.Monkey
         release.set()
 
     assert started == [1]  # pages 2 and 3 were queued behind it and cancelled
+
+
+@pytest.mark.parametrize("backend", ["onnxtr", "rapidocr"])
+def test_a_page_the_document_does_not_have_is_unread_not_timed_out(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+    """The renderer yields None for page 2 of a one-page PDF at once, with the whole budget left; a late page is a
+    ``timed_out`` refusal from the renderer, never inferred from the missing image."""
+    from app.modules.ocr import onnxtr_backend, rapidocr_backend
+    from app.modules.ocr.limits import OcrLimits
+    from app.modules.ocr.render import RenderRefused
+    from app.modules.ocr.result import TIMED_OUT
+
+    module = onnxtr_backend if backend == "onnxtr" else rapidocr_backend
+    monkeypatch.setattr(module, "page_images", lambda *_a, **_k: iter([(2, None, 0), (3, RenderRefused(TIMED_OUT), 0)]))
+    monkeypatch.setattr(module, "_predictor" if backend == "onnxtr" else "_engine", lambda *_a, **_k: None)
+    run = module.onnxtr_pages if backend == "onnxtr" else module.rapidocr_pages
+
+    result = run(b"%PDF", [2, 3], OcrLimits(), 60.0)
+
+    assert result.failed_pages == (2, 3)
+    assert dict(result.unread) == {3: TIMED_OUT}

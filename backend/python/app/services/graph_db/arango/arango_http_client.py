@@ -1372,15 +1372,20 @@ class ArangoHTTPClient:
 
     # ==================== Collection Operations ====================
 
-    async def collection_exists(self, collection_name: str) -> bool:
-        """Check if collection exists"""
+    async def collection_exists(self, collection_name: str, *, raise_on_error: bool = False) -> bool:
+        """Check if collection exists. With ``raise_on_error``, only a 404 answers False: any other status or a
+        transport error raises, so a failed check is never read as an absent collection."""
         url = f"{self.base_url}/_db/{self.database}/_api/collection/{collection_name}"
 
         try:
             session = await self._get_session()
             async with session.get(url) as resp:
+                if raise_on_error and resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
+                    raise RuntimeError(f"Could not check collection '{collection_name}' (HTTP {resp.status})")
                 return resp.status == HttpStatusCode.OK.value
         except Exception:
+            if raise_on_error:
+                raise
             return False
 
     async def create_collection(
@@ -1643,17 +1648,18 @@ class ArangoHTTPClient:
                 )
             return (await resp.json()).get("schema") or None
 
-    async def has_collection(self, name: str) -> bool:
+    async def has_collection(self, name: str, *, raise_on_error: bool = False) -> bool:
         """
         Check if a collection exists.
 
         Args:
             name: Collection name
+            raise_on_error: Raise on anything but a found or a missing collection (``collection_exists``)
 
         Returns:
             bool: True if collection exists, False otherwise
         """
-        return await self.collection_exists(name)
+        return await self.collection_exists(name, raise_on_error=raise_on_error)
 
     async def has_graph(self, graph_name: str) -> bool:
         """

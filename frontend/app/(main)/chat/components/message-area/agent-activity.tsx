@@ -10,7 +10,7 @@
  * never visually changes when the live stream hands off to the persisted
  * transcript.
  */
-import React, { useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useRef, useMemo, useCallback, useContext, useEffect, useLayoutEffect } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -1269,6 +1269,16 @@ function isSearchLike(toolName: string | undefined): boolean {
 }
 
 
+/**
+ * Whom the run's questions were put to, by name, when that is not the reader: its steps say "Asked Maya a question".
+ * Null: the reader, "Asked you a question".
+ */
+export const AskedPerson = React.createContext<string | null>(null);
+
+function askedLabel(t: TFunction, asked: string | null): string {
+  return asked === null ? t('agentActivity.summary.askedYou') : t('agentActivity.summary.askedName', { name: asked });
+}
+
 /** One tool call: activity label, status icon, and (when expanded) the
  * server summary plus the raw args / bounded result preview — never the full
  * external tool payload, see MessagePart. `showIcon` is false when this renders as a top-level
@@ -1300,6 +1310,8 @@ export function ToolCallCard({
   // question it can read, it is a plain line.
   const ask = isAskUserQuestionTool(part.toolName);
   const asked = useMemo(() => (ask ? askedQuestionOf(part) : null), [ask, part]);
+  const whom = useContext(AskedPerson);
+  const { t } = useTranslation();
   const expandable = !ask || asked !== null;
   const open = expanded && expandable;
   const toggle = () => setExpanded((prev) => !prev);
@@ -1369,7 +1381,7 @@ export function ToolCallCard({
             whiteSpace: 'nowrap',
           }}
         >
-          {toolActivityLabel(part)}
+          {ask && whom !== null ? askedLabel(t, whom) : toolActivityLabel(part)}
           {part.step && <StepTarget step={part.step} citationMaps={citationMaps} />}
           {!part.step && sourceInfo && (
             <span style={{ color: 'var(--slate-11)', fontWeight: 400 }}>
@@ -1718,8 +1730,8 @@ const NAMED_STEPS = 3;
  * app it used and the tool ("Used Jira: Create issue"), in TOOLNAMES' words; null for a tool with neither, which the
  * summary only counts (CTL-3b).
  */
-function stepLabel(part: MessagePart, t: TFunction): string | null {
-  if (isAskUserQuestionTool(part.toolName)) return t('agentActivity.summary.askedYou');
+function stepLabel(part: MessagePart, t: TFunction, asked: string | null = null): string | null {
+  if (isAskUserQuestionTool(part.toolName)) return askedLabel(t, asked);
   if (!part.toolName) return null;
   if (part.skills) return toolActivityLabel(part);
   const tool = describeTool(part.toolName, part.displayName);
@@ -1740,6 +1752,7 @@ export function buildActivitySummary(
   elapsedMs?: number,
   files: ChangedFile[] = [],
   cost?: string | null,
+  asked: string | null = null,
 ): string {
   // A question the run's own rule refused was never asked: it is not one of the run's steps.
   const nested = withEngineSteps(rawParts, true).filter((part) => !isRefusedQuestion(part));
@@ -1748,7 +1761,7 @@ export function buildActivitySummary(
   const labelled = new Map<string, number>();
   for (const part of parts) {
     if (part.type !== 'tool_call') continue;
-    const label = stepLabel(part, t);
+    const label = stepLabel(part, t, asked);
     if (label !== null) labelled.set(label, (labelled.get(label) ?? 0) + 1);
   }
   const calls = countToolCalls(parts);
@@ -1916,6 +1929,7 @@ export function CollapsibleActivitySection({
   children: React.ReactNode;
 }) {
   const { t, i18n } = useTranslation();
+  const whom = useContext(AskedPerson);
   // A run waiting on an answer has not ended: mounted then (the saved row taking over from the streamed one, a reload),
   // the box opens with the steps that led to the question, as it was while the run streamed.
   const [collapsed, setCollapsed] = useState(!isStreaming && waiting === 0 && !defaultOpen && !waitingSummary);
@@ -1971,8 +1985,8 @@ export function CollapsibleActivitySection({
   }, [endFolds]);
 
   const counted = useMemo(
-    () => buildActivitySummary(parts, t, plan, liveMs, files, isStreaming ? cost : null),
-    [parts, t, plan, liveMs, files, isStreaming, cost],
+    () => buildActivitySummary(parts, t, plan, liveMs, files, isStreaming ? cost : null, whom),
+    [parts, t, plan, liveMs, files, isStreaming, cost, whom],
   );
   const summary = waitingSummary ?? counted;
   const waitingWords =

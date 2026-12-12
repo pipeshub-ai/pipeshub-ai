@@ -1,3 +1,4 @@
+import { earlierRunLabel } from '../domain/admission';
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
   HarnessMemoryRefusedError,
@@ -809,7 +810,9 @@ export class MemoryService {
    * ended with no label (H2), which decision 3 treats as incomplete. A
    * person who turned their memory off while the run went on keeps none.
    */
-  async settleRun(run: HarnessRun, label: TurnLabel | null): Promise<void> {
+  async settleRun(run: HarnessRun, ownLabel: TurnLabel | null): Promise<void> {
+    // A run whose host pinned its earlier turns: what it remembers can carry them, which its own label leaves out.
+    const label = earlierRunLabel(run, ownLabel);
     const pending = await this.store.list(run.orgId, {
       runId: run.runId,
       statuses: ['pending'],

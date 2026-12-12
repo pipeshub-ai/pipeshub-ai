@@ -237,7 +237,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       revokeDelegatedTokensForActor: async () => 0,
       revokeAllTokensForApp: async () => undefined,
     };
-    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'] };
+    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'], getMcpScopesVersion: async () => undefined };
     const scopeValidator = { validateScopesForApp: () => undefined, getScopeDefinitions: () => [] };
     const delegation = { revokeAllForServiceAccount: async () => undefined };
     const tokenService = new ServiceTokenService(...([logger, { encrypt: (s: string) => s }, configService, oauthTokens, scopeValidator, delegation] as unknown as ConstructorParameters<typeof ServiceTokenService>));
