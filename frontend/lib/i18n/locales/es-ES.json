@@ -9796,6 +9796,7 @@
       "files_other": "Editó {{count}} archivos",
       "files_many": "Editó {{count}} de archivos",
       "askedYou": "Le hizo una pregunta",
+      "askedName": "Le hizo una pregunta a {{name}}",
       "approvals_one": "{{count}} aprobación",
       "approvals_other": "{{count}} aprobaciones",
       "approvals_many": "{{count}} aprobaciones",

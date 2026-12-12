@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -21,6 +22,9 @@ from app.connectors.sources.gitlab.runtime import RuntimeHelper
 from app.sources.client.gitlab.gitlab import GitLabResponse
 
 from .conftest import make_mock_connector
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = pytest.mark.anyio
 
@@ -163,6 +167,51 @@ class TestCallWithAuthRetry:
 # ===========================================================================
 # refresh_token_if_needed
 # ===========================================================================
+
+
+class TestWorkerKeepsTheContext:
+    async def test_a_data_source_call_runs_in_a_copy_of_the_callers_context(self) -> None:
+        """AGENTS.md "Bind ids once": ``run_in_executor`` does not copy the context, so a line logged in the
+        worker would lose the stream's bound ids."""
+        import contextvars
+
+        marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_marker", default="unset")
+        _, runtime = _make_runtime()
+        seen: list[str] = []
+
+        def op() -> GitLabResponse:
+            seen.append(marker.get())
+            marker.set("changed in the worker")
+            return GitLabResponse(success=True, data=1)
+
+        marker.set("bound by the caller")
+        assert (await runtime.ds_call(op)).success
+        assert seen == ["bound by the caller"]
+        assert marker.get() == "bound by the caller"           # a copy: the worker's change stays there
+        runtime.shutdown()
+
+    async def test_a_paged_read_drains_its_pages_in_a_copy_of_the_callers_context(self) -> None:
+        """Each further page is read while ``paged_list`` drains the iterator in the worker; a line logged
+        there needs the caller's bound ids too."""
+        import contextvars
+
+        marker: contextvars.ContextVar[str] = contextvars.ContextVar("test_page_marker", default="unset")
+        _, runtime = _make_runtime()
+
+        def pages() -> Iterator[str]:
+            for _ in range(3):
+                seen = marker.get()
+                marker.set("changed in the worker")
+                yield seen
+
+        def op(iterator: bool = False) -> GitLabResponse:
+            return GitLabResponse(success=True, data=pages())
+
+        marker.set("bound by the caller")
+        res = await runtime.paged_list(op, progress_label="test context", progress_every=1)
+        assert res.success and res.data == ["bound by the caller"] * 3     # a fresh copy for every batch
+        assert marker.get() == "bound by the caller"
+        runtime.shutdown()
 
 
 class TestRefreshTokenIfNeeded:

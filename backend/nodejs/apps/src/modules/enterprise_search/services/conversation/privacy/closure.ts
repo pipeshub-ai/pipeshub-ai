@@ -42,6 +42,11 @@ export interface AskerPart {
   /** A version whose label cannot be relied on, or is missing: only its asker reads past it. */
   unsure: boolean;
   /**
+   * Of those, one labelled once (not from before labels), or earlier answers the size cap dropped: what it read cannot
+   * be told, so the asker's own model counts it as lost.
+   */
+  unread: boolean;
+  /**
    * The people, agents and upload chats its labels name, also in the fold's own sets: kept by asker too, so the
    * asker's own model can tell what their own answers lost from what someone else's were built on.
    */
@@ -77,6 +82,11 @@ export class Fold {
   /** A label in it was searched for as a service identity: never shared. */
   service = false;
   /**
+   * Past the size cap, it dropped a file or a version shared then, which name no asker: whoever's own model reads it
+   * counts it as lost (`AskerPart.unread`).
+   */
+  unread = false;
+  /**
    * The agents that wrote answers in it (`respondingAgentKey`), whatever their labels say. No read asks about them: a
    * share's check does, and asks each agent's own record.
    */
@@ -100,6 +110,7 @@ export class Fold {
         projects: new Set(),
         marks: false,
         unsure: false,
+        unread: false,
         personal: new Set(),
         agents: new Set(),
         uploads: new Set(),
@@ -128,6 +139,7 @@ export class Fold {
       for (const p of part.projects) mine.projects.add(p);
       mine.marks = mine.marks || part.marks;
       mine.unsure = mine.unsure || part.unsure;
+      mine.unread = mine.unread || part.unread;
       for (const p of part.personal) mine.personal.add(p);
       for (const a of part.agents) mine.agents.add(a);
       for (const u of part.uploads) mine.uploads.add(u);
@@ -137,6 +149,7 @@ export class Fold {
     for (const u of other.uploads) this.uploads.add(u);
     this.broken = this.broken || other.broken;
     this.service = this.service || other.service;
+    this.unread = this.unread || other.unread;
     for (const [key, ref] of other.alts) this.alts.set(key, ref);
     for (const [key, ref] of other.held) this.held.set(key, ref);
     for (const key of other.responders) this.responders.add(key);
@@ -173,6 +186,7 @@ export class Fold {
       );
       const marks = part.marks && !theirs.some((p) => p.marks);
       const unsure = part.unsure && !theirs.some((p) => p.unsure);
+      const unread = part.unread && !theirs.some((p) => p.unread);
       const named = (['personal', 'agents', 'uploads'] as const).map((field) =>
         [...part[field]].filter((v) => !theirs.some((p) => p[field].has(v))),
       );
@@ -181,6 +195,7 @@ export class Fold {
         projects.length === 0 &&
         !marks &&
         !unsure &&
+        !unread &&
         named.every((list) => list.length === 0) &&
         theirs.length > 0
       )
@@ -190,6 +205,7 @@ export class Fold {
       for (const pid of projects) mine.projects.add(pid);
       mine.marks = marks;
       mine.unsure = unsure;
+      mine.unread = unread;
       for (const p of named[0] ?? []) mine.personal.add(p);
       for (const a of named[1] ?? []) mine.agents.add(a);
       for (const u of named[2] ?? []) mine.uploads.add(u);
@@ -202,6 +218,7 @@ export class Fold {
       if (!inAny((f) => f.uploads, u)) out.uploads.add(u);
     out.broken = this.broken && !bases.some((b) => b.broken);
     out.service = this.service && !bases.some((b) => b.service);
+    out.unread = this.unread && !bases.some((b) => b.unread);
     for (const [key, ref] of this.alts)
       if (!inAny((f) => f.alts, key)) out.alts.set(key, ref);
     for (const [key, ref] of this.held)
@@ -235,6 +252,7 @@ export class Fold {
         ...(part.projects.size > 0 && { projects: [...part.projects] }),
         ...(part.marks && { marks: true }),
         ...(part.unsure && { unsure: true }),
+        ...(part.unread && { unread: true }),
         ...(part.personal.size > 0 && { personal: [...part.personal] }),
         ...(part.agents.size > 0 && { agents: [...part.agents] }),
         ...(part.uploads.size > 0 && { uploads: [...part.uploads] }),
@@ -246,6 +264,7 @@ export class Fold {
     if (this.uploads.size > 0) out.uploads = [...this.uploads];
     if (this.broken) out.broken = true;
     if (this.service) out.service = true;
+    if (this.unread) out.unread = true;
     if (this.responders.size > 0) out.responders = [...this.responders];
     if (this.alts.size > 0)
       out.alts = [...this.alts.values()].map((r) => [r.id, r.ver]);
@@ -279,6 +298,7 @@ export class Fold {
         for (const pid of projects) part.projects.add(pid);
         part.marks = raw.marks === true;
         part.unsure = raw.unsure === true;
+        part.unread = raw.unread === true;
         for (const p of named[0] as string[]) part.personal.add(p);
         for (const a of named[1] as string[]) part.agents.add(a);
         for (const u of named[2] as string[]) part.uploads.add(u);
@@ -327,6 +347,7 @@ export class Fold {
     }
     out.broken = value.broken === true;
     out.service = value.service === true;
+    out.unread = value.unread === true;
     return out;
   }
 }
@@ -340,6 +361,7 @@ export interface StoredFold {
       projects?: string[];
       marks?: true;
       unsure?: true;
+      unread?: true;
       personal?: string[];
       agents?: string[];
       uploads?: string[];
@@ -350,6 +372,7 @@ export interface StoredFold {
   uploads?: string[];
   broken?: true;
   service?: true;
+  unread?: true;
   responders?: string[];
   alts?: Array<[string, string]>;
   held?: Array<[string, string]>;
@@ -406,7 +429,7 @@ export const closureKey = (id: string, ver: string): string => `${id}@${ver}`;
 // ---- stored closures ------------------------------------------------------------------------------------------
 
 /** Bumped whenever what a closure holds, or how it is read, changes: a closure of another rev is made again. */
-export const CLOSURE_REV = 8;
+export const CLOSURE_REV = 10;
 
 /** Closures a stored one is built on, at most, before one is stored whole. */
 export const CHAIN_MAX = 32;

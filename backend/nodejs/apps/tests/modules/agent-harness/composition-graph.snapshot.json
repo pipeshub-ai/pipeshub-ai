@@ -5570,6 +5570,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "runs": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -16824,6 +16825,7 @@
       "keys": "OrgDataKeys"
      }
     },
+    "mayWatch": "function",
     "names": {
      "class": "Object",
      "agents": "null",

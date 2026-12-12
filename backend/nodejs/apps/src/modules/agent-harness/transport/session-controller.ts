@@ -1,4 +1,6 @@
 import type { IncomingHttpHeaders } from 'http';
+import { turnKeptOnClassicLoop } from './classic-turn-mark';
+import { pinnedTurnHistory } from './pinned-history';
 import { localeOf } from './request-locale';
 import { readUploadedFile } from '../../../libs/utils/multer.utils';
 import { NextFunction, Response } from 'express';
@@ -9,6 +11,7 @@ import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import {
   BadRequestError,
   UnauthorizedError,
+  ConflictError,
 } from '../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { SessionRunService } from '../application/session-run-service';
@@ -68,6 +71,10 @@ import {
   sessionWorkspaceFilesSchema,
 } from './schemas';
 import { isSafeName } from '../domain/safe-names';
+
+/** Why a turn kept for today's loop, or one whose earlier turns a guard chose, is refused on a session route. */
+const CHAT_ROUTE_ONLY_MESSAGE =
+  "This conversation's messages are sent on its chat route, which serves them as its rules say";
 
 /** The owner's views of a durable session beyond its runs' streams (U3). */
 export interface SessionDurableViews {
@@ -981,6 +988,14 @@ export class AgentHarnessSessionController {
           throw new Error('Durable run admission is not configured');
         if (knowledgeLimited(req))
           throw new HarnessForbiddenError(KNOWLEDGE_LIMITED_MESSAGE);
+        // A guard in front of the harness kept this turn for today's loop, or chose its earlier turns itself: only
+        // the chat routes serve such a turn (they carry both), so it is never admitted here unchecked.
+        if (
+          turnKeptOnClassicLoop(req) ||
+          pinnedTurnHistory(req) !== undefined
+        ) {
+          throw new ConflictError(CHAT_ROUTE_ONLY_MESSAGE);
+        }
         const user = req.user as Record<string, unknown> | undefined;
         const orgId = identityString(user?.['orgId']);
         const actorId = identityString(user?.['userId']);
