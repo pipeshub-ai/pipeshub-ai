@@ -260,7 +260,8 @@ class ResourceGovernor:
             )
 
         self._state_lock = threading.Lock()
-        # The limits a pool had before a start-up look lowered it; the first full sample decides from these (under _state_lock).
+        # The limits a pool had before a start-up look lowered it; the first full sample decides from these (under _state_lock), except a
+        # heavy-parse pool a memory incident was reported for: that saved limit is discarded (newer evidence wins).
         self._before_looks: dict[Pool, int] = {}
         # Where the pools begin: the warm start, or narrower when this process starts already at the soft memory line.
         self._start_limits = start_limits(initial_snapshot, self._ceilings, self._worker_count, self._policy_working_set())
@@ -781,7 +782,7 @@ class ResourceGovernor:
         from them as if no look had happened, so the looks hold new admissions down for a third of an interval or two and
         change what the policy decides afterwards in one case only: ``report_memory_incident`` for the heavy-parse pool
         discards that pool's saved limit (the incident is newer evidence than the limit it had before the looks), so the
-        first full sample decides that pool from the registry's limit, which the incident halved.
+        first full sample decides that pool from the registry's limit: the look's if it is lower, else the incident's.
         """
         now = self._clock()
         # A peek commits nothing (no CPU counter, no baseline calibration): the first full sample reads exactly what it would have without the looks.
