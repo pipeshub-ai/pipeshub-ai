@@ -2175,6 +2175,34 @@ describe('OrgController - additional coverage', () => {
       })
     }
 
+    for (const svg of [
+      '<svg xmlns="http://www.w3.org/2000/svg"><g></svg>',
+      '<svg></g></svg>',
+      '<svg></svg><svg></svg>',
+    ]) {
+      it(`refuses markup that is not well-formed: ${svg}`, () => {
+        expect(refusal(svg)).to.include('well-formed')
+      })
+    }
+
+    it('refuses an entity whose name the reference reader cannot read', () => {
+      expect(
+        refusal('<!DOCTYPE svg [<!ENTITY \u00e9 "javascript">]><svg><a href="&\u00e9;:alert(1)"/></svg>'),
+      ).to.match(/entity|javascript:/)
+    })
+
+    it('refuses a CSS url() after an escaped quote, which opens no string', () => {
+      expect(
+        refusal('<svg><style>rect{--x:\\";fill:url(data:image/svg+xml,x)}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('refuses a data: URL split by a CRLF line continuation in a quoted string', () => {
+      expect(
+        refusal('<svg><style>rect{fill:url("da\\\r\nta:image/svg+xml,x")}</style></svg>'),
+      ).to.include('data:')
+    })
+
     it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
       const svg =
         '<svg><style>text{content:"url(data:example)"}</style>' +

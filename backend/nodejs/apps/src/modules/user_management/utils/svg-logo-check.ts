@@ -55,6 +55,7 @@ function malformed(detail: string): never {
 // Leading zeroes are legal (`&#x0000073;` is `s`), so they are read past.
 const REFERENCE = /&(#x0*[0-9a-f]{1,6}|#0*[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
 const REFERENCE_START = /&(?:#|[a-z_:])/i;
+const ENTITY_NAME = /^[a-z_][\w.:-]{0,199}$/i;
 const XML_PREDEFINED = new Map([
   ['amp', '&'],
   ['lt', '<'],
@@ -136,12 +137,18 @@ function checkUrl(url: string, anywhere: boolean): void {
  * escapes resolved. Strings and comments are told apart in one pass, so a
  * `/*` inside a string cannot hide what follows it.
  */
-function checkCss(css: string): void {
+function checkCss(source: string): void {
+  // CSS reads CRLF, CR and FF as one newline before tokenising.
+  const css = source.replace(/\r\n?|\f/g, '\n');
   let plain = '';
   let i = 0;
   while (i < css.length) {
     const c = css[i];
-    if (c === '/' && css[i + 1] === '*') {
+    if (c === '\\') {
+      // An escaped quote or slash opens no string or comment.
+      plain += css.slice(i, i + 2);
+      i += 2;
+    } else if (c === '/' && css[i + 1] === '*') {
       const end = css.indexOf('*/', i + 2);
       if (end < 0) break;
       i = end + 2;
@@ -169,6 +176,8 @@ class SvgScanner {
   private readonly entities = new Map<string, string>();
   private expanded = 0;
   private style: string[] | undefined;
+  private readonly open: string[] = [];
+  private rootClosed = false;
 
   constructor(private readonly s: string) {}
 
@@ -198,6 +207,9 @@ class SvgScanner {
       }
     }
     if (this.style) malformed('a style element is not closed');
+    if (this.open.length > 0 || !this.rootClosed) {
+      malformed('an element is not closed');
+    }
   }
 
   private after(marker: string, from: number, what: string): number {
@@ -235,6 +247,7 @@ class SvgScanner {
     }
     const name = s.slice(from, i);
     if (!name || /[<>"'=&]/.test(name)) malformed('a tag has no readable name');
+    if (this.rootClosed) malformed('there is more than one root element');
     const local = localName(name);
     if (SCRIPT_ELEMENTS.has(local)) refuse(REFUSED.script);
     if (EMBEDDING_ELEMENTS.has(local)) refuse(REFUSED.embedding);
@@ -244,9 +257,13 @@ class SvgScanner {
       if (i >= s.length) malformed('a tag is not closed');
       if (s[i] === '>') {
         if (local === 'style') this.style = [];
+        this.open.push(name);
         return i + 1;
       }
-      if (s[i] === '/' && s[i + 1] === '>') return i + 2;
+      if (s[i] === '/' && s[i + 1] === '>') {
+        if (this.open.length === 0) this.rootClosed = true;
+        return i + 2;
+      }
       const start = i;
       while (
         i < s.length &&
@@ -282,6 +299,9 @@ class SvgScanner {
   }
 
   private endTag(name: string): void {
+    if (this.open.pop() !== name)
+      malformed(`</${name}> closes no open element`);
+    if (this.open.length === 0) this.rootClosed = true;
     if (this.style && localName(name) === 'style') {
       checkCss(this.style.join(''));
       this.style = undefined;
@@ -354,6 +374,9 @@ class SvgScanner {
     const start = i;
     while (i < s.length && !isSpace(s[i]) && s[i] !== '>') i += 1;
     const name = s.slice(start, i);
+    // Only names the reference reader can match; any other would expand
+    // unseen.
+    if (!ENTITY_NAME.test(name)) refuse(REFUSED.uncheckedEntity);
     i = this.skipSpace(i);
     const quote = s[i];
     // SYSTEM or PUBLIC: an external entity, which nothing here can read.

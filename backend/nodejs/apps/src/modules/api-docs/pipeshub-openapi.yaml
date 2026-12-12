@@ -46015,10 +46015,12 @@ paths:
               are found however they are encoded, in any attribute except text ones (id, class, title, alt, lang, role,
               aria-*), and in CSS strings and url() of style elements and attributes, with comments, escapes and line
               continuations resolved. Entity declarations are refused when they are parameter or external entities,
-              build on other entities, or hold markup, and so is an ATTLIST declaration. Also refused: entities that
-              expand past 2,000,000 characters, a file that is not UTF-8, a file over 1,000,000 characters, and a file
-              that is not well-formed (an unclosed comment, CDATA section, tag or style element, or an unquoted
-              attribute value).
+              have a name outside ASCII letters, digits, `_`, `.`, `:` and `-`, build on other entities, or hold
+              markup, and so is an ATTLIST declaration. Also refused: entities that expand past 2,000,000 characters,
+              a file that is not UTF-8, a file over 1,000,000 UTF-16 code units (a character outside the Basic
+              Multilingual Plane, such as most emoji, counts as two), and a file that is not well-formed (an unclosed
+              comment, CDATA section, tag or element, an end tag that does not match, more than one root element, or
+              an unquoted attribute value).
 
             The upload is checked before the admin check, so a non-admin also gets this 400 for a bad upload.
 
