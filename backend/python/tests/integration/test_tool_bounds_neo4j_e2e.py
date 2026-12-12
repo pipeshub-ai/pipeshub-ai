@@ -16,6 +16,7 @@ import re
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -235,8 +236,16 @@ def bfs(w, start, d) -> dict[str, int]:
     return seen
 
 
+def service(w) -> KnowledgeHubService:
+    """The listing service as the API builds it, with the key that signs cursors: without one a caller pages by number, and every page re-reads
+    all the pages before it (``MAX_PAGE_WALK``), so a listing of N pages costs N(N+1)/2 page queries."""
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value={"scopedJwtSecret": "tool-bounds-test-secret"})
+    return KnowledgeHubService(log, w.g, config)
+
+
 async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
-    svc = KnowledgeHubService(log, w.g)
+    svc = service(w)
     out, cursor = [], None
     pages = 0
     while True:
@@ -248,8 +257,22 @@ async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
         cursor = r.pagination.nextCursor
         if not r.pagination.hasNext or pages > 100:
             return out, pages, r
-        if not cursor:
-            kw = {**kw, "page": pages + 1}  # no cursor secret in this harness: page by number
+        assert cursor, "a listing with a next page hands out a cursor"
+
+
+async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeypatch) -> None:
+    """A walk by cursor reads each page once. By page number every page re-reads the ones before it, so the 6,200 rows of this world took 528
+    page queries for 32 pages (127 s on Neo4j) and the tests that list them timed out in CI."""
+    calls = []
+    real = w.g.get_knowledge_hub_connector_page_v3
+
+    async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        calls.append(1)
+        return await real(*a, **k)
+    monkeypatch.setattr(w.g, "get_knowledge_hub_connector_page_v3", counted)
+    items, pages, _ = await nodes(w, w.app, "app", flattened=True, depth=3, limit=1000)
+    assert pages > 3 and len(items) > 6000, (pages, len(items))
+    assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
