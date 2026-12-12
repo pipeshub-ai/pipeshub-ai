@@ -48,10 +48,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
 )
-from app.connectors.core.constants import (
-    CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO,
-    IconPaths,
-)
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -79,6 +76,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.constants import CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.gitlab.common.apps import GitLabApp
 from app.connectors.sources.gitlab.token_ids import (
