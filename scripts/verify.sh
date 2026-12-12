@@ -173,9 +173,9 @@ run shell "omnigent helper tests" \
 PY="${PYTHON:-python3}"
 # Standard library only (python3 -I): the guard's own tests, then what is not committed yet. CI runs it over a
 # pull request's commits (.github/workflows/edition-guard.yml).
-# A tree that has its own guard says so in scripts/edition_guard.skip (first line: why); this one is then not applicable.
+# A tree that has its own guard says so in scripts/boundary_guard.skip (first line: why); this one is then not applicable.
 run python "edition guard" \
-  'exists scripts/edition_guard.py && have python3 && { [[ ! -e scripts/edition_guard.skip ]] || { head -n 1 scripts/edition_guard.skip; false; }; }' \
+  'exists scripts/edition_guard.py && have python3 && { [[ ! -e scripts/boundary_guard.skip ]] || { head -n 1 scripts/boundary_guard.skip; false; }; }' \
   bash -c "python3 -I -m unittest discover -s scripts -p 'test_edition_guard.py' && python3 -I scripts/edition_guard.py --worktree"
 
 # R31-JOURNEY (ADR-TEST-01): every feasible feature x path x shape cell covered or tracked, every named test real;
