@@ -15,6 +15,7 @@ import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum'
 import { PAT_TOKEN_PREFIX } from '../../../src/modules/oauth_provider/constants/constants'
 import { NO_APP_CREATOR } from '../../../src/libs/repositories/oauth-app'
 import { AdminOnlyScopes } from '../../../src/modules/oauth_provider/config/scopes.config'
+import { getOrgRepository } from '../../../src/libs/repositories/org'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -829,6 +830,33 @@ describe('AuthMiddleware', () => {
       expect(error).to.be.instanceOf(UnauthorizedError)
       expect(error.message).to.equal('OAuth token missing user identity')
     })
+
+    for (const [label, claims] of [
+      ['no org', { userId: 'user1' }],
+      ['an empty org', { userId: 'user1', orgId: '' }],
+      ['neither org nor user', {}],
+      ['no org, as a client_credentials token', { userId: 'client123', createdBy: 'user1' }],
+    ] as const) {
+      it(`refuses a token naming ${label} with 401, before anything is read for it`, async () => {
+        sinon.stub(jwt, 'decode').returns({ tokenType: 'oauth', client_id: 'client123', iss: 'https://example.com' })
+        mockOAuthTokenService.verifyAccessToken.resolves({ ...claims, client_id: 'client123', scope: 'kb:read' })
+        const users = sinon.stub(Users, 'findOne').returns(createMockQuery({ email: 'test@example.com', role: 'member' }))
+        const apps = sinon.stub(OAuthApp, 'findOne').returns(createMockQuery({ createdBy: 'user1' }))
+        const orgs = sinon.stub(getOrgRepository(), 'isActive').resolves(true)
+
+        const req = createMockRequest({ headers: { authorization: 'Bearer oauth-token' } })
+        const next = createMockNext()
+        await authMiddleware.authenticate(req, createMockResponse(), next)
+
+        expect(next.calledOnce).to.be.true
+        expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
+        expect(next.firstCall.args[0].message).to.equal('Token names no organization')
+        expect(users.called).to.be.false
+        expect(apps.called).to.be.false
+        expect(orgs.called).to.be.false
+        expect(req.user).to.equal(undefined)
+      })
+    }
 
     it('should route a phpat_-prefixed personal access token to OAuth auth, not regular auth', async () => {
       // Deliberately does not stub jwt.decode — this exercises the real
