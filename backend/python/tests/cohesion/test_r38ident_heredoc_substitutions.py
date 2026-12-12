@@ -15,9 +15,20 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[4]
-SCRIPTS = sorted(
-    p for root in ("deployment", "scripts") for p in (REPO / root).rglob("*.sh") if "node_modules" not in p.parts
-)
+
+
+def shell_scripts(base: Path) -> list[Path]:
+    """The shell scripts under deployment/ and scripts/. A directory can be named like a script (a schema folder
+    called `x.sh`), and reading it is an error, not a script."""
+    return sorted(
+        p
+        for root in ("deployment", "scripts")
+        for p in (base / root).rglob("*.sh")
+        if p.is_file() and "node_modules" not in p.parts
+    )
+
+
+SCRIPTS = shell_scripts(REPO)
 # `<<EOF` or `<<-EOF`, not `<<'EOF'` / `<<"EOF"` / `<<\EOF` (those are literal).
 UNQUOTED = re.compile(r"<<-?\s*([A-Za-z_][A-Za-z0-9_]*)\b")
 
@@ -50,6 +61,14 @@ def offenders(text: str) -> list[str]:
             if "`" in line and "\\`" not in line:
                 bad.append(f"{start + offset}: backtick runs a command: {stripped[:80]}")
     return bad
+
+
+def test_a_directory_named_like_a_script_is_not_a_script(tmp_path: Path) -> None:
+    (tmp_path / "deployment" / "tests" / "schemas" / "karpenter.sh").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir()
+    real = tmp_path / "scripts" / "run.sh"
+    real.write_text("echo hi\n")
+    assert shell_scripts(tmp_path) == [real]
 
 
 def test_the_bug_shape_is_caught() -> None:
