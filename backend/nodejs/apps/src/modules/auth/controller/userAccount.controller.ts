@@ -2564,7 +2564,10 @@ export class UserAccountController {
       const orgId = req?.tokenPayload?.orgId;
       // The link is minted for an account of an org; one naming none cannot be read as any org's.
       if (typeof orgId !== 'string' || orgId === '') {
-        throw authRefusal(new UnauthorizedError('Invalid token'), 'token_invalid');
+        throw authRefusal(
+          new UnauthorizedError('Invalid token'),
+          'token_invalid',
+        );
       }
 
       const email = String(newEmail).toLowerCase().trim();
