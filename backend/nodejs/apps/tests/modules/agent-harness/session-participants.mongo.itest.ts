@@ -108,6 +108,9 @@ describe('SS1 participant events on a MongoDB replica set', function () {
     return sessionId;
   };
 
+  // What the last share or unshare answered, so a test can read the warnings the controller put on it.
+  let lastAnswer: { warnings?: Array<{ code: string }> } | undefined;
+
   const call = async (
     handler: ReturnType<typeof controller.shareConversationById>,
     h: ContractHarness,
@@ -115,7 +118,14 @@ describe('SS1 participant events on a MongoDB replica set', function () {
     body: Record<string, unknown>,
   ): Promise<unknown> => {
     const next = sinon.stub();
-    const res = { status: () => res, json: () => res };
+    const res = {
+      status: () => res,
+      json: (body: typeof lastAnswer) => {
+        lastAnswer = body;
+        return res;
+      },
+    };
+    lastAnswer = undefined;
     // As the route mounts it, behind the auth middleware: the sharing guard grants the chat, then the handler changes its participants.
     await asRequestUser({ userId: h.tenant.actorId, orgId: h.tenant.orgId }, () => behindGuard(realGuards(), 'manageSharing', handler)(
       {
@@ -148,19 +158,28 @@ describe('SS1 participant events on a MongoDB replica set', function () {
     expect(await share(h, sessionId, { userIds: [RECIPIENT, COLLEAGUE] })).to.equal(undefined);
     expect(await share(h, sessionId, { userIds: [RECIPIENT], accessLevel: 'read' })).to.equal(undefined);
     expect(await share(h, sessionId, { userIds: [COLLEAGUE], accessLevel: 'write' })).to.equal(undefined);
+    // A deployment whose chat sharing stores every share as read lowers the write and says so: then the re-share
+    // changes nothing and writes no event. Where a write is kept, it is the collaborator event below.
+    const lowered = lastAnswer?.warnings?.some((w) => w.code === 'ACCESS_LEVEL_DOWNGRADED') === true;
+    const colleagueRow = (await ChatSession.findById(sessionId).lean())?.sharedWith?.find(
+      (row) => String((row as { userId?: unknown }).userId) === COLLEAGUE,
+    ) as { accessLevel?: string } | undefined;
+    expect(colleagueRow?.accessLevel, 'the stored level matches what the answer says').to.equal(lowered ? 'read' : 'write');
     expect(await unshare(h, sessionId, [RECIPIENT, COLLEAGUE])).to.equal(undefined);
 
     const events = await stream(h, sessionId);
     const sorted = [RECIPIENT, COLLEAGUE].sort();
-    expect(events.map((e) => [e.seq, e.data])).to.deep.equal([
-      [1, { by, subject: `p_${sorted[0]}`, role: 'viewer', prevRole: 'none' }],
-      [2, { by, subject: `p_${sorted[1]}`, role: 'viewer', prevRole: 'none' }],
-      [3, { by, subject: `p_${COLLEAGUE}`, role: 'collaborator', prevRole: 'viewer' }],
-      ...[RECIPIENT, COLLEAGUE].sort().map((user, index) => [
-        4 + index,
-        { by, subject: `p_${user}`, role: 'none', prevRole: user === COLLEAGUE ? 'collaborator' : 'viewer' },
-      ]),
+    const eventOf = (user: string, role: string, prevRole: string) => ({ by, subject: `p_${user}`, role, prevRole });
+    const removals = [RECIPIENT, COLLEAGUE]
+      .sort()
+      .map((user) => eventOf(user, 'none', user === COLLEAGUE && !lowered ? 'collaborator' : 'viewer'));
+    expect(events.map((e) => e.data)).to.deep.equal([
+      eventOf(sorted[0]!, 'viewer', 'none'),
+      eventOf(sorted[1]!, 'viewer', 'none'),
+      ...(lowered ? [] : [eventOf(COLLEAGUE, 'collaborator', 'viewer')]),
+      ...removals,
     ]);
+    expect(events.map((e) => e.seq)).to.deep.equal(events.map((_, i) => i + 1));
     for (const event of events) {
       expect(event).to.include({ type: 'session.participant_changed', streamId: sessionId, writer: 'node', visibility: 'shared', critical: false });
       expect(event.runId).to.equal(undefined);
