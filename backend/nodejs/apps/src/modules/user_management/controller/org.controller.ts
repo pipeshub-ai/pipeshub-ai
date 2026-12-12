@@ -184,6 +184,8 @@ const SVG_TAG =
   /<[a-z_][\w:.-]*(?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/gi;
 const SVG_ATTRIBUTE_VALUE = /=\s*(?:"([^"]*)"|'([^']*)')/g;
 const CSS_COMMENT = /\/\*[\s\S]*?\*\//g;
+// In a quoted CSS string a backslash before a newline removes both.
+const CSS_LINE_CONTINUATION = /\\(?:\r\n|[\n\r\f])/g;
 const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([^\n0-9a-f]))/gi;
 // A data: URL may carry only a raster picture: an SVG or HTML one is a document
 // with scripts of its own.
@@ -317,6 +319,7 @@ class SvgUrlReader {
         withoutSkippedCharacters(
           css
             .replace(CSS_COMMENT, '')
+            .replace(CSS_LINE_CONTINUATION, '')
             .replace(CSS_ESCAPE, (_, hex?: string, char?: string) =>
               hex ? (svgCharacter(`#x${hex}`) ?? '') : (char ?? ''),
             ),

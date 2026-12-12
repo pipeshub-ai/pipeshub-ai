@@ -2107,6 +2107,18 @@ describe('OrgController - additional coverage', () => {
       ;(controller as any).validateSVG(Buffer.from(svg, 'utf8'))
     })
 
+    it('refuses a data: URL split by a CSS line continuation in a quoted string', () => {
+      expect(
+        refusal('<svg><style>rect{fill:url("da\\\nta:image/svg+xml,%3Csvg%2F%3E")}</style></svg>'),
+      ).to.include('data:')
+    })
+
+    it('binds the first of two entity declarations, so a safe first one keeps the link safe', () => {
+      const svg =
+        '<!DOCTYPE svg [<!ENTITY js "safe"><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg))
+    })
+
     it('accepts CSS in CDATA and text that looks like markup or a CSS url()', () => {
       const svg =
         '<svg><style><![CDATA[rect{fill:url(#g)} /* url(data:x) */]]></style>' +
