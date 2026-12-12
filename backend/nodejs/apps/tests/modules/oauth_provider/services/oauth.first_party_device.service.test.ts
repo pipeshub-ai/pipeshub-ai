@@ -224,12 +224,14 @@ describe('FirstPartyDeviceAppService', () => {
   it('still returns the client_id when the scope update fails', async () => {
     sinon.stub(OAuthApp, 'findOne').resolves({
       _id: new Types.ObjectId(),
+      orgId: new Types.ObjectId(),
       clientId: FIRST_PARTY_DEVICE_CLIENT_ID,
       allowedScopes: [],
     } as any)
-    sinon.stub(OAuthApp, 'updateOne').rejects(new Error('mongo down'))
+    const update = sinon.stub(OAuthApp, 'updateOne').rejects(new Error('mongo down'))
 
     expect(await service.getOrCreate()).to.equal(FIRST_PARTY_DEVICE_CLIENT_ID)
+    expect(update.calledOnce, 'the update was attempted').to.be.true
   })
 
   it('should create a public device-only app with the agent preset', async () => {
