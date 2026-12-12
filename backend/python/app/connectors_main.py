@@ -22,6 +22,7 @@ from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import for_org, spawn_detached, system
 from app.core.org_jobs import for_each_org, of_org
 from app.edition_config import (
+    check_knowledge_hub_listing,
     connector_router,
     ensure_org_context,
     entity_extension_router,
@@ -1933,6 +1934,7 @@ app.include_router(mcp_servers_router)
 app.include_router(api_toolsets_router)
 app.include_router(kb_router)
 install_push_routes(app)  # the push routes and the ENABLE_KB_PUSH gate (off by default)
+check_knowledge_hub_listing()
 app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
 app.include_router(connector_router)

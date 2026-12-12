@@ -28,6 +28,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
     NodeItem,
     NodeType,
     OriginType,
+    PaginationInfo,
 )
 from app.connectors.sources.localKB.api.knowledge_hub_router import (
     _admits,
@@ -129,12 +130,10 @@ def _request(query_params: dict[str, str] | None = None) -> MagicMock:
 
 def _ok_service(items: list | None = None) -> AsyncMock:
     service = AsyncMock()
-    result = MagicMock()
-    result.success = True
-    result.items = items or []
-    result.breadcrumbs = None
-    result.parentNode = None
-    result.typed_records = None
+    result = KnowledgeHubNodesResponse(
+        success=True, items=items or [],
+        pagination=PaginationInfo(limit=50, totalItems=len(items or []), hasNext=False, hasPrev=False),
+    )
     service.get_nodes.return_value = result
     service.cursor_ext.return_value = None
     return service
@@ -244,15 +243,16 @@ class TestAnActiveListing:
         assert listing.deadline_read == 0 and listing.events == []
         assert "listing" not in service.get_nodes.await_args.kwargs
 
-    async def test_a_cursor_alone_runs_under_its_ext(self) -> None:
+    async def test_a_cursor_of_the_service_alone_is_refused_while_a_listing_is_active(self) -> None:
+        # An active listing is read only through the refill, which resumes only its own bounded cursor.
         service = _ok_service()
         service.cursor_ext.return_value = "9"
         listing = StubListing()
-        with _with_listing(listing) as factory:
+        with _with_listing(listing) as factory, pytest.raises(HTTPException) as refused:
             await _call(service, request=_request(), cursor="signed.cursor")
-        assert listing.prepared_with == ["9"]
+        assert refused.value.status_code == 400
         assert factory.await_args_list[-1].kwargs["cursor_ext"] == "9"
-        assert service.get_nodes.await_args.kwargs["ext"] is None
+        service.get_nodes.assert_not_awaited()
 
     async def test_the_request_and_its_cursor_naming_two_exts_is_a_400(self) -> None:
         service = _ok_service()
@@ -271,7 +271,7 @@ class TestAnActiveListing:
         service.get_nodes.assert_not_awaited()
 
     async def test_a_bounded_cursor_carries_ext_and_returns_it_as_outer_ext(self) -> None:
-        token = encode_bounded_cursor("browse", 5, params={"q": "ab", "listing_ext": "7"}, bound=kh_bounded.bound_key(None))
+        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "7"}, bound=kh_bounded.bound_key(None))
         assert decode_bounded_cursor(token).params["listing_ext"] == "7"
         service = _ok_service()
         listing = StubListing()
@@ -281,21 +281,21 @@ class TestAnActiveListing:
         assert service.get_nodes.await_args.kwargs["outer_ext"] == "7"
         service.cursor_ext.assert_not_awaited()
 
-    async def test_a_forced_search_below_an_app_limit_and_the_cursor_it_issues(self) -> None:
+    async def test_a_limited_root_is_read_through_the_refill_and_the_cursor_it_issues_carries_the_ext(self) -> None:
         listing = StubListing()
-        seen: dict[str, Any] = {}
-
-        async def spy_root(request: Any, service: Any, query: dict, *, bounded: Any, params: dict) -> Any:  # noqa: ANN401
-            seen.update(query=query, params=params)
-            return _ok_service().get_nodes.return_value
-
+        rows = [NodeItem(id=f"ok{i}", name=f"ok{i}", nodeType=NodeType.RECORD, origin=OriginType.COLLECTION,
+                         createdAt=1, updatedAt=1, hasChildren=False) for i in range(3)]
+        service = _ok_service(rows)
+        service.get_nodes.return_value.pagination = PaginationInfo(limit=50, totalItems=3, hasNext=True, hasPrev=False, nextCursor="c3")
         request = _request({"k": "1"})
         request.state.user = {"userId": "user-1", "orgId": "org-1", "connectionLimit": {"apps": ["a"]}}
         with _with_listing(listing), patch.object(knowledge_hub_router, "connection_limit", lambda user: {"apps": ["a"]}), \
-                patch.object(knowledge_hub_router, "_root_inside_connection", spy_root), \
+                patch.object(knowledge_hub_router, "connection_apps", AsyncMock(return_value=(frozenset({"a"}), frozenset()))), \
                 patch.object(knowledge_hub_router, "_offer_whole_apps_only", lambda *a: None):
-            await _call(_ok_service(), request=request)
-        assert seen["params"]["listing_ext"] == "1" and "listing" in seen["query"]
+            page = await _call(service, request=request, limit=2)
+        assert "listing" in service.get_nodes.await_args.kwargs
+        assert service.get_nodes.await_args.kwargs["within_app_ids"] == frozenset({"a"})
+        assert decode_bounded_cursor(page.pagination.nextCursor).params["listing_ext"] == "1"
 
     def test_a_row_outside_the_scope_is_not_listed(self) -> None:
         query = {"author_ids": None, "q": None, "node_types": None, "record_types": None, "origins": None,
@@ -673,7 +673,7 @@ class TestResolvingAnActiveListing:
         service.get_nodes.assert_not_awaited()
 
     async def test_a_bounded_cursor_with_the_same_ext_still_resumes(self) -> None:
-        token = encode_bounded_cursor("browse", 5, params={"q": "ab", "listing_ext": "1"}, bound=kh_bounded.bound_key(None))
+        token = encode_bounded_cursor("search", 5, params={"q": "ab", "listing_ext": "1"}, bound=kh_bounded.bound_key(None))
         service = _ok_service()
         with _with_listing(StubListing()):
             await _call(service, request=_request({"k": "1"}), cursor=token)
