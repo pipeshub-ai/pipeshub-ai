@@ -85,7 +85,7 @@ class _Tracker(_Counts):
     async def finish_attempt(self, work_key: str, *, settled: bool) -> None:
         return None
 
-    async def unfinished_score(self, work_key: str) -> int:
+    async def unfinished_score(self, work_key: str, epoch: str = "") -> int:
         return 0
 
     async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:

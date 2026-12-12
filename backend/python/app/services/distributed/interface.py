@@ -133,7 +133,7 @@ class IRetryTracker(ABC):
         again (indexed, or given up on), so every earlier unfinished attempt is
         forgotten with it."""
 
-    async def unfinished_score(self, work_key: str) -> int:
+    async def unfinished_score(self, work_key: str, epoch: str = "") -> int:
         """What *work_key*'s unfinished attempts have been charged, in ``ATTEMPT_UNIT``: a whole attempt each unless the
         tracker weights them by the company the record kept when the process died (``attempt_charge``)."""
         return await self.unfinished_attempts(work_key) * ATTEMPT_UNIT

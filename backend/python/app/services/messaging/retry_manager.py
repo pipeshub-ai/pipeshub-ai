@@ -69,7 +69,7 @@ local sequence = redis.call('HINCRBY', KEYS[2], '_seq', 1)
 local value = tostring(sequence)
 if ARGV[2] ~= '' then value = value .. ':' .. ARGV[2] end
 redis.call('HSET', KEYS[2], ARGV[1], value)
-if ARGV[2] ~= '' then redis.call('HSET', KEYS[2], '~' .. ARGV[2], sequence) end
+if ARGV[2] ~= '' then redis.call('HSET', KEYS[2], '~' .. ARGV[2], sequence .. '|' .. ARGV[1]) end
 redis.call('EXPIRE', KEYS[2], ARGV[3])
 return {before, entries}
 """
@@ -94,7 +94,7 @@ local stored = redis.call('HGET', KEYS[2], ARGV[1])
 local current = 0
 local own = 9007199254740991
 if ARGV[2] ~= '' then
-  own = tonumber(registered) or 0
+  own = tonumber(string.match(registered, '^(%d+)')) or 0
   redis.call('HDEL', KEYS[2], '~' .. ARGV[2])
   if stored and (stored == ARGV[2] or string.sub(stored, -(#ARGV[2] + 1)) == ':' .. ARGV[2]) then
     current = 1
@@ -112,21 +112,23 @@ if ARGV[3] == '1' then
   local sequence = redis.call('HGET', KEYS[2], '_seq')
   local keep = {}
   local entries = 0
+  local registrations = 0
   for i = 1, #all, 2 do
     if all[i] ~= '_seq' and (tonumber(string.match(all[i + 1], '^(%d+)')) or 0) > own then
       keep[#keep + 1] = all[i]
       keep[#keep + 1] = all[i + 1]
-      if string.sub(all[i], 1, 1) ~= '~' then entries = entries + 1 end
+      if string.sub(all[i], 1, 1) == '~' then registrations = registrations + 1 else entries = entries + 1 end
     end
   end
   redis.call('DEL', KEYS[2])
-  if entries == 0 then
+  if entries == 0 and registrations == 0 then
     redis.call('DEL', KEYS[1])
   else
     if sequence then redis.call('HSET', KEYS[2], '_seq', sequence) end
     for i = 1, #keep, 2 do redis.call('HSET', KEYS[2], keep[i], keep[i + 1]) end
     redis.call('EXPIRE', KEYS[2], ARGV[4])
-    redis.call('SET', KEYS[1], entries, 'EX', ARGV[4])
+    -- one count for every attempt that is still registered (an attempt without a token has only its entry)
+    redis.call('SET', KEYS[1], registrations > 0 and registrations or entries, 'EX', ARGV[4])
   end
 else
   local count = redis.call('DECR', KEYS[1])
@@ -400,16 +402,43 @@ class RetryManager(IRetryTracker):
             total += attempt_charge(company, first=unmatched == 0 and index == 0)
         return total, [epoch for epoch, _ in started]
 
-    async def _entries(self, work_key: str) -> dict[str, int]:
-        raw = await self._client().hgetall(self._entries_key(work_key))
-        return {_text(field): _sequence(value) for field, value in raw.items() if not _text(field).startswith((_SEQUENCE_FIELD, "~"))}
+    @staticmethod
+    def _parse(pairs: Any) -> tuple[dict[str, int], list[str]]:  # noqa: ANN401
+        """The record's hash as ``(epoch -> sequence of its entry, the epoch of every registered attempt)``."""
+        entries: dict[str, int] = {}
+        registered: list[str] = []
+        for field, value in pairs:
+            if field == _SEQUENCE_FIELD:
+                continue
+            if field.startswith("~"):
+                registered.append(_text(value).partition("|")[2])
+            else:
+                entries[field] = _sequence(value)
+        return entries, registered
 
-    async def unfinished_score(self, work_key: str) -> int:
-        """What *work_key*'s unfinished attempts are charged, by the company each found when its process died."""
+    @staticmethod
+    def _without_running(entries: dict[str, int], registered: list[str], count: int, epoch: str) -> tuple[dict[str, int], int]:
+        """Take this process's own running attempts out: they are not crashes (a process that crashed never starts again under its epoch),
+        neither their entry nor their count. Every registered attempt of the epoch is taken out, not only the latest entry."""
+        if not epoch:
+            return entries, count
+        running = max(sum(1 for e in registered if e == epoch), 1 if epoch in entries else 0)
+        return {name: seq for name, seq in entries.items() if name != epoch}, max(0, count - running)
+
+    async def unfinished_score(self, work_key: str, epoch: str = "") -> int:
+        """What *work_key*'s unfinished attempts are charged, by the company each found when its process died.
+
+        With *epoch* (the calling process's), that process's own running attempts are left out, as ``start_charged_attempt`` leaves them out.
+        """
         if self._redis is None and self._registry is None:
             raise RuntimeError("RetryManager not initialized. Call initialize() first.")
         count = await self.unfinished_attempts(work_key)
-        return (await self._charge(await self._entries(work_key), count))[0] if count > 0 else 0
+        if count <= 0:
+            return 0
+        raw = await self._client().hgetall(self._entries_key(work_key))
+        entries, registered = self._parse((_text(field), value) for field, value in raw.items())
+        entries, crashed = self._without_running(entries, registered, count, epoch)
+        return (await self._charge(entries, crashed))[0] if crashed > 0 else 0
 
     def _script(self, source: str) -> AsyncScript:
         """The script registered once for the calling loop's client (redis-py's Script: EVALSHA, loading the script again after a NOSCRIPT)."""
@@ -431,12 +460,8 @@ class RetryManager(IRetryTracker):
             keys=[self._build_key(work_key, prefix=self.UNFINISHED_KEY_PREFIX), self._entries_key(work_key)],
             args=[epoch, token, self.ttl_seconds],
         )
-        pairs = [(_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2)]
-        entries = {epoch_name: _sequence(value) for epoch_name, value in pairs if not epoch_name.startswith((_SEQUENCE_FIELD, "~"))}
-        # An entry of this very epoch is an attempt of this process that is still running (a process that crashed never starts again under its
-        # epoch): it is not a crash, so neither it nor its count is part of what this start is judged by.
-        live = 1 if entries.pop(epoch, None) is not None else 0
-        crashed = int(before) - live
+        entries, registered = self._parse((_text(flat[i]), flat[i + 1]) for i in range(0, len(flat), 2))
+        entries, crashed = self._without_running(entries, registered, int(before), epoch)
         score_before, named = await self._charge(entries, crashed) if crashed > 0 else (0, [])
         # The hash just lived on, and an older epoch it names still needs the set that says who that process was running: keep each such set
         # at least as long as the entry that points at it. Housekeeping: a failure here costs only the older set's earlier expiry (the floor

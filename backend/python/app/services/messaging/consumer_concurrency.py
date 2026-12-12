@@ -770,7 +770,7 @@ async def unfinished_score(host: ConcurrencyHost, work_key: str) -> int:
     if not host.retry_manager:
         return 0
     try:
-        return int(await host.retry_manager.unfinished_score(work_key))
+        return int(await host.retry_manager.unfinished_score(work_key, process_epoch()))
     except Exception as exc:
         log_distributed_error(host, "unfinished_score", exc)
         return 0

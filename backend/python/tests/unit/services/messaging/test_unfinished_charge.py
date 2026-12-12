@@ -609,3 +609,60 @@ class TestReviewRound9:
         assert await tracker.start_charged_attempt("r", "live", "tB") == history  # the waiting delivery
         await tracker.finish_charged_attempt("r", settled=True, epoch="live", token="tA")  # A succeeded
         assert await tracker.unfinished_attempts("r") == 1  # B still counts: a crash of it is a first attempt
+
+
+class TestOutstandingAttemptsOfOneProcess:
+    """Distributed concurrency off: the in-process claim goes before the tracker cleanup, so several attempts of one record can be registered in
+    one epoch at once. They are running attempts, never crashes."""
+
+    async def test_every_outstanding_attempt_of_this_process_is_left_out_not_only_the_latest(self, tracker) -> None:
+        await _die_running(tracker, ["r"], "p0")  # one real crash, alone: 6000
+        await tracker.start_charged_attempt("r", "live", "tA")
+        await tracker.start_charged_attempt("r", "live", "tB")  # A and B both still await their finish
+        assert await tracker.start_charged_attempt("r", "live", "tC") == ATTEMPT_UNIT  # only the one real crash
+
+    async def test_the_suspect_decision_leaves_out_this_processs_running_attempts_too(self, tracker) -> None:
+        for crash in range(4):
+            await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], f"p{crash}")
+        history = await tracker.unfinished_score("r")
+        await tracker.start_charged_attempt("r", "live", "tA")
+        assert await tracker.unfinished_score("r") > LIMIT  # seen by another process, the running attempt looks like a crash
+        assert await tracker.unfinished_score("r", "live") == history  # seen by its own process, it does not
+
+    async def test_every_retained_later_attempt_keeps_its_own_count(self, tracker) -> None:
+        """A, B and C of one epoch; A settles while B and C are registered; B then finishes unsettled: C is still counted and charged."""
+        for token in ("A", "B", "C"):
+            await tracker.start_charged_attempt("r", "P", token)
+        await tracker.finish_charged_attempt("r", settled=True, epoch="P", token="A")
+        assert await tracker.unfinished_attempts("r") == 2  # B and C
+        await tracker.finish_charged_attempt("r", settled=False, epoch="P", token="B")
+        assert await tracker.unfinished_attempts("r") == 1  # C
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # C, if the process dies now, alone
+
+
+async def test_the_postgres_tracker_takes_the_epoch_and_the_token_and_counts_no_crash() -> None:
+    """``PgRetryTracker`` keeps the interface's unweighted defaults: the optional epoch and token are accepted, nothing is ever given up on."""
+    from unittest.mock import MagicMock
+
+    from app.services.pg_state import PgRetryTracker
+
+    pg = PgRetryTracker(MagicMock())
+    assert await pg.unfinished_score("r", "p0") == 0
+    assert await pg.start_charged_attempt("r", "p0", "t0") == 0
+    await pg.finish_charged_attempt("r", settled=False, epoch="p0", token="t0")
+    assert await pg.unfinished_score("r", "p0") == 0
+
+
+class TestPreviousRegistrationShape:
+    async def test_a_registration_written_without_an_epoch_still_reads_and_is_cleaned(self, tracker) -> None:
+        """An earlier build wrote ``~<token>`` as the bare sequence. It reads as a registration of no epoch (never one of this process's), and a
+        finish with its token takes it back and leaves no key."""
+        client, entries = tracker._client(), tracker._entries_key("r")
+        await client.set(tracker._build_key("r", prefix=RetryManager.UNFINISHED_KEY_PREFIX), 1)
+        await client.hset(entries, mapping={"_seq": 1, "p0": "1:old", "~old": "1"})
+        await client.hset(tracker._build_key("p0", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "r", "old")
+        assert await tracker.unfinished_score("r", "other") == ATTEMPT_UNIT  # p0 died alone
+        assert await tracker.start_charged_attempt("r", "p1", "new") == ATTEMPT_UNIT
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p0", token="old")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="new")
+        assert [k.decode() async for k in client.scan_iter("*") if b"unfinished" in k] == []
