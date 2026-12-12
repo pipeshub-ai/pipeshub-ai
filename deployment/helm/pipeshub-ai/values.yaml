@@ -756,11 +756,21 @@ config:
   # "log" records public requests to /internal/ routes; "deny" answers them with 404.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
-  # nothing; set the list before "deny" if services call across a network. A proxy or sidecar
+  # nothing; set the list before "deny" if services call across a network (parsing pods do: see
+  # internalRoutesTrustedPaths and parsing.nodeEndpoint). A proxy or sidecar
   # that reaches the API over loopback must set X-Forwarded-For.
   internalRoutesPublicAccess: "log"
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
   internalRoutesTrustedCidrs: ""
+  # Comma-separated /internal/ paths that a peer in internalRoutesTrustedCidrs may reach: an entry ending in "/"
+  # is a prefix, any other is that exact path. The default is the one family the parsing pods call (the paid-result
+  # cache); every other internal route stays loopback-only. Each entry needs an /internal/ segment and no "..", "%",
+  # backslash or "//". A list that is set but empty (or has no usable entry) trusts NO path.
+  internalRoutesTrustedPaths: "/api/v1/document/internal/paid-results/"
+  # With parsing.enabled, "deny" and trusted CIDRs, networkPolicy.enabled must be on: the CIDR (the pod network) admits every
+  # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the parsing pods. The cluster's CNI
+  # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines
+  # do). On a cluster that does not, keep "log".
 
   # SAML SP Entity ID (Issuer) — must match the Audience URI configured in your IdP.
   # Enter this value in your IdP (e.g. Okta → "Audience URI (SP Entity ID)").
@@ -1561,6 +1571,11 @@ parsing:
   enabled: false
   replicas: 1
   port: 8092
+  # Where the parsing pods reach the Node app (storage routes, configuration). Empty = this release's application
+  # Service on 3001 (http://<fullname>:3001). Set it only for a Node app outside the release; the chart then adds
+  # no egress rule to this release's application pods, so with networkPolicy enabled allow the address yourself in
+  # networkPolicy.extraEgress. It must be an http(s) origin: no userinfo, path, query or link-local address.
+  nodeEndpoint: ""
   # With network policy on (networkPolicy.enabled, or `hardened`) the parsing pods get a policy of their own:
   # ingress on `port` only from the application pods; egress to DNS, the key-value store they read their
   # configuration from, networkPolicy.appExternalEgress (an OCR provider's API) and networkPolicy.egress /

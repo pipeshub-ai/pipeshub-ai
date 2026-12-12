@@ -1,0 +1,155 @@
+"""Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_parsing_node_endpoint.py'
+
+A parsing pod runs no Node app, yet its Python workers call the Node storage routes (the paid-result cache, record
+storage). The endpoints document in the key-value store names the address Node listens on from its own pod
+(http://localhost:3001), which in a parsing pod is nothing. The chart gives the pod the application Service's address in
+PIPESHUB_NODE_ENDPOINT, which the service puts over the stored Node addresses. Renders with helm (skipped when absent).
+"""
+
+import shutil
+import unittest
+
+import subprocess
+
+import yaml
+
+from test_parsing_drain import ON, parsing_pod, render_error, sets
+from test_parsing_probes import CHART, SECRETS
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ParsingNodeEndpoint(unittest.TestCase):
+    def test_points_at_the_application_service_not_localhost(self) -> None:
+        _, env = parsing_pod(*ON)
+        # Release "ci" of chart pipeshub-ai: the application Service is "<fullname>" and serves Node on 3001.
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], "http://ci-pipeshub-ai:3001")
+        self.assertNotIn("localhost", env["PIPESHUB_NODE_ENDPOINT"])
+
+    def test_follows_the_release_name(self) -> None:
+        _, env = parsing_pod(*ON, *sets("fullnameOverride=hub"))
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], "http://hub:3001")
+
+    def test_can_be_overridden_for_a_node_outside_the_release(self) -> None:
+        _, env = parsing_pod(*ON, *sets("parsing.nodeEndpoint=https://node.internal:8443"))
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], "https://node.internal:8443")
+
+    def test_a_custom_node_endpoint_is_refused_when_the_service_would_refuse_it(self) -> None:
+        for bad in (
+            "http://user:pw@x:1", "http://2852039166:3001", "http://0x7f.0.0.1:3001", "http://0251.0376.0251.0376", "http://127.1:3001",
+            "http://169.254.169.254", "http://0.0.0.0:3001", "http://a b:3001", "http://host:", "http://host:99999", "ftp://x:1",
+            "http://host:3001/path", "http://host:3001/?x=1", "http://host#f", "node.internal:8443", "http://-bad.example", "http://[fe80::1]:3001",
+            "http://999.1.1.1:3001", "http://224.0.0.1",
+        ):
+            err = render_error(*ON, *sets("parsing.nodeEndpoint=" + bad))
+            self.assertIn("parsing.nodeEndpoint", err, bad)
+
+    def test_ordinary_custom_node_endpoints_render(self) -> None:
+        for good in ("http://rel-pipeshub-ai:3001", "https://node.internal:8443", "http://10.96.28.158:3001", "https://node.internal", "http://[fd00::5]:3001", "http://svc-1a:3001/"):
+            _, env = parsing_pod(*ON, *sets("parsing.nodeEndpoint=" + good))
+            self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], good.rstrip("/"))
+
+    def test_set_once(self) -> None:
+        spec, _ = parsing_pod(*ON)
+        container = next(c for c in spec["containers"] if c["name"] == "parsing")
+        self.assertEqual([e["name"] for e in container["env"]].count("PIPESHUB_NODE_ENDPOINT"), 1)
+
+    DENY = ("config.internalRoutesPublicAccess=deny",)
+    CIDR = "config.internalRoutesTrustedCidrs=10.244.0.0/16"
+    NP = "networkPolicy.enabled=true"
+
+    def test_deny_mode_without_trusted_cidrs_is_refused(self) -> None:
+        err = render_error(*ON, *sets(*self.DENY, self.NP))
+        self.assertIn("internalRoutesTrustedCidrs", err)
+
+    def test_deny_mode_with_cidrs_needs_a_network_policy(self) -> None:
+        err = render_error(*ON, *sets(*self.DENY, self.CIDR))
+        self.assertIn("networkPolicy.enabled=true", err)
+
+    def test_deny_mode_with_cidrs_and_network_policy_renders(self) -> None:
+        spec, env = parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP))
+        self.assertTrue(env["PIPESHUB_NODE_ENDPOINT"])
+
+    def test_there_is_no_acknowledgement_that_skips_the_network_policy(self) -> None:
+        for ack in ("true", "false", "yes", '"true"'):
+            err = render_error(*ON, *sets(*self.DENY, self.CIDR, f"config.internalRoutesTrustedWithoutNetworkPolicy={ack}"))
+            self.assertIn("networkPolicy.enabled=true", err, ack)
+        self.assertNotIn("internalRoutesTrustedWithoutNetworkPolicy", (CHART / "values.yaml").read_text())
+        self.assertNotIn("internalRoutesTrustedWithoutNetworkPolicy", (CHART / "templates" / "parsing.yaml").read_text())
+
+    def test_deny_with_cidrs_and_no_network_policy_names_the_requirement_not_the_cidrs(self) -> None:
+        # Mutant guard: dropping the "CIDRs required" check must not hide behind another message that mentions the key.
+        err = render_error(*ON, *sets(*self.DENY, self.NP))
+        self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+        err = render_error(*ON, *sets(*self.DENY, self.NP, "config.internalRoutesTrustedCidrs="))
+        self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+
+    def test_malformed_public_or_match_all_cidrs_are_refused(self) -> None:
+        bad = (
+            "10.244.0.0", "0.0.0.0/0", "::/0", "junk", "10.244.0.0/16;x", "10.244.0.0/16/1", "10.244.0.0/",
+            "8.8.8.0/24", "999.1.1.1/16", "10.999.0.0/16", "11.0.0.0/8", "10.0.0.0/7", "172.32.0.0/16", "172.15.0.0/16",
+            "172.16.0.0/11", "192.169.0.0/16", "192.168.0.0/15", "100.128.0.0/10", "100.63.0.0/16", "169.254.0.0/16",
+            "64.0.0.0/2", "2001:db8::/32", "fe80::/10", "fc00::/6", "fd00::/129", "10.244.0.0/33", "010.0.0.0/8",
+        )
+        for entry in bad:
+            for mode in (self.DENY, ()):  # refused whatever the mode: the guard would drop it
+                err = render_error(*ON, *sets(*mode, self.NP, "config.internalRoutesTrustedCidrs=" + entry))
+                self.assertIn("is not accepted", err, entry)
+
+    def test_private_cidrs_are_accepted_in_any_mode(self) -> None:
+        for entry in ("10.244.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "172.31.255.0/24", "192.168.0.0/16", "100.64.0.0/10", "100.127.0.0/16", "fd00::/8", "fc00::/7", "fd12:3456::/32"):
+            for mode in (self.DENY, ()):
+                parsing_pod(*ON, *sets(*mode, self.NP, "config.internalRoutesTrustedCidrs=" + entry))
+        parsing_pod(*ON, *sets(*self.DENY, self.NP, "config.internalRoutesTrustedCidrs=10.244.0.0/16\\,fd00::/8"))
+
+    def test_junk_trusted_paths_are_refused_whatever_the_mode(self) -> None:
+        for entry in ("junk", "/api/v1/document/paid-results/", "/a/internal/../b/", "/a/internal/%2e/", "/a//internal/", "api/internal/x/", "/a/internal\\\\x/", "/a/internalx/"):
+            for mode in (self.DENY, ()):
+                err = render_error(*ON, *sets(*mode, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+                self.assertIn("is not accepted", err, entry)
+
+    def test_exact_and_prefix_paths_are_accepted(self) -> None:
+        for entry in ("/api/v1/document/internal/paid-results/", "/api/v1/org/internal/platform-root", "/x/internal", "/api/v1/document/internal/paid-results/\\,/api/v1/org/internal/trial"):
+            parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
+
+    def test_trusted_paths_default_to_the_paid_result_prefix_and_may_not_be_empty_in_deny(self) -> None:
+        err = render_error(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths="))
+        self.assertIn("internalRoutesTrustedPaths", err)
+
+    def test_default_install_keeps_the_guard_in_log_mode(self) -> None:
+        # No deny, no CIDRs: nothing new is required and the application pods' guard settings are as they were.
+        out = subprocess.run(["helm", "template", "ci", str(CHART), *SECRETS, *ON], check=True, capture_output=True, text=True).stdout
+        main = next(d for d in yaml.safe_load_all(out) if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+        env = {e["name"]: e.get("value") for c in main["spec"]["template"]["spec"]["containers"] for e in c.get("env", [])}
+        self.assertEqual(env["INTERNAL_ROUTES_PUBLIC_ACCESS"], "log")
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "")
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
+
+    def test_a_custom_node_endpoint_gets_no_app_egress_rule(self) -> None:
+        out = subprocess.run(
+            ["helm", "template", "ci", str(CHART), *SECRETS, *ON, *sets(self.NP, "parsing.nodeEndpoint=https://node.internal:8443")],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        egress = next(d for d in yaml.safe_load_all(out) if d and d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "ci-pipeshub-ai-parsing")["spec"]["egress"]
+        self.assertFalse(any(r.get("ports") == [{"protocol": "TCP", "port": 3001}] for r in egress))
+
+    def test_the_application_pods_keep_loopback_and_do_not_get_the_override(self) -> None:
+        out = subprocess.run(["helm", "template", "ci", str(CHART), *SECRETS, *ON], check=True, capture_output=True, text=True).stdout
+        for d in (d for d in yaml.safe_load_all(out) if d and d["kind"] == "Deployment" and not d["metadata"]["name"].endswith("-parsing")):
+            for c in d["spec"]["template"]["spec"]["containers"]:
+                names = {e["name"] for e in c.get("env", [])}
+                self.assertNotIn("PIPESHUB_NODE_ENDPOINT", names, d["metadata"]["name"])
+
+    def test_network_policy_lets_parsing_pods_reach_the_app_on_3001(self) -> None:
+        out = subprocess.run(
+            ["helm", "template", "ci", str(CHART), *SECRETS, *ON, *sets("networkPolicy.enabled=true")],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        policies = {d["metadata"]["name"]: d for d in yaml.safe_load_all(out) if d and d["kind"] == "NetworkPolicy"}
+        egress = policies["ci-pipeshub-ai-parsing"]["spec"]["egress"]
+        self.assertTrue(any(r.get("ports") == [{"protocol": "TCP", "port": 3001}] for r in egress))
+        ingress = policies["ci-pipeshub-ai-parsing-to-app"]["spec"]["ingress"][0]
+        self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 3001}])
+
+
+if __name__ == "__main__":
+    unittest.main()

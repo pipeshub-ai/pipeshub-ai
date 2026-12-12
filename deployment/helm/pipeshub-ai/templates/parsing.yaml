@@ -5,6 +5,22 @@ PIPESHUB_ROLE=parsing. The Deployment is named <fullname>-parsing and its pods
 carry the label pipeshub.ai/workload=parsing, so other charts can select them by those two
 and nothing else.
 */ -}}
+{{- /*
+Deny mode: the guard on Node's /internal/ routes refuses every peer that is not loopback or listed, and a parsing pod is neither,
+so its calls to the paid-result routes would be answered 404. The pod network is listed for the paid-result prefix only
+(config.internalRoutesTrustedPaths); the list is that wide only because a NetworkPolicy narrows it, so that is required too.
+*/ -}}
+{{- if eq (.Values.config.internalRoutesPublicAccess | default "log" | lower | trim) "deny" }}
+{{- if not (include "pipeshub-ai.internalRoutesTrustedCidrs" .) }}
+{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny needs config.internalRoutesTrustedCidrs: the parsing pods call the Node API's internal routes from their pod addresses, which the guard refuses unless the pod network is listed (the cluster's pod CIDR, not the Service CIDR). Set it, or keep \"log\"" }}
+{{- end }}
+{{- if not (include "pipeshub-ai.internalRoutesTrustedPaths" .) }}
+{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny needs config.internalRoutesTrustedPaths: a list that is empty trusts no path (the parsing pods' calls would be refused), and the paid-result prefix is what they call" }}
+{{- end }}
+{{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
+{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny and config.internalRoutesTrustedCidrs needs networkPolicy.enabled=true: the pod network is trusted for the paid-result routes, and only a NetworkPolicy (enforced by the cluster's CNI) keeps other pods, nodes and load balancers in that range out. Enable it, or keep \"log\" until the cluster's CNI enforces NetworkPolicy" }}
+{{- end }}
+{{- end }}
 {{- $name := include "pipeshub-ai.parsingName" . }}
 {{- /*
 The stop, in one order (see parsing.drain in values.yaml): not ready and serving for the delay, then the stop notice and
@@ -114,6 +130,10 @@ spec:
               value: parsing
             - name: PARSING_SERVICE_PORT
               value: {{ .Values.parsing.port | quote }}
+            # The pod runs no Node app. The stored endpoints name Node as http://localhost:3001 (its own pod's address), so the
+            # service puts this address over the Node-served ones: the application Service, which serves Node on 3001.
+            - name: PIPESHUB_NODE_ENDPOINT
+              value: {{ include "pipeshub-ai.parsingNodeEndpoint" . | quote }}
             {{- if ne (toString .Values.parsing.maxConcurrent) "" }}
             - name: PARSING_MAX_CONCURRENT
               value: {{ .Values.parsing.maxConcurrent | quote }}
@@ -314,6 +334,15 @@ spec:
   egress:
     {{- include "pipeshub-ai.np.dnsEgress" . | nindent 4 }}
     {{- include "pipeshub-ai.np.storeEgress" (dict "root" . "component" "parsing") | nindent 4 }}
+    {{- if not .Values.parsing.nodeEndpoint }}
+    # The application pods' Node API (PIPESHUB_NODE_ENDPOINT): storage routes and the configuration it serves.
+    - to:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 3001
+    {{- end }}
     {{- with .Values.networkPolicy.appExternalEgress }}
     {{- if .enabled }}
     - to:
@@ -330,5 +359,26 @@ spec:
     {{- with .Values.networkPolicy.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+---
+# The other half of the rule above: the application pods' own policy lists no parsing pods, and policies add up.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-to-app
+  labels:
+    {{- include "pipeshub-ai.parsingLabels" . | nindent 4 }}
+    pipeshub.ai/workload: parsing
+spec:
+  podSelector:
+    {{- include "pipeshub-ai.np.component" (dict "root" . "component" "main") | nindent 4 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            {{- include "pipeshub-ai.np.component" (dict "root" . "component" "parsing") | nindent 12 }}
+      ports:
+        - protocol: TCP
+          port: 3001
 {{- end }}
 {{- end }}

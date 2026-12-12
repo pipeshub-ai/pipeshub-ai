@@ -1392,6 +1392,102 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/*
+config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS). Each entry is checked by the rule the
+guard applies (parseTrustedCidrs): an address and a prefix length of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16,
+100.64/10 or fc00::/7. The guard drops an entry that is not, so a value refused here would otherwise render, and its calls
+would be refused at runtime. (Stricter than the guard in one way: no IPv4-mapped IPv6 entries, no leading zeros.)
+*/}}
+{{- define "pipeshub-ai.internalRoutesTrustedCidrs" -}}
+{{- $out := list -}}
+{{- range (splitList "," (.Values.config.internalRoutesTrustedCidrs | default "" | toString)) -}}
+{{- $c := trim . -}}
+{{- if $c -}}
+{{- $parts := splitList "/" $c -}}
+{{- $ok := false -}}
+{{- if and (eq (len $parts) 2) (regexMatch "^[0-9]{1,3}$" (last $parts)) -}}
+{{- $addr := first $parts -}}
+{{- $bits := atoi (last $parts) -}}
+{{- if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $addr -}}
+{{- $o := splitList "." $addr -}}
+{{- $o1 := atoi (index $o 0) -}}
+{{- $o2 := atoi (index $o 1) -}}
+{{- $o3 := atoi (index $o 2) -}}
+{{- $o4 := atoi (index $o 3) -}}
+{{- if and (le $o1 255) (le $o2 255) (le $o3 255) (le $o4 255) (le $bits 32) -}}
+{{- if or (and (eq $o1 10) (ge $bits 8)) (and (eq $o1 172) (ge $o2 16) (le $o2 31) (ge $bits 12)) (and (eq $o1 192) (eq $o2 168) (ge $bits 16)) (and (eq $o1 100) (ge $o2 64) (le $o2 127) (ge $bits 10)) -}}
+{{- $ok = true -}}
+{{- end -}}
+{{- end -}}
+{{- else if and (regexMatch "^[fF][cCdD][0-9a-fA-F]{0,2}:[0-9a-fA-F:]*$" $addr) (not (contains ":::" $addr)) (le (len (regexSplit "::" $addr -1)) 2) (ge $bits 7) (le $bits 128) -}}
+{{- $ok = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $ok -}}
+{{- fail (printf "config.internalRoutesTrustedCidrs entry %q is not accepted: it must be an address and a prefix length of 1 or more, wholly inside private address space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7), such as 10.244.0.0/16. The Node guard would ignore it." $c) -}}
+{{- end -}}
+{{- $out = append $out $c -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{/*
+config.internalRoutesTrustedPaths for the Node guard (INTERNAL_ROUTES_TRUSTED_PATHS), by the guard's rule (parseTrustedPaths):
+each entry starts with "/", has an /internal/ segment (or ends in /internal), and has no "..", "%", backslash or "//". An
+entry ending in "/" is a prefix, any other is that exact path. The guard drops an entry that is not, and a list left
+empty trusts no path, so a value refused here would render and then be refused at runtime.
+*/}}
+{{- define "pipeshub-ai.internalRoutesTrustedPaths" -}}
+{{- $out := list -}}
+{{- range (splitList "," (.Values.config.internalRoutesTrustedPaths | default "" | toString)) -}}
+{{- $p := trim . -}}
+{{- if $p -}}
+{{- if not (and (hasPrefix "/" $p) (regexMatch "(?i)/internal(/|$)" $p) (not (regexMatch "(\\.\\.|%|\\\\|//)" $p))) -}}
+{{- fail (printf "config.internalRoutesTrustedPaths entry %q is not accepted: it must start with \"/\", contain an /internal/ segment, and contain none of \"..\", \"%%\", a backslash or \"//\" (end it with \"/\" for a prefix). The Node guard would ignore it." $p) -}}
+{{- end -}}
+{{- $out = append $out $p -}}
+{{- end -}}
+{{- end -}}
+{{- join "," $out -}}
+{{- end -}}
+
+{{/*
+parsing.nodeEndpoint, or the application Service when empty. A custom value is checked by the rule the Python service applies
+(PIPESHUB_NODE_ENDPOINT): an http(s) origin, no user information, query, fragment, path or whitespace; a host that is a name
+or a canonical dotted IPv4 / bracketed IPv6 (no decimal, hex or octal IP forms) that is not link-local, unspecified or
+multicast. The service ignores a value it refuses and the pod would fall back to localhost, so the render refuses it first.
+*/}}
+{{- define "pipeshub-ai.parsingNodeEndpoint" -}}
+{{- $v := (.Values.parsing.nodeEndpoint | default "" | toString | trim) -}}
+{{- if not $v -}}
+{{- printf "http://%s:3001" (include "pipeshub-ai.fullname" .) -}}
+{{- else -}}
+{{- $bad := "" -}}
+{{- if not (regexMatch "^https?://[^/?#@\\s]+/?$" $v) -}}{{- $bad = "it must be an http(s) origin without user information, path, query, fragment or whitespace" -}}{{- end -}}
+{{- if not $bad -}}
+{{- $auth := regexReplaceAll "^https?://|/$" $v "" -}}
+{{- $host := regexReplaceAll ":[0-9]*$" $auth "" -}}
+{{- if hasSuffix ":" $auth -}}{{- $bad = "its port is empty" -}}
+{{- else if regexMatch ":[0-9]+$" $auth -}}{{- if gt (atoi (regexFind "[0-9]+$" $auth)) 65535 -}}{{- $bad = "its port is out of range" -}}{{- end -}}
+{{- end -}}
+{{- if and (not $bad) (hasPrefix "[" $host) -}}
+{{- if not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host) -}}{{- $bad = "its IPv6 host is malformed" -}}{{- else if regexMatch "(?i)^\\[(fe[89ab][0-9a-f]:|::\\]|::ffff:|fd00:ec2::254)" $host -}}{{- $bad = "its host is a link-local, unspecified, mapped or metadata address" -}}{{- end -}}
+{{- else if not $bad -}}
+{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $host) -}}{{- $bad = "its host is not a valid name or address" -}}
+{{- else if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $host -}}
+{{- $o := splitList "." $host -}}
+{{- if or (gt (atoi (index $o 0)) 255) (gt (atoi (index $o 1)) 255) (gt (atoi (index $o 2)) 255) (gt (atoi (index $o 3)) 255) -}}{{- $bad = "its IPv4 host has an octet above 255" -}}
+{{- else if or (and (eq (atoi (index $o 0)) 169) (eq (atoi (index $o 1)) 254)) (eq (atoi (index $o 0)) 0) (and (ge (atoi (index $o 0)) 224) (le (atoi (index $o 0)) 239)) -}}{{- $bad = "its host is a link-local, unspecified or multicast address" -}}{{- end -}}
+{{- else if regexMatch "(^|\\.)(0[xX][0-9A-Fa-f]*|[0-9]+)\\.?$" $host -}}{{- $bad = "its host is a non-canonical IP address form" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $bad -}}{{- fail (printf "parsing.nodeEndpoint %q is not accepted: %s" $v $bad) -}}{{- end -}}
+{{- trimSuffix "/" $v -}}
+{{- end -}}
+{{- end -}}
+
 {{/* networkPolicy.enabled, following `hardened` when unset (upstream's chart rendered none). */}}
 {{- define "pipeshub-ai.networkPolicyEnabled" -}}
 {{- include "pipeshub-ai.followsHardened" (dict "value" .Values.networkPolicy.enabled "root" .) -}}
@@ -1898,7 +1994,9 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: INTERNAL_ROUTES_PUBLIC_ACCESS
               value: {{ .Values.config.internalRoutesPublicAccess | default "log" | quote }}
             - name: INTERNAL_ROUTES_TRUSTED_CIDRS
-              value: {{ .Values.config.internalRoutesTrustedCidrs | default "" | quote }}
+              value: {{ include "pipeshub-ai.internalRoutesTrustedCidrs" . | quote }}
+            - name: INTERNAL_ROUTES_TRUSTED_PATHS
+              value: {{ include "pipeshub-ai.internalRoutesTrustedPaths" . | quote }}
             
             # Internal service URLs
             - name: QUERY_BACKEND
