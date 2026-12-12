@@ -472,7 +472,7 @@ describe('AuthMiddleware', () => {
       expect(next.firstCall.args[0]).to.not.be.instanceOf(UnauthorizedError)
     })
 
-    it('should skip activity check when userId or orgId are missing', async () => {
+    it('refuses a session that names no org, without reading its activity', async () => {
       const decoded = { role: 'member', iat: Math.floor(Date.now() / 1000), sst: Date.now() }
       tokenService.verifyToken.resolves(decoded)
 
@@ -486,7 +486,7 @@ describe('AuthMiddleware', () => {
 
       expect(findOneStub.called).to.be.false
       expect(next.calledOnce).to.be.true
-      expect(next.firstCall.args).to.have.length(0)
+      expect(next.firstCall.args[0]).to.be.instanceOf(UnauthorizedError)
     })
   })
 

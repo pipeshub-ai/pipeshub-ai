@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { OIDCProviderController } from '../../../../src/modules/oauth_provider/controller/oid.provider.controller'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 describe('OIDCProviderController', () => {
   let controller: OIDCProviderController
@@ -337,6 +338,18 @@ describe('OIDCProviderController', () => {
   })
 
   describe('userInfo', () => {
+    // the OAuth middleware runs the handler in the org the token names
+    const ORG = '507f1f77bcf86cd799439012'
+
+    it('answers 401 for a token that names no org, without reading any account', async () => {
+      const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
+      const find = sinon.stub(Users, 'findById').resolves({ _id: 'user-1', email: 'x@example.com' })
+      const req = { oauth: { scopes: ['profile', 'email'], payload: { userId: 'user-1' } } } as any
+      await controller.userInfo(req, mockRes, mockNext)
+      expect(mockRes.status.calledWith(401)).to.be.true
+      expect(find.called).to.be.false
+    })
+
     it('should return 401 when user not found', async () => {
       const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
       sinon.stub(Users, 'findById').resolves(null)
@@ -344,11 +357,11 @@ describe('OIDCProviderController', () => {
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       expect(mockRes.status.calledWith(401)).to.be.true
     })
 
@@ -367,11 +380,11 @@ describe('OIDCProviderController', () => {
       const req = {
         oauth: {
           scopes: ['profile', 'email'],
-          payload: { userId: 'user-1' },
+          payload: { userId: 'user-1', orgId: ORG },
         },
       } as any
 
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       const userInfo = mockRes.json.firstCall.args[0]
       expect(userInfo.name).to.equal('John Doe')
       expect(userInfo.email).to.equal('john@example.com')
@@ -382,9 +395,9 @@ describe('OIDCProviderController', () => {
       const Users = require('../../../../src/modules/user_management/schema/users.schema').Users
       sinon.stub(Users, 'findById').resolves({ _id: 'user-1', ...user })
       const req = {
-        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1' } },
+        oauth: { scopes: ['openid', 'profile'], payload: { userId: 'user-1', orgId: ORG } },
       } as any
-      await controller.userInfo(req, mockRes, mockNext)
+      await asRequestUser(req.oauth.payload, () => controller.userInfo(req, mockRes, mockNext))
       return mockRes.json.firstCall.args[0]
     }
 

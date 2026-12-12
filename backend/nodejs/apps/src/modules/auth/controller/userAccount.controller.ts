@@ -2562,6 +2562,10 @@ export class UserAccountController {
       const userId = req?.tokenPayload?.userId as string;
       const newEmail = req?.tokenPayload?.newEmail;
       const orgId = req?.tokenPayload?.orgId;
+      // The link is minted for an account of an org; one naming none cannot be read as any org's.
+      if (typeof orgId !== 'string' || orgId === '') {
+        throw new UnauthorizedError('Invalid token');
+      }
 
       const email = String(newEmail).toLowerCase().trim();
       // This account excluded: opening the link again repeats the write and
@@ -2593,7 +2597,7 @@ export class UserAccountController {
       let graphFailure: Error | undefined;
       if (userId && orgId) {
         try {
-          await this.syncVerifiedEmailToGraph(userId, String(orgId), email);
+          await this.syncVerifiedEmailToGraph(userId, orgId, email);
         } catch (syncError) {
           if (syncError instanceof ConflictError) {
             throw syncError;

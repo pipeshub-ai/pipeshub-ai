@@ -1385,21 +1385,39 @@ describe('OAuthTokenService', () => {
         { algorithm: 'HS256' },
       )
 
-    it('updates lastUsedAt when the stored token has never been touched', async () => {
-      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+    it('updates lastUsedAt, as the token org, when the stored token has never been touched', async () => {
+      const orgId = new Types.ObjectId()
+      const tokenDoc = { _id: new Types.ObjectId(), orgId, isRevoked: false, lastUsedAt: undefined }
       sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
-      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+      const stampedAs: Array<string | undefined> = []
+      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').callsFake((() => {
+        stampedAs.push(getCurrentOrgId())
+        return Promise.resolve({})
+      }) as any)
 
       await service.verifyAccessToken(signValidToken())
       await flushMicrotasks()
 
       expect(updateStub.calledOnce).to.be.true
       expect(updateStub.firstCall.args[0]).to.deep.equal({ _id: tokenDoc._id })
+      expect(stampedAs).to.deep.equal([String(orgId)])
+    })
+
+    it('does not stamp a stored token that names no org', async () => {
+      const tokenDoc = { _id: new Types.ObjectId(), isRevoked: false, lastUsedAt: undefined }
+      sinon.stub(OAuthAccessToken, 'findOne').returns(leanResult(tokenDoc as any))
+      const updateStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({} as any)
+
+      await service.verifyAccessToken(signValidToken()).catch(() => undefined)
+      await flushMicrotasks()
+
+      expect(updateStub.called).to.be.false
     })
 
     it('skips the update when lastUsedAt is within the throttle window', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 60 * 1000), // 1 minute ago
       }
@@ -1415,6 +1433,7 @@ describe('OAuthTokenService', () => {
     it('updates lastUsedAt again once the throttle window has passed', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 6 * 60 * 1000), // 6 minutes ago
       }
