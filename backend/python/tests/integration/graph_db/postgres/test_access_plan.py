@@ -256,6 +256,7 @@ async def test_the_second_parent_probe_of_the_bounded_walk_reads_by_the_childs_k
         await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
         await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
         await admin.execute(f"ALTER TABLE graph.{leaf} RESET (autovacuum_enabled)")
+        await admin.execute(f"ANALYZE graph.{leaf}")      # the leaf as a real analyse leaves it: the next test on it must not plan on the state set above
         await admin.close()
 
 

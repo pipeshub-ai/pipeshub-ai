@@ -175,3 +175,16 @@ async def test_a_repeat_is_charged_once_whatever_the_order_the_parents_are_read_
     monkeypatch.setattr(access, "_CHUNK", chunk)
     graph = {_g("S"): [_r("ra"), _r("rz")], _r("ra"): [_r("rz")], _r("rz"): [_g("K")], _g("K"): [_r(f"leaf{i}") for i in range(15)]}
     await access._down_kept(_Tx(graph), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("chunk", [1, 10_000])
+async def test_the_first_read_of_a_record_below_an_earlier_parent_is_free_in_a_paged_chunk(monkeypatch: pytest.MonkeyPatch, chunk: int) -> None:
+    """S -> a, b, c0..c7, z (11 children: a page of 10 is cut and the parents are read one at a time); a -> b and d0..d8; b -> z; z -> 70 single-parent leaves, all dropped.
+    z is read first below a -> b, then by S's own read of it: the 70 leaves are charged once, 150 rows in all, under the allowance of 180, whatever the chunk (a mark set when
+    the chunk began charged the first read of z's leaves as well: 220)."""
+    monkeypatch.setattr(access, "WALK_NODE_BOUND", 10)
+    monkeypatch.setattr(access, "WALK_WORK_FACTOR", 18)
+    monkeypatch.setattr(access, "_CHUNK", chunk)
+    graph = {_g("S"): [_r("a"), _r("b"), *[_r(f"c{i}") for i in range(8)], _r("z")], _r("a"): [_r("b"), *[_r(f"d{i}") for i in range(9)]], _r("b"): [_r("z")],
+             _r("z"): [_r(f"leaf{i}") for i in range(70)]}
+    await access._down_kept(_Tx(graph), "org-1", [_g("S")], "app", [], "app-1", cap=5, keep=_keep_none)  # type: ignore[arg-type]

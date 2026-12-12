@@ -588,19 +588,26 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
         work += sum(1 for r in rows if r["shared"] or (r["from_coll"], r["from_id"]) in again)
         over_cap(WALK_WORK_FACTOR * held, work)
 
-    async def pages(pairs: list[Node], again: frozenset[Node]) -> AsyncIterator[list[Any]]:
+    async def pages(pairs: list[Node], again: frozenset[Node]) -> AsyncIterator[tuple[list[Any], frozenset[Node]]]:
         """The children rows of ``pairs``, at most ``WALK_NODE_BOUND`` at a time. A statement cut at a page is read again a parent at a time, each parent by keyset on its
-        children, so no statement holds more than a page and a parent of any number of children is read whole. ``again``: the parents that are read again."""
+        children, so no statement holds more than a page and a parent of any number of children is read whole. ``again``: the parents that are read again; each page comes with them and
+        the dropped records with a second parent whose children were read before, told when the children are read (a parent's own, not the chunk's: what is read below an earlier
+        parent comes first)."""
         async with seeks(tx):
             if mode == "open":
                 rows = await tx.fetch(CHILDREN_OPEN_SHARED, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, WALK_NODE_BOUND)
             else:
                 rows = await tx.fetch(CHILDREN_SHARED, org, [c for c, _ in pairs], [i for _, i in pairs], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND)
         if len(rows) < WALK_NODE_BOUND:
-            count(rows, again)
-            yield rows
+            repeat = again | {p for p in pairs if p in read_dropped}
+            read_dropped.update(p for p in pairs if p in shared_dropped)
+            count(rows, repeat)
+            yield rows, repeat
             return
         for parent in pairs:
+            repeat = again | ({parent} if parent in read_dropped else frozenset())
+            if parent in shared_dropped:
+                read_dropped.add(parent)
             after = ("", "")
             while True:
                 async with seeks(tx):
@@ -608,9 +615,9 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
                         page = await tx.fetch(CHILDREN_OPEN_PAGE_SHARED, org, [parent[0]], [parent[1]], _HIER_TYPES, WALK_NODE_BOUND, *after)
                     else:
                         page = await tx.fetch(CHILDREN_PAGE_SHARED, org, [parent[0]], [parent[1]], _HIER_TYPES, mode, granted_l, WALK_NODE_BOUND, *after)
-                count(page, again)
+                count(page, repeat)
                 if page:
-                    yield page
+                    yield page, repeat
                 if len(page) < WALK_NODE_BOUND:
                     break
                 after = (page[-1]["to_coll"], page[-1]["to_id"])
@@ -619,11 +626,7 @@ async def _down_kept(tx: Tx, org: str, starts: list[Node], mode: str, granted_l:
         if depth > MAX_HOPS:
             return
         for k in range(0, len(parents), _CHUNK):
-            pairs = parents[k:k + _CHUNK]
-            # a dropped record with a second parent is read again when its children were read before: told here, as they are read, not as it arrives
-            repeat = again | {p for p in pairs if p in read_dropped}
-            read_dropped.update(p for p in pairs if p in shared_dropped)
-            async for rows in pages(pairs, repeat):
+            async for rows, repeat in pages(parents[k:k + _CHUNK], again):
                 children: dict[Node, bool] = {}      # the new nodes of this page, and whether the walk goes on below each
                 again_below: set[Node] = set()       # those that are read again: held before, or below a node that is read again
                 shared: set[Node] = set()            # those with a second parent
