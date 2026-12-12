@@ -11,7 +11,7 @@ on a record of its own, in one connector:
 - linked group: the linked account is in the group
 - role: the user holds a role, the role grants the record with a ROLE grant
 - linked role: the linked account holds the role
-- role by a GROUP grant: the role's grant of type GROUP is no grant (ArangoDB only: Neo4j reads any grant type of a role)
+- role by a GROUP grant: the role's grant of type GROUP is no grant (Neo4j reads any grant type of a role, and answers WRITER)
 - team, organisation
 - no grant: nothing
 - a stranger (a user without the link, group, role, team or organisation) reads nothing of these
@@ -102,9 +102,9 @@ async def _role(be, user: str, name: str) -> str | None:
 
 @pytest.mark.parametrize("name", list(CASES))
 async def test_each_principal_grants_what_it_holds(be, name: str) -> None:
-    if name == "r-role-group-typed" and isinstance(be, _Neo4j):
-        pytest.skip("Neo4j reads a role's grant of any type")
-    assert await _role(be, U, name) == CASES[name], name
+    # Neo4j reads a role's grant of any type (path 5 has no type filter), ArangoDB only a ROLE grant: both answers are pinned.
+    expected = "WRITER" if name == "r-role-group-typed" and isinstance(be, _Neo4j) else CASES[name]
+    assert await _role(be, U, name) == expected, name
 
 
 @pytest.mark.parametrize("name", list(CASES))
