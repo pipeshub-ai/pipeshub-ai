@@ -55,6 +55,28 @@ class TestOutlookPersonalSharedMailboxes:
         assert not [r for r in personal_api.requests if ANA in personal_api.path_of(r)]
         assert personal.full_sync_coverage().complete is True
 
+    async def test_an_exclusion_saved_through_the_api_syncs_no_shared_mailbox(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
+        self.serve_help(personal_api, message("h1", "Printer down"))
+        personal.config_service.config["filters"] = {"sync": {"values": {
+            "shared_mailboxes": {"operator": "not_in", "value": [HELP], "type": "list"},
+        }}}
+
+        await personal.run_sync()
+
+        assert "m1" in self.db.records and "h1" not in self.db.records
+        assert not [r for r in personal_api.requests if f"/users/{HELP}/" in personal_api.path_of(r)]
+
+    async def test_an_entry_that_is_not_an_address_is_never_sent_to_graph(self, personal, personal_api) -> None:
+        serve_me_delta(personal_api, {None: page([], delta_link=me_delta_url("D1"))})
+        self.serve_help(personal_api, message("h1", "Printer down"))
+        pick_shared_mailboxes(personal, HELP, "not-an-email", "x@@y")
+
+        await personal.run_sync()
+
+        assert "h1" in self.db.records
+        assert not [r for r in personal_api.requests if "not-an-email" in personal_api.path_of(r) or "x@@y" in personal_api.path_of(r)]
+
     async def test_the_mail_folders_filter_does_not_apply_to_a_shared_mailbox(self, personal, personal_api) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan")], delta_link=me_delta_url("D1"))})
         self.serve_help(personal_api, message("h1", "Printer down"))

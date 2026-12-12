@@ -4507,6 +4507,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "e.g. Production {{name}}",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Enter your {{name}} authentication details",
         "oauthCreateHelperAdmin": "If saved OAuth apps exist, pick one above, or choose Create new OAuth app and enter client credentials below. Register this redirect/callback URL in your IdP first.",

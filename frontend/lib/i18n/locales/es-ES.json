@@ -4445,6 +4445,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "p. ej. {{name}} de producción",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Introduce los detalles de autenticación de {{name}}",
         "oauthCreateHelperAdmin": "Si existen apps OAuth guardadas, elige una arriba o elige «Crear nueva app OAuth» e introduce las credenciales de cliente abajo. Registra primero esta URL de redirección/callback en tu IdP.",
