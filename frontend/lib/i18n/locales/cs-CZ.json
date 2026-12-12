@@ -609,7 +609,8 @@
     "sortAscending": "Vzestupně",
     "sortDescending": "Sestupně",
     "otherMembers": "Další členové",
-    "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není."
+    "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+    "authorsMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
   },
   "form": {
     "leaveBlankToKeep": "Ponechte prázdné, chcete-li zachovat stávající hodnotu.",
@@ -2416,7 +2417,8 @@
       "selectedCount_many": "{{count}} vybraných",
       "selectedCount_other": "{{count}} vybraných",
       "groupOtherMembers": "Další členové",
-      "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není."
+      "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+      "peopleMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
     },
     "quickFilters": {
       "tab": "Rychlé filtry",

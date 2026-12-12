@@ -572,7 +572,8 @@
     "sortAscending": "Aufsteigend",
     "sortDescending": "Absteigend",
     "otherMembers": "Weitere Mitglieder",
-    "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen."
+    "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
+    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
   },
   "form": {
     "leaveBlankToKeep": "Leer lassen, um den vorhandenen Wert zu behalten.",
@@ -2302,7 +2303,8 @@
       "selectedCount_one": "{{count}} ausgewählt",
       "selectedCount_other": "{{count}} ausgewählt",
       "groupOtherMembers": "Weitere Mitglieder",
-      "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen."
+      "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
+      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
     },
     "quickFilters": {
       "tab": "Schnellfilter",

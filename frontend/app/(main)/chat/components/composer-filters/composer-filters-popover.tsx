@@ -15,7 +15,7 @@ import {
   useComposerFiltersStore,
   type PersonChip,
 } from '@/chat/stores/composer-filters-store';
-import type { PersonOption } from '@/chat/types';
+import { PEOPLE_LOOKUP_LIMIT, type PersonOption } from '@/chat/types';
 import { toast } from '@/lib/store/toast-store';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-composer-filters';
@@ -24,6 +24,7 @@ import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-compo
 const MIN_QUERY = 2;
 /** How long typing pauses before the people lookup runs. */
 const SEARCH_DEBOUNCE_MS = 250;
+const LIST_MAX_HEIGHT = 'calc(var(--space-9) * 5 + var(--space-7))';
 
 type PeopleStatus = 'loading' | 'ready' | 'error' | 'short';
 const EMPTY_PEOPLE: PersonOption[] = [];
@@ -292,6 +293,12 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
         : status === 'ready' && linkedRows.length === 0 && memberRows.length === 0
           ? t('chat.composerFilters.peopleNone')
           : undefined;
+  // A full page from the lookup: there may be more people than are listed.
+  const moreNote = status === 'ready' && people.length >= PEOPLE_LOOKUP_LIMIT && (
+    <Text as="p" size="1" color="gray" data-testid="composer-filter-people-more" style={{ padding: 'var(--space-1) var(--space-2)' }}>
+      {t('chat.composerFilters.peopleMore', { count: PEOPLE_LOOKUP_LIMIT })}
+    </Text>
+  );
 
   const searchLabel = extras.searchLabel ?? t('chat.composerFilters.searchPeople');
 
@@ -370,8 +377,9 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
         aria-label={t('chat.composerFilters.title')}
         direction="column"
         gap="2"
-        // One scroller: in the popover this list (the box around it does not); in the sheet, the sheet.
-        style={bounded ? { flex: '1 1 auto', minHeight: 0, overflowY: 'auto' } : undefined}
+        // One scroller: in the popover this list (the box around it does not); in the sheet, the sheet. About five
+        // rows high, as the composer's other menus, so a large org does not fill the screen.
+        style={bounded ? { flex: '1 1 auto', minHeight: 0, maxHeight: LIST_MAX_HEIGHT, overflowY: 'auto' } : undefined}
       >
         {(linkedRows.length > 0 || memberRows.length === 0) && (
           <Group label={t('chat.composerFilters.groupPeople')} id="composer-filter-group-people">
@@ -382,6 +390,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
                 {peopleMessage}
               </Text>
             )}
+            {memberRows.length === 0 && moreNote}
           </Group>
         )}
         {memberRows.length > 0 && (
@@ -394,6 +403,7 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
               {t('chat.composerFilters.otherMembersNote')}
             </Text>
             {memberRows.map(personRow)}
+            {moreNote}
           </Group>
         )}
         {extras.groups.map((g) => (

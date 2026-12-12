@@ -76,6 +76,37 @@ test.describe('Composer filters in the assistant @smoke', () => {
     expect((world.sent[2].filters as Record<string, unknown> | undefined)?.people).toBeUndefined();
   });
 
+  test('a large org: the list stays about five rows high and says only the first 20 are listed', async ({ page }) => {
+    await serveComposerWorld(page);
+    // A full page from the lookup: 15 linked people (three with a stored "(Unlicensed)" suffix), then 5 members.
+    const names = ['Nishchay Sharma (Unlicensed)', 'Ayushman Tiwari (Unlicensed)', 'Kushagra Tiwari (Unlicensed)'];
+    const page20 = Array.from({ length: 20 }, (_, i) => ({
+      id: `u-${i}`, name: names[i] ?? `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false, linked: i < 15,
+    }));
+    await page.route('**/api/v1/search/people*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(page20) }));
+    await page.goto('/chat');
+    await openFilters(page);
+    const list = filtersPanel(page).getByRole('listbox');
+    await expect(list.getByRole('option', { name: 'Nishchay Sharma (Unlicensed)' })).toBeVisible();
+    await shoot(page, 'composer-large-org');
+
+    // About five rows (--space-9 * 5 + --space-7 is 360px): the list scrolls; the popover does not fill the screen.
+    const box = await list.boundingBox();
+    expect(box!.height).toBeLessThanOrEqual(361);
+    expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+    const panel = await filtersPanel(page).boundingBox();
+    expect(panel!.height).toBeLessThan(page.viewportSize()!.height / 2 + 120);
+
+    // Initials skip the suffix.
+    await expect(list.getByRole('option', { name: 'Nishchay Sharma (Unlicensed)' })).toContainText('NS');
+
+    const note = filtersPanel(page).getByText('Showing the first 20 people. Type a name to find others.');
+    await note.scrollIntoViewIfNeeded();
+    await expect(note).toBeVisible();
+    await shoot(page, 'composer-large-org-end');
+  });
+
   test('TS-FAIL-04: a failed answer shows the error and keeps the chips', async ({ page }) => {
     const world = await serveComposerWorld(page);
     await page.goto('/chat');

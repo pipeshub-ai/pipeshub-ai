@@ -588,7 +588,8 @@
     "sortAscending": "升冪",
     "sortDescending": "降冪",
     "otherMembers": "其他成員",
-    "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。"
+    "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
+    "authorsMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
   },
   "form": {
     "leaveBlankToKeep": "留白即保留現有的值。",
@@ -2303,7 +2304,8 @@
       "removeChip": "移除 {{name}}",
       "selectedCount_other": "已選取 {{count}} 項",
       "groupOtherMembers": "其他成員",
-      "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。"
+      "otherMembersNote": "你在此可存取的近期內容中沒有他們的內容。",
+      "peopleMore": "顯示前 {{count}} 人。輸入姓名以尋找其他人。"
     },
     "quickFilters": {
       "tab": "快速篩選",
