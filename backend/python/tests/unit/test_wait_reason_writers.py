@@ -244,6 +244,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'text', 'FILTER doc.isInternal != true FILTER doc.isPlaceholder != tr'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
