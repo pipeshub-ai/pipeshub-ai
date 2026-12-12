@@ -1320,6 +1320,9 @@ vectorDb:
   qdrantDenseDatatype: ""
 
 zookeeper:
+  # The JVM options (KAFKA_HEAP_OPTS). Empty: the heap is half resources.limits.memory (-Xmx = -Xms), so the process
+  # fits its container; the image's own default is a fixed 512 MB heap.
+  heapOpts: ""
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
   image:
     repository: confluentinc/cp-zookeeper
@@ -1350,6 +1353,9 @@ zookeeper:
       - ALL
 
 kafka:
+  # The JVM options (KAFKA_HEAP_OPTS). Empty: the heap is half resources.limits.memory (-Xmx = -Xms), the rest is left
+  # for metaspace, direct buffers and the page cache; the image's own default is a fixed 1 GB heap, the whole default limit.
+  heapOpts: ""
   replicaCount: 2  # 2 brokers: one can die without data loss (RF=2, minISR=1)
   # The SCRAM-SHA-512 login the brokers and the app use (SEC-D-06). Empty password: generated once and kept in
   # <release>-kafka-auth. A password you set: 16+ characters of A-Z a-z 0-9 . _ ~ -.

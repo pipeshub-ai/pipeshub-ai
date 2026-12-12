@@ -111,6 +111,7 @@ spec:
                   fieldPath: metadata.name
             - name: KAFKA_ZOOKEEPER_CONNECT
               value: "{{- range $i := until (int .Values.zookeeper.replicaCount) }}{{ include "pipeshub-ai.fullname" $ }}-zookeeper-{{ $i }}.{{ include "pipeshub-ai.fullname" $ }}-zookeeper-headless.{{ $.Release.Namespace }}.svc.cluster.local:2181{{ if lt $i (sub (int $.Values.zookeeper.replicaCount) 1) }},{{ end }}{{- end }}"
+            {{- include "pipeshub-ai.jvmHeapEnv" (dict "opts" .Values.kafka.heapOpts "limit" (dig "limits" "memory" "" (.Values.kafka.resources | default dict)) "what" "kafka") | nindent 12 }}
             {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
             # Both listeners take only the SCRAM login (SEC-D-06); the JAAS settings are built below from the login.
             - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP

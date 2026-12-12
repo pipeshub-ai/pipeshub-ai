@@ -2231,3 +2231,33 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- end -}}
 {{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
 {{- end }}
+
+{{/*
+The JVM heap of a Kafka or ZooKeeper container, KAFKA_HEAP_OPTS. The Confluent images default to a fixed heap
+(-Xmx1G for the broker, -Xmx512M for ZooKeeper) that equals the chart's memory limit, leaving nothing for metaspace,
+thread stacks, direct buffers or the page cache, so the working set sits at the limit and an OOM kill is one burst
+away. .opts (kafka.heapOpts / zookeeper.heapOpts) set to anything is used as given; empty, the heap is half the memory
+limit, as -Xmx and -Xms alike. The limit is read with pipeshub-ai.quantity (the grammar Kubernetes uses), and one under
+256Mi, whose half would be under the 128 MiB a broker or ZooKeeper needs, is refused instead of rendering a heap that
+does not fit. Takes: opts, limit (a Kubernetes memory quantity), what (for the error).
+*/}}
+{{- define "pipeshub-ai.jvmHeapEnv" -}}
+{{- if .opts }}
+- name: KAFKA_HEAP_OPTS
+  value: {{ .opts | quote }}
+{{- else if .limit }}
+{{- $given := toString .limit | trim }}
+{{- /* A YAML number such as 1073741824 reaches a template as 1.073741824e+09. */ -}}
+{{- if regexMatch "^[0-9.]+[eE]\\+?[0-9]+$" $given }}{{ $given = printf "%.0f" (float64 $given) }}{{ end }}
+{{- $bytes := include "pipeshub-ai.quantity" $given }}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?([eE]\\+?[0-9]+)?$" $bytes) }}
+{{- fail (printf "%s.resources.limits.memory %q is not a memory quantity the chart can read (for example 1Gi, 512Mi, 1.5Gi, 1G or 1073741824); set %s.heapOpts to size the heap yourself" .what (toString .limit) .what) }}
+{{- end }}
+{{- $mib := int64 (floor (divf (float64 $bytes) 1048576.0)) }}
+{{- if lt $mib 256 }}
+{{- fail (printf "%s.resources.limits.memory %s is too small: the heap is half of it and needs at least 128 MiB, so the limit must be at least 256Mi; raise it or set %s.heapOpts" .what (toString .limit) .what) }}
+{{- end }}
+- name: KAFKA_HEAP_OPTS
+  value: "-Xmx{{ div $mib 2 }}m -Xms{{ div $mib 2 }}m"
+{{- end }}
+{{- end -}}
