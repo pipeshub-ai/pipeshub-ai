@@ -101,6 +101,21 @@ describe('what a deleted record leaves in a journal event', () => {
     expect(redactEventData('x.pipeshub.answer.finalized', again, new Set(['r1']), false)).to.equal(null);
   });
 
+  it('clears an answer whole when only the deleted source\'s markers would be left, though the run read a kept record', () => {
+    const text = 'Carol earns 185k [1]. Bob earns 170k [1].';
+    const answer = {
+      answer: text,
+      partTexts: [text],
+      citations: [{ chunkIndex: 1, content: 'gone text', citationType: 'vectordb|document', metadata: { recordId: 'r1' } }],
+    };
+    const reads = new Set(['r1', 'r9']);
+    const once = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), true, reads)!.data as Record<string, unknown>;
+    expect(once.answer).to.equal('');
+    expect(once.partTexts).to.deep.equal(['']);
+    expect(once.sourceRemoved).to.deep.equal({ scope: 'whole' });
+    expect(redactEventData('x.pipeshub.answer.finalized', once, new Set(['r1']), true, reads)).to.equal(null);
+  });
+
   it('leaves an event that holds nothing of the record, and a tool result of a run that never read it, unchanged', () => {
     expect(
       redactEventData('x.pipeshub.citations.recorded', { records: { v: { recordId: 'r2', content: 'x' } } }, gone, true),

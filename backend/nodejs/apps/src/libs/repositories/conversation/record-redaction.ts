@@ -142,6 +142,18 @@ const leftOf = (unit: string, deleted: ReadonlySet<number>): string =>
     .map((n) => `[${String(n)}]`)
     .join('');
 
+/**
+ * Whether text has nothing left to show but markers of `removed` sources, with spacing and punctuation: what removing
+ * every unit leaves (`[1]. [1].`). Such an answer is cleared whole, whatever else it read.
+ */
+export const onlyRemovedMarkers = (
+  t: unknown,
+  removed: ReadonlySet<number>,
+): boolean =>
+  typeof t !== 'string' ||
+  (markersOf(t).every((n) => removed.has(n)) &&
+    /^[\s\p{P}]*$/u.test(t.replace(MARKER, '')));
+
 const cites = (unit: string, deleted: ReadonlySet<number>): boolean =>
   markersOf(unit).some((n) => deleted.has(n));
 
@@ -471,18 +483,30 @@ export function rowWithoutRecords(
   const read = isObj(row.sourcesRead) ? strings(row.sourcesRead.recordIds) : [];
   const readsGone = read.some((r) => gone.records.has(r));
   // Every source the answer used is deleted, by this request or an earlier one: what it read, and what it cites.
-  const whole =
+  let whole =
     (deleted.size > 0 || readsGone) && everySourceGone(linked, read, gone);
-  const text: TextRule = (t) =>
-    whole
-      ? typeof t === 'string' && t !== ''
-        ? ''
-        : null
-      : proseWithoutCitations(t, deleted, applied);
+  const textRule =
+    (all: boolean): TextRule =>
+    (t) =>
+      all
+        ? typeof t === 'string' && t !== ''
+          ? ''
+          : null
+        : proseWithoutCitations(t, deleted, applied);
+  let content = textRule(whole)(row.content);
+  let parts = partsWithout(row.parts, textRule(whole), reads, gone.records);
+  // Whole follows what is left to show, not what was read: text with nothing but deleted sources' markers goes whole.
+  if (!whole && (deleted.size > 0 || applied.size > 0)) {
+    const removed = new Set([...applied, ...deleted]);
+    const left = [content ?? row.content, ...textsOf(parts ?? row.parts)];
+    if (left.every((t) => onlyRemovedMarkers(t, removed))) {
+      whole = true;
+      content = textRule(true)(row.content);
+      parts = partsWithout(row.parts, textRule(true), reads, gone.records);
+    }
+  }
   const out: RowRedaction = {};
-  const content = text(row.content);
   if (content !== null) out.content = content;
-  const parts = partsWithout(row.parts, text, reads, gone.records);
   if (parts !== null) out.parts = parts;
   if (reads && Array.isArray(row.reasoning) && row.reasoning.length > 0)
     out.reasoning = [];

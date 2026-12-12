@@ -26,6 +26,7 @@
  */
 import {
   namesGraphRecord,
+  onlyRemovedMarkers,
   proseWithoutCitations,
   redactedCitationMetadata,
 } from '../../../libs/repositories/conversation/record-redaction';
@@ -333,21 +334,36 @@ function redactAnswerText(
       if (typeof n === 'number' && !applied.has(n)) markers.add(n);
     } else keptLink = true;
   }
-  const whole =
+  let whole =
     (markers.size > 0 || inScope) &&
     !keptLink &&
     [...reads].every((r) => deleted.has(r));
-  const text = (t: unknown): string | null =>
-    whole
-      ? typeof t === 'string' && t !== ''
-        ? ''
-        : null
-      : proseWithoutCitations(t, markers, applied);
-  const out: Json = {};
-  const answer = text(data.answer);
-  if (answer !== null) out.answer = answer;
+  const textOf =
+    (all: boolean) =>
+    (t: unknown): string | null =>
+      all
+        ? typeof t === 'string' && t !== ''
+          ? ''
+          : null
+        : proseWithoutCitations(t, markers, applied);
   const before = strings(data.partTexts);
-  const parts = before.map((t) => text(t) ?? t);
+  let answer = textOf(whole)(data.answer);
+  let parts = before.map((t) => textOf(whole)(t) ?? t);
+  // As a stored answer: text with nothing but deleted sources' markers left is cleared whole (`onlyRemovedMarkers`).
+  if (!whole && (markers.size > 0 || applied.size > 0)) {
+    const removed = new Set([...applied, ...markers]);
+    if (
+      [answer ?? data.answer, ...parts].every((t) =>
+        onlyRemovedMarkers(t, removed),
+      )
+    ) {
+      whole = true;
+      answer = textOf(true)(data.answer);
+      parts = before.map((t) => textOf(true)(t) ?? t);
+    }
+  }
+  const out: Json = {};
+  if (answer !== null) out.answer = answer;
   if (parts.some((t, i) => t !== before[i])) out.partTexts = parts;
   if (inScope && Array.isArray(data.reasoning) && data.reasoning.length > 0)
     out.reasoning = [];

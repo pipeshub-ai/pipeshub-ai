@@ -195,6 +195,32 @@ describe('conversation record redaction', () => {
       expect(twice.sourceRemoved).to.deep.include({ scope: 'part', markers: [1, 2] });
       expect(rowWithoutRecords(twice, later, false)).to.equal(null);
     });
+    it('clears an answer whole when nothing but deleted sources\' markers would be left, though it read a kept source', () => {
+      // Cited only the deleted source, read a kept one too: the read leaves `everySourceGone` false.
+      const cited = (content: string): Record<string, unknown> => ({
+        ...row(content),
+        citations: [{ citationId: 'c-1' }],
+        sourcesRead: { recordIds: ['r1', 'r9'], complete: true },
+      });
+      for (const text of ['Carol earns 185k [1]. Bob earns 170k [1].', 'Only this. [1]', '- Carol [1]\n- Bob [1]']) {
+        const once = { ...cited(text), ...rowWithoutRecords(cited(text), goneOf(1), true) }
+        expect(once.content, text).to.equal('')
+        expect((once.parts as Array<{ content: string }>)[0]!.content, text).to.equal('')
+        expect(once.sourceRemoved, text).to.deep.equal({ scope: 'whole' })
+        expect(rowWithoutRecords(once, goneOf(1), true), text).to.equal(null)
+      }
+    });
+    it('keeps the part scope while real kept text remains', () => {
+      for (const [text, left] of [
+        ['Carol earns 185k [1]. The board meets Monday.', '[1]. The board meets Monday.'],
+        ['Carol earns 185k [1].\n\nSee the board pack [2].', '[1].\n\nSee the board pack [2].'],
+      ]) {
+        const once = pass(row(text!), goneOf(1))
+        expect(once.content, text).to.equal(left)
+        expect(once.sourceRemoved, text).to.deep.include({ scope: 'part', markers: [1] })
+        expect(rowWithoutRecords(once, goneOf(1), false), text).to.equal(null)
+      }
+    });
     it('reads text written over what a pass left afresh: a sentence that cites a deleted source there still goes', () => {
       const once = pass(row('Intro [2]. Gone [1].'), goneOf(1));
       const rewritten = { ...once, content: 'New claim [1]. Tail [2].', parts: [{ type: 'text', content: 'New claim [1]. Tail [2].' }] };

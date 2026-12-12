@@ -285,10 +285,11 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect((await raw()).filter((e) => e.runId === 'run-2').every((e) => e.rev === undefined)).to.equal(true);
 
       const answer = events.find((e) => e.type === 'x.pipeshub.answer.finalized')?.data as Record<string, any>;
-      // The unit that cites the deleted record goes, though it cites the kept one too; its marker stays.
-      expect(answer.answer).to.equal('[1].');
-      expect(answer.partTexts).to.deep.equal(['[1].']);
-      expect(answer.sourceRemoved).to.deep.equal({ scope: 'part' });
+      // The unit that cites the deleted record goes, though it cites the kept one too; with nothing left to show but
+      // the deleted record's marker, the answer goes whole.
+      expect(answer.answer).to.equal('');
+      expect(answer.partTexts).to.deep.equal(['']);
+      expect(answer.sourceRemoved).to.deep.equal({ scope: 'whole' });
       expect(answer.citations[0]).to.include({ content: '', chunkIndex: 1 });
       expect(answer.citations[0].metadata).to.include({ recordId: GONE, recordName: '', recordDeleted: true });
       expect(answer.citations[0].metadata).to.not.have.property('blockText');

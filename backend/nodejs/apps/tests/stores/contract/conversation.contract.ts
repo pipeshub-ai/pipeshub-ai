@@ -2432,6 +2432,29 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const rowOf = async (w: { org: string; s: { _id: string } }, id: string) =>
           (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto).find((m) => m._id === id)! as unknown as Record<string, any>;
 
+        it('goes whole when it cited only the record, though it read a kept one, and a rerun changes nothing', async () => {
+          const org = fx.newId(), user = fx.newId();
+          const [gone] = await repo.createCitations([
+            { content: 'Carol earns 185k', chunkIndex: 1, citationType: 'vectordb|document', metadata: meta(org, 'gone') },
+          ]);
+          const text = 'Carol earns 185k [1]. Bob earns 170k [1].';
+          const s = await open(org, user);
+          const [read] = await repo.appendMessages(s._id, org, [
+            botMsg(text, {
+              citations: [{ citationId: gone!._id }], sourcesRead: { recordIds: ['gone', 'kept'], complete: true },
+              parts: [{ type: 'text', content: text, isFinal: true }],
+            } as unknown as Partial<NewMessage>),
+          ]);
+          const w = { org, s };
+          await repo.redactRecordText(org, ['gone']);
+          const row = await rowOf(w, read!._id);
+          expect(row.content).to.equal('');
+          expect(row.parts.filter((p: { type: string }) => p.type === 'text').map((p: { content: string }) => p.content)).to.deep.equal(['']);
+          expect(row.sourceRemoved).to.deep.equal({ scope: 'whole' });
+          expect(await repo.redactRecordText(org, ['gone'])).to.deep.include({ messages: 0 });
+          expect((await rowOf(w, read!._id)).sourceRemoved).to.deep.equal({ scope: 'whole' });
+        });
+
         it("loses each unit of its content that cites the record, one citing a kept record too, keeping the marker", async () => {
           const w = await proseWorld();
           await repo.redactRecordText(w.org, ['gone']);
