@@ -27,7 +27,8 @@ from tests.cohesion.support import REPO_ROOT
 
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 GATE = "./.github/workflows/harness-security-gate.yml"
-# The release jobs run only in the repository that owns the registry account (a copy publishes nothing).
+# The one `if` a release job may carry: a guard that runs it only in the repository that owns the registry account.
+# Optional: the release workflow need not carry it.
 REPOSITORY_GUARD = "github.repository == 'pipeshub-ai/pipeshub-ai'"
 C13 = "tests/cohesion/test_c13_sandbox_reaches_only_gateways.py"
 PYTHON = REPO_ROOT / "backend" / "python"

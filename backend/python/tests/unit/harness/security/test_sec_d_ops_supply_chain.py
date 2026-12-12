@@ -77,8 +77,8 @@ def test_sec_d_03_helm_broker_holds_no_platform_root_key() -> None:
 # --- SEC-D-04: first-party images are unsigned and run by mutable tag -------------------------------------------
 
 
-# The one `if` a publish-path job may carry: the job runs only in the repository that owns the registry account. It
-# holds no status function, so the job still needs every job before it to succeed, and in a copy nothing publishes.
+# The one `if` a publish-path job may carry (optional): the job runs only in the repository that owns the registry
+# account. It holds no status function, so the job still needs every job before it to succeed.
 REPOSITORY_GUARD = "github.repository == 'pipeshub-ai/pipeshub-ai'"
 
 

@@ -156,7 +156,8 @@ class CapsStore:
         endpoints[key] = caps.to_json()
         document["endpoints"] = endpoints
         document["version"] = 1
-        stored = await edition.save_config_record(self._config, ENDPOINT_CAPS_KEY, document)
+        # Kept in this process's cache: a store read that fails right after still answers these caps.
+        stored = await edition.save_config_record(self._config, ENDPOINT_CAPS_KEY, document, keep_in_cache=True)
         if stored and _unstored.get(key) is caps:
             # A probe that wrote after this one keeps its answer, even when its own write failed.
             del _unstored[key]

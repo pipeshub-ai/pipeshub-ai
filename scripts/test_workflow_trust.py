@@ -667,7 +667,8 @@ def _local_call(job: Any) -> str | None:
 def _call_admits(uses: str, root: Path, flagged: Callable[[Any], bool], seen: frozenset[str] = frozenset()) -> bool:
     """Whether a called workflow has a secret job `flagged` holds against, or cannot be read. A called
     workflow's jobs run in the caller's event with the secrets it passes, so the call is as guarded as the
-    jobs it starts. A job of the called workflow that calls another is judged by that one the same way."""
+    jobs it starts. A job of the called workflow that calls another is judged by that one the same way, unless
+    `flagged` already clears the calling job itself (its own fork guard keeps the call from starting)."""
     if uses in seen:
         return False
     try:
@@ -679,7 +680,7 @@ def _call_admits(uses: str, root: Path, flagged: Callable[[Any], bool], seen: fr
     for _job_id, job in _secret_jobs_in(workflow):
         nested = _local_call(job)
         if nested is not None:
-            if _call_admits(nested, root, flagged, seen | {uses}):
+            if flagged(job) and _call_admits(nested, root, flagged, seen | {uses}):
                 return True
         elif flagged(job):
             return True
@@ -1234,6 +1235,19 @@ class TestCallsToWorkflowsOfThisRepository(unittest.TestCase):
     def test_a_call_whose_job_reads_a_secret_itself_is_judged_as_any_job(self) -> None:
         reads = self.CALLER.replace("    secrets: inherit\n", "    with:\n      token: ${{ secrets.API_KEY }}\n")
         self.assertEqual(_ungated_secret_jobs(reads, self.repo(called=self.GUARDED)), ["call"])
+
+    def test_a_fork_guard_on_an_intermediate_call_clears_the_calls_below_it(self) -> None:
+        unguarded = self.GUARDED.replace("    if: github.event.pull_request.head.repo.full_name == github.repository\n", "")
+        middle = "on:\n  workflow_call:\njobs:\n  inner:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
+        guarded_middle = middle.replace(
+            "    uses:", "    if: github.event.pull_request.head.repo.full_name == github.repository\n    uses:"
+        )
+        caller = self.CALLER.replace("called.yml", "middle.yml")
+        self.assertEqual(_unguarded_secret_jobs(caller, self.repo(middle=middle, called=unguarded)), ["call"])
+        self.assertEqual(_unguarded_secret_jobs(caller, self.repo(middle=guarded_middle, called=unguarded)), [])
+        # An environment cannot sit on a calling job, so the approval check still looks below it.
+        ungated = self.GUARDED.replace("    environment:\n", "    env-not:\n")
+        self.assertEqual(_ungated_secret_jobs(caller, self.repo(middle=guarded_middle, called=ungated)), ["call"])
 
     def test_a_call_two_levels_down_is_followed(self) -> None:
         middle = "on:\n  workflow_call:\njobs:\n  inner:\n    uses: ./.github/workflows/called.yml\n    secrets: inherit\n"
