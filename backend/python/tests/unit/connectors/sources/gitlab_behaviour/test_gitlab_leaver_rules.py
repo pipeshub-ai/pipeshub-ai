@@ -245,6 +245,34 @@ class TestWithdrawLeavers:
         await world.run({"1", "2"})
         assert set(world.db.withdrawn_ids(drop_grants=True)) == gone
 
+    async def test_a_hold_not_cleared_for_a_discarded_record_is_cleared_by_the_next_run(
+            self, world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+        gone = {str(i) for i in range(100, 112)}
+        for sid in (*gone, "2"):
+            world.link(f"u{sid}@example.com", sid)
+        await world.run({"1", "2"})
+        await world.run({"1", "2"})
+        assert world.points.points[WITHDRAW_HOLD_KEY]["seen"] == 2
+        write = world.points.update_sync_point
+        failures = [1]
+
+        async def flaky(key: str, data: dict, **kwargs: object) -> None:
+            if key == WITHDRAW_HOLD_KEY and data.get("seen") == 0 and failures:
+                failures.pop()
+                raise ConnectionError("sync point store down")
+            await write(key, data, **kwargs)
+
+        monkeypatch.setattr(world.points, "update_sync_point", flaky)
+        world.now += ABSENCE_RECORD_MAX_AGE_MS + MINUTE
+        await world.run({"1", "2"})
+        assert world.problems and world.points.points[ABSENCE_KEY][HOLD_STALE] is True
+        await world.run({"1", "2"})
+        await world.run({"1", "2"})
+        assert world.db.withdrawals == [], "the hold counts only the reads since it was cleared"
+
+        await world.run({"1", "2"})
+        assert set(world.db.withdrawn_ids(drop_grants=True)) == gone
+
     async def test_a_changed_set_restarts_the_hold_and_a_few_end_it(self, world: World) -> None:
         first = {str(i) for i in range(100, 112)}
         for sid in (*first, "113", "2"):
