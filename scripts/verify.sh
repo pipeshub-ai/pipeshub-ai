@@ -202,6 +202,12 @@ run python "python service tests (no infra)" \
       --ignore=tests/integration/skills/test_npm_import_live.py \
       -q --disable-warnings --timeout=300"
 
+# The load-test harness's own tests. A suite of its own: it needs pytest, not the service suites' pytest-timeout.
+# The Docker cases (-m docker) run only with LT_SOAK_LIVE=1 in CI's loadtest-tests job, never here.
+run python "load-test harness tests" \
+  'exists loadtest/tests && have $PY && "$PY" -c "import pytest, requests"' \
+  bash -c "cd loadtest && $PY -m pytest tests -m 'not docker' -q"
+
 # ── frontend ─────────────────────────────────────────────────────────────────
 run frontend "locale parity" \
   'have node' \

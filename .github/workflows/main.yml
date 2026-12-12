@@ -24,6 +24,7 @@ jobs:
       pull-requests: read
     outputs:
       node_build: ${{ steps.changes.outputs.node_build }}
+      loadtest: ${{ steps.changes.outputs.loadtest }}
       frontend: ${{ steps.changes.outputs.frontend }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -426,6 +427,53 @@ jobs:
 
       - name: Lint workflow privileges
         run: python3 scripts/workflow_lint.py
+
+  # The load-test harness's own tests (loadtest/tests): the analysis, the log and process classifiers, and
+  # the soak kit. T0 imports nothing outside the standard library, pytest and requests.
+  loadtest-tests:
+    name: Load-test harness tests
+    needs: changes
+    if: needs.changes.outputs.loadtest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install the test dependencies
+        run: PYTHON=python3 backend/python/requirements/install.sh tools
+
+      # The list of cases is written before the run and compared after it: a file that collects nothing, or a case
+      # that does not run, fails the job (no count is pinned).
+      - name: Collect the cases
+        working-directory: loadtest
+        run: python3 ../scripts/assert_no_skips.py --collect "$RUNNER_TEMP/loadtest.collected" tests -m 'not docker'
+
+      - name: Test the harness
+        working-directory: loadtest
+        run: timeout 600 python3 -m pytest tests -m 'not docker' -q --junitxml="$RUNNER_TEMP/loadtest-junit.xml"
+
+      - name: No unexpected skips
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/loadtest-junit.xml" --collected "$RUNNER_TEMP/loadtest.collected"
+
+      # Real containers with planted faults (cgroup v2, as on ubuntu-latest). The default step above deselects them.
+      - name: Soak a real stack with planted faults
+        working-directory: loadtest
+        env:
+          LT_SOAK_LIVE: '1'
+        run: timeout 600 python3 -m pytest tests/test_soak_live.py -m docker -q --junitxml="$RUNNER_TEMP/loadtest-live-junit.xml"
+
+      - name: No unexpected skips in the live step
+        if: ${{ always() }}
+        run: python3 scripts/assert_no_skips.py "$RUNNER_TEMP/loadtest-live-junit.xml" --min-tests 1
 
   connector-coverage:
     name: Connector integration coverage
