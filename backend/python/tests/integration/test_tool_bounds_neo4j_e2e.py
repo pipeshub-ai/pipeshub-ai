@@ -13,7 +13,6 @@ import hashlib
 import json
 import logging
 import re
-import time
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
@@ -281,24 +280,30 @@ async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeyp
     assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
-async def test_the_seeds_read_walks_up_from_each_granted_node_not_down_from_the_app(fresh_w) -> None:
+async def test_the_seeds_read_names_the_app_by_id_so_the_walk_starts_at_each_granted_node(fresh_w) -> None:
     """The seeds read asks, of each granted node, whether the walk from the App reaches it. With the App bound by node identity at the far end of
-    that walk, Neo4j planned it from the App down on a store holding another world, expanding every child of every parent below the App for
-    each granted id: 154 million db hits for 6,213 ids, 35 s here and 10 minutes of test time on a CI runner. Upward from each node it is a few
-    expansions per id, 0.3 s. The bound is 40 times that, so a slow runner passes and the walk down from the App does not."""
+    that walk (`WHERE kh_ot = app`), Neo4j may plan the walk from the App down and expand every child of every parent below it for each granted id:
+    154 million db hits for 6,213 ids, 35 s here and 10 minutes of test time on a CI runner (`test_unplaced[3]`). Named by id it is a few
+    expansions per id, 0.3 s.
+
+    This pins the statement's text, not a measurement. The plan the server runs is the one it compiled first: the statement carries
+    `replan=skip`, so it keeps whatever the store's statistics made of it at that moment (just after a bulk load they lag), and `PROFILE` or
+    `EXPLAIN` of the same text plan afresh and show a different one. A db-hits or wall-time bound would then pass on a plan that is not the
+    one in use, or depend on the runner's speed; the 886 s of `test_unplaced[3]` is the behavioural check."""
     w = fresh_w
-    before = await _node_count(w.g)
-    decoy = await _seed(w.g)      # another world on the store, as the other tests of a shard leave
+    rows = await w.g.client.execute_query("MATCH (n) WHERE (n:Record OR n:RecordGroup) AND n.connectorId = $a RETURN n.id AS id", parameters={"a": w.app})
+    seen: list[str] = []
+
+    async def spy(query: str, parameters: Any = None, **kw: Any) -> list[dict]:  # noqa: ANN401
+        seen.append(query)
+        return []
+    w.g._kh_query = spy
     try:
-        rows = await w.g.client.execute_query("MATCH (n) WHERE (n:Record OR n:RecordGroup) AND n.connectorId = $a RETURN n.id AS id", parameters={"a": w.app})
-        granted = [r["id"] for r in rows]
-        assert len(granted) > 6000, len(granted)
-        started = time.monotonic()
-        await w.g._kh_v3_app_seeds(w.app, granted, [], state=False, transaction=None, cross=None)
-        took = time.monotonic() - started
-        assert took < 12, took
+        await w.g._kh_v3_app_seeds(w.app, [r["id"] for r in rows], [], state=False, transaction=None, cross=None)
     finally:
-        await _drop(decoy, before)
+        del w.g._kh_query
+    assert len(seen) == 1, len(seen)
+    assert "WHERE kh_ot:App AND kh_ot.id = app.id" in seen[0] and "kh_ot = app" not in seen[0], " ".join(seen[0].split())[:400]
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
