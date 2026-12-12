@@ -34,37 +34,43 @@ GRAPH_NEEDS = r"NEO4J_IT_URI|ARANGO_IT_URL|NEO4J_TEST_URI|ARANGO_TEST_URL|tests\
 GRAPH_NOT = "ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET"
 GRAPH_EXCLUDED_DIRS = ("tests/integration/gitlab_simulated", "tests/integration/graph_db/postgres", "tests/integration/kh_browse_cost")
 
-# Neo4j, run 48704325468 (2026-12-11): jobs 1 to 3 took 20, 15 and 14 min; shard 4, which takes every file not named, was cancelled at 45 min with 70% of its cases run.
+# Test time per shard in run 48950648844 (Neo4j / ArangoDB, minutes, with test_unplaced[3] counted at 40 s): 1: 19 / 14, 2: 13 / 7, 3: 16 / 10, 4: 26 / 33 before the last move; after it about 19 / 14, 19 / 17, 18 / 13, 19 / 20. Shard 4, which takes every file not named, was cancelled at 45 min before.
 # A job adds about 8 min of set-up to its tests and is cancelled at 45 min, so keep a shard's tests below about 30 min on the slowest runner.
 NAMED: dict[int, tuple[str, ...]] = {
     1: (
         "tests/integration/github_teams",  # 7.8 / 7.8
         "tests/integration/graph_db/test_jira_dc_issue_security_real_backends.py",  # 0.8 / 0.3
         # Moved out of the last shard with the author-filter files below (Neo4j seconds in run 148867016976, 2026-12-10).
-        "tests/integration/graph_db/test_kh_parent_node_real_backends.py",  # 91 s
-        "tests/integration/test_connector_resume_requeue_e2e.py",  # 77 s
-        "tests/integration/graph_db/test_access_live_group_real_backends.py",  # 64 s
-        "tests/integration/graph_db/test_code_path_scope_real_backends.py",  # 53 s
-        "tests/integration/graph_db/test_knowledge_publications.py",  # 52 s
-        "tests/integration/graph_db/test_inactive_sweep_cost_real_backends.py",  # 46 s
+        "tests/integration/graph_db/test_kh_parent_node_real_backends.py",  # 11 / 12 s
+        "tests/integration/test_connector_resume_requeue_e2e.py",  # 2 / 1 s
+        "tests/integration/graph_db/test_access_live_group_real_backends.py",  # 94 / 55 s
+        "tests/integration/graph_db/test_code_path_scope_real_backends.py",  # 68 / - s
+        "tests/integration/graph_db/test_knowledge_publications.py",  # 2 / 1 s
+        "tests/integration/graph_db/test_inactive_sweep_cost_real_backends.py",  # 4 / 2 s
     ),
     2: (
         "tests/integration/graph_db/test_partial_write_failures_real_backends.py",  # 5.2 / 0.3
-        "tests/integration/test_tool_bounds_unplaced_members_neo4j_e2e.py",  # 1.9 / 0 in November; test_unplaced[3] ran 900 s (timeout) in run 48864300831 until the tool-bounds listings walked by cursor (#7887)
+        "tests/integration/test_tool_bounds_unplaced_members_neo4j_e2e.py",  # test_unplaced[3] was 897 s here (harness walked pages by number; #7887), about 40 s after; 897 / - s
         "tests/integration/graph_db/test_graph_view_paging_real_backends.py",  # 1.3 / 1.1
         "tests/integration/graph_db/test_kb_delete_real_backends.py",  # 0.6 / 0.9
         # The author-filter suites #7203 added (4d325ebe0d); in the last shard, which takes every file not named, they took it past the 45-min limit.
-        "tests/integration/graph_db/test_people_candidates_real_backends.py",  # 217 s on Neo4j
-        "tests/integration/graph_db/test_records_matching_real_backends.py",  # 80 s on Neo4j
-        "tests/integration/graph_db/test_kh_author_filter_real_backends.py",  # 75 s on Neo4j
-        # Moved out of the last shard once #7887 took test_unplaced[3]'s 15 minutes off shard 2 (Neo4j seconds in run 48944066198, shard 4).
-        "tests/integration/graph_db/test_restricted_page_search_real_backends.py",  # 114 s
-        "tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py",  # 90 s
-        "tests/integration/test_connector_delete_vector_cleanup_e2e.py",  # 82 s
-        "tests/integration/graph_db/test_record_diagnostics_provider_real_backends.py",  # 79 s
-        "tests/integration/graph_db/test_agent_engine_profile.py",  # 70 s
-        "tests/integration/graph_db/test_knowledge_hub_file_size_fallback.py",  # 63 s
-        "tests/integration/graph_db/test_hidden_collection_grep_scope_real_backends.py",  # 48 s
+        "tests/integration/graph_db/test_people_candidates_real_backends.py",  # 2 / 2 s
+        "tests/integration/graph_db/test_records_matching_real_backends.py",  # 3 / 3 s
+        "tests/integration/graph_db/test_kh_author_filter_real_backends.py",  # 92 / 27 s
+        # Moved out of the last shard (Neo4j / ArangoDB seconds of each file in run 48950648844, a file's time being from the last progress line of the file before it to its own last).
+        "tests/integration/graph_db/test_restricted_page_search_real_backends.py",  # 115 / 151 s
+        "tests/integration/graph_db/test_kh_browse_arrow_property_real_backends.py",  # 19 / 40 s
+        "tests/integration/test_connector_delete_vector_cleanup_e2e.py",  # 3 / 2 s
+        "tests/integration/graph_db/test_record_diagnostics_provider_real_backends.py",  # 1 / 1 s
+        "tests/integration/graph_db/test_agent_engine_profile.py",  # 4 / 1 s
+        "tests/integration/graph_db/test_knowledge_hub_file_size_fallback.py",  # 16 / 2 s
+        "tests/integration/graph_db/test_hidden_collection_grep_scope_real_backends.py",  # 0 / 1 s
+        # Balanced from run 48950648844: shard 4 ran 26 min on Neo4j and 33 min on ArangoDB of tests, shards 2 and 3 7 to 16.
+        "tests/integration/graph_db/test_agent_people_real_backends.py",  # 90 / 108 s
+        "tests/integration/graph_db/test_arango_edge_race_processes.py",  # - / 134 s
+        "tests/integration/graph_db/test_kh_split_numbered_pages_real_neo4j.py",  # 92 / - s
+        "tests/integration/graph_db/test_record_filter_review_real_backends.py",  # 68 / 168 s
+        "tests/integration/test_demo_people_graph_e2e.py",  # 82 / 199 s
     ),
     3: (
         "tests/integration/test_tool_bounds_neo4j_e2e.py",  # 5.1 / 0
@@ -74,11 +80,14 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_kh_declared_group_cross_connector_real_backends.py",  # 0.7 / 0.1
         "tests/integration/graph_db/test_jira_issue_security_real_backends.py",  # 0.6 / 0.4
         "tests/integration/graph_db/test_permitted_entity_records_differential.py",  # 0.1 / 1.9
-        "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 103 s on Neo4j
-        "tests/integration/graph_db/test_people_lookup_real_backends.py",  # 96 s on Neo4j
-        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # shard 3 for headroom (shard 3 ran 10 min of tests in run 48864300831; this file about 6.5 min there)
-        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # shard 3 for headroom (see above)
-        "tests/integration/graph_db/test_people_filter_real_backends.py",  # 65 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 64 / 47 s
+        "tests/integration/graph_db/test_people_lookup_real_backends.py",  # 78 / 68 s
+        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # 296 / 140 s
+        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # 42 / 51 s
+        "tests/integration/graph_db/test_people_filter_real_backends.py",  # 34 / 12 s
+        # Balanced from run 48950648844 (see shard 2).
+        "tests/integration/graph_db/test_knowledge_read_matrix.py",  # 50 / 140 s
+        "tests/integration/graph_db/test_waiting_record_pages_real_backends.py",  # 30 / 66 s
     ),
 }
 
