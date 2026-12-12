@@ -1,13 +1,50 @@
 import json
 import logging
+import os
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
 from aiobotocore.credentials import AioDeferredRefreshableCredentials
 from aiobotocore.session import AioSession
+from botocore.config import Config
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+
+# Sends every S3 and STS call of the S3 connector to one S3-compatible endpoint
+# (the integration tests' simulator) instead of AWS. Unset, the clients are built
+# exactly as before. It is the deployment's setting, not a connector field: an
+# admin who may add a connector must not be able to aim it at any host. It is not
+# AWS_ENDPOINT_URL_S3, which botocore and the storage service already read, so
+# the connector and PipesHub's own storage can point at different places.
+S3_ENDPOINT_URL_ENV = "S3_CONNECTOR_ENDPOINT_URL"
+
+
+def s3_endpoint_url() -> str | None:
+    """The endpoint override, or None when it is unset or blank."""
+    return os.getenv(S3_ENDPOINT_URL_ENV, "").strip() or None
+
+
+def s3_client_kwargs(config: Config | None = None) -> dict[str, Any]:
+    """Arguments for ``create_client('s3')``: ``config`` alone without the override.
+
+    With it, path-style addressing: an endpoint such as http://s3-sim:5000 has no
+    <bucket>.<host> names to answer virtual-hosted requests on.
+    """
+    endpoint_url = s3_endpoint_url()
+    if endpoint_url is None:
+        return {} if config is None else {"config": config}
+    path_style = Config(s3={"addressing_style": "path"})
+    return {
+        "endpoint_url": endpoint_url,
+        "config": path_style if config is None else config.merge(path_style),
+    }
+
+
+def sts_client_kwargs() -> dict[str, Any]:
+    """Arguments for ``create_client('sts')``: the same endpoint, so AssumeRole goes where the S3 calls go."""
+    endpoint_url = s3_endpoint_url()
+    return {} if endpoint_url is None else {"endpoint_url": endpoint_url}
 
 
 def create_aio_session(
@@ -87,7 +124,7 @@ class S3RESTClientViaAccessKey:
     async def get_s3_client(self) -> object:
         """Get an S3 client context manager from the aiobotocore session"""
         session = self.get_session()
-        return session.create_client('s3')
+        return session.create_client('s3', **s3_client_kwargs())
 
     def get_bucket_name(self) -> Optional[str]:
         """Get the configured bucket name"""
@@ -137,7 +174,7 @@ class S3RESTClientViaAssumeRole(S3RESTClientViaAccessKey):
         if self.external_id:
             kwargs["ExternalId"] = self.external_id
         base_session = create_aio_session(self.access_key_id, self.secret_access_key, self.region_name)
-        async with base_session.create_client("sts") as sts:
+        async with base_session.create_client("sts", **sts_client_kwargs()) as sts:
             credentials = (await sts.assume_role(**kwargs))["Credentials"]
         return {
             "access_key": credentials["AccessKeyId"],

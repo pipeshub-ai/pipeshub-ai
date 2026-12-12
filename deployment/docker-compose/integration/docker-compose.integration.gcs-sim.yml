@@ -1,0 +1,46 @@
+# Cloud Storage simulator for the gcs suite (integration-tests/connectors/gcs). An override, used after the stack's
+# own file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.gcs-sim.yml up -d
+#
+# The simulator is pipeshub-ai/connectors-simulator's gcs source: the JSON API (/storage/v1, uploads, downloads),
+# path-style /<bucket>/<object> for V4 signed URLs, IAM checked, and Google's OAuth token endpoint (/token). It starts
+# with no generated buckets: gcs-sim/fixtures.yaml declares the suite's project, service account and bucket, as the
+# real one is provisioned out of band (the suite never creates or deletes buckets).
+#
+# The connector signs in the way it does against Google: the suite hands it a service-account key made for the run
+# whose token_uri is gcs-sim's /token (integration-tests/connectors/gcs/gcs_sim.py). pipeshub-ai reaches gcs-sim
+# through STORAGE_EMULATOR_HOST, which google-cloud-storage uses in place of storage.googleapis.com while keeping the
+# credentials it is given. Signed URLs take the same host, so the connector downloads content from gcs-sim too. The
+# test process seeds and clears objects on the published port (integration-tests/connectors/gcs_sim.env).
+#
+# STORAGE_EMULATOR_HOST covers the whole container, so no suite that needs the real Cloud Storage can run on this
+# stack. Nothing else in pipeshub-ai uses google-cloud-storage: the Drive and Gmail connectors use googleapiclient.
+services:
+  gcs-sim:
+    image: ${GCS_SIM_IMAGE:-pipeshub/connectors-simulator:it}
+    restart: always
+    command: ["gcs"]
+    environment:
+      CONNSIM_SOURCES: gcs
+      CONNSIM_SEED: "42"
+      CONNSIM_PRESET: small
+      # Resumable upload sessions live in one process.
+      CONNSIM_WORKERS: "1"
+      # No generated buckets or objects: the simulator holds only what the fixture file declares.
+      CONNSIM_GCS_BUCKETS: "0"
+      CONNSIM_GCS_OBJECTS: "0"
+      CONNSIM_GCS_FIXTURES: /fixtures/gcs.yaml
+    volumes:
+      - ./gcs-sim/fixtures.yaml:/fixtures/gcs.yaml:ro
+    # Not 8101-8103, 8106, 8107, 8109, 8110, 8112 or 8118: the other simulators publish those in the same stack.
+    ports:
+      - "127.0.0.1:8113:80"
+    mem_limit: 512m
+
+  pipeshub-ai:
+    environment:
+      - STORAGE_EMULATOR_HOST=http://gcs-sim
+    depends_on:
+      gcs-sim:
+        condition: service_healthy

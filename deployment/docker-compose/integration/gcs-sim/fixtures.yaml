@@ -1,0 +1,25 @@
+# The gcs suite's fixed world for the connectors-simulator gcs service (CONNSIM_GCS_FIXTURES in
+# docker-compose.integration.gcs-sim.yml). Loaded with CONNSIM_GCS_BUCKETS=0 and CONNSIM_GCS_OBJECTS=0, so the
+# simulator holds only this.
+projects:
+  # integration-tests/connectors/gcs/gcs_sim.py PROJECT_ID: the connector lists this project's buckets.
+  - id: pipeshub-gcs-sim
+    number: "123456789012"
+service_accounts:
+  # The suite makes a new key for this account on every run (gcs_sim.service_account_json), so the simulator does not
+  # check its signature; everything else about the sign-in (JWT bearer grant, claims, lifetime) is checked.
+  - email: pipeshub-gcs-it@pipeshub-gcs-sim.iam.gserviceaccount.com
+    project: pipeshub-gcs-sim
+    verify_signature: false
+    roles: [roles/storage.admin]
+buckets:
+  # connector_lifecycle.GCS_BUCKET_NAME. The test process uses anonymous credentials (gcs_storage_helper.py), which
+  # are allUsers, as on Cloud Storage: an anonymous caller writes only where allUsers holds a write role.
+  - name: pipeshub_integration_test
+    project: pipeshub-gcs-sim
+    location: US
+    ubla: true
+    pap: inherited
+    iam:
+      - role: roles/storage.objectAdmin
+        members: [allUsers]
