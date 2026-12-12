@@ -3,6 +3,6 @@
   "private": true,
   "description": "The standalone Node image's pm2, installed with npm ci from this lock.",
   "dependencies": {
-    "pm2": "7.1.1"
+    "pm2": "7.1.4"
   }
 }
