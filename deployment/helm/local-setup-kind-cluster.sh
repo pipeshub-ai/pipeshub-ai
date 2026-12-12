@@ -353,8 +353,7 @@ echo "Helm deploy complete."
 echo ""
 
 echo "Verifying pod readiness..."
-kubectl wait --namespace "${NAMESPACE}" --for=condition=Ready pods \
-  -l "app.kubernetes.io/instance=${RELEASE_NAME}" --timeout=1200s
+wait_for_release_ready "${RELEASE_NAME}" "${NAMESPACE}" 20m
 echo "All release pods are Ready."
 echo ""
 

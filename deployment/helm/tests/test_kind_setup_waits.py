@@ -140,5 +140,43 @@ class KindSetupWaits(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
 
 
+    def test_final_readiness_ignores_a_terminating_pod_of_an_old_revision(self) -> None:
+        # After helm upgrade the old parsing pod stays Terminating (never Ready). A fake cluster whose
+        # `kubectl wait` over all pods times out on it, as the real one did, while rollout status is
+        # judged on the current revision and succeeds.
+        docs = render("--set", "parsing.enabled=true")
+        text = SCRIPT.read_text()
+        section = text[text.index('echo "Verifying pod readiness..."'): text.index('echo "All release pods are Ready."')]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            (tmp_dir / "bin").mkdir()
+            kubectl = tmp_dir / "bin" / "kubectl"
+            kubectl.write_text(KUBECTL.replace(
+                "  rollout)",
+                '  wait) echo "timed out waiting for the condition on pods/pipeshub-ai-parsing-old-0" >&2; exit 1 ;;\n  rollout)'))
+            kubectl.chmod(0o755)
+            workloads = [d for d in docs if d["kind"] in ("Deployment", "StatefulSet")]
+            (tmp_dir / "listing").write_text("".join(
+                f"{d['kind']}/{d['metadata']['name']} {d['metadata'].get('labels', {}).get('pipeshub.ai/workload', '')}\n"
+                for d in workloads))
+            (tmp_dir / "existing").write_text("".join(
+                f"{d['kind'].lower()}/{d['metadata']['name']}\n" for d in workloads))
+            (tmp_dir / "calls").write_text("")
+            harness = (f'set -euo pipefail\nRELEASE_NAME={RELEASE}\nNAMESPACE={NAMESPACE}\n'
+                       f'[ -f "{LIB}" ] && source "{LIB}"\n{section}')
+            proc = subprocess.run(
+                ["bash", "-c", harness],
+                env={**os.environ, "PATH": f"{tmp_dir / 'bin'}:{os.environ['PATH']}",
+                     "FAKE_LISTING": str(tmp_dir / "listing"), "FAKE_EXISTING": str(tmp_dir / "existing"),
+                     "FAKE_CALLS": str(tmp_dir / "calls")},
+                capture_output=True, text=True)
+            calls = (tmp_dir / "calls").read_text().splitlines()
+        self.assertEqual(proc.returncode, 0, f"readiness failed on a terminating old pod:\n{proc.stderr}")
+        waited = {c.split()[2] for c in calls if c.startswith("rollout status")}
+        self.assertIn(f"deployment/{RELEASE}", waited, "the app must be part of the final readiness check")
+        self.assertIn(f"deployment/{RELEASE}-parsing", waited)
+        self.assertFalse([c for c in calls if c.startswith("wait")], "no all-pods kubectl wait")
+
+
 if __name__ == "__main__":
     unittest.main()
