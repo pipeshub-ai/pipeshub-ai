@@ -50,7 +50,7 @@ NAMED: dict[int, tuple[str, ...]] = {
     ),
     2: (
         "tests/integration/graph_db/test_partial_write_failures_real_backends.py",  # 5.2 / 0.3
-        "tests/integration/test_tool_bounds_unplaced_members_neo4j_e2e.py",  # 1.9 / 0
+        "tests/integration/test_tool_bounds_unplaced_members_neo4j_e2e.py",  # 1.9 / 0 in November; test_unplaced[3] ran 900 s (timeout) in run 48864300831 until the tool-bounds listings walked by cursor (#7887)
         "tests/integration/graph_db/test_graph_view_paging_real_backends.py",  # 1.3 / 1.1
         "tests/integration/graph_db/test_kb_delete_real_backends.py",  # 0.6 / 0.9
         # The author-filter suites #7203 added (4d325ebe0d); in the last shard, which takes every file not named, they took it past the 45-min limit.
@@ -76,8 +76,8 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_permitted_entity_records_differential.py",  # 0.1 / 1.9
         "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 103 s on Neo4j
         "tests/integration/graph_db/test_people_lookup_real_backends.py",  # 96 s on Neo4j
-        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # shard 3 since #7870's shard 2 ran 32 min (run 48864300831); 153 s on Neo4j
-        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # shard 3 since #7870's shard 2 ran 32 min (run 48864300831); 71 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # shard 3 for headroom (shard 3 ran 10 min of tests in run 48864300831; this file about 6.5 min there)
+        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # shard 3 for headroom (see above)
         "tests/integration/graph_db/test_people_filter_real_backends.py",  # 65 s on Neo4j
     ),
 }
