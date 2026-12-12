@@ -1950,7 +1950,7 @@ export function CollapsibleActivitySection({
   }
   // A card typed past ends the wait without this run ending: the open box folds when the reply's run ends, in that
   // run's end-of-run hold, so the reply's question does not move while its answer streams. Only that run: the reader's
-  // own toggle, or a later run, never folds it. A reply that arrives with no run going (typed in another tab) folds now.
+  // own toggle, or a later run, never folds it. A reply that arrives with no run of it going anywhere (typed in another tab) folds now.
   const [wasReplied, setWasReplied] = useState(replied);
   const [owesFold, setOwesFold] = useState(false);
   if (wasReplied !== replied) {

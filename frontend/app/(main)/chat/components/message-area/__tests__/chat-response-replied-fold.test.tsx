@@ -77,4 +77,17 @@ describe('ChatResponse: a question card typed past in the chat', () => {
     rerender(row({ isLastMessage: false, persistedAskUserQuestion: { ...PAYLOAD, repliedInChat: true } }));
     expect(steps().getAttribute('aria-expanded')).toBe('false');
   });
+
+  it('stays open while the reply\'s run goes on where this page does not stream it, and folds when it ends', () => {
+    slot({ pendingAskUserQuestion: { assistantMessageId: 'reply-1', payload: PAYLOAD, answers: {}, status: 'pending' } });
+    const { rerender } = render(row({ isLastMessage: true }));
+
+    // The card comes in replied while the server still runs the reply, which this page does not stream.
+    slot({ pendingAskUserQuestion: null, remoteRunInProgress: true });
+    rerender(row({ isLastMessage: false, persistedAskUserQuestion: { ...PAYLOAD, repliedInChat: true } }));
+    expect(steps().getAttribute('aria-expanded')).toBe('true');
+
+    slot({ remoteRunInProgress: false });
+    expect(steps().getAttribute('aria-expanded')).toBe('false');
+  });
 });

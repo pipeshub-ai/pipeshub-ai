@@ -101,7 +101,7 @@ import { CardSendNotice } from './card-send-notice';
 import { SentPasteChip } from './sent-paste-chip';
 import { AnswerFailed } from './answer-failed';
 import { RunErrorCard } from './run-error-card';
-import { chatSlots } from '@/config';
+import { chatExtension, chatSlots } from '@/config';
 import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
 import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
@@ -617,7 +617,11 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   // A card typed past in the chat: its box folds when the reply's run ends, so this row follows the chat's runs.
   const repliedInChat = Boolean(persistedAskUserQuestion?.repliedInChat);
-  const chatRunning = useChatStore((s) => repliedInChat && Boolean(answerSlotId && s.slots[answerSlotId]?.isStreaming));
+  const chatRunning = useChatStore((s) => {
+    const slot = repliedInChat && answerSlotId ? s.slots[answerSlotId] : undefined;
+    // Its run may go on where this page streams nothing: the server's, or another member's in a group chat.
+    return Boolean(slot && (slot.isStreaming || slot.remoteRunInProgress || chatExtension.slot.runGoing(slot)));
+  });
 
   const pendingApprovals = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.pendingApprovals : undefined
