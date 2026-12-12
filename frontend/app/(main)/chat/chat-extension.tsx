@@ -15,6 +15,7 @@ import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
 import { selectAgentHarnessEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useAuthStore } from '@/config';
+import { useUserStore } from '@/lib/store/user-store';
 import { createChatShareAdapter } from './share-adapter';
 import type {
   AppliedFilterNode,
@@ -334,7 +335,13 @@ export const defaultChatExtension: ChatExtension = {
     approvalCarriesOn: () => true,
     questionClosesCard: () => false,
     typedReplyClosesCard: () => true,
-    restoresFiltersOf: () => true,
+    // The composer takes back only the viewer's own last question: one that names another author is not theirs, and
+    // one that names none is its owner's.
+    restoresFiltersOf: (question, { isOwner }) => {
+      const author = (question as { author?: { userId?: string } | null }).author;
+      if (author === undefined) return isOwner;
+      return author !== null && author.userId === useUserStore.getState().profile?.userId;
+    },
   },
   stream: {
     begin: () => null,
@@ -637,8 +644,15 @@ export interface ChatResponseExtension {
   askedByViewer?: boolean;
   /** Who answers the approval card instead of the conversation's owner: this person, or the viewer when `null`. */
   approvalCardReadOnlyFor?: { name: string | null } | null;
+  /** Whom the run's questions were put to, by name, when not the reader: "Asked Maya a question". Unset: "you". */
+  askedName?: string;
   /** The approval card in this reply still waits, or was passed over. Unset: it waits on the latest reply alone. */
   approvalCardWaits?: boolean;
+  /**
+   * The question card in this reply still waits on its asker: a new question of theirs passes it over, anyone else's
+   * does not. Unset: it waits on the latest reply alone (UXINT-5 D6).
+   */
+  askCardWaits?: boolean;
   /** When the asker's next question passed the approval card over (epoch ms). Unset: not known. */
   approvalCardClosedAt?: number;
   /** The approval card can be read but not answered yet; the text says why. */

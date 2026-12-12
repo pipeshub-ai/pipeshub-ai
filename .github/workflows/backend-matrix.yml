@@ -56,6 +56,8 @@ on:
       - 'backend/python/app/utils/db_query_log.py'
       # The start-up backfill of a code path's scope runs against each graph store (tests/integration/graph_db/*code_path_scope*).
       - 'backend/python/app/migrations/code_path_scope_migration.py'
+      # The one-time re-index of GitLab tickets and merge requests (tests/integration/graph_db/test_gitlab_system_notes_requeue_real_backend.py).
+      - 'backend/python/app/migrations/gitlab_system_notes_requeue.py'
       - 'backend/python/app/core/org_jobs.py'
       # The startup removal of the creator-to-admin link, and the connectors whose credentials act as an admin account: their real-store tests.
       - 'backend/python/app/migrations/workspace_admin_link_migration.py'
@@ -123,6 +125,11 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
       - 'backend/python/tests/integration/coordination/**'
       - 'backend/python/tests/support/membership_*.py'
       - 'backend/python/tests/integration/kv/**'
@@ -141,6 +148,24 @@ on:
       - 'backend/python/tests/support/it_backends.py'
       - 'backend/python/app/modules/named_entities/**'
       - 'backend/python/app/modules/retrieval/entity_permissions.py'
+      # graph_db/test_people_{candidates,filter}_real_backends.py write the oracle's world through the provider
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      # graph_db/test_agent_people_real_backends.py resolves the knowledge tools' people argument on the stores
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # graph_db/test_search_with_filters_parity_real_backends.py holds the search's scope to its goldens, and
+      # graph_db/test_restricted_page_search_real_backends.py runs the search under people on the stores
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # graph_db/test_record_filter_{oracle,driver}_real_backends.py run the record-filter engine and both its drivers
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      # graph_db/test_search_under_filters_e2e_real_backends.py runs search, grep and titles end to end
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      - 'backend/python/app/agents/actions/storage_search/storage_search.py'
       - 'backend/python/tests/support/record_access_contract.py'
       - 'backend/python/tests/support/knowledge_read_*.py'
       - 'backend/python/app/harness/knowledge/**'
@@ -214,11 +239,13 @@ on:
       - 'backend/python/tests/unit/attempt_start.py'
       - 'backend/python/tests/unit/agents/adapter/conftest.py'
       - 'backend/python/tests/unit/agents/adapter/support/scripted_transport.py'
+      - 'backend/python/tests/unit/connectors/api/test_router_update_config.py'
       - 'backend/python/tests/unit/agents/actions/knowledge_graph/policy_fakes.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/bodies.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/fake_storage.py'
       - 'backend/python/tests/unit/connectors/sources/localKB/push/image_harness.py'
       - 'backend/python/tests/unit/connectors/sources/test_connector_workflow_integration.py'
+      - 'backend/python/tests/unit/migrations/test_gitlab_system_notes_requeue.py'
       - 'backend/python/tests/unit/modules/entity_resolution/conftest.py'
       - 'backend/python/tests/unit/modules/indexing/test_entity_index_rebuild.py'
       - 'backend/python/tests/unit/modules/indexing/sweep_world.py'
@@ -450,6 +477,14 @@ jobs:
             tests: tests/integration/kv
             select: etcd or postgres
             kv_postgres: true
+          # The GitHub Teams simulator suite on the PostgreSQL graph store (a migrated database, started below; no compose
+          # file). It runs under the graph suite's path filter. The Neo4j and ArangoDB legs run it inside the graph shards.
+          - suite: graph
+            backend: postgres
+            tests: tests/integration/github_teams
+            select: postgres
+            pg: true
+            pg_db: pipeshub_github_teams
           - suite: kv
             backend: redis
             compose: integration/docker-compose.integration.kv.yml
@@ -542,8 +577,8 @@ jobs:
         working-directory: backend/nodejs/apps
         run: npm ci --ignore-scripts
 
-      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case)
-        if: env.SUITE_RUNS == 'true' && matrix.kv_postgres
+      - name: Start and migrate PostgreSQL (the kv suite's PostgreSQL case, the GitHub Teams PostgreSQL leg)
+        if: env.SUITE_RUNS == 'true' && (matrix.kv_postgres || matrix.pg)
         env:
           IMAGE: pgvector/pgvector:0.8.7-pg17-bookworm@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
         run: |
@@ -553,12 +588,12 @@ jobs:
           python -m venv "$RUNNER_TEMP/migrate-venv"
           "$RUNNER_TEMP/migrate-venv/bin/pip" install --require-hashes --no-deps -r backend/db/requirements.lock
           # an assignment, not eval "$(...)": a failing helper fails the step instead of leaving the variables empty
-          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh pipeshub_kv)
+          vars=$(PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" PG_ADMIN_URL=postgresql://postgres@127.0.0.1:5442/postgres scripts/prepare_pg_test_db.sh "${{ matrix.pg_db || 'pipeshub_kv' }}")
           eval "$vars"
           for v in PG_CORE_URL PG_NODE_URL PG_POOLER PG_RUNTIME_SERVICE; do test -n "${!v}"; echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Start ${{ matrix.backend }}
-        if: env.SUITE_RUNS == 'true'
+        if: env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -578,7 +613,10 @@ jobs:
           fi
           # shellcheck disable=SC2086
           # redis_restart tests restart their own AOF container; they are run by hand (see the marker in pytest.ini).
-          pytest $TESTS -m "integration and not redis_restart" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
+          # The people filter's generated worlds: 3 per pull request, 200 fresh ones each night.
+          # A stress test skips unless asked for, and a skip fails the next step: test_people_lookup_real_backends.py::test_broad_prefix_at_scale is one.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
+          pytest $TESTS -m "integration and not redis_restart and not stress" -k "$SELECT" -v -rs --timeout=300 --junitxml="$REPORT"
 
       - name: Fail if anything skipped
         if: env.SUITE_RUNS == 'true'
@@ -605,7 +643,7 @@ jobs:
           EOF
 
       - name: Dump service logs
-        if: failure() && env.SUITE_RUNS == 'true'
+        if: failure() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()
@@ -613,7 +651,7 @@ jobs:
           docker compose "${files[@]}" logs --no-color --timestamps
 
       - name: Tear down
-        if: always() && env.SUITE_RUNS == 'true'
+        if: always() && env.SUITE_RUNS == 'true' && matrix.compose
         working-directory: deployment/docker-compose
         run: |
           files=()

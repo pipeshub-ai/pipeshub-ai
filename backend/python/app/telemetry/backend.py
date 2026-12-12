@@ -18,7 +18,7 @@ from prometheus_client import (
     generate_latest,
 )
 
-from app.telemetry.flag import telemetry_collecting, telemetry_enabled
+from app.telemetry.flag import record_if_collecting, telemetry_enabled
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -62,11 +62,6 @@ class MetricsBackend(ABC):
         ...
 
 
-def _child(metric: Counter | Gauge | Histogram, labels: Sequence[str]) -> Counter | Gauge | Histogram:
-    """The series to write: ``labels()`` raises on a metric declared without labels."""
-    return metric.labels(*labels) if labels else metric
-
-
 def _zero(metric: Counter | Gauge | Histogram) -> None:
     """Reset a metric declared without labels, which has no ``clear()``."""
     for attr in ("_value", "_sum"):
@@ -82,9 +77,8 @@ class _PromCounter:
         self._metric = metric
 
     def inc(self, *labels: str, value: float = 1.0) -> None:
-        if not telemetry_collecting():
-            return
-        _child(self._metric, labels).inc(value)
+        # An unlabelled instrument (``labels=[]``) has no children: it is its own series.
+        record_if_collecting(lambda: (self._metric.labels(*labels) if labels else self._metric).inc(value))
 
 
 class _PromGauge:
@@ -92,9 +86,7 @@ class _PromGauge:
         self._metric = metric
 
     def set(self, *labels: str, value: float) -> None:
-        if not telemetry_collecting():
-            return
-        _child(self._metric, labels).set(value)
+        record_if_collecting(lambda: (self._metric.labels(*labels) if labels else self._metric).set(value))
 
     def clear(self) -> None:
         self._metric.clear()
@@ -105,9 +97,7 @@ class _PromHistogram:
         self._metric = metric
 
     def observe(self, *labels: str, value: float) -> None:
-        if not telemetry_collecting():
-            return
-        _child(self._metric, labels).observe(value)
+        record_if_collecting(lambda: (self._metric.labels(*labels) if labels else self._metric).observe(value))
 
 
 class PrometheusBackend(MetricsBackend):

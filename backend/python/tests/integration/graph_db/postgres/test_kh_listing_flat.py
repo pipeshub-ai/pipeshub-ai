@@ -10,10 +10,7 @@ import secrets
 import asyncpg
 import pytest
 
-from app.exceptions.graph_db_exceptions import (
-    KnowledgeHubListingNotReady,
-    KnowledgeHubListingTooLarge,
-)
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_listing
 from app.services.graph_db.postgres import permissions as permissions_module
 from app.services.graph_db.postgres.kg import listing as kgl
@@ -465,15 +462,18 @@ async def test_a_page_that_stops_early_says_where_and_the_walk_from_there_lists_
     assert ids == ["r0027", "r0028", "r0029"] and 0 in sizes
 
 
-async def test_what_a_group_that_hides_its_children_holds_is_not_listed_and_too_much_of_it_is_a_view_too_wide(pg_db, monkeypatch) -> None:
+async def test_what_a_group_that_hides_its_children_holds_is_not_listed_however_much_it_holds(pg_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await seed(p, pg_db, org, 6, hide=True)
     with ctx(org):
         page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
     assert [r["id"] for r in page["rows"]] == [] and page["total"] == 0      # the group is listed only if readable; its records are hidden
-    monkeypatch.setattr(kh_listing, "HIDDEN_MAX", 3)
-    with ctx(org), pytest.raises(KnowledgeHubListingTooLarge):
-        await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
+    # each row is decided by its own ancestors: no count of the hidden rows (readable or not) bounds the listing, so none refuses it
+    monkeypatch.setattr(kh_listing, "HIDDEN_MAX", 3, raising=False)
+    with ctx(org):
+        again = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=6), limit=10)
+    assert again["rows"] == [] and again["total"] == 0
+    assert not hasattr(kgl, "HIDDEN")
 
 
 async def seed_folder(p, db, org: str, kids: int, *, readable_kids: list[str], hide: bool = False) -> None:
@@ -637,10 +637,10 @@ async def test_every_listing_statement_reads_the_connector_by_an_index_and_never
         inside = f" AND r.sk = ANY({keys}::bigint[]) AND " + kgl.class_admit("r", sc, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()}, raw=True)
         # as the listing reads a scope (kh_listing): its rows by their keys (kgl.keyed_scope), the keys and the classes as conditions on top
         statements += [(f"scoped admitted {s} {d}", kgl.page_sql("name", s, d, inside, None, "true", kgl.keyed_scope(keys)), sc.values) for s in ("ASC", "DESC") for d in ("next", "prev")]
-        arrows = kgl.Params([org, [app_sk], []])
+        arrows = kgl.Params([org, [app_sk], app_sk])
         statements += [("arrows", kgl.arrows_sql(kgl.class_admit("c", arrows, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})), arrows.values)]
-        statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
-                       ("children", kgl.children_of_sql(""), [org, [app_sk], 20, []]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
+        statements += [("scan", kgl.scan_sql("", "$4"), [org, app_sk, 501, 0]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hides", kgl.HIDES, [org, app_sk]), ("hidden of", kgl.HIDDEN_OF, [org, [app_sk], app_sk]),
+                       ("children", kgl.children_of_sql(""), [org, [app_sk], 20, app_sk]), ("links", kh_listing.LINKS, [org, [app_sk]]), ("state", kgl.STATE, [org, "app1"]),
                        ("unplaced", kgl.UNPLACED, [org, [app_sk], "app1", 20]), ("hierarchy children", kgl.HIER_CHILDREN, [org, [app_sk], 20])]
         statements += [("classes", kg_read.CLASSES_AT, [org, app_sk, kh_listing.CLASS_MAX + 1])]
         statements += [("count", kgl.count_sql("", "$4", "$5", "$6", "$7"), [org, app_sk, 10_001, [1, 2], [3], ["x"], []]),
@@ -770,7 +770,7 @@ async def test_the_records_a_viewers_classes_admit_are_read_within_the_connector
         await con.execute("ANALYZE kg.records")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         await con.execute("SET enable_seqscan = off")      # as above: the gate is about which index bounds the read
-        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"]))
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"], None, ""))
         loose = plan_gate.unkeyed(plan, "records", r"app_sk")
         assert plan_gate.scans(plan, "records") and not loose, f"admitted records read by {loose}"
     finally:
@@ -831,10 +831,10 @@ async def test_the_hidden_rows_the_arrows_and_their_sample_read_by_key_and_never
             await con.execute("ANALYZE kg.records; ANALYZE kg.links; ANALYZE kg.node_keys")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         sks = [r["sk"] for r in await con.fetch("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND id = ANY($2::text[])", org, ["fold", "g1", "hid"])]
-        arrows = kgl.Params([org, sks, []])
-        statements = [("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]),
+        arrows = kgl.Params([org, sks, app_sk])
+        statements = [("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hides", kgl.HIDES, [org, app_sk]), ("hidden of", kgl.HIDDEN_OF, [org, sks, app_sk]),
                       ("arrows", kgl.arrows_sql(kgl.class_admit("c", arrows, {"plain": [1], "own": [2], "unvouched": [], "granted": ["x"], "walked": set()})), arrows.values),
-                      ("children", kgl.children_of_sql(), [org, sks, 200, []])]
+                      ("children", kgl.children_of_sql(), [org, sks, 200, app_sk])]
         for name, sql, args in statements:
             await con.execute("SET enable_seqscan = off")
             for kind, plan in (("custom", json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))), ("generic", await _generic_plan(con, sql))):

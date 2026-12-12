@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from app.utils import db_query_log
 from app.utils import graph_call_metrics as gcm
 from app.utils import indexing_timing as timing
 from tests.support.graph_call_overhead import clean_graph_metrics  # noqa: F401 (a fixture)
@@ -65,7 +66,8 @@ async def test_sample_names_the_provider_method_and_splits_time() -> None:
     assert row["p50_ms"] > 0
 
 
-async def test_forwarding_method_is_named_after_its_caller() -> None:
+async def test_forwarding_method_is_named_after_its_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(db_query_log, "_GRAPH_PROVIDERS", __name__)  # Provider stands in for a graph provider module
     await _provider().caller_of_forwarder("w1")
     assert _by_name("Provider.caller_of_forwarder")["count"] == 1
     assert not [r for r in gcm.snapshot()["statements"] if r["statement"].endswith("Provider.execute_query")]

@@ -22,7 +22,7 @@ class EventBuffer:
         with self._lock:
             # Checked under the lock: an event that raced an opt-out cannot outlive switch_off's drop.
             if not telemetry_collecting() or len(self._events) >= MAX_EVENTS:
-                return  # opted out, or drop on overflow
+                return  # not collecting, or drop on overflow
             self._events.append(event)
 
     def switch_off(self) -> None:

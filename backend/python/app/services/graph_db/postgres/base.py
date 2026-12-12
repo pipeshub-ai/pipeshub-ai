@@ -86,6 +86,11 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
 
 
+def _timeout_ms(timeout: float | None) -> int | None:
+    """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record

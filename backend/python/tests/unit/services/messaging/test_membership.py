@@ -82,15 +82,16 @@ class TestChecks:
 
     @staticmethod
     def _admin(described: list[Any]) -> MagicMock:
-        """Answers one described response per call, and fails a call for two or more groups the way aiokafka 0.14 does."""
         admin = MagicMock()
         admin.start, admin.close = AsyncMock(), AsyncMock()
         calls = iter(range(len(described) * 100))
 
         async def describe(groups: list[str]) -> list[Any]:
+            """One described response per call. A call for two or more groups fails, as aiokafka 0.14 does for a broken
+            answer."""
             if len(groups) > 1:
                 raise RuntimeError("Buffer underrun decoding string")
-            # one response per call; a list that holds fewer than the groups asked for repeats its last response
+            # A list holding fewer responses than the groups asked for repeats its last response.
             return [described[min(next(calls), len(described) - 1)]]
 
         admin.describe_consumer_groups = AsyncMock(side_effect=describe)
@@ -107,15 +108,28 @@ class TestChecks:
 
         assert await m.kafka_untagged(lambda: admin, ["g1", "g2"]) == ["indexing", "older-pod-1"]
         admin.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_kafka_describes_one_group_per_request(self) -> None:
+        """aiokafka 0.14 reads a v3 DescribeGroups answer with the v2 layout (no authorized_operations), so every group after
+        the first in one answer comes back shifted (error -32768, an empty name)."""
+        admin = self._admin([])
+        admin.describe_consumer_groups = AsyncMock(
+            side_effect=lambda groups: [self._described(1, (0, groups[0], [f"old-{groups[0]}"]))] if len(groups) == 1 else
+            [self._described(1, (0, groups[0], []), (-32768, "", []))],
+        )
+
+        assert await m.kafka_untagged(lambda: admin, ["g1", "g2"]) == ["old-g1", "old-g2"]
         assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
 
     @pytest.mark.asyncio
     async def test_kafka_one_failing_group_among_several_fails_the_check(self) -> None:
-        """Any failure still holds the readers: a later group's error is not lost behind a clean first one."""
+        """Any group's failure fails the check: a later group's error is not lost behind a clean first one."""
         admin = self._admin([self._described(1, (0, "g1", [])), self._described(1, (15, "g2", []))])
         with pytest.raises(RuntimeError, match="g2"):
             await m.kafka_untagged(lambda: admin, ["g1", "g2"])
         admin.close.assert_awaited_once()
+        assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
 
     @pytest.mark.asyncio
     async def test_kafka_a_describe_call_that_raises_for_a_later_group_fails_the_check(self) -> None:
@@ -133,18 +147,6 @@ class TestChecks:
         with pytest.raises(ConnectionError):
             await m.kafka_untagged(lambda: admin, ["g1", "g2"])
         admin.close.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_kafka_describes_one_group_per_request(self) -> None:
-        """aiokafka 0.14 reads a v3 DescribeGroups answer with the v2 layout (no authorized_operations), so every group after
-        the first in one answer comes back shifted (error -32768, an empty name)."""
-        admin = self._admin([])
-        admin.describe_consumer_groups = AsyncMock(
-            side_effect=lambda groups: [self._described(1, (0, groups[0], [f"old-{groups[0]}"]))] if len(groups) == 1 else
-            [self._described(1, (0, groups[0], []), (-32768, "", []))],
-        )
-
-        assert await m.kafka_untagged(lambda: admin, ["g1", "g2"]) == ["old-g1", "old-g2"]
         assert [c.args[0] for c in admin.describe_consumer_groups.await_args_list] == [["g1"], ["g2"]]
 
     @pytest.mark.asyncio

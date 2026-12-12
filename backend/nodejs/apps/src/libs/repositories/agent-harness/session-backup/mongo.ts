@@ -34,10 +34,19 @@ interface Selection {
 const escapeRegExp = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// A run stores its session id as its request named it, a session the server made stores lowercase hex: an id of the
+// ObjectId's shape is looked for in both spellings.
+const spellingsOf = (sessionId: string): string[] => {
+  const lower = objectIdOrNull(sessionId)?.toHexString();
+  return lower === undefined || lower === sessionId
+    ? [sessionId]
+    : [sessionId, lower];
+};
+
 const idsOf = (selection: Selection): Array<string | ObjectId> =>
   selection.session === null
-    ? [selection.sessionId]
-    : [selection.sessionId, selection.session];
+    ? spellingsOf(selection.sessionId)
+    : [...spellingsOf(selection.sessionId), selection.session];
 
 const orgIdsOf = (selection: Selection): Array<string | ObjectId> =>
   selection.org === null ? [selection.orgId] : [selection.orgId, selection.org];
@@ -54,8 +63,14 @@ const sessionDocuments = (selection: Selection): Filter<Document> => {
 
 /** In order: later selectors read what earlier ones found (run ids, stream ids, citation ids). */
 const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
-  ['agentRuns', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
-  ['sessionEvents', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
+  [
+    'agentRuns',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'sessionEvents',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'chatSessionMessages',
     (s) => ({
@@ -70,26 +85,41 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
   ],
   ['conversations', sessionDocuments],
   ['agentconversations', sessionDocuments],
-  ['agentNextRuns', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
-  ['agentEvents', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
+  [
+    'agentNextRuns',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'agentEvents',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'agentCommandReceipts',
     (s) => ({ orgId: s.orgId, runId: { $in: s.runIds } }),
   ],
   [
     'agentAdmissionReceipts',
-    (s) => ({ 'result.sessionId': s.sessionId, 'result.run.orgId': s.orgId }),
+    (s) => ({
+      'result.sessionId': { $in: spellingsOf(s.sessionId) },
+      'result.run.orgId': s.orgId,
+    }),
   ],
   [
     'agentSessionForks',
     (s) => ({
       orgId: s.orgId,
-      $or: [{ sourceSessionId: s.sessionId }, { forkSessionId: s.sessionId }],
+      $or: [
+        { sourceSessionId: { $in: spellingsOf(s.sessionId) } },
+        { forkSessionId: { $in: spellingsOf(s.sessionId) } },
+      ],
     }),
   ],
   [
     'agentJournalPayloads',
-    (s) => ({ orgId: s.orgId, 'owner.sessionId': s.sessionId }),
+    (s) => ({
+      orgId: s.orgId,
+      'owner.sessionId': { $in: spellingsOf(s.sessionId) },
+    }),
   ],
   ...(
     [
@@ -102,12 +132,20 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
     (s) => ({
       orgId: s.orgId,
       workspaceId: {
-        $regex: `^${escapeRegExp(sessionWorkspaceId(s.sessionId))}(?::|$)`,
+        $regex: `^(?:${spellingsOf(s.sessionId)
+          .map((id) => escapeRegExp(sessionWorkspaceId(id)))
+          .join('|')})(?::|$)`,
       },
     }),
   ]),
-  ['agentWorkspaceKeys', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
-  ['agentEventCounters', (s) => ({ orgId: s.orgId, sessionId: s.sessionId })],
+  [
+    'agentWorkspaceKeys',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
+  [
+    'agentEventCounters',
+    (s) => ({ orgId: s.orgId, sessionId: { $in: spellingsOf(s.sessionId) } }),
+  ],
   [
     'sessionStreamCounters',
     (s) => ({ orgId: s.orgId, streamId: { $in: s.streamIds } }),
@@ -119,6 +157,30 @@ const SELECTORS: ReadonlyArray<[string, (s: Selection) => Filter<Document>]> = [
 export const SESSION_BACKUP_SELECTED: readonly string[] = SELECTORS.map(
   ([name]) => name,
 );
+
+/** Where a backed-up document names its org, when not in `orgId`. */
+const ORG_PATHS: Readonly<Record<string, readonly string[]>> = {
+  citations: ['metadata', 'orgId'],
+  agentAdmissionReceipts: ['result', 'run', 'orgId'],
+};
+
+const orgOf = (name: string, document: Document): unknown => {
+  let value: unknown = document;
+  for (const key of ORG_PATHS[name] ?? ['orgId']) {
+    value = (value as Document | null | undefined)?.[key];
+  }
+  return value;
+};
+
+// As export selected them: an ObjectId by value (an archive made before export lowercased the id may name it in
+// capitals), a string exactly.
+const ofOrg = (org: unknown, manifestOrg: string): boolean => {
+  if (org instanceof ObjectId) {
+    const own = objectIdOrNull(manifestOrg);
+    return own !== null && org.equals(own);
+  }
+  return org === manifestOrg;
+};
 
 const objectIdOrNull = (value: string): ObjectId | null =>
   ObjectId.isValid(value) && /^[0-9a-f]{24}$/i.test(value)
@@ -141,10 +203,13 @@ export class MongoSessionBackup {
   constructor(private readonly db: Db) {}
 
   async export(
-    orgId: string,
+    givenOrgId: string,
     sessionId: string,
     directory: string,
   ): Promise<SessionBackupManifest> {
+    // An org id is stored as lowercase hex, and a string id matches exactly: one given in capitals would select only
+    // the ObjectId-keyed documents. A session id is kept as given: a run stores it as its request named it.
+    const orgId = objectIdOrNull(givenOrgId)?.toHexString() ?? givenOrgId;
     // The messages and citations are plaintext in the archive: only the operator who made it may read it.
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await chmod(directory, 0o700);
@@ -164,6 +229,9 @@ export class MongoSessionBackup {
         .find(select(selection))
         .toArray();
       this.learn(name, documents, selection);
+      // A restored stream is indexed again from its restored events (SESSION_BACKUP_COVERAGE: agentJournalRecordRefs).
+      if (name === 'sessionStreamCounters')
+        for (const doc of documents) delete doc['refsIndexed'];
       const text = documents
         .map((doc) => EJSON.stringify(doc, { relaxed: false }))
         .join('\n');
@@ -202,8 +270,14 @@ export class MongoSessionBackup {
         `not a ${SESSION_BACKUP_FORMAT} archive`,
       );
     }
-    const contents = new Map<string, string>();
+    const contents = new Map<string, Document[]>();
     for (const [name, entry] of Object.entries(manifest.collections)) {
+      if (!SESSION_BACKUP_SELECTED.includes(name)) {
+        throw new SessionBackupRefused(
+          'archive_format',
+          `${name} is not a collection this backup writes`,
+        );
+      }
       const text = await readFile(join(directory, `${name}.ndjson`), 'utf-8');
       if (archiveFileDigest(text) !== entry.sha256) {
         throw new SessionBackupRefused(
@@ -211,7 +285,23 @@ export class MongoSessionBackup {
           `${name} does not match the manifest`,
         );
       }
-      contents.set(name, text);
+      const documents =
+        text === ''
+          ? []
+          : text
+              .split('\n')
+              .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
+      if (
+        documents.some(
+          (document) => !ofOrg(orgOf(name, document), manifest.orgId),
+        )
+      ) {
+        throw new SessionBackupRefused(
+          'archive_corrupt',
+          `${name} holds a document of another organisation`,
+        );
+      }
+      contents.set(name, documents);
     }
     if (
       manifestDigest(manifest.collections, archiveFileDigest) !==
@@ -222,25 +312,21 @@ export class MongoSessionBackup {
         'the manifest digest does not match',
       );
     }
-    const present = await this.db
-      .collection('agentRuns')
-      .findOne({ orgId: manifest.orgId, sessionId: manifest.sessionId });
-    const events = await this.db
-      .collection('sessionEvents')
-      .findOne({ orgId: manifest.orgId, sessionId: manifest.sessionId });
+    const present = await this.db.collection('agentRuns').findOne({
+      orgId: manifest.orgId,
+      sessionId: { $in: spellingsOf(manifest.sessionId) },
+    });
+    const events = await this.db.collection('sessionEvents').findOne({
+      orgId: manifest.orgId,
+      sessionId: { $in: spellingsOf(manifest.sessionId) },
+    });
     if (present !== null || events !== null) {
       throw new SessionBackupRefused(
         'session_exists',
         'the target database already holds this session',
       );
     }
-    for (const [name, text] of contents) {
-      const documents =
-        text === ''
-          ? []
-          : text
-              .split('\n')
-              .map((line) => EJSON.parse(line, { relaxed: false }) as Document);
+    for (const [name, documents] of contents) {
       if (documents.length === 0) continue;
       if (ORG_STORES.has(name)) {
         // The org's keys may already be there (an earlier restore, the same org): never overwrite one.
@@ -250,7 +336,7 @@ export class MongoSessionBackup {
           await this.db
             .collection(name)
             .updateOne(
-              { _id: id },
+              { _id: id, orgId: document['orgId'] },
               { $setOnInsert: document },
               { upsert: true },
             );

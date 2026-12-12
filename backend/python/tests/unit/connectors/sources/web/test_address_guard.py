@@ -159,6 +159,30 @@ class TestPublicHttpsOnly:
         handler.assert_not_awaited()
 
 
+
+class TestHttpsOnly:
+    """A session whose requests carry a secret (an OAuth client's): every request, a redirect too, is https. The
+    address rule stays the deployment's: a self-hosted server on its network is still reached."""
+
+    @pytest.mark.parametrize("url", ["http://idp.example/token", "http://10.0.0.5/token"])
+    async def test_a_plain_http_request_is_refused_before_it_is_sent(self, url) -> None:
+        handler = AsyncMock()
+        with pytest.raises(UnsafeAddressError):
+            await address_guard._guard_request(TestPublicHttpsOnly._request(url), handler, allow_private=True, https_only=True)
+        handler.assert_not_awaited()
+
+    async def test_an_https_request_to_the_deployment_s_network_is_sent(self) -> None:
+        handler = AsyncMock(return_value="answer")
+        request = TestPublicHttpsOnly._request("https://10.0.0.5/token")
+        assert await address_guard._guard_request(request, handler, allow_private=True, https_only=True) == "answer"
+
+    async def test_the_session_s_middleware_refuses_http(self) -> None:
+        kwargs = address_guard.guarded_session_kwargs(allow_private=True, https_only=True)
+        async with aiohttp.ClientSession(**kwargs) as session:
+            with pytest.raises(UnsafeAddressError):
+                async with session.post("http://idp.invalid/token", data={"client_secret": "s"}):
+                    pass
+
 class TestGuardedResolver:
     async def test_refuses_a_private_answer(self, monkeypatch) -> None:
         resolver = GuardedResolver()

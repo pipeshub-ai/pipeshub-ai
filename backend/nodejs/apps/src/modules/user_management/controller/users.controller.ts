@@ -177,6 +177,7 @@ import {
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import { withoutHiddenEmail } from '../utils/hide-email';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.

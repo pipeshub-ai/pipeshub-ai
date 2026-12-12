@@ -129,8 +129,8 @@ async def test_a_retried_async_embedding_names_the_type_only(log) -> None:
             fn, max_retries=2, operation="aembed_query", service_name="retrieval",
         ) == "ok"
 
-    (note,) = [r for r in log.records if "retrying" in r.getMessage()]
-    assert note.error_type == "RateLimitError"
+    (note,) = [r for r in log.records if r.getMessage() == "embedding.retry"]
+    assert (note.error_type, note.attempt, note.max_attempts, note.service_name) == ("RateLimitError", 1, 2, "retrieval")
     assert_text_free(log.records, *SENTINELS)
 
 

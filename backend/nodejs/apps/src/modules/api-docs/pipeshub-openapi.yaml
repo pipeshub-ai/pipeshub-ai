@@ -1011,7 +1011,7 @@ components:
     LicenseView:
       type: object
       nullable: true
-      description: A licence as shown to an admin. Null where no licence fills the place.
+      description: A license as shown to an admin. Null where no license fills the place.
       additionalProperties: false
       required: [licenseId, licensee, type, seats, features, url, notForProduction, startDate, endDate, graceEndsAt]
       properties:
@@ -1026,11 +1026,11 @@ components:
         features:
           type: array
           items: { type: string }
-          description: What the licence turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
+          description: What the license turns on. A key with no `features` list at all gets its plan's (`permissionSync` and `sso` for every plan today); a key that has the list, a special deal, gets exactly what it names, so an empty list turns nothing on.
         url: { type: string, nullable: true }
         notForProduction:
           type: boolean
-          description: A development licence; every page says the installation is not for production use.
+          description: A development license; every page says the installation is not for production use.
         startDate: { type: string, format: date-time }
         endDate: { type: string, format: date-time }
         graceEndsAt: { type: string, format: date-time }
@@ -1055,7 +1055,7 @@ components:
           description: "Stripe's subscription status: `active`, `past_due` (a renewal declined, Stripe retrying), `canceled`, …"
         plan:
           type: string
-          example: enterprise_annual
+          example: business_annual
         seats:
           type: integer
         currentPeriodEnd:
@@ -1072,12 +1072,12 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
       properties:
         status:
           type: string
           enum: [none, pending, active, expiring, grace, expired]
-        # The licence in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
+        # The license in force, or for an expired installation the one that ended last. Under OpenAPI 3.0 a
         # sibling of $ref is ignored, so the null these two can hold is declared on LicenseView itself.
         license:
           $ref: '#/components/schemas/LicenseView'
@@ -1086,7 +1086,7 @@ components:
         permissionSync:
           type: object
           nullable: true
-          description: What the connectors are told. Null while no licence has ever started here, which they read as allowed.
+          description: What the connectors are told. Null while no license has ever started here, which they read as allowed.
           additionalProperties: false
           required: [allowed, until, status]
           properties:
@@ -1096,10 +1096,16 @@ components:
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).
+        hadPurchasedKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended included, was bought. The billing service gives no development key to an installation that has paid.
+        hadDevelopmentKey:
+          type: boolean
+          description: Whether any installed key that runs here, ended or not yet started included, is a development key. The billing service issues one only once per address and installation.
         upgradeGrace:
           type: object
           nullable: true
-          description: Set once licence enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
+          description: Set once license enforcement is on. When the upgrade grace ends (null when none is given), and whether the installation was using licensed features at the upgrade (null until the connectors report).
           additionalProperties: false
           required: [endsAt, affected]
           properties:
@@ -1109,14 +1115,14 @@ components:
           type: object
           nullable: true
           description: |
-            Null when nothing limits seats: no licence in force, or unlimited seats. Seats are held by every
+            Null when nothing limits seats: no license in force, or unlimited seats. Seats are held by every
             account that is not removed, invited ones included; service accounts hold none. Once the count goes
             above the seats, admins are warned for 14 days; after that new users are refused (those already here
-            keep working) until the count is back within the licence, which clears `overSince`.
+            keep working) until the count is back within the license, which clears `overSince`.
           additionalProperties: false
           required: [seats, used, over, overSince, refuseFrom, daysLeft, refusing]
           properties:
-            seats: { type: integer, description: The seats of the licence in force. }
+            seats: { type: integer, description: The seats of the license in force. }
             used: { type: integer, description: Accounts holding a seat now. }
             over: { type: integer, description: How many `used` is above `seats`; 0 when within. }
             overSince: { type: string, format: date-time, nullable: true, description: When the count first went above the seats; null when within. }
@@ -3647,8 +3653,14 @@ components:
           type: array
           maxItems: 500
           items: { type: string, maxLength: 512 }
-        filters: { type: object, additionalProperties: true }
-        appliedFilters: { type: object, additionalProperties: true }
+        filters:
+          allOf:
+            - $ref: '#/components/schemas/Filters'
+          description: >-
+            The chat turn's filters. `people` holds every knowledge search of the run, inside its
+            knowledge scope; a run that carries it waits for a server that applies it.
+        appliedFilters:
+          $ref: '#/components/schemas/AppliedFilters'
         attachments:
           type: array
           maxItems: 20
@@ -5493,7 +5505,7 @@ components:
             - `otp`: One-time password via email (6-digit, expires in 10 minutes)
             - `google`: Google OAuth 2.0
             - `microsoft`: Microsoft OAuth 2.0
-            - `samlSso`: SAML single sign-on, offered only while the install's licence key covers
+            - `samlSso`: SAML single sign-on, offered only while the install's license key covers
               SSO. It signs in through `/saml/signIn`, never `/userAccount/authenticate`, and must
               be a one-step sign-in
             - `github`: accepted and stored, but no sign-in flow implements it:
@@ -5502,7 +5514,7 @@ components:
             `oauth` (removed in 1.0) and `azureAd` (now `microsoft`) are refused when a policy is
             saved. A stored policy that still names one is read without it (`azureAd` reads as
             `microsoft`), with `password` added to the first step. A stored `samlSso` is kept
-            while the licence does not cover SSO and read without it until a key covers it; a
+            while the license does not cover SSO and read without it until a key covers it; a
             step it leaves with no other method offers `password` in its place.
       required:
         - type
@@ -5552,7 +5564,7 @@ components:
             type: string
           description: |
             Sign-in methods held back now, left out of `authMethods`: `samlSso` while the
-            install's licence key does not cover SSO. A saved policy keeps them.
+            install's license key does not cover SSO. A saved policy keeps them.
       required:
         - authMethods
     UpdateAuthMethodResponse:
@@ -13033,6 +13045,34 @@ components:
           description: |
             Sharing status (e.g. `private`, `shared`, `team`, `workspace`) when
             applicable; otherwise `null`.
+        author:
+          nullable: true
+          type: object
+          description: Who wrote the record. Record rows only; `null` or absent for apps, groups and folders, and when no author is known.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+        lastModifiedBy:
+          nullable: true
+          type: object
+          description: Who last changed the record. Record rows only; `null` or absent otherwise.
+          allOf:
+            - $ref: '#/components/schemas/KnowledgeHubPersonRef'
+    KnowledgeHubPersonRef:
+      type: object
+      description: A person of your organisation shown on a record. The name is never the email.
+      required:
+        - id
+        - isCurrentUser
+      properties:
+        id:
+          type: string
+          description: User or person node id.
+        name:
+          type: string
+          nullable: true
+        isCurrentUser:
+          type: boolean
+          description: True when the person is you.
     KnowledgeHubNodesResponse:
       type: object
       description: |
@@ -13257,6 +13297,12 @@ components:
                 connectorIds:
                   type: array
                   nullable: true
+                  items:
+                    type: string
+                authorIds:
+                  type: array
+                  nullable: true
+                  description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
                 indexingStatus:
@@ -13629,8 +13675,13 @@ components:
           description: Whether the agent may use deeper, higher-latency retrieval for this turn.
     Filters:
       type: object
+      nullable: true
       additionalProperties: false
       description: |
+        `null`, for `filters` or for any source list in it, means not given: the request runs as
+        if it were left out. On an agent turn that is the agent's own knowledge of that kind.
+        An empty list keeps its meaning: none of that kind. A `null` `people` is refused.
+
         What retrieval is narrowed to for a turn: whole apps, and selections below app
         level (record groups, folders, records). The keys are a union. For **org assistant**
         chat streams, send explicit lists. For **agent** chat streams, send explicit id lists,
@@ -13643,9 +13694,10 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys, and every id must
-        be a valid UUID. A key this schema does not list is refused with 400; the message names
-        the key and lists the allowed ones. A value of the wrong type is refused with 400 too.
+        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
+        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        A key this schema does not list is refused with 400; the message names the key and lists
+        the allowed ones. A value of the wrong type is refused with 400 too.
 
         A selection that covers more than the configured number of nodes (50,000 by default),
         or that touches a source still being prepared for folder-level search, is refused:
@@ -13656,6 +13708,7 @@ components:
       properties:
         apps:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13664,6 +13717,7 @@ components:
             Each element must be a valid UUID.
         kb:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13672,6 +13726,7 @@ components:
             Each element must be a valid UUID.
         recordGroups:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13681,6 +13736,7 @@ components:
             Each element must be a valid UUID.
         records:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13690,6 +13746,7 @@ components:
             Each element must be a valid UUID.
         recordsExact:
           type: array
+          nullable: true
           items:
             type: string
             pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
@@ -13814,21 +13871,77 @@ components:
                   type: number
                 max:
                   type: number
+        people:
+          type: array
+          minItems: 1
+          maxItems: 5
+          x-pipeshub-stability: experimental
+          items:
+            $ref: '#/components/schemas/PeopleFilterClause'
+          description: |
+            **Experimental.** Narrows results to records linked to the people named, by the role
+            each clause lists. A record must satisfy every clause (AND across clauses); inside a
+            clause it matches by any of the roles to any of the people (OR). Send 1 to 5 clauses.
+            The `ids` and `emails` of every clause count toward the 200-id limit of the request.
+            An empty array, an empty clause, an unknown role or a value over a limit is refused
+            with 400 and names the field. The server sorts and de-duplicates each clause's lists
+            and lower-cases emails.
         where:
           description: Reserved for the typed filter tree that will replace `entityFilters`; any value is refused with 400.
           not: {}
           x-speakeasy-ignore: true
+    PeopleFilterClause:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      description: |
+        One clause of `filters.people`. `roles` is required, and at least one of `ids`, `emails`
+        or `self: true` must be present. A clause with none of them, or with a key not listed
+        here, is refused with 400.
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: |
+            The roles the people may hold on a record, with no repeats. The server trims and
+            lower-cases each role before checking it.
+          items:
+            type: string
+            enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Person ids (a user id or a person id). Duplicates are removed.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+        emails:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Email addresses. The server trims and lower-cases them and removes duplicates.
+          items:
+            type: string
+            format: email
+            maxLength: 320
+        self:
+          type: boolean
+          description: |
+            `true` selects the caller. The server reads the caller from the access token; there is no
+            way to name another user here. `false` selects no one.
     AppliedFilterNode:
       type: object
       additionalProperties: false
       description: |
         A single filter node selected by the user (used for display/persistence of active
-        filters). The gateway refuses a node that lacks any of the four fields.
+        filters). Only `id` is required: a scope stored from a request's `filters` ids holds
+        the id alone, and such a node is accepted back on a later request. The web app sends
+        the display fields too.
       required:
         - id
-        - name
-        - nodeType
-        - connector
       properties:
         id:
           type: string
@@ -13858,6 +13971,14 @@ components:
         Rich filter state selected by the user, used for display and persistence only.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
+        On a saved user message it is what the request sent as `appliedFilters`. When the
+        request sent none, it holds the ids the turn was narrowed to in `filters`, without
+        names, and it is absent when the request sent no `filters` either (in an agent chat:
+        the agent's own knowledge). A list the request left out stays absent (in an agent
+        chat: the agent's own sources of that kind, unless the scope selects record groups,
+        folders or records: then a left-out `apps` or `kb` is none of that kind, and the
+        lists sent are kept); an empty list stays empty (none of that kind). Its nodes may hold only `id`; such a node is accepted back on a later
+        request.
       properties:
         apps:
           type: array
@@ -13894,6 +14015,37 @@ components:
               - $ref: '#/components/schemas/AppliedFilterNode'
               - $ref: '#/components/schemas/RedactedSource'
           description: Applied record filter nodes selected alone
+        people:
+          type: array
+          maxItems: 5
+          description: |
+            The Author clauses the person picked, for display and replay. Never used for retrieval: the machine-readable
+            `filters.people` scopes the search. `labels` holds the display names the client chose, so a replayed chat shows
+            the same chips; the server does not read them to find a person.
+          items:
+            type: object
+            additionalProperties: false
+            required: [roles, ids, labels]
+            properties:
+              roles:
+                type: array
+                maxItems: 12
+                items:
+                  type: string
+                  enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
+              ids:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+              labels:
+                type: array
+                maxItems: 20
+                items:
+                  type: string
+                  maxLength: 200
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -14195,8 +14347,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14282,12 +14439,10 @@ components:
         - type: object
           description: |
             Request body for `POST /conversations/stream`. The public stream
-            requires an explicit universal execution mode; the legacy modes
+            runs in `agent` mode when `chatMode` is left out; the legacy modes
             the non-streaming route accepts are refused here. Unlike
             `POST /conversations/create`, a `query` of only whitespace is not
             refused: the turn runs and the conversation is titled with it.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14306,6 +14461,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -14470,12 +14627,10 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
             Unlike the non-streaming route, a `query` of only whitespace is
             accepted and starts a conversation.
-          required:
-            - chatMode
           properties:
             codingEngine:
               $ref: '#/components/schemas/NewChatCodingEngine'
@@ -14493,9 +14648,9 @@ components:
       additionalProperties: false
       description: |
         First turn of an agent conversation. Used as-is by the non-streaming
-        `POST /agents/{agentKey}/conversations`, where `chatMode` may be
-        omitted; `AgentStreamCreateConversationRequest` additionally requires
-        it. Unknown fields are stripped during validation, except
+        `POST /agents/{agentKey}/conversations`. `chatMode` may be omitted
+        here and on `AgentStreamCreateConversationRequest`; it defaults to
+        `quick`. Unknown fields are stripped during validation, except
         `previousConversations`: history is never accepted from the caller,
         so `previousConversations` with any value but an empty list (`null`,
         a string or an object included) is rejected with 400; an empty list
@@ -14529,6 +14684,17 @@ components:
             Optional retrieval scope (`apps` / `kb`) for this turn. Each id must
             be a valid UUID. Omit for agent defaults; send `{ "apps": [], "kb": [] }`
             to force no knowledge sources for this turn.
+            Omitted, or `null`, the turn searches the agent's own knowledge and nothing
+            else; a list left out of `filters` is all of the agent's sources of that kind,
+            unless `filters` selects record groups, folders or records: then a left-out
+            `apps` or `kb` is none of that kind, and the lists sent are kept.
+            Other ids the agent was not given are dropped, with one exception: in `kb`, a
+            hidden collection of the same organization (a project's file collection) is kept
+            when the caller holds a role on it. This holds for an agent that is not a service
+            agent and for a service agent bound to its own service account; an unbound service
+            agent drops it too. The search still runs with the permissions of the identity the
+            agent runs as, so it never returns what that identity cannot read. What the saved
+            user message carries as `appliedFilters` is described there.
         appliedFilters:
           allOf:
             - $ref: '#/components/schemas/AppliedFilters'
@@ -14657,8 +14823,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15071,8 +15242,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15104,12 +15280,10 @@ components:
           description: |
             Request body for
             `POST /conversations/{conversationId}/messages/stream`. The public
-            stream requires an explicit universal execution mode; the legacy
+            stream runs in `agent` mode when `chatMode` is left out; the legacy
             modes the non-streaming route accepts are refused here. Unlike the
             non-streaming route, a `query` of only whitespace is not refused:
             the turn runs with it.
-          required:
-            - chatMode
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'
@@ -15124,6 +15298,8 @@ components:
                 - agent
                 - internal_search
                 - web_search
+              default: agent
+              description: Execution mode. Omitted, the turn runs in `agent` mode.
             compareTurn:
               type: boolean
               description: |
@@ -15192,10 +15368,8 @@ components:
         - type: object
           description: |
             Request body for `POST /agents/{agentKey}/conversations/{conversationId}/messages/stream`.
-            `query` and `chatMode` are required; all other fields are
-            optional overrides. Unknown fields are stripped during validation.
-          required:
-            - chatMode
+            `query` is required; `chatMode` defaults to `quick`, as on the
+            non-streaming route. All other fields are optional overrides. Unknown fields are stripped during validation.
           properties:
             harness:
               $ref: '#/components/schemas/AssistantHarness'
@@ -15210,8 +15384,8 @@ components:
       description: |
         Follow-up turn on an agent conversation. Used as-is by the
         non-streaming `POST /agents/{agentKey}/conversations/{conversationId}/messages`,
-        where `chatMode` may be omitted; `AgentAddMessageStreamRequest`
-        additionally requires it. Unknown fields are stripped during validation.
+        `chatMode` may be omitted here and on `AgentAddMessageStreamRequest`;
+        it defaults to `quick`. Unknown fields are stripped during validation.
       required:
         - query
       properties:
@@ -15349,8 +15523,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -17313,8 +17492,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -17518,8 +17701,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         timeline:
           type: string
           enum: [created, modified, 'off']
@@ -17730,6 +17917,47 @@ components:
               nullable: true
             - type: integer
             - type: number
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the searcher may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
+    ResultPerson:
+      type: object
+      additionalProperties: false
+      description: A person named on a result, worked out for the reader. The name is the person's display name, never an email.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        isCurrentUser:
+          type: boolean
+          description: True only when this is the reader's own user.
     SemanticSearchTableRowHit:
       type: object
       additionalProperties: false
@@ -18428,6 +18656,11 @@ components:
         hideWeburl:
           type: boolean
           nullable: true
+        recordDeleted:
+          type: boolean
+          description: |
+            The record was deleted. The citation keeps its id, `chunkIndex`, `recordId` and position fields;
+            `content` is empty, `recordName` is empty and the other text fields are gone.
         connector:
           type: string
           nullable: true
@@ -18499,6 +18732,34 @@ components:
           format: date-time
           nullable: true
           description: When the cited record was last updated at its source.
+        sourceCreatedAtTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source created the record (epoch ms). Null when the source gave no date; never the sync time. A Collections upload's is its upload time unless the file carried its own.
+        sourceLastModifiedTimestamp:
+          type: integer
+          format: int64
+          nullable: true
+          description: When the source last changed the record (epoch ms). Null when the source gave no date; never the sync time.
+        location:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: The names of the folders above the record that the viewer may open, root first. Null when none can be shown or the calling app's limit does not cover the record's app whole.
+        author:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Added when the conversation is read, for the viewer and only for a record they can read; never stored. Who wrote the record (an AUTHORED_BY person). Null when none is recorded; absent when it could not be read.
+        lastModifiedBy:
+          allOf:
+            - $ref: '#/components/schemas/ResultPerson'
+          nullable: true
+          type: object
+          description: Who last changed the record (a LAST_MODIFIED_BY person). Null when none is recorded; absent when it could not be read.
     PersistedSemanticSearchCitation:
       type: object
       additionalProperties: false
@@ -22252,7 +22513,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`; gateway-generated root terminal events do not.
 
@@ -22311,7 +22572,7 @@ components:
 
         `event` carries the AG-UI type name and `data` is a JSON-encoded
         object that includes a `"type"` field matching `event`, plus
-        type-specific fields. The route requires `chatMode`.
+        type-specific fields. A request without `chatMode` runs in `quick`.
         Forwarded lifecycle events may carry `runId`, `threadId`, and
         `parentRunId`. Stable gateway-generated top-level outcomes:
 
@@ -23493,6 +23754,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+            - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
             ENABLE_SKILLS: true
@@ -24432,7 +24694,7 @@ components:
             ENABLE_NAMED_ENTITY_EXTRACTION, ENABLE_ARTIFACT_WRITE,
             ENABLE_ARTIFACT_READ_SHADOW, ENABLE_ARTIFACT_READ, ENABLE_USER_CONTEXT, ENABLE_RECORD_PREVIEW_CACHE,
             ENABLE_KH_SCOPE_LISTING, KNOWLEDGE_GRAPH_TOOLS, KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES,
-            KNOWLEDGE_GRAPH_RECORD_QUERY.
+            KNOWLEDGE_GRAPH_RECORD_QUERY, ENABLE_KNOWLEDGE_GRAPH_VIEW.
             ENABLE_BETA_CONNECTORS is hidden and never listed here.
           example: "ENABLE_MCP"
         label:
@@ -31465,6 +31727,20 @@ components:
                     type: string
         moreRecords:
           type: boolean
+    PersonOption:
+      type: object
+      description: A person the caller may pick in a people filter.
+      required: [id, name, isCurrentUser]
+      properties:
+        id:
+          type: string
+          description: The person's id, to send in `filters.people[].ids`.
+        name:
+          type: string
+          description: The person's name (a member's email when they have no name).
+        isCurrentUser:
+          type: boolean
+          description: True for the caller.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -31858,7 +32134,95 @@ components:
             type: string
           reason:
             type: string
-            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota]
+            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota, insufficient_space]
+    LocalRepoRefusal:
+      type: object
+      description: |
+        A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state is damaged is refused with `409` and
+        `state_unreadable` on every route; one written by a newer release of the server (a rolling upgrade) is refused with `503`, `Retry-After` and
+        `state_newer_release`, and nothing is changed. `GET /local-repos` lists either with `state: unreadable` and the same `error` and `reasonCode`, and
+        `DELETE` removes a damaged one.
+      properties:
+        detail:
+          type: object
+          properties:
+            reasonCode:
+              type: string
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, graph_unavailable, disk_full, state_unreadable, state_newer_release, repository_deleting, repository_limit]
+            message:
+              type: string
+            limit:
+              type: integer
+              description: With `too_many_entries`, the most entries one call may hold.
+            maxBodyBytes:
+              type: integer
+              description: With `body_too_large`, the request body limit.
+            maxBatchFiles:
+              type: integer
+              description: With `batch_too_large`.
+            maxBatchBytes:
+              type: integer
+              description: With `batch_too_large`.
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            reasonCode:
+              type: string
+    LocalRepoCommit:
+      type: object
+      description: |
+        The state of the build that publishes the pushed files. A commit returns at once with an `epoch`; the files are published when
+        `committedEpoch` reaches it. While `epoch` is above `committedEpoch`, the status `state` is `syncing` (or `failed`), never `ready`.
+      properties:
+        state:
+          type: string
+          enum: [idle, queued, building, failed]
+        epoch:
+          type: integer
+          description: The newest commit asked for.
+        committedEpoch:
+          type: integer
+          description: The newest commit published.
+        reason:
+          type: string
+          nullable: true
+          description: Why the build failed (`staged_bytes_missing`, `insufficient_space`, an error class).
+        heartbeatAt:
+          type: integer
+          nullable: true
+          description: Milliseconds since the epoch of the build's last sign of life.
+        progress:
+          type: object
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+    LocalRepoBudget:
+      type: object
+      description: What a push may still take from the volume, and the terms it is made of.
+      properties:
+        available:
+          type: integer
+          description: Bytes the volume has free for this service.
+        held:
+          type: integer
+          description: Bytes every repository of the server holds on disk.
+        reserve:
+          type: integer
+          description: What is kept for the other writers of the volume and for the largest step that must not fail.
+        budget:
+          type: integer
+          description: '`available` plus what this repository already holds, less `reserve`.'
+        terms:
+          type: object
+          additionalProperties: true
+          description: How the reserve was derived (`others`, `swing`, `growthBytesPerSecond`, `remainingSeconds`, `largestStep`, `source`, `ownHeld`).
     LocalRepoStatus:
       type: object
       properties:
@@ -31870,10 +32234,12 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, partial, failed, stuck]
+          enum: [empty, syncing, indexing, ready, failed, stuck, unreadable, unavailable]
+        commit:
+          $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
-          description: Present when the state is `partial`; says how many files failed to index.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
         failedFiles:
           type: array
           maxItems: 50
@@ -31890,7 +32256,11 @@ components:
                 description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
-          description: Why the state is `failed` or `stuck`.
+          description: Why the state is `failed`, `stuck`, `unreadable` or `unavailable`.
+        reasonCode:
+          type: string
+          enum: [state_unreadable, state_newer_release, repository_busy, graph_unavailable]
+          description: Present when the state is `unreadable` (`state_unreadable` when the stored state is damaged, `state_newer_release` when a newer release of the server wrote it) or `unavailable` (`repository_busy` when another request is changing it, `graph_unavailable` when its connector could not be read just now). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes a damaged one.
         generation:
           type: integer
         syncedGeneration:
@@ -31951,6 +32321,25 @@ components:
                   type: integer
                 maxUserBytes:
                   type: integer
+                maxBodyBytes:
+                  type: integer
+                  description: The most one request body may hold. A client sizes its calls to it.
+                maxPathBytes:
+                  type: integer
+                manifestPageSize:
+                  type: integer
+                  description: |
+                    An estimate of the number of manifest entries a page can carry: sized so the body fits in the worst-case encoding, and, once the
+                    repository has timing samples, bounded by its mean measured cost per entry (a mean, not an upper bound: a call that runs past its
+                    time stops early and reports how many entries it judged, and the client sends the rest again). A client may send more when its
+                    own encoded body fits `maxBodyBytes`.
+                manifestPageSource:
+                  type: string
+                  enum: [body, time]
+                diffSecondsPerEntry:
+                  type: number
+            budget:
+              $ref: '#/components/schemas/LocalRepoBudget'
   responses:
     LicenseUnauthorized:
       description: Unauthorized - Valid bearer token required
@@ -32172,6 +32561,14 @@ components:
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
         cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    GraphForbidden:
+      description: >-
+        The bearer token is an OAuth access token without the scope the `source` requires, or `source` is
+        `knowledge` and the Knowledge Graph is turned off in Labs (`ENABLE_KNOWLEDGE_GRAPH_VIEW`).
       content:
         application/json:
           schema:
@@ -35558,6 +35955,11 @@ paths:
               `refresh_token` that another refresh presenting it at the same time rotated first
               ("Refresh token has already been used"); only one of them gets a new pair.
             - `unauthorized_client` - the app does not have the grant
+            - `unauthorized_client` - a `client_credentials` grant for an app that still stores a
+              `knowledgeLimit`, which `client_credentials` tokens do not carry ("This application has a
+              knowledge limit, which client_credentials tokens cannot carry. ..."). Remove the limit from
+              the app to get a token. Also a stored limit that names nothing or cannot be read ("This
+              application's knowledge limit could not be read. ..."), in place of a token without a limit.
             - `invalid_scope` - a requested scope is not allowed for the app, or the token would carry
               no scope at all ("A token must carry at least one scope"). A `client_credentials` grant
               drops `openid`, `profile`, `email` and `offline_access`, so it needs at least one other
@@ -36326,7 +36728,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
@@ -36539,6 +36941,15 @@ paths:
             client_credentials. ...`), or the bound one is disabled (`That service account is disabled.
             Enable it before pointing an application at it.`).
 
+            The update adds `client_credentials`, does not send `knowledgeLimit`, and the stored limit
+            cannot be read: a list that is not a list of ids, or no id in any list (a missing or
+            null list alone reads as empty) (`HTTP_BAD_REQUEST`, `This application's knowledge limit could not
+            be read. Remove the limit in the same save that allows client_credentials.`). Any other
+            update to such an app is saved. One that sends `knowledgeLimit: null` removes the stored
+            limit and revokes every token the app issued. A new non-empty limit replaces it the same
+            way on an app without `client_credentials`; on an app that allows `client_credentials`
+            after the update it is refused with `403` (below), and nothing is saved or revoked.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -36551,7 +36962,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '403':
-          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator. An app the caller did not create is 404, not 403, for an org admin too.
+          description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
@@ -36567,9 +36978,9 @@ paths:
                 $ref: '#/components/schemas/ApplicationJsonErrorResponse'
         '409':
           description: >-
-            The request changes `knowledgeLimit`, and the app's limit changed after this
-            request read it (another edit saved first). Nothing was saved. Reload the app
-            and save again.
+            The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
+            whether it allows `client_credentials`, changed after this request read it (another
+            edit saved first). Nothing was saved. Reload the app and save again.
           content:
             application/json:
               schema:
@@ -37714,7 +38125,7 @@ paths:
             The account cannot sign in. Possible causes:
             - A disabled or service account
             - A first sign-in that would create the account (single sign-on provisioning) when the installation has had
-              more users than its licence covers for 14 days (`Your organization's licence has no free seats. Ask your
+              more users than its license covers for 14 days (`Your organization's license has no free seats. Ask your
               administrator to remove users or add seats.`); people who already have an account still sign in
           content:
             application/json:
@@ -38521,14 +38932,14 @@ paths:
         Returns an array of authentication steps, each containing:
         - `order`: The step's position, 1, 2 or 3. Steps are returned in ascending order of the
           `order` they were saved with and renumbered from 1. A method removed in 1.0 is left out
-          (`azureAd` reads as `microsoft`), and so is `samlSso` while the licence key does not
+          (`azureAd` reads as `microsoft`), and so is `samlSso` while the license key does not
           cover SSO; a step left with no method is dropped. When a method removed in 1.0 was left
           out, `password` is added to the first step. A step that `samlSso` leaves with no other
           method offers `password` in its place instead; one with another method left gets no
           `password`
         - `allowedMethods`: Array of methods allowed for that step
 
-        `unavailableMethods` names the methods held back (`samlSso` without a licence key that
+        `unavailableMethods` names the methods held back (`samlSso` without a license key that
         covers SSO), so a settings page can leave them out.
 
         **Example Response:**
@@ -38635,7 +39046,7 @@ paths:
                     description: |
                       The sign-in methods the upgrade removed from the stored policy when it ran.
                       Later releases no longer remove `samlSso`: SAML is offered again while the
-                      licence key covers SSO, and an admin can turn it back on.
+                      license key covers SSO, and an admin can turn it back on.
                   peopleWithoutPassword:
                     type: array
                     items:
@@ -38743,7 +39154,7 @@ paths:
       description: |
         Starts SAML sign-in for the sign-in session `sessionToken` names (from
         `/userAccount/initAuth`), and redirects the browser to the identity provider with an
-        AuthnRequest. Available while the install's licence key covers SSO; SAML must be allowed
+        AuthnRequest. Available while the install's license key covers SSO; SAML must be allowed
         at the step the session is on.
 
         The client, PKCE challenge and session are kept on the server under the AuthnRequest's
@@ -38786,7 +39197,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML is not in the organization's policy, or the install's licence key does not
+            SAML is not in the organization's policy, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -38856,7 +39267,7 @@ paths:
             code in the address for a desktop sign-in), or to the login page with `saml_error`
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -38921,7 +39332,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -38973,7 +39384,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            SAML single sign-on is not available: the install's licence key does not cover SSO
+            SAML single sign-on is not available: the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -38995,13 +39406,13 @@ paths:
         - No method can appear in multiple steps
         - Each step must have at least one allowed method
         - `oauth` was removed in 1.0 and is refused; use `microsoft` in place of `azureAd`
-        - `samlSso` is accepted only while the install's licence key covers SSO (`403`
+        - `samlSso` is accepted only while the install's license key covers SSO (`403`
           otherwise), and only in a policy of one step
-        - While the licence does not cover SSO, a saved `samlSso` is kept where it was: a save
+        - While the license does not cover SSO, a saved `samlSso` is kept where it was: a save
           that leaves it out (the settings page does not show it) puts it back in the same step.
           This works only when both the saved policy and the new one have one step. Otherwise
           the save is refused with `400 HTTP_BAD_REQUEST` and nothing changes, so a saved policy
-          of more than one step that names `samlSso` can be changed only after a licence key
+          of more than one step that names `samlSso` can be changed only after a license key
           that covers SSO is entered
 
         The two rules that compare steps with each other (unique `order`, a method in only one
@@ -39016,7 +39427,7 @@ paths:
         - `otp`: One-time password via email
         - `google`: Google OAuth 2.0
         - `microsoft`: Microsoft OAuth 2.0
-        - `samlSso`: SAML single sign-on, with a licence key that covers SSO
+        - `samlSso`: SAML single sign-on, with a license key that covers SSO
 
         **Example - Single Factor (Password or Google):**
 
@@ -39105,8 +39516,8 @@ paths:
             access token, a personal access token or a service token rather than an interactive
             user session
 
-            Also returned when the policy names `samlSso` and the install's licence key does not
-            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the licence key here
+            Also returned when the policy names `samlSso` and the install's license key does not
+            cover SSO (`HTTP_FORBIDDEN`, `"samlSso" sign-in is not available: the license key here
             does not cover it. ...`)
           content:
             application/json:
@@ -39693,8 +40104,8 @@ paths:
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
 
-            The installation has had more users than its licence covers for 14 days, so new users are
-            refused until the count is back within it (`Your licence covers N users. Remove users or add
+            The installation has had more users than its license covers for 14 days, so new users are
+            refused until the count is back within it (`Your license covers N users. Remove users or add
             seats to invite more.`). Nothing is created.
 
             Also returned when the bearer token is an OAuth access token or a personal access token and `role` is `admin` (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted").
@@ -40776,8 +41187,8 @@ paths:
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
 
-        New and restored accounts each take a licence seat. Once the installation has had more users
-        than its licence covers for 14 days, they are refused, whole and in the order given, beyond
+        New and restored accounts each take a license seat. Once the installation has had more users
+        than its license covers for 14 days, they are refused, whole and in the order given, beyond
         the seats left, and listed in `refused` with the reason in `refusedReason`; re-invites still go
         out. If nothing else was done, the request is refused with `403` and that reason.
 
@@ -40901,10 +41312,10 @@ paths:
                   refused:
                     type: array
                     items: { type: string }
-                    description: Addresses not added or restored because the licence has no seat left
+                    description: Addresses not added or restored because the license has no seat left
                   refusedReason:
                     type: string
-                    description: Present when `refused` is not empty, such as `Your licence covers 10 users. Remove users or add seats to invite more.`
+                    description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -40941,8 +41352,8 @@ paths:
             A member (not an org admin) asked to invite as `admin` (`Members can only invite users as member`)
             or to assign `groupIds` (`Members cannot assign groups when inviting`).
 
-            Every new or restored address was refused because the licence has no seat left, and nothing
-            else was done (`Your licence covers N users. Remove users or add seats to invite more.`).
+            Every new or restored address was refused because the license has no seat left, and nothing
+            else was done (`Your license covers N users. Remove users or add seats to invite more.`).
 
             An OAuth access token without the `user:invite` scope is also refused with `403`
             (`Insufficient scope. Required: user:invite`), before the request is validated.
@@ -41098,7 +41509,7 @@ paths:
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
         (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the licence has no seat left, with the reason).
+        not added because the license has no seat left, with the reason).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -41390,6 +41801,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41454,7 +41868,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41472,6 +41886,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -44252,10 +44667,10 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence status
+      summary: Read the license status
       description: |
-        The licence key in force on this installation, one installed ahead of its start date, and what the
-        connectors are told about permission sync. Never includes a licence's signature.
+        The license key in force on this installation, one installed ahead of its start date, and what the
+        connectors are told about permission sync. Never includes a license's signature.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseStatus
@@ -44264,7 +44679,7 @@ paths:
         - oauth2: [org:admin]
       responses:
         '200':
-          description: The licence status
+          description: The license status
           content:
             application/json:
               schema:
@@ -44284,9 +44699,9 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Install or replace the licence key
+      summary: Install or replace the license key
       description: |
-        Installs a licence file. A newer file replaces the one in force; one dated ahead takes over when it starts.
+        Installs a license file. A newer file replaces the one in force; one dated ahead takes over when it starts.
         The file is checked against its signature, so it is passed through byte for byte. The connectors' answer
         on permission sync is updated at once.
 
@@ -44305,7 +44720,7 @@ paths:
               properties:
                 license:
                   type: object
-                  description: The licence file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
+                  description: The license file's JSON exactly as issued (`format`, `keyId`, `license`, `signature`).
       responses:
         '200':
           description: Installed, or already installed
@@ -44341,7 +44756,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: A different file with the same licence ID is already installed.
+          description: A different file with the same license ID is already installed.
           content:
             application/json:
               schema:
@@ -44350,13 +44765,13 @@ paths:
     get:
       tags:
         - Organizations
-      summary: Read the licence notices
+      summary: Read the license notices
       description: |
-        What the in-app licence notices need, for any signed-in user: whether the upgrade grace runs and when it
+        What the in-app license notices need, for any signed-in user: whether the upgrade grace runs and when it
         ends, whether permission sync is allowed, whether a development key (not for production) is in force, and
         how many company-wide connectors are limited or restoring access. Admins also get each such connector's
         name and sync status; a member gets only counts, of the connectors someone else created. Never includes
-        the licence file, its signature or the licensee.
+        the license file, its signature or the licensee.
 
         **Requirements:** a signed-in user (a session, or an OAuth access token with `org:read`).
       operationId: getLicenseNotice
@@ -44365,12 +44780,12 @@ paths:
         - oauth2: [org:read]
       responses:
         '200':
-          description: The licence notices
+          description: The license notices
           content:
             application/json:
               schema:
                 type: object
-                required: [upgradeGrace, permissionSync, notForProduction, connectors, seatLimit]
+                required: [upgradeGrace, syncEnding, permissionSync, notForProduction, connectors, seatLimit]
                 properties:
                   seatLimit:
                     description: |
@@ -44398,6 +44813,30 @@ paths:
                       keyIncludesSync:
                         type: boolean
                         description: Whether the key dated ahead turns permission sync on; false with no such key. Without it, the key's start lifts no limit.
+                  syncEnding:
+                    type: object
+                    nullable: true
+                    description: |
+                      Set when the key in force will stop allowing permission sync soon and no key takes over: from 14
+                      days before for a trial or development key, from 7 days before for any other key (a bought key is
+                      renewed each period, so it is briefly 14 days from the stop after each renewal). Null during the
+                      upgrade grace, which has its own notice. Admins are also mailed 14 (trial and development keys
+                      only), 7, 3 and 1 days before.
+                    properties:
+                      endsAt:
+                        type: string
+                        format: date-time
+                        description: When permission sync stops, the end of the key's own grace.
+                      keyType:
+                        type: string
+                        description: The key's type, such as trial, development or pro.
+                      keyDate:
+                        type: string
+                        format: date-time
+                        description: When the key ends or ended.
+                      keyEnded:
+                        type: boolean
+                        description: Whether the key's end has passed, so only its grace keeps permission sync on.
                   permissionSync:
                     type: boolean
                   notForProduction:
@@ -44426,6 +44865,8 @@ paths:
                             state:
                               type: string
                               enum: [affected, limited, restoring]
+                              description: |
+                                `affected`: will be limited when the upgrade grace ends or the key in force runs out.
                             status:
                               type: string
                               nullable: true
@@ -44441,9 +44882,9 @@ paths:
         - Organizations
       summary: Read when the upgrade grace ends
       description: |
-        When this install's upgrade grace ends, while it runs with no licence key in force. `graceEndsAt` is null
+        When this install's upgrade grace ends, while it runs with no license key in force. `graceEndsAt` is null
         otherwise: a key is in force, the grace has not started (or the install does not need one), or it has ended.
-        Nothing else is returned: no licence details, no organization name, no counts.
+        Nothing else is returned: no license details, no organization name, no counts.
 
         **Note:** This endpoint requires no authentication and is publicly accessible, so a site can check it
         server to server. It is rate limited per address, like the other public routes.
@@ -44486,7 +44927,7 @@ paths:
         Asks the billing service, server to server, to email a 6-digit trial code to the address. Registers this
         install with the billing service first if it has not yet: the install ID it issues is stored and binds every
         key it issues to this install; its registration token stays in this install's configuration store and is
-        never answered. Refused without calling the billing service when any licence key was ever installed here.
+        never answered. Refused without calling the billing service when any license key was ever installed here.
         Nothing is sent to the billing service except through the `/license` trial, development key, purchase and
         subscription routes, each pressed by an admin, and the daily refresh of a purchased key.
 
@@ -44690,11 +45131,11 @@ paths:
     post:
       tags:
         - Organizations
-      summary: Get or renew the free development key
+      summary: Get the free development key
       description: |
         For the address verified in the last hour (`POST /license/email/verify`), asks the billing service for a
-        development key (10 users, a year, not for production use) and installs it as `POST /license` installs a
-        pasted key. Asked again from the same address, the key is renewed for a year from then.
+        development key (10 users, six months, not for production use) and installs it as `POST /license` installs a
+        pasted key. It is one-time: one per address and per installation, never renewed.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseDevelopmentKey
@@ -44731,7 +45172,7 @@ paths:
         '403':
           $ref: '#/components/responses/LicenseNotAdmin'
         '409':
-          description: "`reasonCode` `development_used` (this address has a development key on another install, or this install one for another address) or `already_licensed` (a paid key is held)."
+          description: "`reasonCode` `development_used` (this address or this installation has already had a development key, including a repeat from the same address on this installation once its key has ended), `paid_install` (this installation has had a paid subscription, so it gets no development key even after it ends) or `already_licensed` (a paid key is held)."
           content:
             application/json:
               schema:
@@ -44742,6 +45183,63 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/LicenseBillingRateLimited'
+        '502':
+          $ref: '#/components/responses/LicenseBillingUnreachable'
+  /license/plans:
+    get:
+      tags:
+        - Organizations
+      summary: Prices and the launch offer for the buy form
+      description: |
+        The billing service's list prices per user for each plan, and its launch offer while one runs, shown on the
+        license page before buying. For display only: Stripe's page charges, and decides whether the offer applies.
+
+        **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
+      operationId: getLicensePlans
+      security:
+        - bearerAuth: []
+        - oauth2: [org:admin]
+      responses:
+        '200':
+          description: The plans and the offer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plans, launchOffer]
+                additionalProperties: false
+                properties:
+                  plans:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, unitAmount, currency]
+                      additionalProperties: false
+                      properties:
+                        id:
+                          type: string
+                          enum: [business_monthly, business_annual]
+                        unitAmount:
+                          type: integer
+                          description: Per user per billing period, in the currency's smallest unit (cents).
+                        currency:
+                          type: string
+                          description: Lowercase ISO 4217 code, such as usd.
+                  launchOffer:
+                    type: object
+                    nullable: true
+                    required: [percentOff, endsAt]
+                    additionalProperties: false
+                    description: Null when no offer runs.
+                    properties:
+                      percentOff: { type: number }
+                      endsAt: { type: string, format: date-time }
+        '401':
+          $ref: '#/components/responses/LicenseUnauthorized'
+        '403':
+          $ref: '#/components/responses/LicenseNotAdmin'
         '429':
           $ref: '#/components/responses/LicenseBillingRateLimited'
         '502':
@@ -44757,7 +45255,7 @@ paths:
         if it is paid later, then arrives only by email to be installed by hand), never sent to the browser; the
         browser gets only `url`, the billing service's redirect to Stripe's payment page. Stripe returns to
         `/workspace/license?checkout_id=…&result=success` (or `result=cancel`), where the page polls
-        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the licence page
+        `POST /license/checkout/poll`. Sends this install's web address (`FRONTEND_PUBLIC_URL`) and the license page
         on it as where to return.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
@@ -44776,7 +45274,7 @@ paths:
               properties:
                 plan:
                   type: string
-                  enum: [enterprise_monthly, enterprise_annual]
+                  enum: [business_monthly, business_annual]
                   description: Billed each month or each year.
                 seats:
                   type: integer
@@ -44937,7 +45435,7 @@ paths:
         credential, sent server to server and never answered). A newer key it brings (a renewal, a seat change or
         the 30-day refresh) is installed as `POST /license` installs one. `subscription` is null with no purchased
         key here, or when the billing service revoked the key (`revoked`): nothing new is installed then, and the
-        key held runs to its end and its grace. The periodic licence check makes the same request once a day.
+        key held runs to its end and its grace. The periodic license check makes the same request once a day.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: getLicenseSubscription
@@ -45066,7 +45564,7 @@ paths:
       summary: Open the billing portal
       description: |
         A short-lived link to Stripe's billing portal for the purchased key's subscription: card, invoices and
-        cancelling at the end of the paid period. Stripe returns to the licence page. Create it on click.
+        cancelling at the end of the paid period. Stripe returns to the license page. Create it on click.
 
         **Requirements:** an admin of the organization (a session, or an OAuth access token with `org:admin`).
       operationId: openLicenseBillingPortal
@@ -46862,6 +47360,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -54263,6 +54764,19 @@ paths:
           schema:
             type: string
           example: f3a4b5b6-5b6c-4e85-9097-3202cfe696fc
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -54816,6 +55330,19 @@ paths:
           schema:
             type: string
           example: "f3a4b5b6-5b6c-4e85-9097-3202cfe696fc"
+        - name: authorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, each made of letters, digits and `.`, `_`, `:` or `-`.
+            Lists the records with an author edge to any of them (OR). It combines with the other filters as AND,
+            turns on the flattened search like the other content filters, and rides in the cursor. Apps, record
+            groups and folders have no author, so none is listed. An id of another organisation, or one that does not
+            exist, lists nothing. More ids, or an id in another format, is answered `400`. Find the people to pass
+            with `GET /search/people` (`connectorIds` keeps it to the app or collection you list).
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -64764,6 +65291,237 @@ paths:
                       type: string
         '400':
           description: The body is not a list of 1 to 500 conversation ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redact:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
+      description: |
+        For each record id, in the org named by the scoped token: every citation of the record keeps its id,
+        `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
+        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
+        own text is not changed. Idempotent. The indexing and connectors services call it after a record
+        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
+        that hold the record's text are rewritten without it, and the tool results of the runs that read it
+        are replaced by a placeholder that says the result is no longer available.
+        Not callable with a user's bearer token.
+      operationId: internalRedactConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - citations
+                  - messages
+                  - searches
+                  - journalEvents
+                properties:
+                  citations:
+                    type: integer
+                    minimum: 0
+                  messages:
+                    type: integer
+                    minimum: 0
+                  searches:
+                    type: integer
+                    minimum: 0
+                  journalEvents:
+                    type: integer
+                    minimum: 0
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/cited:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records the org still holds text of (service-to-service)
+      description: |
+        A page of record ids the org named by the scoped token still holds text of, by `source`:
+        `citations` (the default), those citations not yet redacted name, in order after `after`, read from at
+        most `limit` citations; `journal`, those the agent journal's record index names, in order after
+        `after`, read from at most `limit` index rows; `journalIndex`, indexes up to 50 (and at most `limit`)
+        of the org's journal streams begun before the record index and answers the record ids they hold text
+        of, with a non-null `next` while such streams remain (`after` is not read). Web pages and live items
+        are left out. `next` is where the following page starts, null at the end. The connectors service's
+        deleted-record sweep calls it.
+        Not callable with a user's bearer token.
+      operationId: internalCitedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 5000
+                source:
+                  type: string
+                  enum:
+                    - citations
+                    - journal
+                    - journalIndex
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/redacted:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Which records a redaction was already requested for (service-to-service)
+      description: |
+        The record ids among those asked that a redaction (`/conversations/internal/records/redact`) of the org named
+        by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
+        connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
+        only the text of records a redaction was requested for. An id here says the request was recorded, not that the
+        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+      operationId: internalRedactedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+      responses:
+        '200':
+          description: The ids among those asked that a redaction was already requested for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - redacted
+                properties:
+                  redacted:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/read:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records answers read (service-to-service)
+      description: |
+        The record ids that answers in the org named by the scoped token list as read by their tools (`sourcesRead`),
+        live items left out, from at most `limit` answers in id order after the answer `after`. An answer can read a
+        record it never cites. `next` is the answer the following page starts after, null at the end. The connectors
+        service's deleted-record sweep calls it. Not callable with a user's bearer token.
+      operationId: internalReadConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  pattern: '^[a-fA-F0-9]{24}$'
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 500
+      responses:
+        '200':
+          description: The page of record ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not valid.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 
@@ -78798,11 +79556,29 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':
-          description: The request body is over the size limit
+          description: The request body is over the size limit (`detail.reasonCode` is `body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
     get:
@@ -78810,9 +79586,9 @@ paths:
         - Local Repositories
       summary: Get a local repository and its indexing status
       description: |
-        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready`, `partial` (searchable, but some files failed to index; see `indexing.failed` and `failedFiles`), `failed` or `stuck` (the commit is
+        `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
-        coalesced with a newer commit.
+        coalesced with a newer commit. `commit` is the state of the build that publishes the pushed files; while it is pending `state` is `syncing`.
       operationId: getLocalRepo
       security:
         - bearerAuth: []
@@ -78830,8 +79606,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: The repository's connector or its failed files could not be read from the graph just now; try again
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
     delete:
       tags:
         - Local Repositories
@@ -78862,6 +79652,12 @@ paths:
       description: |
         Returns the paths to upload. With `complete: true` the server deletes every path the list leaves out;
         `deleted` removes paths explicitly (a rename is a deleted path plus a new one).
+
+        A client that can send the rest of a page again sets `resumable: true`: the server then stops at its time budget (counted from the arrival
+        of the request) and reports how many deletions were applied (`deletedProcessed`) and how many entries it judged (`processed`); the
+        client sends the entries from `processed` on again, and the deletions from `deletedProcessed` on again (a page can stop in its deletions with
+        `processed: 0`); it repeats until both lists are consumed. The server stops early only when `resumable` is true and `complete` is false: a page
+        with `complete: true` is always judged whole, whatever `resumable` says, and so is any page without `resumable`.
       operationId: diffLocalRepoManifest
       security:
         - bearerAuth: []
@@ -78893,6 +79689,10 @@ paths:
                 complete:
                   type: boolean
                   default: false
+                resumable:
+                  type: boolean
+                  default: false
+                  description: The client will send the entries the server did not judge again (see `processed`).
                 deleted:
                   type: array
                   items:
@@ -78917,14 +79717,46 @@ paths:
                     type: integer
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+                  processed:
+                    type: integer
+                    description: How many of the page's entries were judged (all of them unless the page was `resumable` and ran out of time).
+                  deletedProcessed:
+                    type: integer
+                    description: How many of the page's `deleted` paths were applied.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
-          description: Too many manifest entries
+          description: Too many manifest entries (`too_many_entries`, with `detail.limit`), or a body over the size limit (`body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/files:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -78981,10 +79813,17 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: |
-            Two different refusals. A batch over `limits.maxBatchFiles` or `limits.maxBatchBytes`, or a body over the size limit, stores nothing and
-            answers `{ "detail": "..." }`. An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
+            Two different refusals. A batch of more than `limits.maxBatchFiles` files, a batch of several files over `limits.maxBatchBytes` (one
+            file may be larger), or a body over the size limit, stores nothing and answers `{ "detail": { "reasonCode": ..., "message": ... } }`
+            with `reasonCode` `batch_too_large` or `body_too_large` (and `error.reasonCode` repeats it). An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
             and answers with the body below: send the files in `rejected` again only after removing something, and do not commit a repository
             believing that every file arrived.
           content:
@@ -78993,13 +79832,33 @@ paths:
                 type: object
                 properties:
                   detail:
-                    type: string
+                    oneOf:
+                      - type: string
+                      - $ref: '#/components/schemas/LocalRepoRefusal/properties/detail'
+                  error:
+                    $ref: '#/components/schemas/LocalRepoRefusal/properties/error'
                   stored:
                     type: array
                     items:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was stored. A file the volume cannot take without eating into the reserve is `rejected` with `insufficient_space` instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/commit:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -79007,7 +79866,14 @@ paths:
       tags:
         - Local Repositories
       summary: Start indexing the pushed files
-      description: Bumps the repository generation and starts a sync. Safe to call after every burst of changes.
+      description: |
+        Asks for the pushed files to be published as a new generation, and starts a sync once they are. Safe to call after every burst of changes.
+
+        The publishing is a background build: this call waits a short time for a small repository and otherwise answers `202` at once. The
+        reply's `commit.epoch` is the repository's current commit epoch when the reply is made, which is the one this call asked for unless another
+        commit queued a later one meanwhile (then it is that later one); the files of this call are published when `commit.committedEpoch`
+        reaches the epoch it was given, and `state` stays `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
+        and otherwise joins it. A build that failed is reported as `failed` with `commit.reason`; commit again to repeat it.
       operationId: commitLocalRepo
       security:
         - bearerAuth: []
@@ -79027,7 +79893,7 @@ paths:
                   description: What the client left out before sending, as a count per reason (`ignored_folder`, `binary`, `too_large`, `linked`, `unreadable`). Shown in the status.
       responses:
         '202':
-          description: Accepted; the current status
+          description: Accepted; the current status, with the `commit` object
           content:
             application/json:
               schema:
@@ -79038,6 +79904,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
 
   # -------------------- Skills --------------------
   /api-toolsets/validate:
@@ -85102,7 +85984,7 @@ paths:
       summary: Configure SAML single sign-on
       description: |
         Saves the SAML identity provider settings, replacing any saved before. Available while
-        the install's licence key covers SSO. Every API process reads the settings for each
+        the install's license key covers SSO. Every API process reads the settings for each
         sign-in, so a save takes effect at once. Fields the schema does not list are dropped.
       operationId: setSamlAuthConfig
       security:
@@ -85158,7 +86040,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token is not an
-            interactive session or lacks `config:write`, or the install's licence key does not
+            interactive session or lacks `config:write`, or the install's license key does not
             cover SSO
           content:
             application/json:
@@ -85179,7 +86061,7 @@ paths:
       summary: Get SAML single sign-on configuration
       description: |
         The saved SAML settings with the SP entity ID and ACS URL, or only those two when nothing
-        is saved. Available while the install's licence key covers SSO.
+        is saved. Available while the install's license key covers SSO.
       operationId: getSamlAuthConfig
       security:
         - bearerAuth: []
@@ -85212,7 +86094,7 @@ paths:
         '403':
           description: |
             The caller is not an admin of this organization, the bearer token lacks
-            `config:read`, or the install's licence key does not cover SSO
+            `config:read`, or the install's license key does not cover SSO
           content:
             application/json:
               schema:
@@ -85233,7 +86115,7 @@ paths:
       summary: Get SAML single sign-on configuration (Internal)
       description: |
         The same answer as `GET /configurationManager/authConfig/sso`, for the sign-in code,
-        with a scoped token. Not held back by the licence: the sign-in routes check it.
+        with a scoped token. Not held back by the license: the sign-in routes check it.
       operationId: getSamlAuthConfigInternal
       security:
         - scopedToken: []
@@ -88090,6 +88972,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
+        - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the permission-aware knowledge graph beside the code graph (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.
 
@@ -99082,7 +99965,7 @@ paths:
         `page.nextCursor`: an opaque offset into the same deterministic walk, so a cursor from another request
         is harmless; a malformed one is `400`. Paging ends about 5,100 rows into one walk: past that `page.truncated`
         stays true with no `page.nextCursor`. `page.incomplete` is true only when the scan budget ran out before
-        every edge was seen. The scope is the source's own: `code:read` for `code`. A failed access check or store
+        every edge was seen. The scope is the source's own: `code:read` for `code`, `kb:read` for `knowledge`. A failed access check or store
         read is `503`, never an empty graph. Large bodies are gzip-compressed when the client accepts it.
         Answers are never cached (`Cache-Control: private, no-store`).
 
@@ -99099,7 +99982,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 20, items: { type: string, minLength: 1, maxLength: 200 } }
                 direction: { type: string, enum: [inbound, outbound, any], default: any }
                 edgeTypes:
@@ -99130,7 +100013,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: No anchor is readable. The same answer for hidden and missing anchors.
           content:
@@ -99151,6 +100034,8 @@ paths:
         - Code Graph
       summary: Find the graph node for a code symbol or file
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Turns the address a code search hit or a record page has into a node id for `/graph/expand`. Give
         `recordId`, or `repo` and `filePath`. With `qualifiedName` the answer is that symbol; without it, the
         file's first definition. A hit in test code needs `includeTests: true`. Anything the caller cannot read
@@ -99168,11 +100053,12 @@ paths:
               type: object
               required: [source]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 repo: { type: string, maxLength: 300, description: 'owner/name, name, or <connector>:owner/name' }
                 recordId: { type: string, minLength: 1, maxLength: 200 }
                 filePath: { type: string, minLength: 1, maxLength: 2000 }
                 qualifiedName: { type: string, minLength: 1, maxLength: 2000 }
+                virtualRecordId: { type: string, minLength: 1, maxLength: 200, description: "`knowledge` only." }
                 includeTests: { type: boolean, default: false }
       responses:
         '200':
@@ -99196,7 +100082,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: Nothing readable matches. The same answer for hidden and missing.
           content:
@@ -99273,7 +100159,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '404':
           description: An end is not readable. The same answer for hidden and missing.
           content:
@@ -99288,12 +100174,178 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/entry-points:
+    post:
+      tags:
+        - Code Graph
+      summary: List places to start reading a repository
+      description: |
+        Starting points for a repository's code graph.
+      operationId: listCodeGraphEntryPoints
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                limit: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /code-graph/query:
+    post:
+      tags:
+        - Code Graph
+      summary: Query a code graph
+      description: |
+        Selects symbols from a repository with the code query language.
+      operationId: queryCodeGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [code:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [select]
+              properties:
+                repo: { type: string, maxLength: 300 }
+                include_tests: { type: boolean, default: false }
+                select: { type: string, minLength: 1, maxLength: 1000 }
+                limit: { type: integer, minimum: 1, maximum: 500 }
+      responses:
+        '200':
+          $ref: '#/components/responses/CodeToolResult'
+        '400':
+          $ref: '#/components/responses/XssRejected'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/InsufficientScope'
+        '404':
+          $ref: '#/components/responses/CodeGraphNotFound'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+  /graph/access-path:
+    post:
+      tags:
+        - Code Graph
+      summary: Explain why a knowledge node is visible
+      description: |
+        The caller's own route to a node: their membership, then the grant. Another person's grants are never listed.
+      operationId: explainGraphAccess
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, nodeId]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                nodeId: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '200':
+          description: The route, from the caller to the node
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes, edges]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+                  edges: { type: array, items: { type: object } }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
+        '404':
+          description: Not readable. The same answer for hidden and missing.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /graph/search:
+    post:
+      tags:
+        - Code Graph
+      summary: Find knowledge graph nodes by name
+      description: |
+        Teams and the records, folders and apps the caller can open whose name matches.
+      operationId: searchGraph
+      security:
+        - bearerAuth: []
+        - oauth2: [kb:read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, query]
+              properties:
+                source: { type: string, enum: [knowledge] }
+                query: { type: string, minLength: 1, maxLength: 200 }
+                limit: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: The matching nodes the caller may see
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [nodes]
+                properties:
+                  nodes: { $ref: '#/components/schemas/GraphExpandResponse/properties/nodes' }
+        '400':
+          description: The body fails validation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/CodeGraphUnauthorized'
+        '403':
+          $ref: '#/components/responses/GraphForbidden'
+        '503':
+          $ref: '#/components/responses/CodeGraphUnavailable'
   /graph/revalidate:
     post:
       tags:
         - Code Graph
       summary: Check which graph nodes are still visible
       description: |
+        With `source: knowledge` the scope is `kb:read`; with `source: code` it is `code:read`.
+
         Of up to 5,000 node ids a client kept from earlier responses, returns those the caller may still see,
         in the order asked. Ids are checked in batches. Missing, malformed and hidden ids are all simply absent.
         Pass `includeTests: true` when the client shows test code. Answers are never cached.
@@ -99309,7 +100361,7 @@ paths:
               type: object
               required: [source, nodeIds]
               properties:
-                source: { type: string, enum: [code] }
+                source: { type: string, enum: [code, knowledge] }
                 nodeIds: { type: array, minItems: 1, maxItems: 5000, items: { type: string, minLength: 1, maxLength: 200 } }
                 includeTests: { type: boolean, default: false }
       responses:
@@ -99335,7 +100387,7 @@ paths:
         '401':
           $ref: '#/components/responses/CodeGraphUnauthorized'
         '403':
-          $ref: '#/components/responses/InsufficientScope'
+          $ref: '#/components/responses/GraphForbidden'
         '422':
           description: The connected app's knowledge limit is too large to check.
           content:
@@ -100947,6 +101999,9 @@ paths:
         records whose name (or, for code, file path) matches a shell-style
         glob such as `*.py`. `filters.apps` or `filters.kb` ids the caller
         cannot reach are ignored; if none remain the result is empty.
+        Exact-text search does not apply `filters.people`:
+        a request with it returns no records, with `coverage.complete`
+        `false` and a `coverage.note` that says so.
 
         **Scopes:** a token with `semantic:read` or `semantic:write` may call
         this; it only reads.
@@ -101192,6 +102247,127 @@ paths:
           description: Unexpected server error.
         '503':
           description: Access could not be checked, or the AI search service could not be reached; try again.
+        '504':
+          description: The AI search service did not answer in time.
+
+  /search/people:
+    get:
+      tags:
+        - Semantic Search
+      summary: Find people to filter by
+      description: |
+        People to pick in an Author filter (or, with `role=editor`, a Last modified by
+        filter): those whose name starts with `q`, or whose email is `q`, and who are
+        linked by that role to a record the caller can read. With `agentKey`, only
+        records in that agent's knowledge count. The organisation directory is never
+        listed: a name that matches no one and a person linked only to records the
+        caller cannot read both give an empty list. With `connectorIds`, only records
+        in those apps or collections count.
+
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
+        or email is preferred over a prefix. The lookup reads the people the name
+        matches, never every record the caller can read, under a time limit: a name
+        that cannot be checked in time answers 503, and more of the name narrows it.
+      operationId: searchPeople
+      security:
+        - bearerAuth: []
+        - oauth2: [semantic:read]
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: Empty, or 2 to 200 characters of a name, or a whole email.
+          schema:
+            type: string
+            maxLength: 200
+            default: ""
+        - name: agentKey
+          in: query
+          required: false
+          description: Count only records in this agent's knowledge. An agent the caller cannot use answers 404.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9_\-:.]+$'
+        - name: role
+          in: query
+          required: false
+          description: "`author` (the default) or `editor` (last modified by)."
+          schema:
+            type: string
+            enum: [author, editor]
+            default: author
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 20
+            default: 20
+        - name: connectorIds
+          in: query
+          required: false
+          description: |
+            Comma-separated ids of apps or collections (at most 100). Only records in them count. It only
+            narrows: an id the caller cannot read adds nothing.
+          schema:
+            type: string
+            maxLength: 8000
+            pattern: '^[A-Za-z0-9_\-:.,]*$'
+      responses:
+        '200':
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/PersonOption'
+        '400':
+          description: |
+            A parameter is out of range, or:
+            - `q` has 1 character: "Type at least 2 characters of a name or a whole email."
+            - the agent's knowledge is too large to search, as it is for a chat with that agent: "This agent's knowledge is too large to search."
+            - `connectorIds` names more than 100 sources: "Name at most 100 sources."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid bearer token.
+        '403':
+          description: |
+            The bearer token lacks the `semantic:read` or `semantic:write` scope, or the caller's account is removed,
+            switched off or a service account. Such a caller lists no one, not even themselves.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The agent does not exist or the caller cannot use it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Unexpected server error.
+        '503':
+          description: Access could not be checked in time, or the AI search service could not be reached. This is not an empty result; try again, or type more of the name.
         '504':
           description: The AI search service did not answer in time.
 

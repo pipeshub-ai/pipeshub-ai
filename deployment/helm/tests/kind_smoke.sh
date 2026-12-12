@@ -185,6 +185,7 @@ if ! helm install "$RELEASE" "$CHART" \
   --namespace "$NAMESPACE" --create-namespace \
   -f "$VALUES_FILE" \
   --set hardened="$HARDENED_VALUE" \
+  --set podDisruptionBudget.enabled=true \
   --set image.repository="${APP_IMAGE%:*}" \
   --set image.tag="${APP_IMAGE##*:}" \
   --set secretKey="$(openssl rand -hex 32)" \
@@ -259,6 +260,25 @@ echo "${LOG_PREFIX}: services $(python3 -c 'import json,sys; print(json.load(ope
 APP_POD="$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" \
   --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
 [[ -n "$APP_POD" ]] || die "no running app pod"
+
+# pdb_allows_eviction: the budget must let the app pod be moved. With one replica (values-local) or two (eks), a node
+# drain has to be able to evict it. The PDB status lags the pods' readiness, so poll disruptionsAllowed rather than
+# read it once, then ask the API server to evict the pod as a dry run (nothing is deleted): 201, not 429.
+pdb_allows_eviction() {
+  local allowed="" until=$((SECONDS + 180))
+  while (( SECONDS < until )); do
+    allowed="$(kubectl get pdb "$RELEASE" -n "$NAMESPACE" -o jsonpath='{.status.disruptionsAllowed}' 2>/dev/null || true)"
+    [[ "$allowed" =~ ^[1-9][0-9]*$ ]] && break
+    sleep 3
+  done
+  [[ "$allowed" =~ ^[1-9][0-9]*$ ]] || die "pdb_allows_eviction: the budget allows ${allowed:-no} disruptions (expected at least 1)"
+  local reply
+  reply="$(printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}' "$APP_POD" "$NAMESPACE" \
+    | kubectl create --raw "/api/v1/namespaces/${NAMESPACE}/pods/${APP_POD}/eviction?dryRun=All" -f - 2>&1)" \
+    || die "pdb_allows_eviction: the dry-run eviction of ${APP_POD} was refused: ${reply}"
+  echo "${LOG_PREFIX}: pdb_allows_eviction: disruptionsAllowed=${allowed}, dry-run eviction of ${APP_POD} accepted"
+}
+pdb_allows_eviction
 
 # Runs a script from stdin with the app container's Python; images differ in
 # whether they name it python3 or python.

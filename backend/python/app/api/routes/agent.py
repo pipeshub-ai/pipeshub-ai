@@ -196,6 +196,10 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import assert_identity_allowed, call_scope
 from app.services.model_identity.workload import Workload
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.telemetry.modules.schema_metrics import record_schema_rejection
@@ -3698,6 +3702,13 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         bound=collections_allowed,
                         licensed=not open_sources_only,
                     )
+                if chat_query.codeVectorScope == "summary" and not await symbol_units_marked(config_service):
+                    log_turn_end(
+                        logger, "error", error_class="bad_request", code="code_vector_scope_not_ready",
+                        run_id=chat_query.runId, duration_ms=round(timer.total_ms),
+                    )
+                    yield _stream_error_frame(protocol, SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
+                    return
                 caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
                     filters = await _resolve_turn_filters(
@@ -4163,9 +4174,7 @@ async def get_assistant_agent(
 
     try:
         # Get active connector instances accessible to the user
-        from app.edition_config import user_lookup_scope
-
-        user = user_doc or await get_caller_user(graph_provider, user_id, **user_lookup_scope(org_id))
+        user = user_doc or await get_caller_user(graph_provider, user_id, org_id=org_id)
         if not user:
             logger.error(f"User not found: {user_id}")
             return {}, toolset_auth_by_instance

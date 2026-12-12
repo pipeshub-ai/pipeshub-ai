@@ -12,6 +12,7 @@ The adaptation process:
 """
 
 import copy
+from collections.abc import Iterable
 
 from app.config.constants.arangodb import CollectionNames
 from app.edition import extra_edge_schemas
@@ -242,6 +243,21 @@ EDGE_SCHEMA_REGISTRY: dict[str, dict | None] = {
     CollectionNames.MEMBER_OF.value: adapt_schema(member_of_schema),
 }
 EDGE_SCHEMA_REGISTRY.update({name: adapt_schema(schema) for name, schema in extra_edge_schemas().items()})
+
+
+def added_edge_schemas(built_in: Iterable[str]) -> dict[str, dict]:
+    """``app.edition.extra_edge_schemas()``, refused at import when it names a built-in edge collection: an added
+    schema replaces nothing."""
+    extra = extra_edge_schemas()
+    clash = sorted(set(extra) & set(built_in))
+    if clash:
+        raise ValueError(f"extra_edge_schemas() names built-in edge collections: {', '.join(clash)}")
+    return extra
+
+
+EDGE_SCHEMA_REGISTRY.update(
+    {name: adapt_schema(schema) for name, schema in added_edge_schemas(EDGE_SCHEMA_REGISTRY).items()}
+)
 
 
 def get_edge_schema(collection: str) -> dict | None:

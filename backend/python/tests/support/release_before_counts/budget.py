@@ -1,0 +1,199 @@
+"""What a push may still take from the volume: derived from the volume and what is really held, with no factor and no fixed reserve.
+
+``available`` is ``f_bavail`` (the file system's own root reserve is already out of it). ``held`` is what every repository of the store holds on disk,
+counted physically (blocks, not logical sizes), kept in a small summary file that is only a cache of the repositories' databases (it is rebuilt from
+them when it is missing or does not match its checksum). The reserve is what other writers of the same volume are seen to need:
+
+    reserve = max(swing(others), growth(others) x remaining_time) + largest_step
+
+``others`` is what the volume uses beyond what the store holds. ``swing`` is its range over the sampling window (co-located stores grow in bursts),
+``growth`` its rate, ``remaining_time`` the push's pending bytes over its measured ingest rate, and ``largest_step`` the one step that must not fail
+(the largest file, a generation's folders and a database checkpoint). Every term is reported with its source.
+"""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+BLOCK = 4096
+SAMPLE_WINDOW_SECONDS = 3600
+SAMPLE_EVERY_SECONDS = 5
+CHECKPOINT_BYTES = 4 * 1024 * 1024  # sqlite's default WAL checkpoint is 1000 pages
+SUMMARY = ".summary.json"
+SAMPLES = ".others.json"
+STORE_LOCK = ".store.lock"
+
+
+def physical(size: int) -> int:
+    """What a file of ``size`` bytes takes on disk (whole blocks)."""
+    return -(-max(size, 0) // BLOCK) * BLOCK
+
+
+@dataclass
+class Budget:
+    available: int
+    held: int
+    reserve: int
+    budget: int
+    terms: dict[str, Any] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def statvfs(path: Path) -> tuple[int, int, int]:
+    """(available bytes, used bytes, total bytes) of the file system holding ``path``. A seam: tests replace it."""
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize, (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_blocks * st.f_frsize
+
+
+@contextlib.contextmanager
+def store_lock(base: Path, wait_seconds: float = 60.0) -> Iterator[None]:
+    """The store-wide lock: admission and the summary change under it, so two pushes cannot spend the same free bytes."""
+    base.mkdir(parents=True, exist_ok=True)
+    fd = os.open(base / STORE_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+# ---- the summary: a cache of the repositories' physical bytes
+def _checksum(repos: dict[str, int]) -> str:
+    return hashlib.sha256(json.dumps(sorted(repos.items())).encode()).hexdigest()
+
+
+def write_summary(base: Path, repos: dict[str, int]) -> None:
+    tmp = base / f".{SUMMARY}.tmp"
+    tmp.write_text(json.dumps({"repos": repos, "total": sum(repos.values()), "sum": _checksum(repos)}), "utf-8")
+    os.replace(tmp, base / SUMMARY)
+
+
+def rebuild_summary(base: Path, physical_of: Callable[[Path], int]) -> dict[str, int]:
+    """The summary from the repositories themselves (``physical_of`` reads one repository's counter from its database)."""
+    repos: dict[str, int] = {}
+    for db in base.glob("*/*/*/manifest.db"):
+        with contextlib.suppress(OSError, ValueError):
+            repos[str(db.parent.relative_to(base))] = physical_of(db)
+    write_summary(base, repos)
+    return repos
+
+
+def read_summary(base: Path, physical_of: Callable[[Path], int]) -> dict[str, int]:
+    try:
+        data = json.loads((base / SUMMARY).read_text("utf-8"))
+        repos = {str(k): int(v) for k, v in data["repos"].items()}
+        if data.get("sum") == _checksum(repos) and data.get("total") == sum(repos.values()):
+            return repos
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return rebuild_summary(base, physical_of)
+
+
+def set_repo_bytes(base: Path, name: str, value: int, physical_of: Callable[[Path], int]) -> None:
+    repos = read_summary(base, physical_of)
+    repos[name] = value
+    write_summary(base, repos)
+
+
+def forget_repo(base: Path, name: str, physical_of: Callable[[Path], int]) -> None:
+    repos = read_summary(base, physical_of)
+    if repos.pop(name, None) is not None:
+        write_summary(base, repos)
+
+
+# ---- the other writers of the volume
+def sample_others(base: Path, others: int, now: float) -> list[tuple[float, int]]:
+    """Record ``others`` (at most every few seconds) and return the samples of the window."""
+    try:
+        samples = [(float(t), int(v)) for t, v in json.loads((base / SAMPLES).read_text("utf-8"))]
+    except (OSError, ValueError, TypeError):
+        samples = []
+    samples = [(t, v) for t, v in samples if now - t <= SAMPLE_WINDOW_SECONDS]
+    if not samples or now - samples[-1][0] >= SAMPLE_EVERY_SECONDS:
+        samples.append((now, others))
+        tmp = base / f".{SAMPLES}.tmp"
+        tmp.write_text(json.dumps(samples), "utf-8")
+        os.replace(tmp, base / SAMPLES)
+    return samples
+
+
+def compute(*, base: Path, repo_dir_name: str, own_physical: int, pending_bytes: int, ingest_rate: float, largest_file: int, dir_count: int,
+            physical_of: Callable[[Path], int], now: float | None = None) -> Budget:
+    now = time.time() if now is None else now
+    available, used, _total = statvfs(base)
+    repos = read_summary(base, physical_of)
+    held = sum(repos.values())
+    others = max(used - held, 0)
+    samples = sample_others(base, others, now)
+    if len(samples) >= 2 and samples[-1][0] > samples[0][0]:
+        values = [v for _, v in samples]
+        swing = max(values) - min(values)
+        growth = max((samples[-1][1] - samples[0][1]) / (samples[-1][0] - samples[0][0]), 0.0)
+        source = "observed"
+    else:
+        swing, growth, source = 0, 0.0, "bootstrap"  # fewer than two samples: nothing is known about the other writers yet
+    remaining_time = pending_bytes / ingest_rate if ingest_rate > 0 else 0.0
+    largest_step = largest_file + dir_count * BLOCK + CHECKPOINT_BYTES
+    reserve = int(max(swing, growth * remaining_time) + largest_step)
+    return Budget(
+        available=available, held=held, reserve=reserve, budget=max(available + own_physical - reserve, 0),
+        terms={"others": others, "swing": swing, "growthBytesPerSecond": round(growth, 3), "remainingSeconds": round(remaining_time, 1),
+               "largestStep": largest_step, "source": source, "ownHeld": own_physical})
+
+
+# ---- reservations: what the batches running now have been promised, so that two of them cannot spend the same free bytes
+RESERVATIONS = ".reservations.json"
+RESERVATION_TTL_SECONDS = 300  # a batch that died leaves its reservation; it stops counting after this
+
+
+def _read_reservations(base: Path, now: float) -> dict[str, list[float]]:
+    try:
+        data = json.loads((base / RESERVATIONS).read_text("utf-8"))
+        return {str(k): [float(v[0]), float(v[1])] for k, v in data.items() if now - float(v[1]) <= RESERVATION_TTL_SECONDS}
+    except (OSError, ValueError, TypeError, IndexError):
+        return {}
+
+
+def reserved_by_others(base: Path, name: str, now: float | None = None) -> int:
+    now = time.time() if now is None else now
+    return int(sum(v[0] for k, v in _read_reservations(base, now).items() if k != name))
+
+
+def write_reservation(base: Path, name: str, amount: int, now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    held = _read_reservations(base, now)
+    held[name] = [float(amount), now]
+    tmp = base / f".{RESERVATIONS}.tmp"
+    tmp.write_text(json.dumps(held), "utf-8")
+    os.replace(tmp, base / RESERVATIONS)
+
+
+def clear_reservation(base: Path, name: str) -> None:
+    held = _read_reservations(base, time.time())
+    if held.pop(name, None) is not None:
+        tmp = base / f".{RESERVATIONS}.tmp"
+        tmp.write_text(json.dumps(held), "utf-8")
+        os.replace(tmp, base / RESERVATIONS)

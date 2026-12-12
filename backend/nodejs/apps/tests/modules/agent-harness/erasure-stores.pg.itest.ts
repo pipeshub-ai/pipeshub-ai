@@ -269,7 +269,7 @@ for (const bin of pgBins()) {
         const enqueued = { org: 0, batch: 0, phase: 'enqueued' as const };
         await transactAs(async (tx) => {
           expect(await store.moveCursor('sha256:abort', INITIAL_BACKFILL_CURSOR, enqueued, tx)).to.equal(true);
-          await store.setItemStates('sha256:abort', [{ sessionId: 's1', state: 'enqueued' }], tx);
+          await store.setItemStates('sha256:abort', orgId, [{ sessionId: 's1', state: 'enqueued' }], tx);
           await store.putMarker(
             { orgId, digest: 'sha256:abort', operator: 'op', completedAt: 1, erased: 1, withdrawn: 0, skipped: 0 },
             tx,

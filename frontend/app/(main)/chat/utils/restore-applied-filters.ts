@@ -1,6 +1,8 @@
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
+import { isToolApprovalResumeQuery } from '@/chat/tool-approval';
 
 const BUCKETS = SELECTION_KEYS;
 
@@ -30,6 +32,70 @@ function restorable(applied: AppliedFilters): AppliedFilters {
 }
 
 /**
+ * Whether a stored agent question ran on all of the agent's own apps (or collections). A list the question
+ * left out was not narrowed (an API caller that sent `filters: { kb: [...] }` alone): the agent's own sources
+ * of that kind. With a selection below app level, the selection is the whole scope and a missing list is none,
+ * as the server reads it.
+ */
+export const usesAgentOwn = (applied: Partial<AppliedFilters>, bucket: 'apps' | 'kb'): boolean =>
+  applied[bucket] == null && !BELOW_APP_KEYS.some((key) => (applied[key] ?? []).length > 0);
+
+type SelectionKey = (typeof BUCKETS)[number];
+
+/**
+ * A question that opens a turn. A card's reply (`User selections:`, as `isAskUserQuestionResumeQuery` in `runtime.ts`
+ * reads it, or `Tool approval:`) carries on the turn before it, and never decides a chat's scope or filters.
+ */
+export const opensTurn = (text: unknown): boolean =>
+  typeof text !== 'string' || (!text.trimStart().startsWith('User selections:') && !isToolApprovalResumeQuery(text));
+
+/**
+ * A stored question's scope as chat filters, from the ids `idsOf` gives for each list. In an agent chat a list the
+ * question left out (`usesAgentOwn`) is the agent's own sources of that kind, as the server searched them: its whole
+ * apps (or collections), and the nodes a source of that kind is limited to.
+ */
+export function scopeOf(
+  applied: Partial<AppliedFilters>,
+  idsOf: (bucket: SelectionKey) => string[],
+  forAgent: boolean
+): ChatKnowledgeFilters {
+  const lists = Object.fromEntries(BUCKETS.map((bucket) => [bucket, idsOf(bucket)])) as Record<SelectionKey, string[]>;
+  if (forAgent) {
+    const store = useChatStore.getState();
+    const defaults = store.agentKnowledgeDefaults;
+    // The agent's collections sent under `apps` are its `kb`, as the server moves them first: `kb` was then given.
+    // A collection limited to some folders or records is listed as those nodes, under its own id (`source`).
+    const collections = new Set([...defaults.kb, ...store.agentKnowledgeCollectionRows.map((row) => row.source?.id ?? row.id)]);
+    const moved = lists.apps.filter((id) => collections.has(id));
+    if (moved.length > 0) {
+      lists.apps = lists.apps.filter((id) => !collections.has(id));
+      lists.kb = [...new Set([...lists.kb, ...moved])];
+    }
+    for (const bucket of ['apps', 'kb'] as const) {
+      if (!usesAgentOwn(applied, bucket) || (bucket === 'kb' && moved.length > 0)) continue;
+      lists[bucket] = [...defaults[bucket]];
+      // A limited source is listed as the nodes it is limited to, with the source it belongs to.
+      const rows = bucket === 'apps' ? store.agentChatConnectors : store.agentKnowledgeCollectionRows;
+      const limited = new Set(rows.filter((row) => row.source).map((row) => row.id));
+      for (const key of ['recordGroups', 'records'] as const) {
+        lists[key] = [...new Set([...lists[key], ...(defaults[key] ?? []).filter((id) => limited.has(id))])];
+      }
+    }
+  }
+  return {
+    apps: lists.apps,
+    kb: lists.kb,
+    ...(lists.recordGroups.length ? { recordGroups: lists.recordGroups } : {}),
+    ...(lists.records.length ? { records: lists.records } : {}),
+    ...(lists.recordsExact.length ? { recordsExact: lists.recordsExact } : {}),
+  };
+}
+
+/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
+
+/**
  * The selection a stored message carried, as chat filters. Collections that an
  * older message stored under `kb` come back under `apps`, where they are sent now.
  */
@@ -51,21 +117,32 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
  * collections, which it keeps apart.
  */
 export function restoreAppliedFilters(
-  applied: AppliedFilters,
+  applied: AppliedFilters | null | undefined,
   forAgentChat: boolean,
   projectId?: string | null
 ): void {
   const store = useChatStore.getState();
+  if (applied == null) {
+    // The question carried no scope (an API caller that sent no filters): the agent's own sources.
+    if (forAgentChat) store.setAgentKnowledgeScope(null);
+    return;
+  }
   const kept = restorable(applied);
+  // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
+  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
+  // Every list empty, on a row stored before a missing list was kept absent: those rows hold the lists below app
+  // level too, which the web app never sends empty. Questions sent through the API without filters were stored
+  // this way, so an agent chat reopens on the agent's own sources. The cost: an older chat in which someone
+  // switched every source off reopens with them on again. A newer row's empty lists stay a choice of none.
+  const legacyRow = applied.apps != null && applied.kb != null && BELOW_APP_KEYS.some((key) => applied[key] != null);
+  // Only sources named with @ in that question: the chat itself was not narrowed.
+  const namedOnly = BUCKETS.some((bucket) => (applied[bucket] ?? []).length > 0);
+  if (forAgentChat && !narrowed && (legacyRow || namedOnly)) {
+    store.setAgentKnowledgeScope(null);
+    return;
+  }
   if (forAgentChat || projectId) {
-    const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
-    const scope: ChatKnowledgeFilters = {
-      apps: ids('apps'),
-      kb: ids('kb'),
-      ...(ids('recordGroups').length ? { recordGroups: ids('recordGroups') } : {}),
-      ...(ids('records').length ? { records: ids('records') } : {}),
-      ...(ids('recordsExact').length ? { recordsExact: ids('recordsExact') } : {}),
-    };
+    const scope = scopeOf(applied, (bucket) => (kept[bucket] ?? []).map((node) => node.id), forAgentChat);
     if (forAgentChat) store.setAgentKnowledgeScope(scope);
     else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope);
   } else {
@@ -75,6 +152,8 @@ export function restoreAppliedFilters(
   const meta: Record<string, CollectionMeta> = {};
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
+      // A scope an API caller sent is stored by id alone; the pill then looks its name up.
+      if (!node.name) continue;
       names[node.id] = node.name;
       // Where it sits in the tree is not stored with a message; keep it when this session knows it.
       const ancestorIds = store.collectionMetaCache[node.id]?.ancestorIds;
@@ -99,4 +178,40 @@ export function appliedFiltersFromNodes(nodes: AppliedFilterNode[]): AppliedFilt
   >;
   for (const node of nodes) applied[bucketFor(node.nodeType)].push(node);
   return applied;
+}
+
+/**
+ * Put a loaded conversation's "Answer only from" filters back in its composer: from the latest question the viewer
+ * asked, as it was sent. A question with none means the person had removed them. Another person's question in a
+ * shared chat is never replayed, nor does it clear the viewer's own filters (`isOwnQuestion`). A slot the person
+ * already changed in this session is left as it is.
+ */
+export function replayComposerFilters<
+  M extends { _id?: string; messageType?: string; content?: unknown; appliedFilters?: AppliedFilters | null },
+>(
+  slotId: string,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
+): void {
+  const last = [...messages]
+    .reverse()
+    .find((msg) => msg.messageType === 'user_query' && opensTurn(msg.content) && isOwnQuestion(msg));
+  // The question's id lets a refetch (invalidateConversation) replay a newer question asked elsewhere.
+  useComposerFiltersStore.getState().replay(slotId, last?.appliedFilters ?? null, last?._id ?? (last ? '' : undefined));
+}
+
+/**
+ * The latest question in `messages` was asked from this device (its answer just landed): mark it replayed, so a
+ * refetch of the same question does not put back a filter the person removed since. Only a newer question, asked
+ * elsewhere, replays. Like the replay, it looks only at the viewer's own questions (`isOwnQuestion`).
+ */
+export function noteQuestionsSentHere<M extends { _id?: string; messageType?: string; content?: unknown }>(
+  slotId: string,
+  messages: ReadonlyArray<M>,
+  isOwnQuestion: (message: M) => boolean,
+): void {
+  const last = [...messages]
+    .reverse()
+    .find((msg) => msg.messageType === 'user_query' && opensTurn(msg.content) && isOwnQuestion(msg));
+  if (last?._id) useComposerFiltersStore.getState().markReplayed(slotId, last._id);
 }

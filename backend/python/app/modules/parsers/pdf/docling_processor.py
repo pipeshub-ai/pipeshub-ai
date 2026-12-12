@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import contextvars
+import errno
 import logging
 import multiprocessing
 import os
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.models.blocks import BlocksContainer
+from app.modules.parsers.pdf import docling_models
 from app.services.resource_governor.lanes import (
     DOCLING_OTHER_WEIGHT,
     DOCLING_WORKERS_ENV,
@@ -37,6 +39,7 @@ from app.services.resource_governor.lanes import (
 )
 from app.utils.converters.docling_doc_to_blocks import DoclingDocToBlocksConverter
 from app.utils.env_config import env_choice
+from app.utils.error_class import log_failure
 from app.utils.lazy_heavy import ensure_docling, require_off_loop
 from app.utils.pdf_utils import PAGE_BATCH_SIZE, get_pdf_page_count  # noqa: F401 - re-exported
 from app.utils.pool_worker import run_and_release, start_housekeeping
@@ -128,8 +131,34 @@ def _get_process_pool() -> ProcessPoolExecutor:
 
 
 
-@lru_cache(maxsize=1)
+# The shared converter. It is built, and dropped when Docling rejects the models in the image, under one lock, so a
+# converter another thread was building when the models were rejected cannot be stored over the rebuilt one.
+_converter_lock = threading.RLock()
+_converter: "DocumentConverter | None" = None
+# What ``_baked_choice`` said when ``_converter`` was built: the source the converter really reads, which the first-PDF
+# log line reports (the files may have changed since).
+_converter_choice: tuple[str | None, str, str | None] | None = None
+
+
 def _get_converter() -> "DocumentConverter":
+    global _converter  # noqa: PLW0603
+    with _converter_lock:
+        if _converter is None:
+            _converter = _build_converter()
+        return _converter
+
+
+def _reset_converter() -> None:
+    global _converter, _converter_choice
+    with _converter_lock:
+        _converter, _converter_choice = None, None
+
+
+_get_converter.cache_clear = _reset_converter  # type: ignore[attr-defined]  # the name callers and tests know it by
+
+
+def _build_converter() -> "DocumentConverter":
+    global _converter_choice  # noqa: PLW0603
     from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import (
@@ -147,11 +176,15 @@ def _get_converter() -> "DocumentConverter":
     # Stage batch sizes and queue depth are held far below docling's defaults (4 / 100)
     # to cap how many pages the threaded pipeline keeps in flight, trading throughput
     # for a lower CPU and RAM ceiling on low-resource deployments.
+    table_mode = _get_table_mode(TableFormerMode)
+    choice = _baked_choice(table_mode.value)
+    _converter_choice = choice
     pipeline_options = ThreadedPdfPipelineOptions(
         do_ocr=False,
         table_structure_options=TableStructureOptions(
-            mode=_get_table_mode(TableFormerMode),
+            mode=table_mode,
         ),
+        artifacts_path=choice[0],
         generate_picture_images=True,
         layout_batch_size=1,
         table_batch_size=1,
@@ -170,6 +203,130 @@ def _get_converter() -> "DocumentConverter":
         },
     )
 
+# -- the models in the image ----------------------------------------------------------
+
+_log = logging.getLogger(__name__)
+_baked_lock = threading.Lock()
+_baked_verified: dict[str, bool] = {}
+# Set once Docling has rejected the models in the image: from then on the Hub is used, as it was before they were baked.
+_baked_disabled = False
+_pdf_probe_lock = threading.Lock()
+_pdf_probe_done = False
+
+
+def _table_mode_name() -> str:
+    return env_choice("PDF_DOCLING_TABLE_MODE", "accurate", ("accurate", "fast"))
+
+
+def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
+    """``(directory, source, reason)``: where Docling reads its PDF models for table *mode*. ``directory`` is the
+    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``)."""
+    if docling_models.operator_artifacts_path():
+        return None, "operator", None
+    if _baked_disabled:
+        return None, "hub", "rejected"
+    setting = docling_models.models_dir_setting()
+    if docling_models.is_off(setting):
+        return None, "hub", "off"
+    directory = setting or docling_models.DEFAULT_DIR
+    if not docling_models.complete(directory, mode):
+        return None, "hub", "incomplete"
+    if setting and setting != docling_models.DEFAULT_DIR:
+        # A directory the operator named is hashed once per process: a same-size file with other bytes passes the size check.
+        with _baked_lock:
+            if directory not in _baked_verified:
+                problems = docling_models.verify(directory)
+                _baked_verified[directory] = not problems
+                if problems:
+                    _log.error("docling.models.verify_failed problem_count=%d first=%s", len(problems), problems[0])
+        if not _baked_verified[directory]:
+            return None, "hub", "verify_failed"
+    return directory, "image", None
+
+
+def _baked_artifacts_path(mode: str) -> str | None:
+    """The directory holding the PDF models for table *mode*, or ``None`` to leave Docling to the Hub."""
+    return _baked_choice(mode)[0]
+
+
+_ALLOCATION_FAILURE_TEXT = ("can't allocate memory", "defaultcpuallocator", "out of memory")
+
+
+def _is_out_of_memory(error: BaseException | None) -> bool:
+    """Whether *error*, or what it was raised from, is a lack of memory: ``MemoryError``, ``ENOMEM``, or the
+    ``RuntimeError`` torch raises when an allocation fails. That says nothing about the models, so it is never a reason
+    to give up the directory for good."""
+    depth = 0
+    while error is not None and depth < 8:
+        if isinstance(error, MemoryError) or (isinstance(error, OSError) and error.errno == errno.ENOMEM):
+            return True
+        if isinstance(error, RuntimeError) and any(t in str(error).lower() for t in _ALLOCATION_FAILURE_TEXT):
+            return True
+        error, depth = error.__cause__ or error.__context__, depth + 1
+    return False
+
+
+def _pdf_converter() -> "DocumentConverter":
+    """The shared converter, with its PDF pipeline checked once per process when it reads the models in the image.
+
+    A directory Docling rejects must not turn every PDF into a PdfPlumber fallback: it is logged, and the converter is
+    rebuilt to fetch the models from the Hub."""
+    global _baked_disabled, _pdf_probe_done  # noqa: PLW0603
+    if _pdf_probe_done:
+        return _get_converter()
+    with _pdf_probe_lock:
+        if _pdf_probe_done:
+            return _get_converter()
+        converter = _get_converter()
+        directory, source, reason = _converter_choice or _baked_choice(_table_mode_name())
+        failure: Exception | None = None
+        if directory is not None:
+            from docling.datamodel.base_models import InputFormat
+
+            try:
+                converter.initialize_pipeline(InputFormat.PDF)
+            except Exception as error:  # any failure but a lack of memory means the directory is not usable
+                if _is_out_of_memory(error):
+                    raise
+                source, reason, failure = "hub", "rejected", error
+            if source == "hub":
+                # One lock for the flag, the clear and the rebuild, and for every build: a converter another thread
+                # started before the flag was set is stored before this runs, and is cleared with the rest.
+                with _converter_lock:
+                    _baked_disabled = True
+                    _get_converter.cache_clear()
+                    converter = _get_converter()
+        if failure is not None:
+            # The model's own error text is content: the line carries the class, not the text.
+            log_failure(
+                _log, f"docling.models.source source={source} reason={reason}", failure, level=logging.ERROR,
+                include_error_text=False,
+            )
+        elif source == "hub":
+            _log.warning("docling.models.source source=%s reason=%s", source, reason)
+        else:
+            _log.info("docling.models.source source=%s", source)
+        _pdf_probe_done = True
+        return converter
+
+
+_ZIP_MAGIC = (b"PK\x03\x04", b"PK\x05\x06")
+
+
+def _converter_for(doc_name: str, head: bytes, override: "DocumentConverter | None" = None) -> "DocumentConverter":
+    """The converter for a document: a PDF (by its first bytes or its name) goes through ``_pdf_converter``, any other
+    format gets the shared converter without touching the PDF models."""
+    if override is not None:
+        return override
+    require_off_loop()
+    if head[:5] == b"%PDF-":
+        return _pdf_converter()
+    if head[:4] in _ZIP_MAGIC:  # Docling reads the bytes before the name: a ZIP-based document is not a PDF whatever it is called
+        return _get_converter()
+    if str(doc_name).lower().endswith(".pdf"):
+        return _pdf_converter()
+    return _get_converter()
+
 
 def _source_of(doc_name: str, content: bytes | str) -> object:
     """What Docling converts: a ``str`` is the path of a file on disk (a record's spool file, opened read-only by the
@@ -179,6 +336,18 @@ def _source_of(doc_name: str, content: bytes | str) -> object:
     if isinstance(content, str):
         return Path(content)
     return DocumentStream(name=doc_name, stream=BytesIO(content))
+
+
+_BYTES_ATTRIBUTE = "stream"
+
+
+def _source_identity(source: object) -> tuple[str, bytes]:
+    """The name and first bytes of what ``_source_of`` made."""
+    if isinstance(source, Path):
+        return str(source), _head(str(source))
+    # DocumentStream's byte buffer; read by name, as the gateway scan reads a `.stream` attribute as a model call.
+    buffer = getattr(source, _BYTES_ATTRIBUTE)
+    return str(source.name), bytes(buffer.getbuffer()[:5])  # type: ignore[attr-defined]
 
 
 _LINK_FALLBACK_SAID = False
@@ -220,7 +389,7 @@ def _parse_document_in_worker(
     kwargs: dict = {}
     if page_range is not None:
         kwargs["page_range"] = page_range
-    conv_res: ConversionResult = _get_converter().convert(source, **kwargs)
+    conv_res: ConversionResult = _converter_for(doc_name, content[:5]).convert(source, **kwargs)
     conv_res.input._backend.unload()
     if conv_res.status.value != SUCCESS_STATUS:
         raise DocumentProcessingError(
@@ -237,7 +406,7 @@ def _parse_document_file_in_worker(doc_name: str, path: str, page_range: tuple[i
     kwargs: dict = {}
     if page_range is not None:
         kwargs["page_range"] = page_range
-    conv_res: ConversionResult = _get_converter().convert(Path(path), **kwargs)
+    conv_res: ConversionResult = _converter_for(doc_name, _head(path)).convert(Path(path), **kwargs)
     conv_res.input._backend.unload()
     if conv_res.status.value != SUCCESS_STATUS:
         raise DocumentProcessingError(
@@ -527,7 +696,7 @@ async def _convert_in_thread(
             if skipped:
                 return None
             begun = True
-        return processor.converter.convert(source, **kwargs)
+        return _converter_for(doc_name, _head(raw), processor._converter).convert(source, **kwargs)
 
     loop = asyncio.get_running_loop()
     try:
@@ -667,7 +836,8 @@ class DoclingProcessor():
         return conv_res.document
 
     def _convert_in_process(self, source: object, kwargs: dict) -> "ConversionResult":
-        return self.converter.convert(source, **kwargs)
+        name, head = _source_identity(source)
+        return _converter_for(name, head, self._converter).convert(source, **kwargs)
 
     async def parse_spooled(
         self, doc_name: str, handle: SpoolHandle, page_range: tuple[int, int] | None = None

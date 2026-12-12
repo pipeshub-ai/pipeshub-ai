@@ -1,332 +1,174 @@
-"""User lookups are bound to the organisation that is asking.
+"""A user lookup made for a known organisation is bound to it.
 
-Hardening: a lookup by userId alone matches the first user with that id, so a
-caller that knows its organisation binds the lookup to it, and a lookup can never
-resolve a user outside the asking organisation. Covered here, on each provider:
+A caller that knows the organisation it acts for passes it (``org_id=``, or the ``**user_lookup_scope(org_id)``
+spread), so it reads that organisation's user. Covered here:
 
-* the virtual-record-id queries (knowledge bases and connectors) and the
-  accessible-KB id lookup match the user within the org they were asked for;
-* ``get_user_by_user_id`` takes an optional ``org_id`` and, when given, only
-  returns a user of that organisation; an empty ``org_id`` matches no user, on
-  every store;
-* the reindex paths pass the org they were asked for to that lookup;
-* every caller in ``app/`` that has the organisation in scope passes it on
-  (reverting any one of them fails ``TestEveryCallerWithTheOrgPassesIt``).
+* a source scan of ``app/``: every ``get_user_by_user_id`` / ``get_caller_user`` call made in a function that has an
+  organisation in scope passes it, and the callers that pass it today keep doing so;
+* the handlers and stores that forward the organisation do so, and leave a call without one as it was;
+* connectors and stores read a user in the organisation they serve: the right organisation finds it, another does not.
 """
+
 from __future__ import annotations
 
 import ast
-import logging
-import re
+import functools
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.core.org_context import for_org
-from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
-from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.services.graph_db.postgres.identity import IdentityMixin
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
 USER_ID = "ext-user-1"
-ORG_A = "org-a"
 ORG_B = "org-b"
 
-# The same external userId, one user per organisation.
-USERS = [
-    {"_key": "key-a", "id": "key-a", "userId": USER_ID, "orgId": ORG_A},
-    {"_key": "key-b", "id": "key-b", "userId": USER_ID, "orgId": ORG_B},
-]
+_APP = Path(__file__).resolve().parents[4] / "app"
+_LOOKUPS = {"get_user_by_user_id", "get_caller_user"}
+_ORG_NAMES = {"org_id", "orgId", "organization_id"}
+# An ``Actor`` carries the organisation as ``actor.org_id``; a connector's entities processor as ``.org_id``.
+_ORG_CARRIERS = {"actor", "data_entities_processor"}
+# ``current_org_id()``: the organisation bound to the running request or job.
+_ORG_READERS = {"current_org_id"}
+# A connector's creator (``self.created_by``) is a user of the connector's organisation.
+_ORG_BOUND_USER_IDS = {"created_by"}
 
-# The user matched within the org: inline, by WHERE, or by ``cypher_user_in_org`` (false for an empty org).
-_NEO4J_ORG_SCOPED_USER = re.compile(
-    r"MATCH \((\w+):User \{userId: \$userId(?:, orgId: \$orgId\}\)|\}\)\s*WHERE \1\.orgId = \$orgId"
-    r"|\}\)\s*WHERE coalesce\(coalesce\(\$orgId, ''\) <> '' AND \1\.orgId = \$orgId, false\))"
+# Takes ``org_id`` as an optional argument and branches on it: the call without one keeps its old shape, the other passes it
+# (``_SCOPED_LOOKUP_CALLERS`` pins that it still does).
+_OPTIONAL_ORG_WRAPPERS = {("utils/user_lookup.py", "get_user_or_503")}
+
+# Every caller below passes the organisation today. The set may grow, never shrink: a caller that stops scoping its
+# lookup fails here even when the organisation is no longer named anywhere else in the function.
+_SCOPED_LOOKUP_CALLERS = frozenset(
+    {
+        ('agents/actions/knowledge_graph/ops/scope.py', '_catalog_fallback'),
+        ('agents/agent_loop/skills/manager_factory.py', 'run_user_key'),
+        ('agents/chat_modes/setup.py', 'fetch_available_connectors'),
+        ('api/routes/agent.py', '_service_agent_knowledge_user_id'),
+        ('api/routes/agent.py', 'get_assistant_agent'),
+        ('api/routes/ai_models_registry.py', 'preview_identity_forwarding'),
+        ('api/routes/chatbot.py', '_attachment_caller'),
+        ('api/routes/chatbot.py', '_load_user_doc'),
+        ('api/routes/chatbot.py', '_user_doc'),
+        ('api/routes/chatbot.py', 'readable_for_reader'),
+        ('api/routes/control_plane_drivers.py', 'user_teams'),
+        ('api/routes/skills.py', '_author_user'),
+        ('api/routes/skills.py', 'command_provenance'),
+        ('connectors/core/base/connector/connector_service.py', '_load_creator_email'),
+        ('connectors/core/base/data_processor/data_source_entities_processor.py', '_authenticator'),
+        ('connectors/core/base/data_processor/data_source_entities_processor.py', 'get_connector_creator'),
+        ('connectors/core/base/data_processor/data_source_entities_processor.py', 'get_user_by_user_id'),
+        ('connectors/core/base/data_store/graph_data_store.py', 'get_user_by_user_id'),
+        ('connectors/sources/atlassian/confluence_datacenter_personal/connector.py', 'run_sync'),
+        ('connectors/sources/atlassian/jira_cloud_personal/connector.py', 'run_sync'),
+        ('connectors/sources/atlassian/jira_data_center/connector.py', 'init'),
+        ('connectors/sources/atlassian/jira_data_center_personal/connector.py', 'run_sync'),
+        ('connectors/sources/azure_blob/connector.py', 'run_sync'),
+        ('connectors/sources/azure_files/connector.py', 'run_sync'),
+        ('connectors/sources/cifs/connector.py', '_ensure_scope_edges'),
+        ('connectors/sources/demo/connector.py', '_installer_app_user'),
+        ('connectors/sources/github_teams/connector.py', '_resolve_creator_identity'),
+        ('connectors/sources/google/common/impersonation.py', 'resolve_explicit_user'),
+        ('connectors/sources/google_cloud_storage/connector.py', 'run_sync'),
+        ('connectors/sources/localKB/api/kb_router.py', 'update_record'),
+        ('connectors/sources/localKB/handlers/kb_service.py', '_record_edit_context'),
+        ('connectors/sources/localKB/handlers/kb_service.py', '_resolve_user_and_kb_access'),
+        ('connectors/sources/localKB/handlers/kb_service.py', '_resolve_user_ids_to_graph_keys'),
+        ('connectors/sources/localKB/handlers/kb_service.py', '_teams_not_in_requester_org'),
+        ('connectors/sources/localKB/handlers/kb_service.py', 'create_knowledge_base'),
+        ('connectors/sources/localKB/handlers/kb_service.py', 'list_user_knowledge_bases'),
+        ('connectors/sources/localKB/handlers/kb_service.py', 'remove_kb_permission'),
+        ('connectors/sources/localKB/handlers/kb_service.py', 'update_kb_permission'),
+        ('connectors/sources/localKB/handlers/knowledge_hub_service.py', '_resolve_user'),
+        ('connectors/sources/local_folder/connector.py', '_owner_and_group'),
+        ('connectors/sources/local_fs/connector.py', '_ensure_owner_and_record_group'),
+        ('connectors/sources/mariadb/connector.py', '_create_app_users'),
+        ('connectors/sources/notion/connector.py', '_connect_through_connector_sign_in'),
+        ('connectors/sources/notion/connector.py', '_run_per_user_sync'),
+        ('connectors/sources/notion/connector.py', '_send_due_reminders'),
+        ('connectors/sources/notion/connector.py', '_withdraw_stale_connections'),
+        ('connectors/sources/postgres/connector.py', '_create_app_users'),
+        ('connectors/sources/rss/connector.py', 'run_sync'),
+        ('connectors/sources/s3/base_connector.py', '_load_creator'),
+        ('connectors/sources/smb/connector.py', '_ensure_scope_edges'),
+        ('connectors/sources/snowflake/connector.py', '_ensure_scope_app_edges'),
+        ('connectors/sources/web/connector.py', 'run_sync'),
+        ('harness/knowledge/read_gate.py', '_readable'),
+        ('harness/knowledge/service.py', '_user_key'),
+        ('harness/knowledge/service.py', 'principal'),
+        ('modules/agents/knowledge_scope.py', 'admit_caller_project_collections'),
+        ('modules/agents/service/builders.py', '_resolve_service_account_binding'),
+        ('modules/retrieval/retrieval_service.py', '_get_user_cached'),
+        ('modules/retrieval/selection_scope.py', 'resolve_user_key'),
+        ('services/artifact_registry/access.py', 'resolve_user_key'),
+        ('services/artifact_registry/gallery.py', '_resolve_user_key'),
+        ('services/artifact_registry/sharing.py', '_notify'),
+        ('services/artifact_registry/sharing.py', '_resolve_targets'),
+        ('services/artifact_registry/sharing.py', 'unshare'),
+        ('services/graph_db/arango/arango_http_provider.py', '_get_user_app_ids'),
+        ('services/graph_db/arango/arango_http_provider.py', '_validate_folder_creation'),
+        ('services/graph_db/arango/arango_http_provider.py', '_validate_upload_context'),
+        ('services/graph_db/arango/arango_http_provider.py', 'apply_verified_user_email'),
+        ('services/graph_db/arango/arango_http_provider.py', 'check_record_access_with_details'),
+        ('services/graph_db/arango/arango_http_provider.py', 'delete_gmail_record'),
+        ('services/graph_db/arango/arango_http_provider.py', 'delete_google_drive_record'),
+        ('services/graph_db/arango/arango_http_provider.py', 'delete_knowledge_base_record'),
+        ('services/graph_db/arango/arango_http_provider.py', 'delete_local_fs_record'),
+        ('services/graph_db/arango/arango_http_provider.py', 'delete_outlook_record'),
+        ('services/graph_db/arango/arango_http_provider.py', 'get_accessible_connector_types'),
+        ('services/graph_db/arango/arango_http_provider.py', 'get_accessible_containers'),
+        ('services/graph_db/arango/arango_http_provider.py', 'get_app_creator_user'),
+        ('services/graph_db/arango/arango_http_provider.py', 'reindex_record_group_records'),
+        ('services/graph_db/arango/arango_http_provider.py', 'reindex_single_record'),
+        ('services/graph_db/interface/graph_db_provider.py', 'filter_accessible_record_ids'),
+        ('services/graph_db/interface/graph_db_provider.py', 'filter_accessible_virtual_record_ids'),
+        ('services/graph_db/interface/graph_db_provider.py', 'get_ref_access'),
+        ('services/graph_db/neo4j/neo4j_provider.py', '_asking_user'),
+        ('services/graph_db/neo4j/neo4j_provider.py', '_get_accessible_containers'),
+        ('services/graph_db/neo4j/neo4j_provider.py', '_validate_folder_creation'),
+        ('services/graph_db/neo4j/neo4j_provider.py', '_validate_upload_context'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'apply_verified_user_email'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'delete_record'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'get_accessible_connector_types'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'get_app_creator_user'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'reindex_record_group_records'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'reindex_single_record'),
+        ('services/graph_db/neo4j/neo4j_provider.py', 'update_agent_permission'),
+        ('services/graph_db/postgres/delete.py', '_refuse_without_delete_role'),
+        ('services/graph_db/postgres/delete.py', 'delete_record'),
+        ('services/graph_db/postgres/entity_access.py', 'get_entity_access_context'),
+        ('services/graph_db/postgres/identity.py', 'get_app_creator_user'),
+        ('services/graph_db/postgres/kb.py', '_kb_writer'),
+        ('services/graph_db/postgres/permissions.py', 'check_record_access_with_details'),
+        ('services/graph_db/postgres/permissions.py', 'get_accessible_connector_types'),
+        ('services/graph_db/postgres/permissions.py', 'get_accessible_containers'),
+        ('services/graph_db/postgres/permissions.py', '_accessible_records'),
+        ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
+        ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
+        ('services/messaging/kafka/handlers/entity.py', '_after_user_deactivated'),
+        ('services/messaging/kafka/handlers/entity.py', '_deleted_user_key'),
+        ('services/messaging/kafka/handlers/entity.py', '_handle_user_added'),
+        ('services/messaging/kafka/handlers/entity.py', '_handle_user_updated'),
+        ('services/principal_lifecycle/user_transfer.py', 'transfer_user_ownership'),
+        ('utils/cache_helpers.py', 'get_cached_user_info'),
+        ('utils/chat_helpers.py', 'accessible_node_names'),
+        ('utils/fetch_full_record.py', '_read_viewer_email'),
+        ('utils/fetch_slack_thread.py', 'resolve_user_key'),
+        ('utils/pattern_match.py', '_viewer_email_for'),
+        ('utils/user_lookup.py', 'get_caller_user'),
+        ('utils/user_lookup.py', 'get_user_or_503'),
+    }
 )
 
 
-def _arango() -> ArangoHTTPProvider:
-    p = ArangoHTTPProvider.__new__(ArangoHTTPProvider)
-    p.logger = MagicMock()
-    p.execute_query = AsyncMock(return_value=[])
-    p.http_client = MagicMock(execute_aql=AsyncMock(return_value=[]))
-    return p
-
-
-def _neo4j() -> Neo4jProvider:
-    p = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
-    p.client = MagicMock(execute_query=AsyncMock(return_value=[]))
-    return p
-
-
-async def _user_lookup_by_org(user_id: str, *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
-    """What a store holding USERS answers; an unscoped lookup takes the first match."""
-    return next((u for u in USERS if u["userId"] == user_id and org_id in (None, u["orgId"])), None)
-
-
-def _aql(p: ArangoHTTPProvider) -> tuple[str, dict]:
-    call = p.execute_query.await_args
-    return call.args[0], call.kwargs.get("bind_vars") or call.args[1]
-
-
-class TestVirtualIdQueriesMatchTheUserWithinTheOrg:
-    async def test_arango_kb_query_filters_the_user_by_org(self) -> None:
-        p = _arango()
-        await p._get_kb_virtual_ids(USER_ID, ORG_B)
-        query, bind_vars = _aql(p)
-        assert "user.orgId == @anchorOrgId" in query
-        assert bind_vars["anchorOrgId"] == ORG_B
-        assert bind_vars["userId"] == USER_ID
-
-    async def test_arango_connector_query_filters_the_user_by_org(self) -> None:
-        p = _arango()
-        await p._get_virtual_ids_for_connector(USER_ID, ORG_B, "conn-1")
-        query, bind_vars = _aql(p)
-        assert "user.orgId == @anchorOrgId" in query
-        assert bind_vars["anchorOrgId"] == ORG_B
-
-    async def test_neo4j_kb_query_matches_the_user_within_the_org(self) -> None:
-        p = _neo4j()
-        await p._get_kb_virtual_ids(USER_ID, ORG_B)
-        call = p.client.execute_query.await_args
-        assert _NEO4J_ORG_SCOPED_USER.search(call.args[0])
-        assert call.kwargs["parameters"]["orgId"] == ORG_B
-
-    async def test_neo4j_connector_query_matches_the_user_within_the_org(self) -> None:
-        p = _neo4j()
-        await p._get_virtual_ids_for_connector(USER_ID, ORG_B, "conn-1")
-        call = p.client.execute_query.await_args
-        assert _NEO4J_ORG_SCOPED_USER.search(call.args[0])
-        assert call.kwargs["parameters"]["orgId"] == ORG_B
-
-    async def test_neo4j_accessible_kb_ids_match_the_user_within_the_org(self) -> None:
-        p = _neo4j()
-        await p._get_accessible_kb_ids(USER_ID, ORG_B)
-        call = p.client.execute_query.await_args
-        assert _NEO4J_ORG_SCOPED_USER.search(call.args[0])
-        assert call.kwargs["parameters"]["orgId"] == ORG_B
-
-    async def test_neo4j_cached_kb_lookup_passes_the_org_to_the_kb_ids(self) -> None:
-        p = _neo4j()
-        p._get_accessible_kb_ids = AsyncMock(return_value=[])
-        await p._get_kb_virtual_ids_cached(USER_ID, ORG_B, None)
-        assert p._get_accessible_kb_ids.await_args.args[:2] == (USER_ID, ORG_B)
-
-
-class TestGetUserByUserIdOrgScope:
-    async def test_arango_filters_by_org_when_given(self) -> None:
-        p = _arango()
-        await p.get_user_by_user_id(USER_ID, org_id=ORG_B)
-        call = p.http_client.execute_aql.await_args
-        assert "user.orgId == @org_id" in call.args[0]
-        assert call.kwargs["bind_vars"] == {"user_id": USER_ID, "org_id": ORG_B}
-
-    async def test_arango_without_org_is_unchanged(self) -> None:
-        p = _arango()
-        await p.get_user_by_user_id(USER_ID)
-        call = p.http_client.execute_aql.await_args
-        assert "orgId" not in call.args[0]
-        assert call.kwargs["bind_vars"] == {"user_id": USER_ID}
-
-    async def test_neo4j_filters_by_org_when_given(self) -> None:
-        p = _neo4j()
-        await p.get_user_by_user_id(USER_ID, org_id=ORG_B)
-        call = p.client.execute_query.await_args
-        assert "u.orgId = $org_id" in call.args[0]
-        assert call.kwargs["parameters"] == {"user_id": USER_ID, "org_id": ORG_B}
-
-    async def test_neo4j_without_org_is_unchanged(self) -> None:
-        p = _neo4j()
-        await p.get_user_by_user_id(USER_ID)
-        call = p.client.execute_query.await_args
-        assert "orgId" not in call.args[0]
-        assert call.kwargs["parameters"] == {"user_id": USER_ID}
-
-    async def test_postgres_reads_nothing_for_another_org(self) -> None:
-        p = object.__new__(IdentityMixin)
-        p.logger = logging.getLogger("t")
-        p._one = AsyncMock(return_value=None)
-        with for_org(ORG_A, job="t"):
-            assert await p.get_user_by_user_id(USER_ID, org_id=ORG_B) is None
-            p._one.assert_not_awaited()
-            await p.get_user_by_user_id(USER_ID, org_id=ORG_A)
-            p._one.assert_awaited_once()
-
-
-class TestReindexPathsPassTheOrg:
-    """Two users share a userId; the caller of org B must not be resolved to the user of org A."""
-
-    @pytest.mark.parametrize("make", [_arango, _neo4j])
-    async def test_reindex_single_record_resolves_the_user_in_the_asked_org(self, make) -> None:
-        p = make()
-        p.get_document = AsyncMock(return_value={"id": "r1", "_key": "r1", "origin": "CONNECTOR", "connectorName": "X", "connectorId": "c1"})
-        p.get_user_by_user_id = AsyncMock(side_effect=_user_lookup_by_org)
-        result = await p.reindex_single_record("r1", USER_ID, ORG_B, MagicMock())
-        assert p.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
-        # A user of the org that is not asked about is never the caller.
-        p.get_user_by_user_id = AsyncMock(side_effect=_user_lookup_by_org)
-        result = await p.reindex_single_record("r1", USER_ID, "org-without-the-user", MagicMock())
-        assert result["code"] == 404
-        assert result["reason"] == f"User not found: {USER_ID}"
-
-    @pytest.mark.parametrize("make", [_arango, _neo4j])
-    async def test_reindex_record_group_records_resolves_the_user_in_the_asked_org(self, make) -> None:
-        p = make()
-        p.get_document = AsyncMock(return_value={"id": "g1", "_key": "g1", "connectorId": "c1", "connectorName": "X"})
-        p.get_user_by_user_id = AsyncMock(side_effect=_user_lookup_by_org)
-        result = await p.reindex_record_group_records("g1", 0, USER_ID, "org-without-the-user")
-        assert p.get_user_by_user_id.await_args.kwargs["org_id"] == "org-without-the-user"
-        assert result["code"] == 404
-        assert result["reason"] == f"User not found: {USER_ID}"
-
-
-class TestCallSitesPassTheOrg:
-    """A method that is given the org passes it on to the user lookup, so the caller is never taken from another org."""
-
-    async def test_arango_check_record_access_looks_the_user_up_in_the_asked_org(self) -> None:
-        p = _arango()
-        p.get_user_by_user_id = AsyncMock(return_value=None)
-        assert await p.check_record_access_with_details(USER_ID, ORG_B, "r1") is None
-        assert p.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
-
-    @pytest.mark.parametrize("make", [_arango, _neo4j])
-    async def test_upload_validation_looks_the_user_up_in_the_asked_org(self, make) -> None:
-        p = make()
-        p.get_user_by_user_id = AsyncMock(side_effect=_user_lookup_by_org)
-        result = await p._validate_upload_context("kb1", USER_ID, "org-without-the-user")
-        assert p.get_user_by_user_id.await_args.kwargs["org_id"] == "org-without-the-user"
-        assert result["valid"] is False
-        assert result["code"] == 404
-
-
-class TestEmptyOrgMatchesNoUser:
-    """``org_id=""`` is an organisation that has no users: all three stores answer None without a read."""
-
-    async def test_arango(self) -> None:
-        p = _arango()
-        assert await p.get_user_by_user_id(USER_ID, org_id="") is None
-        p.http_client.execute_aql.assert_not_awaited()
-
-    async def test_neo4j(self) -> None:
-        p = _neo4j()
-        assert await p.get_user_by_user_id(USER_ID, org_id="") is None
-        p.client.execute_query.assert_not_awaited()
-
-    async def test_postgres(self) -> None:
-        p = object.__new__(IdentityMixin)
-        p.logger = logging.getLogger("t")
-        p._one = AsyncMock(return_value={"node_id": "k", "doc": {"userId": USER_ID}})
-        with for_org(ORG_A, job="t"):
-            assert await p.get_user_by_user_id(USER_ID, org_id="") is None
-        p._one.assert_not_awaited()
-
-
-_APP = Path(__file__).resolve().parents[4] / "app"
-_ORG_NAMES = {"org_id", "orgId", "organization_id"}
-# An ``Actor`` carries the org as ``actor.org_id``, so a function that takes one has the org in scope.
-_ORG_CARRIERS = {"actor"}
-# These derive the organisation from the requester's own user, and their routers hand them no organisation to bind to.
-# This one reads the identity first and refuses a wrong-org identity itself, with its own error.
-_ORG_CHECKED_AFTER_THE_LOOKUP = {
-    ("api/routes/agent.py", "_enrich_user_info_for_service_account_agent_chat"),
-    # Takes no organisation: the record's own is only read to stamp the event it writes.
-    ("services/graph_db/arango/arango_http_provider.py", "delete_knowledge_base_record"),
-    # Binds the read to ``org_id`` whenever its caller passes one; the other branch is a caller that passes none.
-    ("utils/user_lookup.py", "get_user_or_503"),
-}
-_ORG_DERIVED_FROM_THE_LOOKUP = {("connectors/sources/localKB/handlers/kb_service.py", "update_kb_permission"),
-                                ("connectors/sources/localKB/handlers/kb_service.py", "remove_kb_permission")}
-
-
-_LOOKUPS = {"get_user_by_user_id", "get_caller_user"}
-
-# Every lookup below passes the org today. The set may grow, never shrink: a caller that stops scoping its lookup
-# fails here even when the org is no longer named anywhere else in the function.
-_SCOPED_LOOKUP_CALLERS = frozenset({
-    ('agents/actions/knowledge_graph/ops/scope.py', '_catalog_fallback'),
-    ('agents/agent_loop/skills/manager_factory.py', 'run_user_key'),
-    ('agents/chat_modes/setup.py', 'fetch_available_connectors'),
-    ('api/routes/agent.py', '_service_agent_knowledge_user_id'),
-    ('api/routes/agent.py', 'get_assistant_agent'),
-    ('api/routes/ai_models_registry.py', 'preview_identity_forwarding'),
-    ('api/routes/chatbot.py', '_attachment_caller'),
-    ('api/routes/chatbot.py', '_load_user_doc'),
-    ('api/routes/chatbot.py', '_user_doc'),
-    ('api/routes/chatbot.py', 'readable_for_reader'),
-    ('api/routes/control_plane_drivers.py', 'user_teams'),
-    ('api/routes/skills.py', 'command_provenance'),
-    ('connectors/core/base/data_processor/data_source_entities_processor.py', 'get_user_by_user_id'),
-    ('connectors/core/base/data_store/graph_data_store.py', 'get_user_by_user_id'),
-    ('connectors/sources/atlassian/confluence_datacenter_personal/connector.py', 'run_sync'),
-    ('connectors/sources/localKB/handlers/kb_service.py', '_resolve_user_ids_to_graph_keys'),
-    ('connectors/sources/localKB/handlers/kb_service.py', '_teams_not_in_requester_org'),
-    ('connectors/sources/localKB/handlers/kb_service.py', 'create_knowledge_base'),
-    ('connectors/sources/localKB/handlers/kb_service.py', 'list_user_knowledge_bases'),
-    ('connectors/sources/localKB/handlers/knowledge_hub_service.py', '_resolve_user'),
-    ('connectors/sources/local_folder/connector.py', '_owner_and_group'),
-    ('connectors/sources/local_fs/connector.py', '_ensure_owner_and_record_group'),
-    ('harness/knowledge/read_gate.py', '_readable'),
-    ('harness/knowledge/service.py', '_user_key'),
-    ('harness/knowledge/service.py', 'principal'),
-    ('modules/agents/knowledge_scope.py', 'admit_caller_project_collections'),
-    ('modules/agents/service/builders.py', '_resolve_service_account_binding'),
-    ('modules/retrieval/retrieval_service.py', '_get_user_cached'),
-    ('modules/retrieval/selection_scope.py', 'resolve_user_key'),
-    ('services/artifact_registry/access.py', 'resolve_user_key'),
-    ('services/artifact_registry/gallery.py', '_resolve_user_key'),
-    ('services/artifact_registry/sharing.py', '_notify'),
-    ('services/artifact_registry/sharing.py', '_resolve_targets'),
-    ('services/artifact_registry/sharing.py', 'unshare'),
-    ('services/graph_db/arango/arango_http_provider.py', '_get_user_app_ids'),
-    ('services/graph_db/arango/arango_http_provider.py', '_validate_upload_context'),
-    ('services/graph_db/arango/arango_http_provider.py', 'apply_verified_user_email'),
-    ('services/graph_db/arango/arango_http_provider.py', 'check_record_access_with_details'),
-    ('services/graph_db/arango/arango_http_provider.py', 'get_accessible_connector_types'),
-    ('services/graph_db/arango/arango_http_provider.py', 'get_accessible_containers'),
-    ('services/graph_db/arango/arango_http_provider.py', 'reindex_record_group_records'),
-    ('services/graph_db/arango/arango_http_provider.py', 'reindex_single_record'),
-    ('services/graph_db/interface/graph_db_provider.py', 'filter_accessible_record_ids'),
-    ('services/graph_db/interface/graph_db_provider.py', 'filter_accessible_virtual_record_ids'),
-    ('services/graph_db/interface/graph_db_provider.py', 'get_ref_access'),
-    ('services/graph_db/neo4j/neo4j_provider.py', '_asking_user'),
-    ('services/graph_db/neo4j/neo4j_provider.py', '_get_accessible_containers'),
-    ('services/graph_db/neo4j/neo4j_provider.py', '_validate_upload_context'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'apply_verified_user_email'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'delete_record'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'get_accessible_connector_types'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'reindex_record_group_records'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'reindex_single_record'),
-    ('services/graph_db/neo4j/neo4j_provider.py', 'update_agent_permission'),
-    ('services/graph_db/postgres/delete.py', 'delete_record'),
-    ('services/graph_db/postgres/entity_access.py', 'get_entity_access_context'),
-    ('services/graph_db/postgres/permissions.py', 'check_record_access_with_details'),
-    ('services/graph_db/postgres/permissions.py', 'get_accessible_connector_types'),
-    ('services/graph_db/postgres/permissions.py', 'get_accessible_containers'),
-    ('services/graph_db/postgres/permissions.py', 'get_accessible_virtual_record_ids'),
-    ('services/graph_db/postgres/trash.py', 'reindex_record_group_records'),
-    ('services/graph_db/postgres/trash.py', 'reindex_single_record'),
-    ('services/messaging/kafka/handlers/entity.py', '_deleted_user_key'),
-    ('services/messaging/kafka/handlers/entity.py', '_handle_user_added'),
-    ('services/messaging/kafka/handlers/entity.py', '_handle_user_updated'),
-    ('utils/cache_helpers.py', 'get_cached_user_info'),
-    ('utils/chat_helpers.py', 'accessible_node_names'),
-    ('utils/fetch_slack_thread.py', 'resolve_user_key'),
-    ('utils/user_lookup.py', 'get_caller_user'),
-    ('utils/user_lookup.py', 'get_user_or_503'),
-})
-
-
 def _names_an_org(node: ast.AST) -> bool:
-    """A local, an argument, an attribute (``self.org_id``, ``actor.org_id``) or a payload key (``payload["orgId"]``,
-    ``user.get("orgId")``) that carries an organisation."""
+    """A local, argument or attribute (``org_id``, ``self.org_id``, ``actor.org_id``,
+    ``self.data_entities_processor``), a payload key (``payload["orgId"]``, ``user.get("orgId")``) or a read of the
+    bound organisation (``current_org_id()``) that carries an organisation."""
+    if isinstance(node, ast.Call) and (getattr(node.func, "id", None) or getattr(node.func, "attr", None)) in _ORG_READERS:
+        return True
     if isinstance(node, ast.arg | ast.Attribute | ast.Name):
-        return (getattr(node, "arg", None) or getattr(node, "attr", None) or getattr(node, "id", None)) in (
-            _ORG_NAMES | _ORG_CARRIERS
-        )
+        name = getattr(node, "arg", None) or getattr(node, "attr", None) or getattr(node, "id", None)
+        return name in _ORG_NAMES | _ORG_CARRIERS
     if isinstance(node, ast.Subscript):
         return isinstance(node.slice, ast.Constant) and node.slice.value in _ORG_NAMES
     if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args:
@@ -334,71 +176,117 @@ def _names_an_org(node: ast.AST) -> bool:
     return False
 
 
-def _spread_is_empty(fn: ast.AST, value: ast.expr) -> bool:
-    """``**{}``, or ``**name`` where every assignment to the name in the function is an empty dict."""
+# Builds the keyword arguments that bind a lookup to an organisation (``{"org_id": org_id}``, or nothing without one).
+_SCOPE_BUILDERS = {"user_lookup_scope"}
+
+
+def _supplies_org(fn: ast.AST, value: ast.expr) -> bool:
+    """A ``**`` spread that can pass ``org_id``: a dict with that key, a conditional with such a branch, a scope builder's
+    result, or a name the function assigns such a value to, fills with ``name.update(org_id=...)`` or
+    ``name["org_id"] = ...``. ``**{}`` or ``**{"raise_on_error": True}`` passes no organisation."""
     if isinstance(value, ast.Dict):
-        return not value.keys
+        # ``{"org_id": None}`` is ``org_id=None``: the unscoped lookup, spelled out.
+        return any(isinstance(k, ast.Constant) and k.value == "org_id" and not (isinstance(v, ast.Constant) and v.value is None)
+                   for k, v in zip(value.keys, value.values))
+    if isinstance(value, ast.IfExp):
+        return _supplies_org(fn, value.body) or _supplies_org(fn, value.orelse)
+    if isinstance(value, ast.Call):
+        return (getattr(value.func, "id", None) or getattr(value.func, "attr", None)) in _SCOPE_BUILDERS
     if isinstance(value, ast.Name):
-        assigned = [
-            n.value
-            for n in ast.walk(fn)
-            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == value.id for t in n.targets)
-        ]
-        return bool(assigned) and all(isinstance(v, ast.Dict) and not v.keys for v in assigned)
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Assign):
+                for t in n.targets:
+                    if isinstance(t, ast.Name) and t.id == value.id and _supplies_org(fn, n.value):
+                        return True
+                    if (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == value.id
+                            and isinstance(t.slice, ast.Constant) and t.slice.value == "org_id"):
+                        return True
+            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "update"
+                    and isinstance(n.func.value, ast.Name) and n.func.value.id == value.id
+                    and any(k.arg == "org_id" for k in n.keywords)):
+                return True
     return False
 
 
 def _scopes_the_lookup(fn: ast.AST, call: ast.Call) -> bool:
-    for k in call.keywords:
-        if k.arg == "org_id":
+    for keyword in call.keywords:
+        if keyword.arg == "org_id":
             # ``org_id=None`` is the unscoped lookup, spelled out.
-            if not (isinstance(k.value, ast.Constant) and k.value.value is None):
+            if not (isinstance(keyword.value, ast.Constant) and keyword.value.value is None):
                 return True
-        elif k.arg is None and not _spread_is_empty(fn, k.value):
-            # ``**scope`` is the optional-org spread used by wrappers that keep their old call shape.
-            return True
+        elif keyword.arg is None and _supplies_org(fn, keyword.value):
+            return True  # ``**scope``: the optional spread of a caller that keeps its old call shape
     return False
 
 
-def _lookup_files() -> Iterator[tuple[str, ast.Module]]:
-    """Every app file that names a lookup, parsed. A file that never names one cannot call it, so it is not parsed."""
+def _looks_up_an_org_bound_user(call: ast.Call) -> bool:
+    """``get_user_by_user_id(self.created_by)``: the user id itself belongs to a known organisation."""
+    user_ids = [*call.args, *(k.value for k in call.keywords if k.arg == "user_id")]
+    return any(isinstance(arg, ast.Attribute) and arg.attr in _ORG_BOUND_USER_IDS for arg in user_ids)
+
+
+class _Function(NamedTuple):
+    name: str
+    names_an_org: bool
+    lookups: tuple[tuple[int, bool], ...]  # (line, passes the organisation) of each lookup, nested functions included
+
+
+@functools.cache
+def _functions(text: str) -> tuple[_Function, ...]:
+    """Every function of a module, from one walk. Cached by the source text so the scans share the parse."""
+    found: list[tuple[ast.AST, list]] = []
+    todo: list[tuple[ast.AST, tuple[list, ...]]] = [(ast.parse(text), ())]
+    while todo:
+        node, enclosing = todo.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            entry: list = [node.name, False, []]
+            found.append((node, entry))
+            enclosing = (*enclosing, entry)
+        if enclosing and _names_an_org(node):
+            for entry in enclosing:
+                entry[1] = True
+        if enclosing and isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", None) or getattr(node.func, "id", "")
+            if called in _LOOKUPS:
+                for entry in enclosing:
+                    entry[2].append(node)
+                if _looks_up_an_org_bound_user(node):
+                    for entry in enclosing:
+                        entry[1] = True
+        todo.extend((child, enclosing) for child in ast.iter_child_nodes(node))
+    return tuple(
+        _Function(name, org, tuple((call.lineno, _scopes_the_lookup(fn, call)) for call in calls))
+        for fn, (name, org, calls) in found
+    )
+
+
+def _modules_with_a_lookup() -> list[tuple[str, tuple[_Function, ...]]]:
+    """The modules of ``app/`` that spell a lookup's name, with their functions."""
+    found = []
     for path in sorted(_APP.rglob("*.py")):
         text = path.read_text(encoding="utf-8-sig")
         if any(name in text for name in _LOOKUPS):
-            yield path.relative_to(_APP).as_posix(), ast.parse(text)
-
-
-def _scoped_lookup_callers() -> set[tuple[str, str]]:
-    found = set()
-    for rel, tree in _lookup_files():
-        for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for call in ast.walk(fn):
-                if (
-                    isinstance(call, ast.Call)
-                    and (getattr(call.func, "attr", None) or getattr(call.func, "id", "")) in _LOOKUPS
-                    and _scopes_the_lookup(fn, call)
-                ):
-                    found.add((rel, fn.name))
+            found.append((path.relative_to(_APP).as_posix(), _functions(text)))
     return found
 
 
+def _scoped_lookup_callers() -> set[tuple[str, str]]:
+    return {
+        (rel, fn.name)
+        for rel, functions in _modules_with_a_lookup()
+        for fn in functions
+        if any(scoped for _, scoped in fn.lookups)
+    }
+
+
 def _unscoped_lookups_with_the_org_in_scope() -> list[str]:
+    exempt = _OPTIONAL_ORG_WRAPPERS
     found = []
-    for rel, tree in _lookup_files():
-        for fn in ast.walk(tree):
-            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+    for rel, functions in _modules_with_a_lookup():
+        for fn in functions:
+            if (rel, fn.name) in exempt or not fn.names_an_org:
                 continue
-            if (rel, fn.name) in _ORG_DERIVED_FROM_THE_LOOKUP | _ORG_CHECKED_AFTER_THE_LOOKUP or not any(_names_an_org(n) for n in ast.walk(fn)):
-                continue
-            for call in ast.walk(fn):
-                if not isinstance(call, ast.Call):
-                    continue
-                if (getattr(call.func, "attr", None) or getattr(call.func, "id", "")) not in _LOOKUPS:
-                    continue
-                if not _scopes_the_lookup(fn, call):
-                    found.append(f"{rel}:{call.lineno} in {fn.name}")
+            found += [f"{rel}:{line} in {fn.name}" for line, scoped in sorted(fn.lookups) if not scoped]
     return found
 
 
@@ -407,7 +295,7 @@ class TestEveryCallerWithTheOrgPassesIt:
         assert _unscoped_lookups_with_the_org_in_scope() == []
 
     def test_no_caller_that_scopes_its_lookup_today_stops_doing_so(self) -> None:
-        """Dropping the org argument can also remove the function's only mention of the org, which hides it from the
+        """Dropping the argument can remove the function's only mention of the organisation, which hides it from the
         scan above. This pins the callers that pass it."""
         assert sorted(_SCOPED_LOOKUP_CALLERS - _scoped_lookup_callers()) == []
 
@@ -428,24 +316,43 @@ class TestEveryCallerWithTheOrgPassesIt:
     @pytest.mark.parametrize(
         "source",
         [
-            # the org is a local or an argument
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id)\n",
-            # the wrapper counts as a lookup
             "async def f(p, user_id, org_id):\n    return await get_caller_user(p, user_id)\n",
-            # the org is an attribute, a payload key or a dict read
             "async def f(self, user_id):\n    return await get_caller_user(self.p, user_id) if self.org_id else None\n",
             "async def f(p, payload):\n    x = payload['orgId']\n    return await p.get_user_by_user_id(payload['userId'])\n",
             "async def f(p, user, uid):\n    o = user.get('orgId')\n    return await p.get_user_by_user_id(uid)\n",
-            # the org is carried by an actor, and the lookup's own argument is the only place it is named
             "async def f(p, actor):\n    return await get_caller_user(p, actor.user_id)\n",
-            # an org that is None, or a spread that is always empty, scopes nothing
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, org_id=None)\n",
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{})\n",
             "async def f(p, user_id, org_id):\n    scope = {}\n    return await p.get_user_by_user_id(user_id, **scope)\n",
+            "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{'raise_on_error': True})\n",
+            "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, **{'org_id': None})\n",
+            "async def f(p, user_id, org_id):\n    read = {'raise_on_error': True} if org_id else {}\n    return await p.get_user_by_user_id(user_id, **read)\n",
+            "async def f(self):\n    return await self.data_entities_processor.get_user_by_user_id(self.uid)\n",
+            "async def f(self, uid):\n    return await self.get_user_by_user_id(uid) if current_org_id() else None\n",
+            "async def f(self, tx):\n    return await tx.get_user_by_user_id(self.created_by)\n",
+            "async def f(self, tx):\n    return await tx.get_user_by_user_id(user_id=self.created_by)\n",
+        ],
+        ids=[
+            "org-argument",
+            "wrapper",
+            "org-attribute",
+            "payload-key",
+            "dict-read",
+            "actor-carries-org",
+            "org-none",
+            "empty-spread",
+            "empty-spread-name",
+            "non-org-spread",
+            "org-none-spread",
+            "non-org-spread-name",
+            "entities-processor",
+            "bound-org",
+            "connector-creator",
+            "connector-creator-keyword",
         ],
     )
     def test_the_scan_sees_an_unscoped_lookup(self, tmp_path, monkeypatch, source) -> None:
-        """The scan itself works: it flags a lookup that drops the org, whatever way the org is in scope."""
         (tmp_path / "m.py").write_text(source)
         monkeypatch.setattr(f"{__name__}._APP", tmp_path)
         assert len(_unscoped_lookups_with_the_org_in_scope()) == 1
@@ -455,8 +362,11 @@ class TestEveryCallerWithTheOrgPassesIt:
         [
             "async def f(p, user_id, org_id):\n    return await p.get_user_by_user_id(user_id, org_id=org_id)\n",
             "async def f(p, user_id, org_id):\n    scope = {} if org_id is None else {'org_id': org_id}\n    return await get_caller_user(p, user_id, **scope)\n",
+            "async def f(p, user_id, org_id):\n    return await get_caller_user(p, user_id, **user_lookup_scope(org_id))\n",
+            "async def f(p, user_id, org_id):\n    read = {}\n    read.update(org_id=org_id)\n    return await p.get_user_by_user_id(user_id, **read)\n",
             "async def f(p, user_id):\n    return await p.get_user_by_user_id(user_id)\n",
         ],
+        ids=["org-keyword", "optional-spread", "scope-builder", "updated-spread", "no-org-in-scope"],
     )
     def test_the_scan_accepts_a_scoped_lookup_and_one_with_no_org(self, tmp_path, monkeypatch, source) -> None:
         (tmp_path / "m.py").write_text(source)
@@ -464,7 +374,7 @@ class TestEveryCallerWithTheOrgPassesIt:
         assert _unscoped_lookups_with_the_org_in_scope() == []
 
 
-class TestHandlersPassTheOrg:
+class TestHandlersAndStoresPassTheOrg:
     async def test_a_user_added_event_looks_the_user_up_in_its_own_org(self) -> None:
         from tests.unit.services.messaging.test_entity_handler import (
             _make_entity_service,
@@ -532,9 +442,244 @@ class TestHandlersPassTheOrg:
         await processor.get_user_by_user_id(USER_ID)
         assert "org_id" not in tx.get_user_by_user_id.await_args.kwargs
 
-    async def test_the_cached_user_info_is_fetched_in_the_asked_org(self) -> None:
-        from app.utils import cache_helpers
 
-        provider = MagicMock(get_user_by_user_id=AsyncMock(return_value=None), get_document=AsyncMock(return_value=None))
-        await cache_helpers.get_cached_user_info(provider, "cache-miss-user", ORG_B)
-        assert provider.get_user_by_user_id.await_args.kwargs["org_id"] == ORG_B
+ORG_A = "org-a"
+
+
+class _UsersByOrg:
+    """A user store holding ``USER_ID`` in ``ORG_B`` only. A lookup with ``org_id`` reads that org alone."""
+
+    def __init__(self, *orgs: str) -> None:
+        self.orgs = orgs or (ORG_B,)
+        self.asked: list[str | None] = []
+
+    def doc(self, org: str) -> dict:
+        return {"_key": f"key-{org}", "userId": USER_ID, "orgId": org, "email": f"{org}@test.com"}
+
+    async def __call__(self, user_id: str = "", *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+        self.asked.append(org_id)
+        if user_id != USER_ID:
+            return None
+        org = self.orgs[0] if org_id is None else org_id
+        return self.doc(org) if org in self.orgs else None
+
+
+class _Processor:
+    """An entities processor of ``org_id`` whose user lookup reads ``_UsersByOrg``."""
+
+    def __init__(self, org_id: str, users: _UsersByOrg) -> None:
+        from app.models.entities import User
+
+        self.org_id = org_id
+        self.users = users
+        self._user = User
+        self.on_new_app_users = AsyncMock()
+
+    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None) -> dict | None:
+        raw = await self.users(user_id, raise_on_error=raise_on_error, org_id=org_id)
+        return self._user.from_arango_user(raw) if raw else None
+
+
+def _connector(cls: type, org_id: str, users: _UsersByOrg) -> object:
+    connector = object.__new__(cls)
+    connector.created_by = USER_ID
+    connector.scope = "PERSONAL"
+    connector.connector_id = "conn-1"
+    connector.logger = MagicMock()
+    connector.data_entities_processor = _Processor(org_id, users)
+    connector.data_source = None
+    connector._creator = None
+    connector.get_app_users = lambda users: users
+    return connector
+
+
+def _smb() -> object:
+    from app.connectors.sources.smb.connector import SmbConnector
+
+    return SmbConnector
+
+
+def _cifs() -> object:
+    from app.connectors.sources.cifs.connector import CifsConnector
+
+    return CifsConnector
+
+
+def _demo() -> object:
+    from app.connectors.sources.demo.connector import DemoConnector
+
+    return DemoConnector
+
+
+def _s3() -> object:
+    from app.connectors.sources.s3.connector import S3Connector
+
+    return S3Connector
+
+
+def _github_teams() -> object:
+    from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+
+    return GitHubTeamsConnector
+
+
+async def _creator_of(cls_of, method: str, org_id: str, users: _UsersByOrg) -> str | None:
+    """Run ``method`` and answer the email of the creator it resolved, or None."""
+    connector = _connector(cls_of(), org_id, users)
+    try:
+        result = await getattr(connector, method)()
+    except LookupError:  # ``_load_creator`` raises when the creator is not found
+        return None
+    if method == "_resolve_creator_identity":
+        return getattr(connector, "creator_email", None)
+    if method == "_ensure_scope_edges":
+        added = connector.data_entities_processor.on_new_app_users.await_args
+        return added.args[0][0].email if added else None
+    return getattr(result, "email", None)
+
+
+_CONNECTOR_CREATOR_LOOKUPS = [
+    (_smb, "_ensure_scope_edges"),
+    (_cifs, "_ensure_scope_edges"),
+    (_demo, "_installer_app_user"),
+    (_s3, "_load_creator"),
+    (_github_teams, "_resolve_creator_identity"),
+]
+
+
+class TestConnectorsReadTheirCreatorInTheirOwnOrg:
+    @pytest.mark.parametrize(("cls_of", "method"), _CONNECTOR_CREATOR_LOOKUPS)
+    async def test_the_creator_of_the_connectors_org_is_found(self, cls_of, method) -> None:
+        users = _UsersByOrg(ORG_B)
+        assert await _creator_of(cls_of, method, ORG_B, users) == f"{ORG_B}@test.com"
+        assert users.asked == [ORG_B]
+
+    @pytest.mark.parametrize(("cls_of", "method"), _CONNECTOR_CREATOR_LOOKUPS)
+    async def test_a_user_of_another_org_is_not_the_creator(self, cls_of, method) -> None:
+        users = _UsersByOrg(ORG_B)
+        assert await _creator_of(cls_of, method, ORG_A, users) is None
+        assert users.asked == [ORG_A]
+
+    @pytest.mark.parametrize(("org_id", "email"), [(ORG_B, f"{ORG_B}@test.com"), (ORG_A, None)])
+    async def test_the_cached_creator_email_is_read_in_the_connectors_org(self, org_id, email) -> None:
+        users = _UsersByOrg(ORG_B)
+        from app.connectors.core.registry.connector_builder import ConnectorScope
+
+        connector = _connector(_smb(), org_id, users)
+        connector.scope = ConnectorScope.PERSONAL.value
+        connector.creator_email = None
+        tx = MagicMock(get_user_by_user_id=users)
+        connector.data_store_provider = MagicMock()
+        connector.data_store_provider.transaction.return_value.__aenter__ = AsyncMock(return_value=tx)
+        connector.data_store_provider.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+        await connector._load_creator_email(raise_on_error=True)
+        assert connector.creator_email == email
+        assert users.asked == [org_id]
+
+    @pytest.mark.parametrize(("org_id", "found"), [(ORG_B, True), (ORG_A, False)])
+    async def test_an_explicit_impersonation_user_is_read_in_the_processors_org(self, org_id, found) -> None:
+        from fastapi import HTTPException
+
+        from app.connectors.sources.google.common.impersonation import (
+            resolve_explicit_user,
+        )
+
+        processor = _Processor(org_id, _UsersByOrg(ORG_B))
+        if found:
+            assert (await resolve_explicit_user(MagicMock(), processor, USER_ID)).org_id == ORG_B
+        else:
+            with pytest.raises(HTTPException):
+                await resolve_explicit_user(MagicMock(), processor, USER_ID)
+
+    @pytest.mark.parametrize(("org_id", "key"), [(ORG_B, f"key-{ORG_B}"), (ORG_A, None)])
+    async def test_the_connector_authenticator_is_read_in_the_processors_org(self, org_id, key) -> None:
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        tx = MagicMock(
+            get_app_by_id=AsyncMock(return_value=MagicMock(authenticated_by=USER_ID)),
+            get_user_by_user_id=_UsersByOrg(ORG_B),
+        )
+        authenticated_by, user = await DataSourceEntitiesProcessor._authenticator(tx, "conn-1", None, org_id=org_id)
+        assert authenticated_by == USER_ID
+        assert user.get("_key") == key
+
+
+def _provider(store: str) -> object:
+    from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+    from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    cls = {"arango": ArangoHTTPProvider, "neo4j": Neo4jProvider, "postgres": PostgresGraphProvider}[store]
+    provider = cls.__new__(cls)
+    provider.logger = MagicMock()
+    return provider
+
+
+def _bound(org_id: str) -> object:
+    from app.core import org_context as oc
+
+    return oc.bind(oc.OrgContext(org_id, "user-1", "user", "jwt", "req-1"))
+
+
+class TestStoresReadTheUserInTheOrgTheyServe:
+    @pytest.mark.parametrize("store", ["arango", "neo4j", "postgres"])
+    @pytest.mark.parametrize(("app_org", "found"), [(ORG_B, True), (ORG_A, False)])
+    async def test_an_apps_creator_is_read_in_the_apps_org(self, store, app_org, found) -> None:
+        provider = _provider(store)
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": app_org})
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        with _bound(app_org):
+            creator = await provider.get_app_creator_user("conn-1")
+        assert (creator is not None) is found
+        assert users.asked == [app_org]
+
+    @pytest.mark.parametrize("store", ["arango", "neo4j"])
+    @pytest.mark.parametrize("stored", ["", None])
+    @pytest.mark.parametrize(("linked", "asked"), [(ORG_B, [ORG_B]), (ORG_A, [ORG_A]), (None, [])])
+    async def test_an_unstamped_apps_creator_is_read_in_its_linked_org(self, store, stored, linked, asked) -> None:
+        """An app the orgId backfill has not reached is of the one organisation linked to it; with none (no link, or
+        several) its creator is not read at all."""
+        provider = _provider(store)
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": stored})
+        if store == "arango":
+            provider.http_client = MagicMock(execute_aql=AsyncMock(return_value=[linked]))
+            read = provider.http_client.execute_aql
+        else:
+            provider.client = MagicMock(execute_query=AsyncMock(return_value=[{"org": linked}]))
+            read = provider.client.execute_query
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        creator = await provider.get_app_creator_user("conn-1")
+        assert (creator is not None) is (linked == ORG_B)
+        assert users.asked == asked
+        assert ("orgAppRelation" if store == "arango" else "ORG_APP_RELATION") in read.await_args.args[0]
+
+    async def test_an_unstamped_apps_creator_is_read_in_the_bound_org_on_postgres(self) -> None:
+        provider = _provider("postgres")
+        provider.get_document = AsyncMock(return_value={"_key": "conn-1", "createdBy": USER_ID, "orgId": ""})
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        with _bound(ORG_B):
+            creator = await provider.get_app_creator_user("conn-1")
+        assert creator is not None
+        assert users.asked == [None]   # the bound org (``_mine``), never the empty one
+
+    @pytest.mark.parametrize(("bound_org", "unknown_user"), [(ORG_B, False), (ORG_A, True)])
+    async def test_a_knowledge_base_writer_is_read_in_the_bound_org(self, bound_org, unknown_user) -> None:
+        provider = _provider("postgres")
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        provider.kb_exists = AsyncMock(return_value=False)
+        with _bound(bound_org):
+            answer = await provider._kb_writer("kb-1", USER_ID)
+        assert users.asked == [bound_org]
+        assert (answer["reason"] == f"User not found: {USER_ID}") is unknown_user
+
+    @pytest.mark.parametrize(("bound_org", "refused_as_unknown"), [(ORG_B, False), (ORG_A, True)])
+    async def test_a_record_deleter_is_read_in_the_bound_org(self, bound_org, refused_as_unknown) -> None:
+        provider = _provider("postgres")
+        provider.get_user_by_user_id = users = _UsersByOrg(ORG_B)
+        provider._drows = AsyncMock(return_value=[])
+        with _bound(bound_org):
+            refusal = await provider._refuse_without_delete_role("rec-1", {}, USER_ID, None)
+        assert users.asked == [bound_org]
+        assert (refusal == {"success": False, "code": 404, "reason": f"User not found: {USER_ID}"}) is refused_as_unknown

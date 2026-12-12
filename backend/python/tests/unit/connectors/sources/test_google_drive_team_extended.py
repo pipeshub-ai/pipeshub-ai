@@ -119,6 +119,7 @@ def connector():
         dep.add_permission_to_record = AsyncMock()
         dep.inheritance_when_unreadable = AsyncMock(return_value=False)
         dep.get_record_by_external_id = AsyncMock(return_value=None)
+        dep.inheritance_when_unreadable = AsyncMock(return_value=False)
 
         ds_provider = _make_mock_data_store_provider()
         config_service = AsyncMock()

@@ -218,6 +218,34 @@ describe('compare.controller', () => {
     expect(out.error?.statusCode).to.equal(404);
   });
 
+  it('a branch whose post-commit repair of a deleted record fails is discarded, and the create fails', async () => {
+    const repair = sinon.stub(fork, 'redactMarkedCitationRows').rejects(new Error('store down'));
+    const out = await call(
+      createCompareBranchHandler(),
+      { conversationId: PARENT },
+      { userMessageId: MSG },
+    );
+    expect(repair.calledWith(BRANCH, ORG)).to.equal(true);
+    expect(out.error).to.exist;
+    expect(out.status).to.not.equal(200);
+    expect(
+      (repo.discardBranches as sinon.SinonStub).calledWith(ORG, PARENT, [BRANCH]),
+    ).to.equal(true);
+  });
+
+  it('an empty retry of a choice repairs the moved turn before it says already chosen', async () => {
+    const repair = sinon.stub(fork, 'redactMarkedCitationRows').resolves();
+    (repo.listBranches as sinon.SinonStub).resolves([]);
+    const empty = await call(chooseCompare(), { conversationId: PARENT }, { choice: BRANCH });
+    expect(repair.calledWith(PARENT, ORG)).to.equal(true);
+    expect(empty.body).to.deep.equal({ ok: true, already: true });
+
+    repair.rejects(new Error('store down'));
+    const failed = await call(chooseCompare(), { conversationId: PARENT }, { choice: BRANCH });
+    expect(failed.error).to.exist;
+    expect(failed.body).to.not.deep.equal({ ok: true, already: true });
+  });
+
   it('chooses primary and treats an empty retry as already chosen', async () => {
     const remove = sinon.stub().resolves();
     (repo.listBranches as sinon.SinonStub).resolves([branch()]);

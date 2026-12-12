@@ -314,6 +314,11 @@ class NodeJournal:
     def lease_ms(self) -> int:
         return self._lease_ms
 
+    def advertise(self, capabilities: WorkerCapabilities) -> None:
+        """What the next claims advertise: a worker's engines join once its sandbox broker answers, after its first
+        claims (Node reads the features each claim names)."""
+        self._capabilities = cast("dict[str, JsonValue]", capabilities.model_dump(mode="json", by_alias=True))
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._node.aclose()
@@ -329,7 +334,8 @@ class NodeJournal:
         above: PriorityClass | None = None,
     ) -> NodeClaim | None:
         """``above``: a full worker that will preempt a run of that class asks only for a higher one (G-45); sent
-        only once a claim from this Node named ``priority_preemption``."""
+        only once a claim from this Node named ``priority_preemption``. Above the highest class it announces what the
+        claims now advertise, only once a claim named ``capability_announcements`` (no run is above it there)."""
         log = HarnessLog.named(LOGGER, orgId=org_id, runId=run_id, role=self._role)
         started = time.monotonic()
         credential = await self._credentials.worker_credential()

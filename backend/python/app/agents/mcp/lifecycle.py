@@ -118,10 +118,11 @@ async def purge_instance_credentials(
     for key in await listed(get_mcp_oauth_states_prefix()):
         try:
             state = await config_service.get_config(key, default=None, raise_on_error=True)
-        except Exception:
-            # Unreadable (any org's): no callback can use it either, and skipping it could hide ours. A store
-            # that is down fails its delete too, so the purge still raises.
-            keys.append(key)
+        except Exception as e:
+            # Unreadable: whose sign-in it is cannot be told, so it is left alone (it expires on its own,
+            # SIGN_IN_STATE_TTL_SECONDS), and the purge raises so the change is tried again rather than saved
+            # next to a sign-in that may still be this server's.
+            failures.append(e)
             continue
         if isinstance(state, dict) and state.get("instanceId") == instance_id:
             keys.append(key)

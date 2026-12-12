@@ -35,6 +35,7 @@ import {
   rootRunDocument,
   rootRunRequirements,
   withAnswersOnlyHistory,
+  withPinnedHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
@@ -98,7 +99,10 @@ import {
   waitsAsNextRun,
   withoutInput,
 } from '../../../../modules/agent-harness/domain/next-runs';
-import { principalRefFor } from '../../../../modules/agent-harness/domain/run-spec';
+import {
+  PINNED_HISTORY_FEATURE,
+  principalRefFor,
+} from '../../../../modules/agent-harness/domain/run-spec';
 import {
   ConversationWriter,
   UserTurn,
@@ -152,6 +156,7 @@ import {
 import { envFlag } from '../../../utils/env-flags';
 import { RunKeyDigest } from '../../../../modules/agent-harness/domain/run-key-digest';
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
+import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const activeSessionKey = (orgId: string, sessionId: string): string =>
   JSON.stringify([orgId, sessionId]);
@@ -359,10 +364,12 @@ export class MongoRunAdmissionStore
             .lean();
           if (active) {
             const activeRun = runFromDocument(active);
-            // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one.
+            // A `/run` is one at a time per chat (SLASH3): never steered into a reply, never queued behind one. Nor is a turn
+            // whose host pinned its earlier turns: a steer or a queued next run would not carry them.
             if (
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
+              command.pinnedHistory !== undefined ||
               command.input.sandboxCommand !== undefined
             ) {
               throw new HarnessConflictError(
@@ -421,9 +428,7 @@ export class MongoRunAdmissionStore
         let input = command.input;
         let turn: UserTurn = {
           query: command.input.query,
-          ...(command.input.appliedFilters !== undefined
-            ? { appliedFilters: command.input.appliedFilters }
-            : {}),
+          ...appliedScopeOf(command.input),
           chatMode: command.input.model.chatMode,
           attachments: command.input.attachments,
           ...(command.input.command !== undefined
@@ -477,7 +482,7 @@ export class MongoRunAdmissionStore
             sessionCounter?.actors ?? [],
             mongoSession,
           );
-          if (audience !== null) {
+          if (audience !== null && command.pinnedHistory === undefined) {
             previousConversations = projectHistoryTurns(
               previousConversations,
               principalRefFor(command.actorId),
@@ -485,7 +490,10 @@ export class MongoRunAdmissionStore
             );
           }
           // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-          if ((binding as SessionBinding).readByOthers) {
+          if (
+            (binding as SessionBinding).readByOthers &&
+            command.pinnedHistory === undefined
+          ) {
             previousConversations = answersOnlyTurns(previousConversations);
           }
           // A v1 run has no journal to import into (v1 is failed on claim).
@@ -503,12 +511,21 @@ export class MongoRunAdmissionStore
           }
         }
 
+        // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
+        // conversation too. An existing session's history is still read above, so its journal imports what it holds.
+        if (command.pinnedHistory !== undefined) {
+          previousConversations = withoutSandboxCommands(
+            structuredClone([...command.pinnedHistory]),
+          );
+        }
+
         if (command.sessionId !== null && sessionCounter?.compactRequest) {
           // The person's /compact waiting on the session (SLASH2 C2): this run takes it, in this transaction.
           input = withCompact(
             input,
             command.harnessMajor,
             sessionCounter.compactRequest,
+            command.pinnedHistory !== undefined,
           );
           if (input.compact !== undefined) {
             await AgentEventCounterModel.updateOne(
@@ -524,6 +541,15 @@ export class MongoRunAdmissionStore
           {
             ...turn,
             ...(role === 'collaborator' ? { senderId: command.actorId } : {}),
+            ...(command.pinnedHistory !== undefined
+              ? {
+                  // The run that answers it, as the classic loop names it on a question: who asks while it runs is read from it.
+                  hostFields: {
+                    ...(command.turnRows?.question ?? {}),
+                    runId: command.runId,
+                  },
+                }
+              : {}),
           },
           mongoTx(mongoSession),
           accounted,
@@ -543,9 +569,24 @@ export class MongoRunAdmissionStore
           }),
           activeSessionKey: activeSessionKey(command.orgId, sessionId),
           ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
-          // Given what earlier turns' tools returned (a chat nobody else reads): its answer is marked so.
+          // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
+          // A turn whose host pinned it stores the host's fields on its answer too.
           ...(givesEarlierResults(previousConversations)
             ? { earlierResults: true as const }
+            : {}),
+          ...(command.pinnedHistory !== undefined &&
+          (command.turnRows?.answer !== undefined ||
+            command.turnRows?.basis !== undefined)
+            ? {
+                turnRows: {
+                  ...(command.turnRows.answer !== undefined
+                    ? { answer: structuredClone(command.turnRows.answer) }
+                    : {}),
+                  ...(command.turnRows.basis !== undefined
+                    ? { basis: structuredClone(command.turnRows.basis) }
+                    : {}),
+                },
+              }
             : {}),
         };
         const history = await this.historyContent.store(
@@ -559,17 +600,22 @@ export class MongoRunAdmissionStore
         // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
         const memory = memoryPin(
           command.memory,
-          audience !== null || binding?.readByOthers === true,
+          audience !== null ||
+            binding?.readByOthers === true ||
+            command.pinnedHistory !== undefined,
         );
-        const requires = withAnswersOnlyHistory(
-          rootRunRequirements(
-            run,
-            command,
-            sessionCounter?.journalFeatures ?? [],
-            audience,
-            memory,
+        const requires = withPinnedHistory(
+          withAnswersOnlyHistory(
+            rootRunRequirements(
+              run,
+              command,
+              sessionCounter?.journalFeatures ?? [],
+              audience,
+              memory,
+            ),
+            binding?.readByOthers === true,
           ),
-          binding?.readByOthers === true,
+          command.pinnedHistory !== undefined,
         );
         if (requires !== undefined) run.requires = requires;
         if (command.resolved !== undefined) {
@@ -1174,6 +1220,8 @@ export class MongoRunAdmissionStore
       parent: null,
       actorId: idOperator({ $ne: actorId }),
       'label.complete': true,
+      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
     })
       .sort({ createdAt: -1, _id: -1 })
       .limit(MAX_VISIBLE_RUNS)

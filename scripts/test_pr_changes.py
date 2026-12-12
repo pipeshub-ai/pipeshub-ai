@@ -68,6 +68,19 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_node_files_the_python_filter_parity_tests_read_run_them(self) -> None:
+        # test_people_filter_contract.py, test_person_roles_contract.py and test_filter_schema.py pin these to Python.
+        for path in (
+            "backend/nodejs/apps/src/libs/validators/person-roles.ts",
+            "backend/nodejs/apps/src/libs/validators/request-filters.ts",
+            "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml",
+            "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
+            "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
+            "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue({"node_unit", "python_unit"} <= runs(path))
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -197,6 +210,27 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
                 self.assertTrue(
                     runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster", "sandbox_live"}
                 )
+
+    def test_a_change_to_a_shipped_mcp_scopes_list_runs_the_node_unit_tests_that_compare_them(self) -> None:
+        for path in (
+            "backend/env.template",
+            "deployment/docker-compose/env.template",
+            "deployment/docker-compose/hot-reload/docker-compose.dev.arango.yml",
+            "deployment/docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("node_unit", runs(path))
+
+    def test_storage_backends_triggers_on_what_its_mongo_conversation_contract_imports(self) -> None:
+        itest = ROOT / "backend/nodejs/apps/tests/stores/mongo-conversation.itest.ts"
+        imported = re.findall(r"from '\.\./\.\./(src/[^']+)'", itest.read_text())
+        self.assertTrue(imported)
+        globs = self._paths("storage-backends.yml")
+        for module in imported:
+            path = f"backend/nodejs/apps/{module}.ts"
+            with self.subTest(path=path):
+                self.assertTrue(pc.matches(path, globs))
 
     def test_sandbox_live_runs_on_sandbox_changes_only(self) -> None:
         for path in (

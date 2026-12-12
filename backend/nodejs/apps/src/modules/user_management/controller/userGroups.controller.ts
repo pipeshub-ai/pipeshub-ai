@@ -20,6 +20,7 @@ import { isUserOrgAdmin } from '../services/user-admin.service';
 import { audit } from '../../../libs/services/audit';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { auditMemberships, foundGroupIds } from '../utils/user-audit';
+import { withoutHiddenEmail } from '../utils/hide-email';
 
 const RESERVED_GROUP_NAMES = ['admin', 'everyone', 'standard'];
 // Case-blind so 'Admin' cannot pass for the admin group. A standard group

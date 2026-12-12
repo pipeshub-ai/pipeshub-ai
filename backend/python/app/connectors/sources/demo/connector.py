@@ -340,7 +340,7 @@ class DemoConnector(BaseConnector):
         if not self.created_by:
             return None
         try:
-            user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+            user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         except Exception as exc:  # a missing installer only costs them visibility
             self.logger.warning("Could not resolve the connector creator %s: %s", self.created_by, exc)
             return None

@@ -73,7 +73,7 @@ export function createOpenAICompatRouter(container: Container): Router {
   );
   const deps: OpenAICompatDeps = {
     appConfig: container.get<AppConfig>('AppConfig'),
-    // An edition that reads the models config another way binds its own reader.
+    // A build that reads the models config another way binds its own reader.
     readModels: container.isBound('AiModelsReader')
       ? container.get<() => Promise<unknown>>('AiModelsReader')
       : () => readStoredAiModelsConfig(keyValueStoreService),

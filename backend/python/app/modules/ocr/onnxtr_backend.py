@@ -21,9 +21,10 @@ from app.modules.ocr.models import (
     checked_path,
 )
 from app.modules.ocr.provider import OcrBackendError
-from app.modules.ocr.render import page_images
+from app.modules.ocr.render import RenderRefused, page_images
 from app.modules.ocr.result import (
     MEMORY_LIMIT,
+    TIMED_OUT,
     OcrIdentity,
     OcrLine,
     OcrPage,
@@ -31,6 +32,7 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.utils.error_class import log_failure
 from app.utils.process_hardening import is_memory_failure, resident_budget
 
 if TYPE_CHECKING:
@@ -114,33 +116,48 @@ def onnxtr_pages(
     import numpy as np
 
     started = time.monotonic()
-    pages, failed, lost = [], [], []
+    pages, failed, lost, late = [], [], [], []
+    refused: list[tuple[int, str]] = []
     # The page images and the model live in this worker. Past OCR_MEMORY_MB of resident memory the job stops between
     # pages and names the rest ``memory_limit``; never an address-space limit, which the engine's per-CPU thread
     # reservations exhaust long before its memory (``resident_budget``).
     over_budget = resident_budget(limits.memory_bytes)
     try:
         predictor = _predictor(model_dir, limits.jobs)
-        for number, image, _dpi in page_images(pdf, page_numbers, limits, deadline_s):
-            if image is None or time.monotonic() - started > deadline_s:
-                failed.append(number)
-                continue
-            if over_budget():
-                lost.append(number)
-                continue
-            try:
-                document = predictor([np.asarray(image)])
-            except Exception as exc:
-                if is_memory_failure(exc):
-                    lost.append(number)
-                else:
-                    logger.warning("ocr.page_failed", extra={"ocr_engine": "onnxtr", "error_class": type(exc).__name__})
+        from app.modules.ocr.pipeline import engine_in_memory
+
+        # In memory for this job (built now or kept): its document owes nothing for it until the block ends, which is
+        # while the model is still held, before it is freed.
+        with engine_in_memory():
+            renders = page_images(pdf, page_numbers, limits, deadline_s)
+            # The budget is checked before the next page is rendered: past it, none is, and the rest are named below.
+            while not over_budget() and (item := next(renders, None)) is not None:
+                number, image, _dpi = item
+                if isinstance(image, RenderRefused):
+                    refused.append((number, image.reason))
+                    continue
+                if image is None:  # a page the document does not have: unread, not timed out
                     failed.append(number)
-                continue
-            pages.append(page_from_document(document.pages[0], number))
+                    continue
+                if time.monotonic() - started > deadline_s:
+                    late.append(number)  # read past the job's deadline (the renderer refuses later pages as timed_out)
+                    continue
+                try:
+                    document = predictor([np.asarray(image)])
+                except Exception as exc:
+                    if is_memory_failure(exc):
+                        lost.append(number)
+                    else:
+                        log_failure(logger, "ocr.page_failed", exc, include_error_text=False, ocr_engine="onnxtr")
+                        failed.append(number)
+                    continue
+                pages.append(page_from_document(document.pages[0], number))
     except MemoryError:
-        done = {p.page_number for p in pages} | set(failed) | set(lost)
-        lost.extend(n for n in page_numbers if n not in done)
-    failed.extend(lost)
+        pass
+    done = {p.page_number for p in pages} | set(failed) | set(lost) | set(late) | {n for n, _ in refused}
+    lost.extend(n for n in page_numbers if n not in done)
+    failed.extend(lost + late + [n for n, _ in refused])
     # A page the job's memory budget stopped says so, rather than "not read".
-    return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(sorted(failed)), tuple((n, MEMORY_LIMIT) for n in lost))
+    return OcrResult(onnxtr_identity(limits), tuple(pages), tuple(sorted(failed)),
+        tuple(sorted([(n, MEMORY_LIMIT) for n in lost] + [(n, TIMED_OUT) for n in late] + refused)),
+    )

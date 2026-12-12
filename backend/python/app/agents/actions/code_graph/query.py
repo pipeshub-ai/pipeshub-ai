@@ -21,6 +21,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import CollectionNames, RecordRelations
 from app.modules.parsers.code_parser.lang_config import SUPPORTED_CODE_EXTENSIONS
 from app.modules.parsers.code_parser.models import FILLER_KINDS
@@ -359,9 +360,9 @@ async def query_code_graph_impl(
     repo: str | None = None,
 ) -> dict[str, Any]:
     if not (connector_id or "").strip():
-        return {"error": CONNECTOR_ID_REQUIRED}
+        return public_error(CONNECTOR_ID_REQUIRED)
     if not (select or "").strip():
-        return {"error": "select is required: a directory or a file path"}
+        return public_error("select is required: a directory or a file path")
 
     limit = max(1, min(int(limit or DEFAULT_QUERY_LIMIT), MAX_QUERY_LIMIT))
     wanted_kinds = {k.strip().lower() for k in (kinds or []) if k and k.strip()}
@@ -627,7 +628,7 @@ async def entry_points_impl(
     look uncalled when it isn't -- coverage says so.
     """
     if not connector_id:
-        return {"error": CONNECTOR_ID_REQUIRED}
+        return public_error(CONNECTOR_ID_REQUIRED)
     limit = max(1, min(int(limit or DEFAULT_ENTRY_LIMIT), MAX_QUERY_LIMIT))
     # The scope first -- the repo, then what the caller may read, then source over tests -- and only then
     # the blocks: filtering a connector-wide sample afterwards ranked whatever the scan happened to read.

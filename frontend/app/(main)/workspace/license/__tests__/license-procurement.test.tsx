@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
+import { SWRConfig } from 'swr';
 import { AxiosError, AxiosHeaders } from 'axios';
 import '@/lib/__tests__/test-i18n';
 
@@ -34,6 +35,7 @@ const api = vi.hoisted(() => ({
   subscription: vi.fn(),
   changeSeats: vi.fn(),
   portal: vi.fn(),
+  plans: vi.fn(),
 }));
 vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), LicenseApi: api }));
 const revalidate = vi.hoisted(() => vi.fn());
@@ -69,6 +71,8 @@ const view = (over: Partial<LicenseStatusView> = {}): LicenseStatusView => ({
   upcoming: null,
   permissionSync: null,
   ignored: 0,
+  hadDevelopmentKey: false,
+  hadPurchasedKey: false,
   upgradeGrace: null,
   ...over,
 });
@@ -91,11 +95,14 @@ const refusal = (reasonCode: string | undefined, message = 'The site says no.', 
   return { message, originalError: new AxiosError(message, '409', undefined, undefined, response) };
 };
 
+// A fresh SWR cache per render, so one test's prices never answer another's.
 const renderPage = () =>
   render(
-    <Theme>
-      <LicensePage />
-    </Theme>,
+    <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+      <Theme>
+        <LicensePage />
+      </Theme>
+    </SWRConfig>,
   );
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -104,6 +111,13 @@ beforeEach(() => {
   window.history.replaceState(null, '', '/workspace/license');
   api.getStatus.mockResolvedValue(view());
   api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+  api.plans.mockResolvedValue({
+    plans: [
+      { id: 'business_monthly', unitAmount: 2500, currency: 'usd' },
+      { id: 'business_annual', unitAmount: 24000, currency: 'usd' },
+    ],
+    launchOffer: null,
+  });
 });
 afterEach(() => {
   cleanup();
@@ -284,16 +298,39 @@ describe('License page: the development key', () => {
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Development key installed' }));
   });
 
-  it('is still offered with a development key in force, to renew it, but not with a purchased key in force', async () => {
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'development' }) }));
+  it('is not offered once a development key was installed here, nor on an install that has had a bought key', async () => {
+    // A development key is one-time; a paid install is a production install, so none there even once the purchase lapsed.
+    for (const current of [
+      view({ status: 'active', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'development' }), hadDevelopmentKey: true }),
+      view({ status: 'expired', license: license({ type: 'pro' }), hadPurchasedKey: true }),
+      view({ status: 'active', license: license({ type: 'pro' }), hadPurchasedKey: true }),
+    ]) {
+      api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+      api.getStatus.mockResolvedValue(current);
+      renderPage();
+      await screen.findAllByText(/^(Subscription|Buy Business)$/);
+      expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+      cleanup();
+    }
+    // A trial install that never paid still gets the offer.
+    api.getStatus.mockResolvedValue(view({ status: 'active', license: license() }));
     renderPage();
     expect(await screen.findByRole('button', { name: 'Get a free development key' })).toBeTruthy();
-    cleanup();
-    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
-    api.getStatus.mockResolvedValue(view({ status: 'active', license: license({ type: 'pro' }) }));
+  });
+
+  it('words the refusal for an install that has paid', async () => {
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_2', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.developmentKey.mockRejectedValue(refusal('paid_install'));
     renderPage();
-    await screen.findByText('Subscription');
-    expect(screen.queryByRole('button', { name: 'Get a free development key' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Get a free development key' }));
+    type('Work email', 'dev@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '654321');
+    click('Verify and install');
+    expect((await screen.findByRole('alert')).textContent).toMatch(/counts as a production installation/);
   });
 
   it('words a development key held elsewhere plainly', async () => {
@@ -307,7 +344,7 @@ describe('License page: the development key', () => {
     await screen.findByLabelText('6-digit code');
     type('6-digit code', '654321');
     click('Verify and install');
-    expect((await screen.findByRole('alert')).textContent).toMatch(/A development key already belongs/);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/already had a development key/);
   });
 });
 
@@ -315,7 +352,7 @@ describe('License page: buying', () => {
   const originalLocation = window.location;
   afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
 
-  it('asks for the plan and users, verifies the email, then sends the browser to the payment page', async () => {
+  it('keeps the order in view with its total while the email is confirmed, then sends the browser to payment', async () => {
     const assign = vi.fn();
     api.getStatus.mockResolvedValue(view({ status: 'active', license: license() }));
     api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
@@ -323,22 +360,168 @@ describe('License page: buying', () => {
     api.checkout.mockResolvedValue({ url: 'https://pay.example.test/v1/checkouts/chk_1/redirect', launchOffer: false });
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
-    fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
-    for (const value of ['0', '2.5', '1001']) {
-      type('Number of users', value);
-      expect((screen.getByRole('button', { name: 'Continue' }) as HTMLButtonElement).disabled).toBe(true);
-    }
-    type('Number of users', '25');
-    click('Continue');
-    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     type('Email for the receipt and the key', 'buyer@example.com');
+    for (const value of ['', '0', '2.5', '1001']) {
+      type('Number of users', value);
+      expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    type('Number of users', '10');
+    expect(await screen.findByText('$240.00 per user a year × 10 = $2,400.00 a year')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Monthly' }));
+    type('Number of users', '25');
+    expect(screen.getByText('$25.00 per user a month × 25 = $625.00 a month')).toBeTruthy();
+    expect(screen.queryByText(/Launch offer/)).toBeNull();
+    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     click('Send code');
     await waitFor(() => expect(api.startEmailCheck).toHaveBeenCalledWith('buyer@example.com'));
+    // The order is still on screen beside the code.
+    expect(screen.getByLabelText('Number of users')).toBeTruthy();
+    expect(screen.getByText('$25.00 per user a month × 25 = $625.00 a month')).toBeTruthy();
     type('6-digit code', '111222');
     click('Continue to payment');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://pay.example.test/v1/checkouts/chk_1/redirect'));
     expect(api.verifyEmail).toHaveBeenCalledWith('req_3', '111222');
-    expect(api.checkout).toHaveBeenCalledWith('enterprise_monthly', 25);
+    expect(api.checkout).toHaveBeenCalledWith('business_monthly', 25);
+  });
+
+  it('shows the launch offer and the discounted first year while it runs', async () => {
+    api.plans.mockResolvedValue({
+      plans: [{ id: 'business_annual', unitAmount: 24000, currency: 'usd' }],
+      // Far off, so the fetcher's expiry check never drops it during a real run.
+      launchOffer: { percentOff: 30, endsAt: '2099-03-31T23:59:59.000Z' },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    expect(
+      await screen.findByText(/Launch offer: 30% off the first 12 months of a first purchase, until March 31, 2099\./),
+    ).toBeTruthy();
+    type('Number of users', '10');
+    expect(await screen.findByText(/Your first year: \$1,680\.00\./)).toBeTruthy();
+  });
+
+  it('still sells without prices: Stripe shows the amount', async () => {
+    api.plans.mockRejectedValue(new Error('billing down'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    await waitFor(() => expect(api.plans).toHaveBeenCalled());
+    expect(screen.queryByText(/per user a/)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Send code' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('frees the payment button when Back brings the page out of the browser cache', async () => {
+    const assign = vi.fn();
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockResolvedValue(undefined);
+    api.checkout.mockResolvedValue({ url: 'https://pay.example.test/v1/checkouts/chk_1/redirect', launchOffer: false });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
+    type('6-digit code', '111222');
+    click('Continue to payment');
+    await waitFor(() => expect(assign).toHaveBeenCalled());
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    // The code was used: ask for a new one, with the address and the order kept.
+    const send = await screen.findByRole('button', { name: 'Send code' });
+    expect((send as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByLabelText('Email for the receipt and the key') as HTMLInputElement).value).toBe('buyer@example.com');
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).value).toBe('10');
+  });
+
+  it('is hidden while a bought key runs or may still renew, and back in its grace once the subscription ended', async () => {
+    const grace = view({ status: 'grace', license: license({ type: 'pro' }) });
+    const sub = (status: string): SubscriptionView => ({
+      status,
+      plan: 'business_annual',
+      seats: 10,
+      currentPeriodEnd: iso(-1),
+      cancelAtPeriodEnd: false,
+      licenseExpiresAt: iso(-1),
+    });
+    const cases: [LicenseStatusView, SubscriptionView | null, boolean][] = [
+      [view({ status: 'active', license: license({ type: 'pro' }) }), null, false],
+      [grace, sub('active'), false],
+      [grace, sub('past_due'), false],
+      [grace, sub('canceled'), true],
+      [grace, null, true],
+    ];
+    for (const [status, subscription, shown] of cases) {
+      api.getStatus.mockResolvedValue(status);
+      api.subscription.mockResolvedValue({ subscription, revoked: false, keyUpdated: false });
+      renderPage();
+      await waitFor(() => expect(api.subscription).toHaveBeenCalled());
+      await screen.findByText('Subscription');
+      if (shown) expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+      else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+      cleanup();
+      api.subscription.mockClear();
+    }
+  });
+
+  it("keeps Buy hidden for a new key whose subscription can't be read, after the old key's subscription ended", async () => {
+    const graceOf = (licenseId: string) => view({ status: 'grace', license: license({ type: 'pro', licenseId }) });
+    api.getStatus.mockResolvedValue(graceOf('lic-1'));
+    api.subscription.mockResolvedValue({ subscription: null, revoked: false, keyUpdated: false });
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+    // Another bought key, also in its grace; its subscription read fails, so whether it ended is unknown.
+    api.subscription.mockRejectedValue(new Error('billing down'));
+    api.install.mockResolvedValue({ installed: true, alreadyInstalled: false, status: graceOf('lic-2') });
+    api.getStatus.mockResolvedValue(graceOf('lic-2'));
+    type('License key', JSON.stringify({ license: { licenseId: 'lic-2' }, signature: 'sig' }));
+    click('Install key');
+    await waitFor(() => expect(api.subscription).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull());
+  });
+
+  it('locks the order while the checkout opens, so the order sent is the one on screen', async () => {
+    let verified: () => void = () => undefined;
+    api.startEmailCheck.mockResolvedValue({ requestId: 'req_3', expiresAt: iso(0) });
+    api.verifyEmail.mockReturnValue(new Promise<void>((resolve) => (verified = resolve)));
+    api.checkout.mockRejectedValue(refusal('too_many_checkouts'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    type('Email for the receipt and the key', 'buyer@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '111222');
+    click('Continue to payment');
+    await waitFor(() => expect((screen.getByLabelText('Number of users') as HTMLInputElement).disabled).toBe(true));
+    verified();
+    // A refusal unlocks it again.
+    await screen.findByRole('alert');
+    expect((screen.getByLabelText('Number of users') as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it('hides an offer whose end has passed while the page was open', async () => {
+    api.plans.mockResolvedValue({
+      plans: [{ id: 'business_annual', unitAmount: 24000, currency: 'usd' }],
+      launchOffer: { percentOff: 30, endsAt: iso(-1) },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
+    type('Number of users', '10');
+    await screen.findByText('$240.00 per user a year × 10 = $2,400.00 a year');
+    expect(screen.queryByText(/Launch offer/)).toBeNull();
+  });
+
+  it('keeps an unsent trial code on Back from another page: only the flow that left asks for a new one', async () => {
+    api.getStatus.mockResolvedValue(view());
+    api.startTrial.mockResolvedValue({ requestId: 'req_1', expiresAt: iso(0) });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start 14-day trial' }));
+    type('Work email', 'admin@example.com');
+    click('Send code');
+    await screen.findByLabelText('6-digit code');
+    type('6-digit code', '123');
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect((screen.getByLabelText('6-digit code') as HTMLInputElement).value).toBe('123');
   });
 
   it('words a refused purchase plainly', async () => {
@@ -348,7 +531,6 @@ describe('License page: buying', () => {
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Buy' }));
     type('Number of users', '10');
-    click('Continue');
     type('Email for the receipt and the key', 'buyer@example.com');
     click('Send code');
     await screen.findByLabelText('6-digit code');
@@ -439,7 +621,7 @@ describe('License page: the subscription', () => {
   afterEach(() => Object.defineProperty(window, 'location', { value: originalLocation, configurable: true }));
   const sub = (over: Partial<SubscriptionView> = {}): SubscriptionView => ({
     status: 'active',
-    plan: 'enterprise_annual',
+    plan: 'business_annual',
     seats: 25,
     currentPeriodEnd: '2027-11-28T10:00:00.000Z',
     cancelAtPeriodEnd: false,
@@ -491,6 +673,11 @@ describe('License page: the subscription', () => {
     Object.defineProperty(window, 'location', { value: { ...originalLocation, assign }, configurable: true });
     click('Manage subscription');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://billing.stripe.test/p/session/1'));
+    // Back from the portal brings the page out of the browser cache with the button still busy; it is freed.
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: 'Manage subscription' }) as HTMLButtonElement).disabled).toBe(false),
+    );
   });
 
   it('says a revoked subscription keeps its key until the end and its grace', async () => {

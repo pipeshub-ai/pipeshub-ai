@@ -27,10 +27,12 @@ from app.core.org_context import (
 from app.models.entities import AppRole, AppUser, AppUserGroup, Person, User
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.common.utils import (
+    EMAIL_NODES_MAX,
     agent_update_document,
     decode_agent_json_fields,
     dedupe_agents_by_id,
     is_full_address,
+    linked_people_args,
 )
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import (
@@ -41,6 +43,7 @@ from app.services.graph_db.postgres.base import (
     _doc,
     _ekey,
     _j,
+    _timeout_ms,
 )
 from app.services.graph_db.user_email_identity import (
     PERMISSION_ROLE_RANK,
@@ -422,6 +425,80 @@ class IdentityMixin(PgBase):
             ORDER BY name COLLATE "C", id COLLATE "C" LIMIT $3""", [current_org_id(), wanted, max(1, limit)], None)
         return [dict(r) for r in rows]
 
+    async def find_named_nodes(self, org_id: str, fragment: str, *, limit: int,
+                               after: tuple[str, str] | None = None) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises. The text match is find_people_linked_to_records's, without the records.
+        wanted = (fragment or "").lower()
+        if not org_id or not wanted:
+            return []
+        if org_id != current_org_id():
+            # current_org_id() raises when no org is bound; another org is a caller fault, never "no one".
+            raise OrgMismatch("the org of this people read differs from the bound one")
+        after_coll, after_id = after if after else ("", "")
+        rows = await self._id_rows("""/* pipeshub:graph.find_named_nodes */ SELECT x.coll AS collection, x.id,
+                   x.doc->>'fullName' AS "fullName", x.doc->>'firstName' AS "firstName",
+                   x.doc->>'lastName' AS "lastName", x.doc->>'email' AS email
+            FROM graph.nodes x
+            WHERE x.org_id = $1 AND x.coll IN ('users', 'person') AND x.doc->>'orgId' = $1
+              AND (position($2::text in lower(coalesce(x.doc->>'fullName', ''))) > 0
+                OR position($2::text in lower(coalesce(x.doc->>'firstName', '') || ' ' || coalesce(x.doc->>'lastName', ''))) > 0
+                OR position($2::text in lower(coalesce(x.doc->>'email', ''))) > 0)
+              AND (x.coll COLLATE "C", x.id COLLATE "C") > ($3::text COLLATE "C", $4::text COLLATE "C")
+            ORDER BY x.coll COLLATE "C", x.id COLLATE "C" LIMIT $5""",
+            [current_org_id(), wanted, after_coll, after_id, max(1, limit)], None)
+        return [dict(r) for r in rows]
+
+    async def find_nodes_by_emails(self, org_id: str, emails: Sequence[str], *, limit: int | None = None,
+                                   after: tuple[str, str] | None = None) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises.
+        wanted = sorted({e for e in emails or () if e})
+        if not org_id or not wanted:
+            return []
+        if org_id != current_org_id():
+            # current_org_id() raises when no org is bound; another org is a caller fault, never "no one".
+            raise OrgMismatch("the org of this people read differs from the bound one")
+        after_coll, after_id = after if after else ("", "")
+        rows = await self._id_rows("""/* pipeshub:graph.find_nodes_by_emails */ SELECT x.coll AS collection, x.id,
+                   x.doc->>'fullName' AS "fullName", x.doc->>'firstName' AS "firstName",
+                   x.doc->>'lastName' AS "lastName", x.doc->>'email' AS email
+            FROM graph.nodes x
+            WHERE x.org_id = $1 AND x.coll IN ('users', 'person') AND x.doc->>'orgId' = $1
+              AND lower(btrim(coalesce(x.doc->>'email', ''))) = ANY($2::text[])
+              AND (x.coll COLLATE "C", x.id COLLATE "C") > ($3::text COLLATE "C", $4::text COLLATE "C")
+            ORDER BY x.coll COLLATE "C", x.id COLLATE "C" LIMIT $5""",
+            [current_org_id(), wanted, after_coll, after_id, max(1, EMAIL_NODES_MAX if limit is None else limit)], None)
+        return [dict(r) for r in rows]
+
+    async def find_people_linked_to_records(self, org_id: str, fragment: str, *, record_ids: Sequence[str],
+                                            edge_types: Sequence[str]) -> list[dict[str, Any]]:
+        # Not _soft: a failed read raises. Starts at the readable records, so no node is read that no record of theirs links.
+        args = linked_people_args(org_id, fragment, record_ids, edge_types)
+        if args is None:
+            return []
+        if org_id != current_org_id():
+            # current_org_id() raises when no org is bound; another org is a caller fault, never "no one".
+            raise OrgMismatch("the org of this people read differs from the bound one")
+        ids, out_types, in_types, fragment = args
+        rows = await self._id_rows("""/* pipeshub:graph.find_people_linked_to_records */ WITH r AS (
+              SELECT x.id FROM graph.nodes x WHERE x.org_id = $1 AND x.coll = 'records' AND x.id = ANY($2::text[]) AND x.doc->>'orgId' = $1),
+            linked AS (
+              SELECT e.to_coll AS coll, e.to_id AS id FROM r JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'entityRelations'
+                AND e.from_coll = 'records' AND e.from_id = r.id
+              WHERE e.to_coll IN ('users', 'person') AND e.doc->>'edgeType' = ANY($3::text[])
+              UNION
+              SELECT e.from_coll, e.from_id FROM r JOIN graph.edges e ON e.org_id = $1 AND e.coll = 'entityRelations'
+                AND e.to_coll = 'records' AND e.to_id = r.id
+              WHERE e.from_coll IN ('users', 'person') AND e.doc->>'edgeType' = ANY($4::text[]))
+            SELECT l.coll AS collection, p.id, p.doc->>'fullName' AS "fullName", p.doc->>'firstName' AS "firstName",
+                   p.doc->>'lastName' AS "lastName", p.doc->>'email' AS email
+            FROM linked l JOIN graph.nodes p ON p.org_id = $1 AND p.coll = l.coll AND p.id = l.id
+            WHERE p.doc->>'orgId' = $1 AND ($5::text = ''
+                OR position(lower($5::text) in lower(coalesce(p.doc->>'fullName', ''))) > 0
+                OR position(lower($5::text) in lower(coalesce(p.doc->>'firstName', '') || ' ' || coalesce(p.doc->>'lastName', ''))) > 0
+                OR position(lower($5::text) in lower(coalesce(p.doc->>'email', ''))) > 0)
+            ORDER BY l.coll COLLATE "C", p.id COLLATE "C" """, [current_org_id(), ids, out_types, in_types, fragment], None)
+        return [dict(r) for r in rows]
+
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         # Not _soft: a failed read raises. Two reads: the asked nodes by key, then their email mates through the vetted read of graph_0006,
         # since row-level security keeps a plain statement from the email indexes; the plain statement only past the function's bounds.
@@ -498,7 +575,8 @@ class IdentityMixin(PgBase):
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         app = await self.get_document(connector_id, CollectionNames.APPS.value, transaction=transaction)
         created_by = (app or {}).get("createdBy")
-        user = await self.get_user_by_user_id(user_id=created_by) if created_by else None
+        # A blank orgId (an app the backfill has not reached) reads in the bound org, the partition the app was read from.
+        user = await self.get_user_by_user_id(user_id=created_by, org_id=app.get("orgId") or None) if created_by else None
         return User.from_arango_user(user) if user else None
 
     async def get_app_users(self, org_id: str, connector_id: str, *, raise_on_error: bool = False) -> list[dict]:
@@ -1317,6 +1395,22 @@ class IdentityMixin(PgBase):
                     SELECT coalesce(nullif(doc->>'type', ''), 'unknown') AS type, count(*) AS n FROM graph.nodes
                     WHERE org_id = $1 AND coll = 'apps' AND coalesce((doc->>'isActive')::boolean, false) GROUP BY 1""", org), None)
                 counts.update({r["type"]: r["n"] for r in rows})
+        self._raise_failed(errors)
+        return dict(counts)
+
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        """Records per indexing status (``unknown`` without one): the ambient org's, or every org's under a system context. No index holds every
+        status (graph.stats_counts counts a record once per app that holds it, and leaves deleted and internal ones out), so each org's records are read:
+        a scan of the org's whole hash partition, which every org hashed to it shares."""
+        counts: Counter[str] = Counter()
+        errors: list[tuple[str, Exception]] = []
+        timeout_ms = _timeout_ms(timeout)
+        for org_id in await self._sweep_orgs():
+            with self._sweep(org_id, errors):
+                rows = await self._q(lambda tx, org=current_org_id(): tx.fetch("""/* pipeshub:graph.count_records_by_indexing_status */
+                    SELECT coalesce(doc->>'indexingStatus', 'unknown') AS status, count(*) AS n FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'records' GROUP BY 1""", org), None, timeout_ms=timeout_ms)
+                counts.update({r["status"]: r["n"] for r in rows})
         self._raise_failed(errors)
         return dict(counts)
 

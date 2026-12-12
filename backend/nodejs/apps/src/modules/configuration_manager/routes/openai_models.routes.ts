@@ -23,7 +23,7 @@ export function createOpenAIModelsRouter(container: Container): Router {
     'KeyValueStoreService',
   );
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
-  // An edition that reads the models config another way binds its own reader.
+  // A build that reads the models config another way binds its own reader.
   const read = container.isBound('AiModelsReader')
     ? container.get<() => Promise<AIModelsConfig | null>>('AiModelsReader')
     : () => new AiModelsConfigRepository(keyValueStoreService).read();

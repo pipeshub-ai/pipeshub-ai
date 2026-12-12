@@ -3945,6 +3945,43 @@ describe('UserController', () => {
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('User ID');
     });
+
+    describe('HIDE_EMAIL', () => {
+      const saved = process.env.HIDE_EMAIL;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = saved;
+      });
+
+      async function listed(hide: string | undefined) {
+        if (hide === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = hide;
+        req.user = { userId: 'u1', orgId: 'o1' };
+        req.query = {};
+        const { AIServiceCommand } = require('../../../../src/libs/commands/ai_service/ai.service.command');
+        sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+          statusCode: 200,
+          data: {
+            users: [{ name: 'Alice', email: 'alice@test.com' }],
+            pagination: { page: 1, limit: 20, total: 1 },
+          },
+        });
+        await controller.listUsers(req, res, next);
+        expect(next.called).to.equal(false);
+        return res.json.firstCall.args[0].users[0];
+      }
+
+      it('leaves the email out of every row when it is true', async () => {
+        const row = await listed('true');
+        expect(row.name).to.equal('Alice');
+        expect(row).to.not.have.property('email');
+      });
+
+      it('keeps the email when it is not set', async () => {
+        const row = await listed(undefined);
+        expect(row.email).to.equal('alice@test.com');
+      });
+    });
   });
 
   describe('resendInvite - password method not enabled', () => {

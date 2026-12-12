@@ -257,7 +257,6 @@ class BaseDataStore(ABC):
     async def get_user_by_user_id(
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
     ) -> Optional[User]:
-        """With ``org_id``, only a user of that organisation."""
         pass
 
     @abstractmethod
@@ -481,6 +480,11 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         pass
+
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        """Update an existing sync point only if every ``expected`` field still holds its value (``None`` matches a
+        missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
     @abstractmethod
     async def get_edges_from_node(

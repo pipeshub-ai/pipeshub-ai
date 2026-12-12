@@ -361,7 +361,7 @@ class DeleteMixin(PgBase):
     async def _refuse_without_delete_role(self, record_id: str, record: dict, user_id: str, transaction: str | None) -> dict | None:
         """A refusal unless the user holds a deleting role on the record (granted to them or to a source account they are linked to in the record's connector, or to
         a group, role or team that still exists and that either holds a USER permission on, as the access check reads membership); a role that cannot be read refuses."""
-        user = await self.get_user_by_user_id(user_id)
+        user = await self.get_user_by_user_id(user_id, org_id=current_org_id())
         if not user:
             return {"success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")

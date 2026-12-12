@@ -37,7 +37,7 @@ def _entity(kind: EntityKind, name: str, key: str, blocks: tuple[int, ...] = (0,
 class _Store:
     txn = "txn"
 
-    def transaction(self) -> "_Store":
+    def transaction(self, explicit: bool | None = None) -> "_Store":
         return self
 
     async def __aenter__(self) -> "_Store":

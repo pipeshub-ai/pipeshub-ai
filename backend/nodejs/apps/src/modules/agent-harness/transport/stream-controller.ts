@@ -1,3 +1,4 @@
+import { maySharedWatch } from './shared-run-watch';
 import { NextFunction, Request, Response } from 'express';
 import {
   NotFoundError,
@@ -65,6 +66,21 @@ export class RunStreamController {
       );
       return;
     }
+    if (
+      access.access.audience !== 'owner' &&
+      !(await maySharedWatch({
+        orgId: access.run.orgId,
+        sessionId: access.run.sessionId,
+        runId: access.run.runId,
+        viewerId: viewerScope(req, this.kind).actorId,
+        actorId: access.run.actorId,
+      }))
+    ) {
+      next(new NotFoundError('Agent run not found'));
+      return;
+    }
+    // The viewer left while access was checked: a close listener installed now would never fire, so open nothing.
+    if (res.destroyed || res.writableEnded) return;
     const lastEventId =
       (req as Request).header('last-event-id') ??
       (typeof req.query['lastEventId'] === 'string'

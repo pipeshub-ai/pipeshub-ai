@@ -13,7 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 
 from app.core.org_context import spawn_detached
-from app.telemetry import flag
+from app.edition import COLLECTION_NEEDS_CONSENT
 from app.telemetry.backend import METRICS_BACKEND
 from app.telemetry.event_buffer import event_buffer
 from app.telemetry.flag import (
@@ -133,10 +133,12 @@ class MetricsPusher:
             reset_context(token)
 
     async def _run(self) -> None:
-        # The admin's switch is read every few seconds so switching it off stops
-        # collection promptly; the push itself still waits for its own interval.
-        next_push = 0.0
+        # Where recording waits for the admin's switch, the switch is read every few seconds so that switching it off
+        # takes effect promptly, and the push still waits for its own interval. Otherwise the loop sleeps from one
+        # push to the next.
+        next_push: float = 0.0
         while True:
+            sleep_s = float(CONFIG_POLL_INTERVAL_S)
             token = set_context(new_system_root())
             try:
                 cfg = await self._load_config()
@@ -149,20 +151,24 @@ class MetricsPusher:
                         )
                 else:
                     self._waiting_for_config_logged = False
+                    if not COLLECTION_NEEDS_CONSENT:
+                        sleep_s = cfg["interval_s"]
                     if not cfg["enabled"]:
-                        if flag.COLLECTION_NEEDS_CONSENT:
+                        set_collection_consent(False)
+                        if COLLECTION_NEEDS_CONSENT:
                             # Switched off: what was gathered before must never be sent later.
                             event_buffer.switch_off()
                             METRICS_BACKEND.reset()
                         else:
-                            # Recording does not wait for consent: switching off only stops the push.
+                            # Reflect current consent locally (not pushed while off).
                             set_metric_collection_enabled(self._service_name, False)
+                        next_push = 0.0
                     else:
                         set_collection_consent(True)
-                        # After the consent: the write is dropped while consent is off.
+                        # After the consent: the write is dropped while recording waits for it.
                         set_metric_collection_enabled(self._service_name, True)
                         now = time.monotonic()
-                        if now >= next_push:
+                        if not COLLECTION_NEEDS_CONSENT or now >= next_push:
                             next_push = now + cfg["interval_s"]
                             await self._push(cfg)
                             await self._ship_events(cfg)
@@ -177,7 +183,7 @@ class MetricsPusher:
                 )
             finally:
                 reset_context(token)
-            await asyncio.sleep(float(CONFIG_POLL_INTERVAL_S))
+            await asyncio.sleep(sleep_s)
 
     async def _load_config(self) -> Optional[dict]:
         raw = _as_dict(await self._config_service.get_config(METRICS_CONFIG_KEY, default={}))

@@ -257,6 +257,10 @@ def _published_wins(found: set[LabelSource]) -> set[LabelSource]:
     return {s for s in found if s.publication_id or s.kind != "indexed" or s.record_id not in published}
 
 
+# The model-facing name of the knowledge graph's record lookup (``KnowledgeGraph.lookup_record``).
+LOOKUP_RECORD_TOOL_NAME: Final = "knowledgegraph__lookup_record"
+
+
 @cache
 def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     """(tools whose results are drawn only from records they put in the citation state, tools whose
@@ -282,7 +286,14 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
 
     # The delegate is a child run: its own label is joined by Node.
     # The quarantined summary (G-58) is drawn only from the records its search put in the citation state.
-    records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {FETCH_RECORD_TOOL_NAME, SUMMARIZE_TOOL_NAME}
+    # A record lookup lists only the records it resolved, each a surfaced id (``knownRecordIds``), as the chat loop's
+    # label names them. The other listings (navigate, list_files) also name folders, record groups and apps, which no
+    # kind of this label holds: they stay unknown.
+    records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
+        FETCH_RECORD_TOOL_NAME,
+        SUMMARIZE_TOOL_NAME,
+        LOOKUP_RECORD_TOOL_NAME,
+    }
     # ``remember`` answers with an id and a status, never record content (P7.3); ``recall_memories`` hands over memories,
     # whose own labels ride the call's ``skillLabels`` (ADR-MEM-03 D3); the schedule tools with the person's
     # own schedules (ADR-SCH-01, ADR-SCH-03).
@@ -337,20 +348,31 @@ def derived_output(tool_id: str) -> bool:
 
 
 def own_work_label(
-    events: Iterable[JournalEvent], run_id: str, *, tool_names: Mapping[str, str] | None = None
+    events: Iterable[JournalEvent],
+    run_id: str,
+    *,
+    tool_names: Mapping[str, str] | None = None,
+    history_pinned: bool = False,
 ) -> TurnLabel:
     """The run's own work: what its tool results and pre-run steps journaled (not the history it saw:
     Node joins that), read from the run's ``ProvenanceLedger`` (ADR-RUN-01 D3). ``tool_names``: tool id -> name for
-    calls the loop's fold does not name (an engine's), which the replay of older outcomes needs."""
-    return own_work(events, run_id, tool_names=tool_names)[0]
+    calls the loop's fold does not name (an engine's), which the replay of older outcomes needs. ``history_pinned``:
+    the run's model was given its host's earlier turns instead of the session's journal (``pinned_history``), so
+    history imported into the journal at its admission never reached it and does not count; the host labels what it
+    pinned."""
+    return own_work(events, run_id, tool_names=tool_names, history_pinned=history_pinned)[0]
 
 
 def own_work(
-    events: Iterable[JournalEvent], run_id: str, *, tool_names: Mapping[str, str] | None = None
+    events: Iterable[JournalEvent],
+    run_id: str,
+    *,
+    tool_names: Mapping[str, str] | None = None,
+    history_pinned: bool = False,
 ) -> tuple[TurnLabel, Integrity]:
     """``own_work_label`` and the run's integrity: ``external`` once any result an outsider could write reached it
     (the ``untrusted_content_read`` taint), which Node's memory settlement reads (SEC-B-05, ADR-MEM-01)."""
-    ledger = ProvenanceLedger(PipeshubReplay(tool_names))
+    ledger = ProvenanceLedger(PipeshubReplay(tool_names, imports_shown=not history_pinned))
     ledger.apply([e for e in events if e.run_id == run_id])
     integrity: Integrity = "external" if ledger.untrusted(run_id) else "first_party"
     return turn_label(ledger.run_provenance(run_id)), integrity
@@ -440,8 +462,11 @@ class PipeshubReplay:
       ``TAG_OUTPUT_DERIVED`` carry what their citation delta names; anything else is unknown.
     """
 
-    def __init__(self, tool_names: Mapping[str, str] | None = None) -> None:
+    def __init__(self, tool_names: Mapping[str, str] | None = None, *, imports_shown: bool = True) -> None:
+        """``imports_shown``: False for a run whose model was given its host's earlier turns (``pinned_history``),
+        which never saw what was imported into the session's journal."""
         self._tool_names = dict(tool_names or {})
+        self._imports_shown = imports_shown
 
     def facts(self, events: Sequence[JournalEvent], run_id: str, recorded: frozenset[str]) -> list[ProvenanceFact]:
         try:
@@ -482,7 +507,7 @@ class PipeshubReplay:
                         fact(ResultProvenance("public", "external", (fetched,)), "repository")
                 case _:
                     pass
-        for digest in imports:
+        for digest in imports if self._imports_shown else ():
             fact(label_provenance(history.get(digest)), "history")
         for event in events:
             if event.type != "tool.outcome":
@@ -618,6 +643,21 @@ def inherited_grants(spec: RunSpec, *, enabled: bool = True) -> ConversationGran
     return ConversationGrants(grants_from_wire(pinned), enabled=enabled, principal=spec.principal_ref)
 
 
+def _pins_history(spec: object) -> bool:
+    """Whether a pinned spec (``run.spec_pinned``'s ``spec``, as wire JSON) says its host pinned the run's earlier
+    turns (``x.pipeshub.history`` ``earlierTurns: pinned``)."""
+    extensions = spec.get("extensions") if isinstance(spec, dict) else None
+    extension = extensions.get("x.pipeshub") if isinstance(extensions, dict) else None
+    history = extension.get("history") if isinstance(extension, dict) else None
+    return isinstance(history, dict) and history.get("earlierTurns") == "pinned"
+
+
+def spec_pins_history(spec: RunSpec) -> bool:
+    """Whether the claim's spec says its host pinned the run's earlier turns (``SessionSourceLedger``'s
+    ``pinned_run``)."""
+    return _pins_history({"extensions": spec.extensions or {}})
+
+
 class SessionSourceLedger:
     """``SourceLedger`` for PipesHub runs: P3.5's conservative rule over the session's journal.
 
@@ -626,7 +666,10 @@ class SessionSourceLedger:
     recorded (none recorded: unknown), the run and its in-progress ancestors by their own work so far (imported
     history included, by the label Node derived for it), and any other run still in progress as unknown. A child
     run reads only its own stream: its parent's context is the label the parent passed at the spawn
-    (``inherited``, UX2), and unknown when it passed none.
+    (``inherited``, UX2), and unknown when it passed none. A run whose host pinned its earlier turns, or whose
+    in-progress ancestor's host did, was given turns no event of the stream names: its context is unknown, while the
+    label its answer records still counts its own work only (``answer_label``). ``pinned_run``: the claim's run, when
+    its spec says so (``spec_pins_history``), so the ledger knows before it reads the run's pinned spec.
     """
 
     def __init__(
@@ -635,6 +678,7 @@ class SessionSourceLedger:
         tool_names: Mapping[str, str] | None = None,
         inherited: TurnLabel | None = None,
         inherited_fields: Mapping[str, str] | None = None,
+        pinned_run: str | None = None,
     ) -> None:
         self._tool_names = dict(tool_names or {})
         self._inherited = inherited
@@ -646,6 +690,9 @@ class SessionSourceLedger:
         self.provenance = ProvenanceLedger(PipeshubReplay(self._tool_names))
         self._parents: dict[str, str | None] = {}
         self._answers: dict[str, TurnLabel | None] = {}
+        # Runs whose host pinned their earlier turns (their pinned spec's ``x.pipeshub.history``): an answer's label
+        # counts the run's own work only, never the turns it was given.
+        self._pinned: set[str] = {pinned_run} if pinned_run is not None else set()
         self._ended: set[str] = set()
         self._titled: dict[LabelSource, AskSource] = {}
 
@@ -661,6 +708,9 @@ class SessionSourceLedger:
             if event.type == "run.admitted":
                 parent = event.data.get("parentRunId")
                 self._parents[run] = parent if isinstance(parent, str) else None
+            elif event.type == "run.spec_pinned":
+                if _pins_history(event.data.get("spec")):
+                    self._pinned.add(run)
             elif event.type == ANSWER_EVENT:
                 self._answers[run] = label_from_wire(event.data.get("label"))
             elif event.type in _TERMINAL:
@@ -670,15 +720,28 @@ class SessionSourceLedger:
                     _ = self._titled.setdefault(source, described)
 
     def label_for(self, run_id: str) -> TurnLabel:
+        """The run's context: what its model may hold, which the flow rule, a classification and a child it asks for
+        read."""
+        return self._label(run_id, context=True)
+
+    def _label(self, run_id: str, *, context: bool) -> TurnLabel:
+        """``context``: count the turns the host pinned for the run or an in-progress ancestor as unknown; else (the
+        label the run's answer records) its own work only."""
         labels: list[TurnLabel | None] = []
         if self._parent_unseen(run_id):
             if self._inherited is None:
                 return unknown_label()
             labels.append(self._inherited)
         working = {run_id, *self._ancestors(run_id)}
+        if context and not working.isdisjoint(self._pinned):
+            # The model was given the turns its host pinned, which no event names: unknown, even with no reads.
+            labels.append(None)
         for run in self.provenance.runs:
             if run in working:
                 labels.append(turn_label(self.provenance.run_provenance(run)))
+            elif run in self._pinned:
+                # Another run's answer built on the turns its host pinned, which its label leaves out: unknown.
+                labels.append(None)
             else:
                 labels.append(self._answers.get(run))
         return join_labels(labels)
@@ -717,9 +780,10 @@ class SessionSourceLedger:
         return self._inherited_fields.get(name)
 
     def answer_label(self, run_id: str) -> dict[str, JsonValue]:
-        """The label an engine run's answer records: ``label_for`` with the run's integrity (SEC-B-05), session-wide as
-        ``untrusted_read``."""
-        return label_wire(self.label_for(run_id), integrity="external" if self.untrusted_read(run_id) else "first_party")
+        """The label an engine run's answer records: ``label_for`` without the turns its host pinned, which count as
+        Node seals them (its own work only), with the run's integrity (SEC-B-05), session-wide as ``untrusted_read``."""
+        own = self._label(run_id, context=False)
+        return label_wire(own, integrity="external" if self.untrusted_read(run_id) else "first_party")
 
     def untrusted_read(self, run_id: str) -> bool:
         """Session-wide, as the sources: what this stream shows. A child's inherited label names its parent's sources
@@ -769,6 +833,7 @@ __all__ = [
     "label_provenance",
     "own_work",
     "own_work_label",
+    "spec_pins_history",
     "public_result",
     "turn_label",
     "skill_labels",
