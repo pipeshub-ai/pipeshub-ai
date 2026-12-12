@@ -199,7 +199,7 @@ async def test_a_provider_5xx_that_mentions_a_refused_connection_is_not_an_unrea
     status, body = await _check(_openai_error(openai.InternalServerError, 502, "upstream connection refused"))
     assert status == 502
     assert body["details"]["error_code"] == "provider_error"
-    assert "Check the endpoint address" not in body["message"]
+    assert "Couldn't reach" not in body["message"]
 
 
 async def _check_with(provider: str, endpoint: str) -> dict:
@@ -430,3 +430,83 @@ async def test_the_embedding_check_gives_the_same_status_and_a_reason_as_chat(ki
 async def test_an_embedding_failure_of_our_own_is_still_a_generic_500() -> None:
     code, body = await _embedding_check(RuntimeError("boom in our code"))
     assert code == 500 and body["status"] == "not healthy" and "boom" not in json.dumps(body)
+
+
+# Why a model endpoint could not be reached. The chains are the ones the guarded Ollama client raised
+# against a real unknown name, a real closed port, and a real port behind a firewall that drops packets.
+
+_ON_THE_HOST = {"provider": "ollama", "configuration": {"model": "qwen", "endpoint": "http://host.docker.internal:11434"}}
+
+
+def _chained(*errors: BaseException) -> BaseException:
+    for outer, inner in zip(errors, errors[1:]):
+        outer.__cause__ = inner
+    return errors[0]
+
+
+def _unresolved() -> BaseException:
+    import socket
+
+    return _chained(
+        httpx.ConnectError("Model endpoint 'ollama.internal' does not resolve"),
+        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+    )
+
+
+def _refused() -> BaseException:
+    return _chained(
+        httpx.ConnectError("All connection attempts failed"),
+        ConnectionRefusedError(111, "Connect call failed ('172.17.0.1', 11434)"),
+    )
+
+
+def _dropped() -> BaseException:
+    return _chained(httpx.ConnectTimeout(""), TimeoutError())
+
+
+async def _unreachable(config: dict, error: BaseException) -> tuple[int, dict]:
+    from unittest.mock import AsyncMock, patch
+
+    from app.api.routes import health
+
+    with patch.object(health, "_probe_outbound_connectivity", AsyncMock(return_value=True)):
+        response = await _model_setup_failed_response("chat model", config, "qwen", error)  # type: ignore[arg-type]
+    return response.status_code, json.loads(response.body)
+
+
+async def test_a_hostname_that_does_not_resolve_is_named_as_the_fault() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _unresolved())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "did not resolve" in body["message"]
+    assert "firewall" not in body["message"] and "127.0.0.1" not in body["message"]
+
+
+async def test_a_lookup_failure_without_a_gaierror_is_still_a_name_that_does_not_resolve() -> None:
+    _, body = await _unreachable(_ON_THE_HOST, httpx.ConnectError("Model endpoint 'x' does not resolve to any address"))
+    assert "did not resolve" in body["message"]
+
+
+async def test_a_local_model_behind_a_firewall_is_unreachable_not_slow() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _dropped())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "firewall" in body["message"]
+    assert "try again" not in body["message"]
+
+
+async def test_a_refused_local_model_points_at_where_it_listens_not_at_a_firewall() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _refused())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "127.0.0.1" in body["message"] and "firewall" not in body["message"]
+
+
+async def test_a_hosted_provider_that_never_connected_still_times_out_and_gets_no_docker_advice() -> None:
+    status, body = await _unreachable(_CONFIG, _dropped())
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
+    status, body = await _unreachable(_CONFIG, _refused())
+    assert status == 400
+    assert "firewall" not in body["message"] and "127.0.0.1" not in body["message"]
+
+
+async def test_a_local_model_that_connected_and_then_ran_out_of_time_is_still_a_slow_model() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, httpx.ReadTimeout(""))
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
