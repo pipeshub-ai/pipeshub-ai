@@ -25,7 +25,7 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from app.modules.ocr.legacy_hindi import (
     DEVANAGARI_FONT_NAME,
@@ -43,7 +43,9 @@ from app.modules.parsers.pdf.pdf_inspection import (
     image_share,
     textless_page_score,
 )
-from app.modules.parsers.pdf.pdfium_lock import PDFIUM_LOCK
+
+if TYPE_CHECKING:
+    from app.modules.ocr.limits import OcrLimits
 
 PageKind = Literal["text", "blank", "no_text", "outlined", "broken_invisible", "broken_visible"]
 NEEDS_OCR: Final[frozenset[str]] = frozenset({"no_text", "outlined", "broken_invisible", "broken_visible"})
@@ -229,24 +231,24 @@ def _read_page(document: object, index: int) -> PageVerdict:
         page.close()
 
 
-def classify_pages(pdf: bytes | str, page_numbers: list[int] | None = None) -> list[PageVerdict]:
+def classify_pages(
+    pdf: bytes | str, page_numbers: list[int] | None = None, limits: OcrLimits | None = None,
+) -> list[PageVerdict]:
     """The verdict for each page (all of them, or the 1-based ``page_numbers``). A page pdfium cannot read is
-    ``no_text``: OCR is the only way left to read it. Module level: it runs in a parse worker."""
-    import pypdfium2
+    ``no_text``: OCR is the only way left to read it. Module level: it runs in a parse worker, and the pages are read
+    in the pdfium process (``render.contained_pages``), so a page that inflates when it loads ends that process
+    only; it is ``no_text`` too, with why, and the pre-flight then names it."""
+    from app.modules.ocr.limits import limits_from_env
+    from app.modules.ocr.render import ContainedPages
 
-    with PDFIUM_LOCK:
-        document = pypdfium2.PdfDocument(pdf)
-        try:
-            total = len(document)
-            wanted = page_numbers if page_numbers is not None else list(range(1, total + 1))
-            verdicts = []
-            for number in wanted:
-                if not 1 <= number <= total:
-                    continue
-                try:
-                    verdicts.append(_read_page(document, number - 1))
-                except Exception:
-                    verdicts.append(PageVerdict(number, "no_text", "unreadable_page"))
-            return verdicts
-        finally:
-            document.close()
+    verdicts = []
+    with ContainedPages(pdf, "classify", limits or limits_from_env()) as pages:
+        wanted = page_numbers if page_numbers is not None else range(1, pages.page_count + 1)
+        replies = [(number, pages(number)) for number in wanted if 1 <= number <= pages.page_count]
+    for number, reply in replies:
+        if isinstance(reply, str) or "kind" not in reply:
+            reason = reply if isinstance(reply, str) else "unreadable_page"
+            verdicts.append(PageVerdict(number, "no_text", reason))
+        else:
+            verdicts.append(PageVerdict(number, reply["kind"], str(reply["reason"]), reply.get("script")))  # type: ignore[arg-type]
+    return verdicts

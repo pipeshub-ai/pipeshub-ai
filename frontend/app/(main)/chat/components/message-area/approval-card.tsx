@@ -42,6 +42,7 @@ import { ApprovalEditForm, EditedReceipt, SecretInEditNotice } from './approval-
 import { editedDestination, editFields } from '../../approval-edits';
 import { ApprovalAskNote, approvalAskRules } from '@/config';
 import { mayApproveCard } from '../../approval-authority';
+import { APPROVAL_NOT_POSSIBLE, NOT_APPROVABLE_KEYS, notApprovableOf } from '../../not-approvable';
 import { useMinutesLeft } from './use-minutes-left';
 
 export interface ApprovalCardProps {
@@ -87,6 +88,8 @@ export const REFUSAL_KEYS: Record<string, string> = {
   [harnessHttpCode('EDIT_HAS_SECRET')]: 'approvalCard.editHasSecret',
   [harnessHttpCode('EDIT_NOT_ALLOWED')]: 'approvalCard.edit.refusedNotAllowed',
   [harnessHttpCode('EDIT_NOT_OFFERED')]: 'approvalCard.edit.refusedNotOffered',
+  // 8f: approving can't make it run from this chat; Deny still ends it.
+  [harnessHttpCode('APPROVAL_NOT_POSSIBLE')]: 'approvalCard.notApprovable.refused',
 };
 
 /** The text key for a refusal's error code, this build's or a rule's (`ApprovalAskRules.refusalKeys`); undefined: none. */
@@ -398,10 +401,13 @@ export function ApprovalCard({
   const sending = approval.status === 'sending';
   const canApprove = mayApproveCard(authority, approval, authorityPerCall);
   const canDeny = authority?.deny ?? true;
+  // 8f: the server knows approving can't make this call run here: Allow shows disabled with why, Deny stays.
+  const blocked = open ? notApprovableOf(authority, approval) : undefined;
   const waitsOnRule = approvalAskRules.holds(approval.reason) && !canApprove;
   const ids = `approval-${approval.runId ?? 'run'}-${approval.childRunId ?? 'root'}-${approval.interactionId}`.replace(/[^\w-]/g, '-');
   const headingId = `${ids}-title`;
   const whyId = `${ids}-why`;
+  const blockedId = `${ids}-not-approvable`;
   const hintId = `${ids}-keys`;
   const reason = useMemo(
     () => (approval.reason && describesRun(approval.reason) ? maskedReason(approval.reason) : undefined),
@@ -413,7 +419,8 @@ export function ApprovalCard({
   const offerConversation =
     schedule === null && !forget && conversationChoice && offersConversation(approval.reason) && canApprove && authority?.edit !== false;
   // Main's "Don't ask again" (BUGS-B): the answer becomes the person's own rule, so only in their conversation.
-  const offerRule = schedule === null && !forget && (ruleChoice ?? conversationChoice) && approval.reason?.ruleGrant === true;
+  const offerRule =
+    schedule === null && !forget && (ruleChoice ?? conversationChoice) && approval.reason?.ruleGrant === true && blocked === undefined;
   const [remember, setRemember] = useState(false);
   const [denying, setDenying] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -619,7 +626,21 @@ export function ApprovalCard({
         )}
         {effect?.costEstimate ? <EffectCost usd={effect.costEstimate.usd} /> : null}
         {!argsHidden && reason ? <Sources reason={reason} /> : null}
-        {approval.errorCode ? <RefusalLine code={approval.errorCode} message={approval.errorMessage} /> : null}
+        {approval.errorCode && !(blocked !== undefined && approval.errorCode === APPROVAL_NOT_POSSIBLE) ? (
+          <RefusalLine code={approval.errorCode} message={approval.errorMessage} />
+        ) : null}
+        {blocked !== undefined ? (
+          <Text
+            id={blockedId}
+            size="2"
+            color="gray"
+            data-testid="approval-not-approvable"
+            data-reason={blocked}
+            role={approval.errorCode === APPROVAL_NOT_POSSIBLE ? 'alert' : undefined}
+          >
+            {t(NOT_APPROVABLE_KEYS[blocked])}
+          </Text>
+        ) : null}
         {open ? (
           <ApprovalAskNote
             reason={approval.reason}
@@ -669,6 +690,18 @@ export function ApprovalCard({
                   aria-label={t('approvalCard.flow.buttonName', { action: allowText, subject: siteUpload ? scopeDestination : tool })}
                 >
                   {sending ? t('approvalCard.sending') : allowText}
+                </Button>
+              ) : blocked !== undefined ? (
+                // 8f: shown, not hidden, so the person sees why the action can't run here; Deny stays beside it.
+                <Button
+                  size="2"
+                  className="touch-size"
+                  disabled
+                  aria-describedby={blockedId}
+                  data-testid="approval-allow-disabled"
+                  aria-label={t('approvalCard.flow.buttonName', { action: allowText, subject: siteUpload ? scopeDestination : tool })}
+                >
+                  {allowText}
                 </Button>
               ) : null}
               {offerConversation ? (

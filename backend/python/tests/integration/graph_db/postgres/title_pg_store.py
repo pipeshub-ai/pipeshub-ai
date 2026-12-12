@@ -5,6 +5,7 @@ import uuid
 from typing import TYPE_CHECKING
 
 from tests.integration.graph_db.people_candidates_support import with_org_ids
+from tests.integration.graph_db.postgres.pg_support import copy_kg_of_org
 from tests.unit.modules.retrieval.people_oracle import seed_into
 
 if TYPE_CHECKING:
@@ -25,6 +26,9 @@ class PgStore:
     async def load(self, world: World) -> None:
         self.org_ids = {org: uuid.uuid4().hex[:24] for org in world.orgs}
         await seed_into(self.provider, with_org_ids(world, self.org_ids), org_scope=self.org_ctx)
+        # The knowledge hub lists a connector from kg once its copy is finished; a world whose copy never ran is "still being prepared"
+        for org in self.org_ids.values():
+            await copy_kg_of_org(self.provider._db, org)
 
     async def clear(self, world: World) -> None:
         """Nothing to clear: the next load writes into orgs of its own."""

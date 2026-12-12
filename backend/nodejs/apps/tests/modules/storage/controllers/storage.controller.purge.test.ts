@@ -9,6 +9,7 @@ import { StorageVendor } from '../../../../src/modules/storage/types/storage.ser
 import { storedCopies } from '../../../../src/modules/storage/utils/utils'
 import { AuthenticatedServiceRequest } from '../../../../src/libs/middlewares/types'
 import { ServiceUnavailableError } from '../../../../src/libs/errors/http.errors'
+import { withTokenOrg } from '../../../helpers/request-org-context'
 
 type Row = Record<string, any>
 type Filter = Record<string, unknown>
@@ -71,7 +72,7 @@ describe('StorageController purge', () => {
   beforeEach(() => {
     rows = []
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any)
+    controller = withTokenOrg(new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any))
     adapter = { deleteObject: sinon.stub().resolves(), deleteTree: sinon.stub().resolves({ statusCode: 200 }) }
     sinon.stub(controller, 'initializeStorageAdapter').resolves(adapter as any)
     sinon.stub(controller as any, 'getConfiguredStorageType').resolves('s3')

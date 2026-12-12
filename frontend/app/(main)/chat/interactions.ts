@@ -45,12 +45,14 @@ export const openCalls = (group: ApprovalGroup): number => group.items.filter(is
  * The calls "Allow all" may cover together: the same run, child, batch (model turns before it and, WP-113, the asks
  * decided before it: only calls that waited together), tool and rule.
  * A card without its batch (an older server), an unknown effect, an ask of the org's policy webhook (G-40: decided
- * one call at a time) or of an edition rule decided on its own card, a connect pause (G-12), the run's plan (G-04: read on its
+ * one call at a time) or of an edition rule decided on its own card, an ask approving can't make run (8f), a connect pause (G-12), the run's plan (G-04: read on its
  * own plan card), or one already decided when the group formed is its own card.
  */
 function batchKey(a: PendingApproval): string | null {
   const ownCard =
     a.reason?.rule === EXTERNAL_POLICY_RULE ||
+    // 8f: an ask nobody may approve is never in an "Allow all".
+    a.reason?.notApprovable !== undefined ||
     (a.reason !== undefined && approvalAskRules.ownCard(a.reason)) ||
     isPlanApproval(a);
   if (a.afterTurns === undefined || a.kind === 'unknown_effect' || a.kind === 'connect' || ownCard) return null;

@@ -5,7 +5,7 @@ import type {
   StorageVendor,
 } from '../../../modules/storage/types/storage.service.types';
 import { ConflictError } from '../errors';
-import { mapMongoError } from '../mongo';
+import { ambientOrgAs, ambientOrgId, mapMongoError } from '../mongo';
 import { toPlain } from '../plain';
 import {
   DocumentBusy,
@@ -462,14 +462,13 @@ export class MongoDocumentRepository implements DocumentRepository {
   }
 
   async remove(id: string, orgId?: string): Promise<void> {
-    await DocumentModel.deleteOne(
-      orgId === undefined ? { _id: id } : { _id: id, orgId: orgId },
-    );
+    await DocumentModel.deleteOne({ _id: id, orgId: ambientOrgAs(orgId) });
   }
 
   async removeUnstored(id: string, vendor: StorageVendor): Promise<void> {
     await DocumentModel.deleteOne({
       _id: id,
+      orgId: ambientOrgId(),
       [vendor]: { $exists: false },
     });
   }
@@ -503,6 +502,7 @@ export class MongoDocumentRepository implements DocumentRepository {
     const claimed = await DocumentModel.findOneAndUpdate(
       {
         _id: id,
+        orgId: ambientOrgId(),
         [vendor]: { $exists: false },
         $or: [
           { uploadLeaseExpiresAt: { $exists: false } },
@@ -522,7 +522,7 @@ export class MongoDocumentRepository implements DocumentRepository {
 
   async releaseUpload(id: string, leaseToken: string): Promise<void> {
     await DocumentModel.updateOne(
-      { _id: id, uploadLeaseToken: leaseToken },
+      { _id: id, orgId: ambientOrgId(), uploadLeaseToken: leaseToken },
       { $unset: { uploadLeaseToken: '', uploadLeaseExpiresAt: '' } },
     );
   }
@@ -725,10 +725,12 @@ export class MongoDocumentRepository implements DocumentRepository {
     // One bulkWrite: the documentPath rewrite (updateMany) and each row's own
     // field changes (updateOne) in one round-trip, which shrinks the window
     // between the disk rename and this update to a single operation.
+    if (rows.length === 0) return;
+    const orgId = ambientOrgId();
     const bulkOps: Parameters<typeof DocumentModel.bulkWrite>[0] = [
       {
         updateMany: {
-          filter: { _id: { $in: rows.map((r) => r.id) } },
+          filter: { _id: { $in: rows.map((r) => r.id) }, orgId },
           update: [
             {
               $set: {
@@ -758,7 +760,7 @@ export class MongoDocumentRepository implements DocumentRepository {
     for (const r of rows) {
       if (Object.keys(r.set).length > 0) {
         bulkOps.push({
-          updateOne: { filter: { _id: r.id }, update: { $set: r.set } },
+          updateOne: { filter: { _id: r.id, orgId }, update: { $set: r.set } },
         });
       }
     }
@@ -766,16 +768,20 @@ export class MongoDocumentRepository implements DocumentRepository {
   }
 
   async setFields(id: string, set: Record<string, unknown>): Promise<void> {
-    await DocumentModel.updateOne({ _id: id }, { $set: set });
+    await DocumentModel.updateOne(
+      { _id: id, orgId: ambientOrgId() },
+      { $set: set },
+    );
   }
 
   async setFieldsMany(
     rows: { id: string; set: Record<string, unknown> }[],
   ): Promise<void> {
     if (rows.length === 0) return;
+    const orgId = ambientOrgId();
     await DocumentModel.bulkWrite(
       rows.map((r) => ({
-        updateOne: { filter: { _id: r.id }, update: { $set: r.set } },
+        updateOne: { filter: { _id: r.id, orgId }, update: { $set: r.set } },
       })),
       { ordered: false },
     );

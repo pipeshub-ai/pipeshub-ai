@@ -41,6 +41,10 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.utils.api_call import ApiCallError
 
 
+# A Jira error that names a person: a raised message must carry the status, not this.
+_PERSONAL_ERROR_BODY = '{"errorMessages":["User dana.reyes@acme.example does not have permission"]}'
+
+
 def _make_logger() -> logging.Logger:
     log = logging.getLogger("test.jira.dc.cov")
     log.setLevel(logging.CRITICAL)
@@ -804,13 +808,15 @@ async def test_fetch_users_non_ok_raises():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="err")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.get_user_list_v2 = AsyncMock(return_value=_list_unavailable_resp())
     ds.get_user_search_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch users"):
+        with pytest.raises(Exception, match="Failed to fetch users: HTTP 500") as raised:
             await conn._fetch_users()
+    # The message reaches the sync log as {e}: the status, never the body.
+    assert "dana.reyes" not in str(raised.value)
 
 
 @pytest.mark.asyncio
@@ -1432,12 +1438,13 @@ async def test_list_all_projects_dc_bad_http_and_parse_shape():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="x")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.list_projects_get_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch projects"):
+        with pytest.raises(Exception, match="Failed to fetch projects: HTTP 500") as raised:
             await conn._list_all_projects_dc()
+    assert "dana.reyes" not in str(raised.value)
 
     ok = MagicMock()
     ok.status = HttpStatusCode.OK.value
@@ -2606,13 +2613,14 @@ async def test_fetch_issues_batched_search_error_raises():
     conn.data_source = MagicMock()
     bad = MagicMock()
     bad.status = 500
-    bad.text = MagicMock(return_value="err")
+    bad.text = MagicMock(return_value=_PERSONAL_ERROR_BODY)
     ds = MagicMock()
     ds.search_issues_post_v2 = AsyncMock(return_value=bad)
     with patch.object(conn, "_get_fresh_datasource", new_callable=AsyncMock, return_value=ds):
-        with pytest.raises(Exception, match="Failed to fetch issues"):
+        with pytest.raises(Exception, match="Failed to fetch issues: HTTP 500") as raised:
             async for _ in conn._fetch_issues_batched("P", "pid", [], None, None, False):
                 pass
+    assert "dana.reyes" not in str(raised.value)
 
 
 @pytest.mark.asyncio

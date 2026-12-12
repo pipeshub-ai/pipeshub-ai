@@ -30,6 +30,28 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     playwright install chromium
 
 
+# The Docling PDF models (layout and TableFormer, both table modes), downloaded at build time at pinned commits and
+# checked against the sizes and sha256 in docling_models.py, so the first PDF parse needs no download and an install
+# with no route out parses PDFs with no fill step. BUNDLE_DOCLING_MODELS=0 builds an image without them (Docling then
+# downloads them on first use, or `python -m app.modules.parsers.pdf.docling_models` fills a cache).
+# Runs on the build host's own platform: the files are the same for every architecture. The Hugging Face token, when one
+# is needed, is the build secret HF_TOKEN (--secret id=HF_TOKEN,src=FILE); it is never an ARG or ENV.
+FROM --platform=$BUILDPLATFORM ${PYTHON_DEPS_IMAGE} AS docling-models
+ARG BUNDLE_DOCLING_MODELS=1
+COPY backend/python/app/modules/parsers/pdf/docling_models.py /tmp/docling_models.py
+COPY deployment/docling-models/LICENSES/ /tmp/LICENSES/
+# The files are built under /out and copied from /out/opt: BuildKit gives the parent directories of a COPY --link
+# destination the mtime of the copy, so only a source root that holds /opt and /opt/pipeshub itself, at a fixed mtime,
+# keeps the layer's digest the same across cold builds.
+RUN --mount=type=secret,id=HF_TOKEN,required=false \
+    if [ "$BUNDLE_DOCLING_MODELS" = "1" ]; then \
+      python /tmp/docling_models.py bake /out/opt/pipeshub/docling-models; \
+    else \
+      mkdir -p /out/opt/pipeshub/docling-models; \
+    fi && \
+    chmod 755 /out/opt /out/opt/pipeshub /out/opt/pipeshub/docling-models && \
+    touch -d @0 /out/opt/pipeshub/docling-models /out/opt/pipeshub /out/opt
+
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
@@ -172,6 +194,10 @@ COPY --chown=1000:1000 --from=python-deps /root/nltk_data /root/nltk_data
 # whole cache would copy every baked model into this layer.
 RUN python -c "from huggingface_hub import hf_hub_download; hf_hub_download('docling-project/docling-layout-heron-onnx', 'model.onnx', revision='40bde044036bb181c130ddf6c51792187268748f')" && \
     chown -R 1000:1000 /root/.cache/huggingface/hub/models--docling-project--docling-layout-heron-onnx
+
+# The Docling PDF models, root-owned and read-only to the services (uid 1000). Outside HF_HOME on purpose: an existing
+# volume mounted there would hide them. --link keeps the layer independent of the ones before it.
+COPY --link --from=docling-models /out/opt /opt
 
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
