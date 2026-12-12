@@ -75,10 +75,11 @@ async def test_a_null_in_a_code_file_reads_as_missing(pg_db) -> None:
 CALLS = [
     ("get_nodes_by_field_prefix", ("blocks", "name", "A")), ("search_nodes_by_field_terms", ("blocks", "name", ["a"])), ("count_nodes_by_filters", ("blocks",)),
     ("has_nodes_by_filters", ("blocks",)), ("get_nodes_updated_since", ("blocks", "updatedAt", 0)), ("ensure_nodes", ([{"id": "x"}], "blocks")),
-    ("update_sync_point_if", ("k", {"a": 1}, {"a": 2}, "syncPoints")), ("batch_upsert_node_relations", (REL,)),
+    ("update_sync_point_if", ("k", {"a": 1}, {"a": 2}, "syncPoints")), ("create_sync_point_if_absent", ("k", {"a": 1}, "syncPoints")), ("batch_upsert_node_relations", (REL,)),
     ("get_neighbors_by_relationship_types", ("b1", "blocks", ["CALLS"], "outbound")),
     ("get_neighbors_for_nodes_by_relationship_types", (["b1"], "blocks", ["CALLS"], "outbound")), ("get_edges_by_target_keys", (["blocks/b2"], "nodeRelations")),
     ("delete_edges_by_source_keys", (["blocks/b1"], "nodeRelations")), ("delete_edges_touching_nodes", (["b1"], "blocks", "nodeRelations")),
+    ("max_edge_generation", ("recordLinks", {"recordGroupId": "g1"})),
     ("get_edge_rollup_by_file_prefix", ("o", "src/", ["CALLS"], "outbound", "c")), ("get_file_paths_for_records", ("o", ["r1"])),
     ("find_blocks_by_external_ref_prefix", ("o", "c", ["time:"], 10)),
     ("find_uncalled_blocks", ("o", "c", ["r1"], ["function"], ["CALLS"], 10)),

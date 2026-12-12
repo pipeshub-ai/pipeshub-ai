@@ -4595,6 +4595,9 @@
             "retrying": "重試中",
             "failed": "失敗",
             "too_large": "過大",
+            "partial": "部分已建立",
+            "waiting_on_memory": "等待記憶體",
+            "deferred_disk": "等待磁碟空間",
             "unknown": "未知"
           }
         },
@@ -8364,6 +8367,9 @@
       "building": "圖譜正在建置，目前顯示的內容可能不完整。",
       "retrying": "圖譜建置發生問題，正在重試。",
       "failed": "上一次圖譜建置失敗，此檢視可能已過時。",
+      "partial": "圖的一部分仍在建立中，部分連結可能遺失。",
+      "waiting_on_memory": "圖正在等待主機記憶體，因此所見內容可能不完整。",
+      "deferred_disk": "圖正在等待主機磁碟空間，因此所見內容可能不完整。",
       "unknown": "無法讀取此圖譜的狀態。"
     },
     "empty": {

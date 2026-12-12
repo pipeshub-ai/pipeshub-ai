@@ -20,6 +20,9 @@ const STATUS_COLOR: Record<CodeGraphStatus, BadgeColor> = {
   retrying: 'amber',
   failed: 'red',
   too_large: 'red',
+  partial: 'amber',
+  waiting_on_memory: 'blue',
+  deferred_disk: 'blue',
   unknown: 'gray',
 };
 

@@ -34,7 +34,7 @@ async def test_runner_builds_settles_and_releases_lock() -> None:
     runner = CodeEdgeBuildRunner(graph_provider, redis, logger)
 
     with patch(
-        "app.modules.code_graph.edge_build_runner.build_code_graph_edges",
+        "app.modules.code_graph.edge_build_runner.build_repo_edges",
         AsyncMock(return_value=result),
     ) as build:
         await runner.run(
@@ -62,7 +62,7 @@ async def test_runner_failure_stays_owed_with_a_retry_and_releases_lock() -> Non
 
     with (
         patch(
-            "app.modules.code_graph.edge_build_runner.build_code_graph_edges",
+            "app.modules.code_graph.edge_build_runner.build_repo_edges",
             AsyncMock(side_effect=RuntimeError("build failed")),
         ),
         pytest.raises(RuntimeError, match="build failed"),

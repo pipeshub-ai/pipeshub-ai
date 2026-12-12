@@ -1717,10 +1717,15 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxConcurrent | quote }}
             - name: CODE_EDGE_BUILD_MAX_PER_ORG
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
-            - name: CODE_EDGE_BUILD_MAX_BLOCKS
-              value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
             - name: CODE_EDGE_BUILD_CHUNK_FILES
               value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
+            - name: CODE_GRAPH_SCRATCH_DIR
+              value: {{ if (include "pipeshub-ai.codeGraphScratchSize" . | trim) }}"/data/code-graph-scratch"{{ else }}{{ .Values.config.codeGraphScratchDir | quote }}{{ end }}
+            {{- if include "pipeshub-ai.codeGraphScratchSize" . | trim }}
+            # The volume's own limit: the node evicts the pod at it, and the pod cannot see it as free space, so the build admits against it.
+            - name: CODE_GRAPH_SCRATCH_LIMIT
+              value: {{ include "pipeshub-ai.codeGraphScratchSize" . | trim | quote }}
+            {{- end }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -2174,6 +2179,42 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- if and (hasKey $env $key) (ne (toString (get $env $key)) "") (not (regexMatch (include "pipeshub-ai.neo4jSizePattern" .) (toString (get $env $key)))) -}}
 {{- fail (printf "neo4j.env.%s %q is not a size Neo4j accepts (digits and k, m, g or t, optionally with iB or B: 2g, 1536m, 2GiB)" $key (toString (get $env $key))) -}}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The size limit of the code graph's scratch volume, or "" when none is asked for. `codeGraph.scratch.size` (a Kubernetes
+quantity) wins; else blocks x 3,250 bytes rounded up to Gi. Anything that is not a quantity or a whole number of blocks fails
+the render with a message that says which value.
+*/}}
+{{- define "pipeshub-ai.codeGraphScratchSize" -}}
+{{- $scratch := (.Values.codeGraph).scratch | default dict -}}
+{{- $size := toString ($scratch.size | default "") -}}
+{{- if $size -}}
+{{- if not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$" $size) -}}
+{{- fail (printf "codeGraph.scratch.size %q is not a Kubernetes quantity (for example 20Gi, 500Mi, 1Ti, 10G; Kubernetes spells kilo with a lowercase k)" $size) -}}
+{{- end -}}
+{{- $size -}}
+{{- else -}}
+{{- $raw := $scratch.maxBlocks | default 0 -}}
+{{- if not (or (kindIs "string" $raw) (kindIs "float64" $raw) (kindIs "int" $raw) (kindIs "int64" $raw)) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %v must be a whole number of blocks, not a %s" $raw (kindOf $raw)) -}}
+{{- end -}}
+{{- if kindIs "string" $raw -}}
+{{- /* a value given with --set arrives as a json.Number on Helm 3.18: a string by kind, not by type, so it is made one first */ -}}
+{{- $text := toString $raw -}}
+{{- if not (regexMatch "^[0-9]+$" $text) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %q must be a whole number of blocks" $text) -}}
+{{- end -}}
+{{- /* decimal, whatever the leading zeros: int64 reads 0800000 as an invalid octal number and gives 0 */ -}}
+{{- $raw = int64 (regexReplaceAll "^0+(.)" $text "${1}") -}}
+{{- end -}}
+{{- if or (lt (float64 $raw) (float64 0)) (ne (float64 $raw) (floor (float64 $raw))) -}}
+{{- fail (printf "codeGraph.scratch.maxBlocks %v must be a whole number of blocks" $raw) -}}
+{{- end -}}
+{{- if gt (int64 $raw) 0 -}}
+{{- printf "%dGi" (div (add (mul (int64 $raw) 3250) 1073741823) 1073741824) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

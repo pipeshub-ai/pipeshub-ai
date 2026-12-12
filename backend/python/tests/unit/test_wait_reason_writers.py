@@ -125,6 +125,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,

@@ -583,8 +583,8 @@ services:
       # Code graph (O-12). Empty keeps the default in brackets: sweep for owed
       # edge builds every N s [600]; full rebuild of each repo every N s
       # [604800]; builds at once per process [2] and per org [1]; largest repo
-      # one build loads, in blocks [300000]; failed attempts before a build is
-      # marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
+      # one build loads, in blocks [none: a build takes the memory and scratch disk the host has free]; failed
+      # attempts before a build is marked failed [6]. CODE_GRAPH_ENABLED=false turns the code graph off
       # [true]; CODE_GRAPH_BACKFILL=true re-indexes repos indexed before the
       # current code-graph version on the next start [false].
       - CODE_GRAPH_ENABLED=${CODE_GRAPH_ENABLED:-true}
@@ -593,8 +593,11 @@ services:
       - CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS=${CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS:-}
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
-      - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
       - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
+      # Where the services keep what must outlive a container (the pipeshub_data volume); the code graph's scratch
+      # tables go in a folder under it, so a large repo's build does not fill the container's writable layer.
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
+      - CODE_GRAPH_SCRATCH_DIR=${CODE_GRAPH_SCRATCH_DIR:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a

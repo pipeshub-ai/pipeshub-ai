@@ -49,6 +49,39 @@ class TestDeleteEdgesBySourceKeys:
         assert neo4j_provider.client.execute_query.call_args.kwargs["parameters"]["exclude_buildId"] == "new"
 
 
+    @pytest.mark.asyncio
+    async def test_the_cutoff_is_tested_after_the_relationships_write_lock_is_taken(self, neo4j_provider) -> None:
+        """A MATCH that saw an old generation must not delete the edge a newer build committed meanwhile: the cutoff and the exclusion are
+        read once the lock is held, and the filters (which never change) stay in the MATCH."""
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+
+        await neo4j_provider.delete_edges_by_source_keys(
+            ["blocks/b1"], "recordLinks", filters={"source": "code_graph"}, exclude={"buildId": "new"}, older_than={"buildGeneration": 7},
+        )
+
+        query = neo4j_provider.client.execute_query.call_args.args[0]
+        lock = query.index("SET rel.matchLock = true")
+        assert query.index("rel.source") < lock < query.index("rel.buildGeneration < $older_buildGeneration") < query.index("DELETE rel")
+        assert lock < query.index("rel.buildId <> $exclude_buildId")
+        assert query.index("REMOVE rel.matchLock") < query.index("WITH rel")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [{"exclude": {"a} DETACH DELETE n //": 1}}, {"older_than": {"gen eration": 1}}])
+    async def test_a_property_name_that_is_not_a_plain_name_is_refused_before_any_text_is_built(self, neo4j_provider, bad) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+
+        with pytest.raises(ValueError, match="not a property name"):
+            await neo4j_provider.delete_edges_by_source_keys(["blocks/b1"], "recordLinks", **bad)
+
+        neo4j_provider.client.execute_query.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_delete_with_no_cutoff_takes_no_lock(self, neo4j_provider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+        await neo4j_provider.delete_edges_by_source_keys(["blocks/b1"], "recordLinks", filters={"source": "code_graph"})
+        assert "matchLock" not in neo4j_provider.client.execute_query.call_args.args[0]
+
+
 class TestDeleteBlocksForRecords:
     @pytest.mark.asyncio
     async def test_empty_record_ids_is_a_noop(self, neo4j_provider) -> None:
@@ -3881,6 +3914,17 @@ class TestRecordRelationOperations:
         assert payload[1]["to_key"] == "r4"
         assert payload[1]["constraintName"] == ""
         assert payload[1]["props"]["targetColumn"] == "id"
+
+    @pytest.mark.asyncio
+    async def test_keep_newer_compares_the_generation_after_the_relationships_write_lock(self, neo4j_provider: Neo4jProvider) -> None:
+        """A generation read before the lock can be replaced by a newer build's commit while this waits, and the older build's properties
+        would then overwrite it."""
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"upserted": 1}])
+        await neo4j_provider.batch_upsert_node_relations([{"from_id": "r1", "to_id": "b2"}], keep_newer=True)
+        query = neo4j_provider.client.execute_query.await_args.args[0]
+        assert query.index("ON MATCH SET r.matchLock = true") < query.index("REMOVE r.matchLock") < query.index("r.buildGeneration, 0) >")
+        await neo4j_provider.batch_upsert_node_relations([{"from_id": "r1", "to_id": "b2"}])
+        assert "matchLock" not in neo4j_provider.client.execute_query.await_args.args[0]
 
     @pytest.mark.asyncio
     async def test_batch_upsert_node_relations_seeks_endpoints_by_label(

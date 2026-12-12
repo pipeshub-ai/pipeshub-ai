@@ -81,6 +81,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "update_node_fields_if": (PROJECTED, ""),
     "update_node_fields_if_match": (PROJECTED, ""),
     "update_sync_point_if": (NO_PROJECTION, _SYNC),
+    "create_sync_point_if_absent": (NO_PROJECTION, _SYNC),
     "upsert_authenticated_as": (PROJECTED, ""),
     "upsert_sync_point": (NO_PROJECTION, _SYNC),
     # the attempt-start write takes any record fields, as the update_node it replaces did

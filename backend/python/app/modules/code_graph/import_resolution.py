@@ -12,9 +12,10 @@ from __future__ import annotations
 import posixpath
 import sys
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.modules.code_graph.resolvers import IN_REPO, RESOLVERS
+from app.modules.code_graph.symbol_store import Table
 from app.modules.code_graph.ts_config import TsConfigs
 
 if TYPE_CHECKING:
@@ -51,6 +52,13 @@ _JVM_SOURCE_EXTENSIONS = (".java", ".kt", ".scala", ".groovy")
 _MAX_BARREL_HOPS = 8
 
 
+def _app(table: Any, key: str, item: str) -> None:  # noqa: ANN401
+    if hasattr(table, "append"):
+        table.append(key, item)
+    else:
+        table.setdefault(key, []).append(item)
+
+
 class ImportResolution:
     """Resolves specifiers against the set of file paths present in the repo.
 
@@ -60,7 +68,7 @@ class ImportResolution:
     """
 
     def __init__(self, file_paths: set[str], index: SymbolIndex | None = None,
-                 ts_configs: TsConfigs | None = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None) -> None:  # noqa: ANN401
         """*file_paths*: every file of the repo; *index*: the build's symbol index, handed to registered resolvers;
         *ts_configs*: the repo's tsconfig/jsconfig settings."""
         self._files = file_paths
@@ -70,21 +78,27 @@ class ImportResolution:
         # an absolute import looks itself up instead of scanning all files with
         # the same basename (every `__init__.py`, per unresolved dotted import,
         # was the quadratic part of a build).
-        self._modules_by_suffix: dict[str, list[str]] = {}
-        self._packages_by_suffix: dict[str, list[str]] = {}
+        def table() -> Any:   # in the build's scratch store when it has one, else a plain dict  # noqa: ANN401
+            return store.multi(.1) if store is not None else Table()
+
+        self._modules_by_suffix: dict[str, list[str]] = table()
+        self._packages_by_suffix: dict[str, list[str]] = table()
         # JVM: `com/acme/Owner` (and every shorter tail) -> source files.
-        self._jvm_by_suffix: dict[str, list[str]] = {}
+        self._jvm_by_suffix: dict[str, list[str]] = table()
         # JS workspace package name (its folder's name) -> package root folders.
         self._js_workspaces: dict[str, list[str]] = {}
         # Go: package folder -> its non-test files; folders holding a go.mod; and,
         # once learnt from the repo's own imports, each module root's import path.
-        self._go_packages: dict[str, list[str]] = {}
+        self._go_packages: dict[str, list[str]] = table()
         self._go_roots: list[str] = []
         self._go_modules: dict[str, str] = {}
+        # True once the repo-wide vote was taken and handed in: later calls to learn_go_modules (a build step that
+        # sees only part of the repo's imports) must not replace it.
+        self._go_modules_pinned = False
         for path in file_paths:
             if path.endswith(".go"):
                 if not path.endswith("_test.go"):
-                    self._go_packages.setdefault(posixpath.dirname(path), []).append(path)
+                    _app(self._go_packages, posixpath.dirname(path), path)
                 continue
             if path == "go.mod" or path.endswith("/go.mod"):
                 self._go_roots.append(posixpath.dirname(path))
@@ -92,7 +106,7 @@ class ImportResolution:
             if path.endswith(_JVM_SOURCE_EXTENSIONS):
                 parts = path.rsplit(".", 1)[0].split("/")
                 for i in range(len(parts)):
-                    self._jvm_by_suffix.setdefault("/".join(parts[i:]), []).append(path)
+                    _app(self._jvm_by_suffix, "/".join(parts[i:]), path)
                 continue
             segments = path.split("/")
             for i in range(len(segments) - 2):
@@ -110,7 +124,7 @@ class ImportResolution:
                 continue
             parts = module.split("/") if module else []
             for i in range(1, len(parts)):
-                table.setdefault("/".join(parts[i:]), []).append(path)
+                _app(table, "/".join(parts[i:]), path)
 
     # -- python ---------------------------------------------------------
 
@@ -138,7 +152,7 @@ class ImportResolution:
         for table, suffix in ((self._modules_by_suffix, f"/{rel}.py"),
                               (self._packages_by_suffix, f"/{rel}/__init__.py")):
             matches = [
-                p for p in table.get(rel, ())
+                p for p in (table[rel] or ())
                 if self._is_source_root(p[: -len(suffix)])
             ]
             if len(matches) == 1:
@@ -211,13 +225,25 @@ class ImportResolution:
         When copies of the package sit in several source trees (guava/ and
         android/guava/), the one sharing the importer's tree wins, as in a build.
         """
-        matches = self._jvm_by_suffix.get(specifier.replace(".", "/"), ())
+        matches = (self._jvm_by_suffix[specifier.replace(".", "/")] or ())
         if len(matches) <= 1:
             return matches[0] if matches else None
         shared = {m: len(posixpath.commonpath([m, from_file])) for m in matches}
         best = max(shared.values())
         closest = [m for m, n in shared.items() if n == best]
         return closest[0] if len(closest) == 1 else None
+
+    def has_go(self) -> bool:
+        return bool(self._go_roots and self._go_packages)
+
+    @property
+    def go_modules(self) -> dict[str, str]:
+        return dict(self._go_modules)
+
+    def pin_go_modules(self, modules: dict[str, str]) -> None:
+        """Fix each go.mod folder's module path to a vote taken over the whole repo (``RepoGlobals``)."""
+        self._go_modules = dict(modules)
+        self._go_modules_pinned = True
 
     def learn_go_modules(self, specifiers: Iterable[str]) -> None:
         """Each go.mod folder's module path, by majority over the repo's imports.
@@ -227,6 +253,8 @@ class ImportResolution:
         an external import whose tail happens to name a repo folder
         (`k8s.io/api/core/v1` beside `kubernetes/typed/core/v1`) is outvoted.
         """
+        if self._go_modules_pinned:
+            return
         votes: Counter[tuple[str, str]] = Counter()
         for specifier in set(specifiers):
             parts = specifier.split("/")

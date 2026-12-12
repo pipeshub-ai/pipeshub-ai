@@ -12,12 +12,15 @@ import logging
 import pickle
 import re
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, RecordRelations, RecordTypes
+from app.core.org_context import spawn_in_request
+from app.modules.code_graph.build_cost import BuildCosts, prefer_full
 from app.modules.code_graph.family_rules import FamilyRules, rules_for
 from app.modules.code_graph.guards import (
     CALLABLE_KINDS,
@@ -33,7 +36,9 @@ from app.modules.code_graph.module_refs import (
     MODULE_PREFIX,
     module_refs_of_path,
 )
-from app.modules.code_graph.symbol_index import BlockRow, SymbolIndex
+from app.modules.code_graph.repo_globals import take_repo_globals
+from app.modules.code_graph.symbol_index import BlockRow, Cand, SymbolIndex
+from app.modules.code_graph.symbol_store import Table
 from app.modules.code_graph.ts_config import TsConfigs, is_ts_config
 from app.modules.parsers.code_parser.languages import c_family as c_family_parser
 from app.modules.parsers.code_parser.languages.rust import HELD, POINTED, PRELUDE
@@ -46,6 +51,7 @@ from app.modules.parsers.code_parser.models import (
     STAR_EXPORTS_MARK,
     STATIC,
 )
+from app.services.graph_db.conditions import NULL_OR_LE, Cond
 from app.utils.env_config import env_int
 
 if TYPE_CHECKING:
@@ -170,13 +176,10 @@ def _split_arity(type_name: str, family: str | None) -> tuple[str, int]:
 # this many), the store is presumed unavailable rather than a few blobs being
 # missing, and the build stops before touching any edge.
 _MAX_MISSING_FACTS_SHARE = 0.2
-# A build holds every block of the repo in memory (SC-1), about 1 KB a block; past
-# this many it is refused instead of risking the connectors service's memory.
-# shortcut: the symbol index is still whole; a repo past this needs it on disk.
-MAX_BLOCKS_PER_BUILD = max(1, env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 3000000))
-# Files a full build resolves at a time. Every file's call facts held at once
-# were most of a large repo's build (torvalds/linux: 1.9 GB, then more than the
-# 12 GB it was given while resolving); a slice is resolved, written and dropped.
+# Files a build resolves at a time when it is built in this process: a repository that fits the memory the host has
+# free. Every file's call facts held at once were most of a large repo's build (torvalds/linux: 1.9 GB, then more than
+# the 12 GB it was given while resolving); a slice is resolved, written and dropped. A repository too large for that is
+# built bounded (``bounded_build``), against tables on disk: no repository is refused for its size.
 FULL_BUILD_CHUNK_FILES = max(1, env_int("CODE_EDGE_BUILD_CHUNK_FILES", 2000))
 # A bare name with no import, same-file or module evidence and more definitions
 # than this is left unresolved: a proximity guess among that many is how god
@@ -187,10 +190,6 @@ _MAX_REEXPORT_HOPS = 4
 _MIN_MISSING_FACTS_TO_ABORT = 5
 
 logger = logging.getLogger(__name__)
-
-
-class EdgeBuildTooLargeError(RuntimeError):
-    """The repo has more blocks than one build may load; nothing was read or written."""
 
 
 class EdgeBuildAbortedError(RuntimeError):
@@ -228,16 +227,20 @@ class EdgeBuildResult:
     ts_configs_unread: int = 0
     # Blocks whose externalRefs this build rewrote: only those whose list changed.
     external_refs_written: int = 0
-    # An incremental build that re-resolved more than a slice of files and so built every file in slices.
-    built_whole: bool = False
     duration_s: float = 0.0
+    # The build ran as a full one: asked for, an incremental selection past the cost crossover, or one that re-resolved more files than a slice.
+    full: bool = False
+    # Files a bounded build left alone (unreadable facts): they keep their edges and join the next selection.
+    skipped_files: list[str] = field(default_factory=list)
+    # Scratch store counters of a bounded build (store calls, faults, rows-table writes after the scan); empty in process.
+    store: dict[str, int] = field(default_factory=dict)
 
     def as_log_fields(self) -> dict[str, Any]:
         return {
             "files_total": self.files_total,
             "files_touched": self.files_touched,
             "files_reresolved": self.files_reresolved,
-            "built_whole": self.built_whole,
+            "full": self.full,
             "blocks": self.blocks,
             "pending_edges_seen": self.pending_edges_seen,
             "edges_by_type": self.edges_by_type,
@@ -256,6 +259,59 @@ class EdgeBuildResult:
         }
 
 
+async def _off_loop(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    """``asyncio.to_thread`` that leaves nothing of the call behind in the pool.
+
+    Cancelling the caller waits for the thread to finish before the cancellation goes on (see below).
+
+    The thread that runs a call wakes the event loop before it drops its work item, and the work item holds the arguments and (through
+    its future) the result. Here both travel in one-slot boxes that are emptied as they are used, so what the thread still holds for a
+    moment is two empty boxes: an in-process build that trips its memory guard right after a call can release the builder and the index
+    at once, not whenever the pool thread gets round to letting go."""
+    box = [fn, args, kwargs]
+    answer: list[Any] = []
+    lock = threading.Lock()
+    phase = ["new"]            # new -> running -> ended, or new -> abandoned when the call was cancelled before a thread took it
+
+    def run() -> list[Any]:
+        with lock:
+            if phase[0] == "abandoned":
+                return answer
+            phase[0] = "running"
+        try:
+            func, arguments, keywords = box
+            box.clear()
+            answer.append(func(*arguments, **keywords))
+            return answer
+        finally:
+            phase[0] = "ended"
+
+    work = spawn_in_request(asyncio.to_thread(run), name="code-graph-off-loop")        # request child work: the caller's org context is kept
+    try:
+        await asyncio.shield(work)
+    except asyncio.CancelledError:
+        # Cancelling a task does not stop the thread it waits on. The caller owns what the thread uses (the scratch store, the disk claim, the
+        # process's gc freeze) and releases it as it unwinds, so it waits here for the thread to finish before it does. The thread's own
+        # phase is what is waited on: at shutdown the work task itself is cancelled and reads as done while the thread still runs.
+        with lock:
+            if phase[0] == "new":
+                phase[0] = "abandoned"
+        while phase[0] == "running":
+            try:
+                await asyncio.sleep(0.005)
+            except asyncio.CancelledError:
+                continue
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled():
+            work.exception()          # the thread's own error, if any, is not lost as "never retrieved"
+        raise
+    return answer.pop()
+
+
 class _RepoFiles:
     """recordId -> path and referencedNames, read from codeFiles.
 
@@ -265,12 +321,13 @@ class _RepoFiles:
     than read off every block.
     """
 
-    def __init__(self, graph_provider: IGraphDBProvider, org_id: str) -> None:
+    def __init__(self, graph_provider: IGraphDBProvider, org_id: str, store: Any = None) -> None:  # noqa: ANN401
         self._graph_provider = graph_provider
         self._org_id = org_id
-        self.paths: dict[str, str] = {}
-        self.referenced: dict[str, tuple[str, ...]] = {}
-        self._asked: set[str] = set()
+        # With a scratch store the per-file tables live in it; without one they are plain dicts.
+        self.paths: dict[str, str] = store.dict(.3) if store is not None else Table()
+        self.referenced: dict[str, tuple[str, ...]] = store.dict(.3) if store is not None else Table()
+        self._asked: set[str] = store.set(.1) if store is not None else set()
 
     async def load(self, record_ids: Iterable[str]) -> None:
         todo = sorted({r for r in record_ids if r and r not in self._asked})
@@ -287,7 +344,7 @@ class _RepoFiles:
 
 
 async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
-                           record_group_id: str) -> _RepoFiles:
+                           record_group_id: str, store: Any = None) -> _RepoFiles:  # noqa: ANN401
     """Every code file in the repo, including those with no blocks.
 
     Import resolution needs the empty ones: an empty `__init__.py` is what
@@ -301,20 +358,21 @@ async def _scan_repo_files(graph_provider: IGraphDBProvider, org_id: str,
         return_fields=["_key"],
         raise_on_error=True,
     )
-    files = _RepoFiles(graph_provider, org_id)
+    files = _RepoFiles(graph_provider, org_id, store)
     await files.load(row.get("_key") for row in rows)
     return files
 
 
 async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
-                        record_group_id: str, files: _RepoFiles) -> SymbolIndex:
+                        record_group_id: str, files: _RepoFiles, index: SymbolIndex | None = None,
+                        guard: Callable[[str], None] | None = None) -> SymbolIndex:
     """Keyset sweep of every block in the repo, folded into the index page by page.
 
     A growing offset makes each page rescan everything before it; seeking on
     `_key > last` keeps every page the same cost. Each page is indexed and
     dropped, so the repo's blocks are never held twice (SC-1).
     """
-    index = SymbolIndex()
+    index = index if index is not None else SymbolIndex()
     after_key: str | None = None
     filters = {"orgId": org_id, "recordGroupId": record_group_id}
     while True:
@@ -331,7 +389,9 @@ async def _index_blocks(graph_provider: IGraphDBProvider, org_id: str,
             break
         # A block of a record with no codeFiles row in this repo (an upload).
         await files.load(doc.get("recordId") for doc in page)
-        await asyncio.to_thread(index.add_docs, page, files.paths, files.referenced)
+        await _off_loop(index.add_docs, page, files.paths, files.referenced)
+        if guard is not None:
+            guard("scan")
         if len(page) < _SCAN_PAGE:
             break
         after_key = page[-1].get("_key")
@@ -385,24 +445,61 @@ class _ImplNames:
 
     @classmethod
     def of(cls, index: SymbolIndex) -> _ImplNames:
-        out, wanted = cls({}, {}, {}), {}
-        for block_id in sorted(index.rows):
-            row = index.rows[block_id]
-            family = index.family_by_block.get(block_id) or lang_family(None, row.file_path)
-            if family not in wanted:
-                wanted[family] = rules_for(family).impl_blocks_name_their_type
-            if not wanted[family]:
-                continue
-            if row.name and row.kind == "impl":
-                out.impls.setdefault(row.name, []).append(block_id)
-            elif row.name and block_id in index.type_blocks:
-                out.types.setdefault(row.name, []).append(block_id)
-            for fact in row.pending_edges:
-                local, name = fact.get("localName"), fact.get("toName")
-                if fact.get("relation") == RecordRelations.IMPORTS.value and local and name and local != name:
-                    out.links.setdefault(name, set()).add(local)
-                    out.links.setdefault(local, set()).add(name)
+        """Read from every row (an in-memory index holds every fact), or, for a spilled index, from what a unit holds: the repo's
+        impls and types by name are read from the rows once per build, and each unit adds the links its own facts (pinned beside
+        its rows) and any resident ones (a node projected before facts moved out of the rows) hold."""
+        pinned = getattr(index.rows, "_pinned", None)
+        if pinned is None:
+            out, wanted = cls({}, {}, {}), {}
+            for block_id in sorted(index.rows):
+                row = index.rows[block_id]
+                if out._wanted(index, block_id, row, wanted):
+                    out._add(index, block_id, row)
+                    out._link(cls._links_of(row))
+            return out
+        built = index.__dict__.get("_impl_names_static")
+        if built is None:
+            static, wanted, resident = cls({}, {}, {}), {}, {}
+            for block_id in sorted(index.rows):
+                row = index.rows[block_id]
+                if static._wanted(index, block_id, row, wanted):
+                    static._add(index, block_id, row)
+                    if pairs := cls._links_of(row):
+                        resident[block_id] = pairs
+            built = index.__dict__["_impl_names_static"] = (static, wanted, resident)
+        static, wanted, resident = built
+        out = cls(static.impls, static.types, {})
+        for block_id, pairs in resident.items():
+            if block_id not in pinned:
+                out._link(pairs)
+        for block_id, row in pinned.items():
+            if out._wanted(index, block_id, row, wanted):
+                out._link(cls._links_of(row))
         return out
+
+    @staticmethod
+    def _links_of(row: BlockRow) -> list[tuple[str, str]]:
+        return [(name, local) for fact in row.pending_edges
+                if fact.get("relation") == RecordRelations.IMPORTS.value
+                and (local := fact.get("localName")) and (name := fact.get("toName")) and local != name]
+
+    @staticmethod
+    def _wanted(index: SymbolIndex, block_id: str, row: BlockRow, wanted: dict) -> bool:
+        family = index.family_by_block[block_id] or lang_family(None, row.file_path)
+        if family not in wanted:
+            wanted[family] = rules_for(family).impl_blocks_name_their_type
+        return wanted[family]
+
+    def _add(self, index: SymbolIndex, block_id: str, row: BlockRow) -> None:
+        if row.name and row.kind == "impl":
+            self.impls.setdefault(row.name, []).append(block_id)
+        elif row.name and block_id in index.type_blocks:
+            self.types.setdefault(row.name, []).append(block_id)
+
+    def _link(self, pairs: list[tuple[str, str]]) -> None:
+        for name, local in pairs:
+            self.links.setdefault(name, set()).add(local)
+            self.links.setdefault(local, set()).add(name)
 
     def group(self, name: str) -> set[str]:
         """*name* and every name a chain of `use ... as` links to it."""
@@ -459,6 +556,9 @@ def _receiver_segments(expr: str) -> list[tuple[str, bool, str]] | None:
     return out
 
 
+_ABSENT = object()
+
+
 class _BindingMap(dict[str, Any]):
     """File -> what its imports bind. In an incremental build, notes the files it is
     asked about whose imports this build did not bind (``bound`` is None: all are)."""
@@ -467,23 +567,108 @@ class _BindingMap(dict[str, Any]):
         super().__init__()
         self.bound: set[str] | None = None
         self._note = note
+        # Bindings of files this unit does not resolve, kept in the build's scratch store.
+        self.backing: Any = None
 
     def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401 -- a dict's own get
         if self.bound is not None and key not in self.bound:
             self._note(key)
-        return super().get(key, default)
+        found = super().get(key, _ABSENT)
+        if found is _ABSENT and self.backing is not None:
+            found = self.backing[key]           # a table: None is absent (``_ABSENT`` is for the dict above)
+            if found is None:
+                found = _ABSENT
+        return default if found is _ABSENT else found
+
+
+class _AllBut:
+    """Every key but ``lacking``, for the membership tests of ``_BindingMap.bound`` and ``_Builder.types_loaded``."""
+
+    def __init__(self, lacking: set[str]) -> None:
+        self.lacking = lacking
+
+    def __contains__(self, key: object) -> bool:
+        return key not in self.lacking
+
+
+class _BackedDict(dict[str, Any]):
+    """A plain per-file table that also answers from the scratch store (see ``_BindingMap.backing``)."""
+
+    backing: Any = None
+
+    def get(self, key: str, default: Any = None) -> Any:  # noqa: ANN401
+        found = super().get(key, _ABSENT)
+        if found is _ABSENT and self.backing is not None:
+            found = self.backing[key]           # a table: None is absent (``_ABSENT`` is for the dict above)
+            if found is None:
+                found = _ABSENT
+        return default if found is _ABSENT else found
+
+
+class _UnionSet:
+    """Membership and iteration over two collections without copying them (the repo's files, repo-sized)."""
+
+    steps = 0       # items yielded by any union since the process began: a build's file-table passes, counted by the tests
+    keep_paths = True    # keep the paths of a union that was walked whole (a repo's files are tens of thousands, not millions)
+
+    def __init__(self, *parts: Any) -> None:  # noqa: ANN401
+        self._parts = [p for p in parts if p is not None]
+        # A table answers ``p[item]`` (None for absent) at C speed; a plain set only has ``in``.
+        self._probe = [(p, isinstance(p, dict)) for p in self._parts]
+        self._len: int | None = None
+        self._items: list | None = None
+
+    def __contains__(self, item: object) -> bool:
+        for part, keyed in self._probe:
+            if (part[item] is not None) if keyed else (item in part):
+                return True
+        return False
+
+    def __iter__(self):  # noqa: ANN204
+        if self._items is not None:          # one pass over the stores' file tables, ever: later ones walk the paths in memory
+            yield from self._items
+            return
+        seen = 0
+        items: list | None = [] if _UnionSet.keep_paths else None
+        for n, part in enumerate(self._parts):
+            for item in part:
+                if not any(item in earlier for earlier in self._parts[:n]):
+                    _UnionSet.steps += 1
+                    seen += 1
+                    if items is not None:
+                        items.append(item)
+                    yield item
+        self._len = seen       # a whole pass counted them: ``len`` costs no pass of its own
+        self._items = items    # the paths of the files: about 100 bytes a file, against a pass per memo per resolver
+
+    def __bool__(self) -> bool:
+        return any(bool(p) for p in self._parts)
+
+    def __len__(self) -> int:
+        # The parts do not change while a build runs, and resolvers key their memos on len(): count once.
+        if self._len is None:
+            self._len = sum(1 for _ in self)
+        return self._len
+
+
+class _NestedNames(Table):
+    """record -> name -> its blocks (a lone block held as itself): the by-record-name table of a build in this process. Read as the
+    index's tables are, ``t[record]`` (``None`` when the file holds no named block)."""
 
 
 class _Builder:
     def __init__(self, index: SymbolIndex, org_id: str, record_group_id: str,
                  log: logging.Logger, repo_paths: set[str] | None = None,
-                 ts_configs: TsConfigs | None = None) -> None:
+                 ts_configs: TsConfigs | None = None, store: Any = None, shared: Any = None, generation: int = 0) -> None:  # noqa: ANN401
         self.index = index
         self.org_id = org_id
         self.record_group_id = record_group_id
         self.log = log
         self.result = EdgeBuildResult()
         self.build_id = uuid.uuid4().hex
+        # The repo's build generation (a counter the sync point hands each build, higher for a later owner): what an
+        # edge write is ordered by, so a lapsed owner never replaces a later owner's edge, whatever the clocks say.
+        self.generation = generation
         # (from, to, relation) -> (confidence, resolution, line). The edge
         # documents are built per write chunk: a full dict per edge held at once
         # was most of a large build's heap (SC-1).
@@ -515,24 +700,32 @@ class _Builder:
         self.external_refs_by_block: dict[str, set[str]] = {}
         # file -> local name -> every (block holding the import, its line) a binding was made at: one at module
         # level and others inside functions bind the name for different callers.
-        self.module_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
+        self.module_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = _BackedDict()
         # (block holding the import, local name) -> the module that import binds, for the binding a scope sees.
-        self.module_binding_at: dict[tuple[str, str], str | ExternalRef] = {}
-        self.symbol_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = {}
+        # By file, as the other binding maps are, so a bounded build keeps it for the files it is not resolving.
+        self.module_binding_at: dict[str, dict[tuple[str, str], str | ExternalRef]] = _BackedDict()
+        self.symbol_binding_sites: dict[str, dict[str, list[tuple[str, int | None]]]] = _BackedDict()
         # file -> the repo modules it imports with `from m import *` (only what m exports).
-        self.star_imports: dict[str, set[str]] = {}
+        self.star_imports: dict[str, set[str]] = _BackedDict()
         # Python: file -> local name -> (file, name) of a module-level value it imports
         # (`from django.apps import apps`), whose type that file's assignment gives.
         self.value_imports: dict[str, dict[str, tuple[str, str]]] = _BindingMap(self._note_binding_miss)
         self._outside_imports: dict[str, dict[str, str]] = {}
         self._impl_names: _ImplNames | None = None
+        # Edges this builder wrote on behalf of a type (an impl in one file naming a type of another): see ``resolve_rest``.
+        self.owner_sourced: set[tuple[str, str, str]] = set()
         self._impl_owners: dict[str, str | None] = {}
         self._impls_of_type: dict[str, list[str]] = {}
         self._py_classes: dict[str, list[str]] | None = None
         self._py_reach: dict[str, tuple[set[str], set[str]]] = {}
-        self.re_exports: dict[str, set[str]] = {}
-        self.imports = ImportResolution(set(index.record_by_file) | (repo_paths or set()), index=index,
-                                        ts_configs=ts_configs)
+        # Barrel hops of the whole repo: a partitioned build reads every row once for them (``shared[2]``), not per unit.
+        self.re_exports: dict[str, set[str]] = shared[2] if shared is not None and len(shared) > 2 else {}
+        self._re_exports_ready = shared is not None and len(shared) > 2
+        # `shared` = (ImportResolution, by-record-name table) built once for the repo by a partitioned build; the
+        # per-unit builders reuse them instead of re-deriving repo-sized tables from every row.
+        self.imports = shared[0] if shared is not None else ImportResolution(
+            _UnionSet(index.record_by_file, repo_paths) if store is not None
+            else set(index.record_by_file) | (repo_paths or set()), index=index, ts_configs=ts_configs, store=store)
         self._interface_memo: dict[str, bool] = {}
         # Files whose type tables are in the index; None when all are (a full build).
         # An incremental build loads only the re-resolved files' tables, so the
@@ -548,19 +741,26 @@ class _Builder:
         self._scoped_macros: dict[str, dict[str, list[str]]] = {}
         # record -> name -> blocks: the same-file and imported-module rungs look
         # up one file's definitions instead of filtering every same-named block.
-        # Nested, and a lone block held as itself: a (record, name) tuple and a
-        # one-item list per block were a tenth of a large repo's build.
-        self._by_record_name: dict[str, dict[str, str | list[str]]] = {}
-        for block_id, row in index.rows.items():
-            if row.name and block_id not in index.shadowed:
-                names = self._by_record_name.setdefault(row.record_id, {})
-                held = names.get(row.name)
-                if held is None:
-                    names[row.name] = block_id
-                elif isinstance(held, list):
-                    held.append(block_id)
-                else:
-                    names[row.name] = [held, block_id]
+        # In this process: nested, and a lone block held as itself (a (record, name) tuple and a one-item list per
+        # block were a tenth of a large repo's build). A bounded build keeps one table of (record, name) keys, in its
+        # scratch store, shared by every unit.
+        self._by_record_name: Any = (
+            shared[1] if shared is not None else store.multi(.1) if store is not None else _NestedNames())
+        self._nested_names = isinstance(self._by_record_name, _NestedNames)
+        if shared is None:
+            for block_id, row in index.rows.items():
+                if row.name and block_id not in index.shadowed:
+                    if store is not None:
+                        self._by_record_name.append((row.record_id, row.name), block_id)
+                    else:
+                        names = self._by_record_name.setdefault(row.record_id, {})
+                        held = names.get(row.name)
+                        if held is None:
+                            names[row.name] = block_id
+                        elif isinstance(held, list):
+                            held.append(block_id)
+                        else:
+                            names[row.name] = [held, block_id]
 
     def forget_per_file_lookups(self) -> None:
         """Drop the lookups worked out for one calling file at a time, rebuilt when asked again.
@@ -581,18 +781,25 @@ class _Builder:
         """Incremental: only ``reresolve``'s imports are bound and ``types_loaded``'s
         type tables loaded; note what a resolution reads beyond them."""
         self.types_loaded = types_loaded
-        bound = {self.index.file_by_record.get(r) or "" for r in reresolve}
+        bound = {self.index.file_by_record[r] or "" for r in reresolve}
         # Not `re_exports`: `_collect_re_exports` reads every row's resident facts, so it
         # is complete in an incremental build too.
         for bindings in (self.module_imports, self.symbol_bindings, self.module_bindings,
                          self.value_imports):
             bindings.bound = bound  # type: ignore[attr-defined]
 
+    def track_unreadable(self, paths: set[str], records: set[str]) -> None:
+        """A full build whose pre-pass could not read some files' facts: their import bindings and type tables are absent, and a
+        resolution that reads one is noted (``readers_of``), as an incremental build notes what it did not load."""
+        self.types_loaded = _AllBut(records)        # type: ignore[assignment]
+        for bindings in (self.module_imports, self.symbol_bindings, self.module_bindings, self.value_imports):
+            bindings.bound = _AllBut(paths)  # type: ignore[attr-defined]
+
     def _types(self, record_id: str | None) -> dict[str, str]:
         """A file's type table, noting it when this build has not loaded it."""
         if record_id and self.types_loaded is not None and record_id not in self.types_loaded:
             self._note_miss(record_id, binding=False)
-        return self.index.type_table_by_record.get(record_id, {}) if record_id else {}
+        return (self.index.type_table_by_record[record_id] or {}) if record_id else {}
 
     def _note_binding_miss(self, file_path: str) -> None:
         self._note_miss(file_path, binding=True)
@@ -622,7 +829,7 @@ class _Builder:
         readers: set[str] = set()
         for record_id in record_ids:
             readers |= self.types_missing.get(record_id, set())
-            readers |= self.bindings_missing.get(self.index.file_by_record.get(record_id) or "", set())
+            readers |= self.bindings_missing.get(self.index.file_by_record[record_id] or "", set())
         return readers
 
     # -- emit -----------------------------------------------------------
@@ -652,7 +859,7 @@ class _Builder:
 
     def _uncallable(self, block_id: str) -> bool:
         """A block its family says no call can run, whichever rung resolved the call to it."""
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         if row is None:
             return False
         rules = rules_for(self._family_of(block_id))
@@ -660,13 +867,13 @@ class _Builder:
             rules.top_level_fields_uncallable and row.kind == "field" and not row.parent_block_id)
 
     def _nested_in(self, block_id: str, ancestor: str) -> bool:
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         for _ in range(16):  # parent chains are shallow; the bound only guards a cycle
             if row is None or not row.parent_block_id:
                 return False
             if row.parent_block_id == ancestor:
                 return True
-            row = self.index.rows.get(row.parent_block_id)
+            row = self.index.rows[row.parent_block_id]
         return False
 
     def _closure_owner(self, block_id: str) -> str | None:
@@ -675,10 +882,10 @@ class _Builder:
         The method runs the call whenever it runs the closure, so a caller walking
         callers of `toRuntime` should reach the method in one hop, not through `map`.
         """
-        row = self.index.rows.get(block_id)
-        if row is None or row.kind != "function" or self.index.family_by_block.get(block_id) != "js":
+        row = self.index.rows[block_id]
+        if row is None or row.kind != "function" or self.index.family_by_block[block_id] != "js":
             return None
-        parent = self.index.rows.get(row.parent_block_id) if row.parent_block_id else None
+        parent = self.index.rows[row.parent_block_id] if row.parent_block_id else None
         return row.parent_block_id if parent is not None and parent.kind in ("function", "method") else None
 
     def edge_document(self, key: tuple[str, str, str],
@@ -701,6 +908,7 @@ class _Builder:
             "createdAtTimestamp": now,
             "updatedAtTimestamp": now,
             "buildId": self.build_id,
+            "buildGeneration": self.generation,
         }
 
     @staticmethod
@@ -713,14 +921,14 @@ class _Builder:
 
     def _source_key(self, block_id: str, fact: dict) -> str:
         if fact.get("fromKind") == "record":
-            return self._record_key(self.index.record_by_block.get(block_id, ""))
+            return self._record_key((self.index.record_by_block[block_id] or ""))
         return self._block_key(block_id)
 
     def _add_import_edge(self, block_id: str, fact: dict, to_key: str, relation: str) -> None:
         """An import edge from the block holding the statement, or from the file when the statement sits inside
         a definition and the family counts such an import as the file's (FamilyRules)."""
         source = self._source_key(block_id, fact)
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         if row is not None and row.kind in CALLABLE_KINDS | TYPE_KINDS \
                 and rules_for(self._family_of(block_id)).local_imports_are_the_files:
             source = self._record_key(row.record_id)
@@ -735,20 +943,21 @@ class _Builder:
         Sourced from the imports block that holds the statement, not from the
         file record -- the innermost block containing a reference owns it.
         """
-        self._collect_re_exports()
+        if not self._re_exports_ready:
+            self._collect_re_exports()
         self.imports.learn_go_modules(
             fact.get("toName") or "" for block_id, fact in work
             if fact.get("relation") == RecordRelations.IMPORTS_FROM.value
-            and self.index.family_by_block.get(block_id) == "go"
+            and self.index.family_by_block[block_id] == "go"
         )
         for block_id, fact in work:
             relation = fact.get("relation")
             if relation not in _MODULE_RELATIONS:
                 continue
-            record_id = self.index.record_by_block.get(block_id, "")
+            record_id = (self.index.record_by_block[block_id] or "")
             self.resolving = record_id
-            from_file = self.index.file_by_record.get(record_id)
-            family = self.index.family_by_block.get(block_id) or lang_family(None, from_file)
+            from_file = self.index.file_by_record[record_id]
+            family = self.index.family_by_block[block_id] or lang_family(None, from_file)
             specifier = fact.get("toName") or ""
             target_file = self.imports.resolve(specifier, from_file or "", family)
             if relation == RecordRelations.IMPORTS_FROM.value:
@@ -758,7 +967,7 @@ class _Builder:
                     specifier if family == "py" and fact.get("context") != _FROM_IMPORT else None)
                 if local:
                     self.module_bindings.setdefault(from_file or "", {})[local] = \
-                        self.module_binding_at[(block_id, local)] = (
+                        self.module_binding_at.setdefault(from_file or "", {})[(block_id, local)] = (
                             target_file or self._unplaced(specifier, from_file or "", family))
                     self.module_binding_sites.setdefault(from_file or "", {}).setdefault(local, []).append(
                         (block_id, fact.get("line")))
@@ -774,7 +983,7 @@ class _Builder:
                 # point at; add a package node if "who imports this" is needed for Go.
                 continue
             self.module_imports.setdefault(from_file or "", set()).add(target_file)
-            target_record = self.index.record_by_file.get(target_file)
+            target_record = self.index.record_by_file[target_file]
             if not target_record:
                 continue
             self._add_import_edge(block_id, fact, self._record_key(target_record), relation)
@@ -783,15 +992,15 @@ class _Builder:
         # repo, become an edge to the definition itself.
         for block_id, fact in work:
             if fact.get("relation") == RecordRelations.IMPORTS.value:
-                self.resolving = self.index.record_by_block.get(block_id)
+                self.resolving = self.index.record_by_block[block_id]
                 self._bind_symbol_import(block_id, fact)
         self.resolving = None
 
     def _bind_symbol_import(self, block_id: str, fact: dict) -> None:
-        record_id = self.index.record_by_block.get(block_id, "")
-        from_file = self.index.file_by_record.get(record_id) or ""
+        record_id = (self.index.record_by_block[block_id] or "")
+        from_file = self.index.file_by_record[record_id] or ""
         name = fact.get("toName") or ""
-        family = self.index.family_by_block.get(block_id) or lang_family(None, from_file)
+        family = self.index.family_by_block[block_id] or lang_family(None, from_file)
         specifier = fact.get("qualifiedPrefix") or ""
         if name == _STAR:  # binds no one name: _follow_reexport and the imported-modules rung read it
             source = self.imports.resolve(specifier, from_file, family)
@@ -816,7 +1025,7 @@ class _Builder:
 
         def defined_in(file_path: str) -> list[str]:
             return [cid for cid in self.index.candidates(name)
-                    if self.index.file_by_block.get(cid) == file_path
+                    if self.index.file_by_block[cid] == file_path
                     and not (skip_impls and self.index.rows[cid].kind == "impl")]
 
         # JS/TS: the named module's own top-level definition comes first: one `export { b } from "./x"` beside
@@ -860,7 +1069,7 @@ class _Builder:
         submodule = self._python_submodule(specifier, name, from_file, family)
         if submodule:
             # `from app.analytics import jobs`: the name is a module, not a symbol.
-            self.module_bindings.setdefault(from_file, {})[local] = self.module_binding_at[(block_id, local)] = submodule
+            self.module_bindings.setdefault(from_file, {})[local] = self.module_binding_at.setdefault(from_file, {})[(block_id, local)] = submodule
             self.module_binding_sites.setdefault(from_file, {}).setdefault(local, []).append(
                 (block_id, fact.get("line")))
             self.module_imports.setdefault(from_file, set()).add(submodule)
@@ -889,10 +1098,10 @@ class _Builder:
             return None
         joined = f"{specifier}{name}" if specifier.endswith(".") else f"{specifier}.{name}"
         target = self.imports.resolve(joined, from_file, family)
-        return target if target in self.index.record_by_file else None
+        return target if (self.index.record_by_file[target] is not None) else None
 
     def _parent_of(self, block_id: str) -> str | None:
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         return row.parent_block_id if row else None
 
     def _collect_re_exports(self) -> None:
@@ -909,7 +1118,7 @@ class _Builder:
             for fact in row.pending_edges:
                 if fact.get("relation") != RecordRelations.RE_EXPORTS.value:
                     continue
-                family = (self.index.family_by_block.get(block_id)
+                family = (self.index.family_by_block[block_id]
                           or lang_family(None, from_file))
                 target_file = self.imports.resolve(
                     fact.get("toName") or "", from_file, family
@@ -920,8 +1129,10 @@ class _Builder:
     # -- evidence -------------------------------------------------------
 
     def _family_of(self, block_id: str) -> str | None:
-        return (self.index.family_by_block.get(block_id)
-                or lang_family(None, self.index.file_by_block.get(block_id)))
+        if block_id.__class__ is Cand:
+            return block_id.family
+        return (self.index.family_by_block[block_id]
+                or lang_family(None, self.index.file_by_block[block_id]))
 
     def _has_module_evidence(self, candidate_id: str, call_site_file: str) -> bool:
         """The call site's file imports the module that defines the candidate.
@@ -930,7 +1141,7 @@ class _Builder:
         same-named definition, so an imported `validate` lent its evidence to a
         same-directory decoy.
         """
-        row = self.index.rows.get(candidate_id)
+        row = self.index.rows[candidate_id]
         return row is not None and (row.file_path or "") in self.module_imports.get(call_site_file, ())
 
     # -- steps 4/6/7: everything else ------------------------------------
@@ -942,7 +1153,7 @@ class _Builder:
         for block_id, fact in work:
             if fact.get("context") == _DISPATCH and (block_id, fact.get("line")) in flooded:
                 continue
-            self.resolving = self.index.record_by_block.get(block_id)
+            self.resolving = self.index.record_by_block[block_id]
             relation = fact.get("relation")
             if relation == _LEGACY_EXTENDS:
                 relation = RecordRelations.INHERITS.value
@@ -952,9 +1163,9 @@ class _Builder:
             if not name:
                 continue
 
-            record_id = self.index.record_by_block.get(block_id, "")
-            call_file = self.index.file_by_record.get(record_id) or ""
-            family = self.index.family_by_block.get(block_id)
+            record_id = (self.index.record_by_block[block_id] or "")
+            call_file = self.index.file_by_record[record_id] or ""
+            family = self.index.family_by_block[block_id]
 
             if fact.get("restrictToFile"):
                 target = self._resolve_within_record(record_id, name)
@@ -1056,12 +1267,16 @@ class _Builder:
             if not target:
                 self._note_external(block_id, relation, resolution)
                 continue
+            heritage = self._heritage_relation(relation, block_id, target)
             self._add_edge(
-                source, self._block_key(target),
-                self._heritage_relation(relation, block_id, target),
+                source, self._block_key(target), heritage,
                 confidence=confidence, line=fact.get("line"), resolution=resolution,
                 context=fact.get("context"),
             )
+            if source != self._source_key(block_id, fact):
+                # Written from an owner's point of view: any other file's impl of the same type may write this very edge, so
+                # which fact's data it keeps depends on the order the files are resolved in (see ``claim_owner_edges``).
+                self.owner_sourced.add((source, self._block_key(target), heritage))
         for source, target, line in wrapped:
             self._add_edge(source, target, RecordRelations.CALLS.value, confidence=CONFIDENCE_INFERRED, line=line,
                            resolution=RESOLUTION_WRAPPER)
@@ -1087,7 +1302,7 @@ class _Builder:
         """The repo trait a prelude name means in *file_path*: the one its import binds, else the one it
         defines; (None, ...) when neither is a trait, so the name is the standard library's."""
         bound = self.symbol_bindings.get(file_path, {}).get(name)
-        if bound and (row := self.index.rows.get(bound)) is not None and row.kind == "trait":
+        if bound and (row := self.index.rows[bound]) is not None and row.kind == "trait":
             return bound, CONFIDENCE_EXTRACTED, RESOLUTION_IMPORT
         own = [cid for cid in self._defined_in(file_path, name) if self.index.rows[cid].kind == "trait"]
         if len(own) == 1:
@@ -1109,7 +1324,7 @@ class _Builder:
                 else relation)
 
     def _declared_interface(self, block_id: str) -> bool:
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         return bool(row) and (row.kind or "").lower() in _INTERFACE_KINDS
 
     def _is_interface(self, block_id: str) -> bool:
@@ -1117,7 +1332,7 @@ class _Builder:
         cached = self._interface_memo.get(block_id)
         if cached is not None:
             return cached
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         verdict = bool(row) and (
             (row.kind or "").lower() in _INTERFACE_KINDS
             or any(
@@ -1147,19 +1362,20 @@ class _Builder:
         incremental run that re-resolves a subclass re-derives its overrides in
         the same pass.
         """
-        methods_by_owner: dict[str, list[tuple[str, str]]] = {}
-        for (owner, method_name), block_id in self.index.method_index.items():
-            methods_by_owner.setdefault(owner, []).append((method_name, block_id))
+        methods_by_owner = self.index.methods_by_owner
         # `Task IHandler.Handle(..)` beside `Task Handle(T e)`: the explicit one implements IHandler.Handle,
         # so the type's own same-named member does not.
         # An explicit impl names its interface with its arity (`IHandler`0` beside an `IHandler<T>` base).
+        # Only those of the records being resolved are read (a heritage edge's child and the impls below both belong to them):
+        # walking every explicit impl of the repo would read a repo-sized table once per unit.
         interfaces = {b: _split_arity(interface, self._family_of(b))
-                      for b, interface in self.index.explicit_impls.items()}
+                      for record in sorted(records) for b in (self.index.blocks_by_record[record] or ())
+                      if (interface := self.index.explicit_impls[b]) is not None}
         explicitly = {(self.index.rows[b].parent_block_id, self.index.rows[b].name, interface)
                       for b, interface in interfaces.items()}
 
         def name_and_arity(type_block: str | None) -> tuple[str | None, int] | None:
-            row = self.index.rows.get(type_block or "")
+            row = self.index.rows[type_block or ""]
             return (row.name, row.type_param_count) if row is not None else None
 
         def declaring_type(method: str) -> tuple[str | None, int] | None:
@@ -1171,8 +1387,8 @@ class _Builder:
             base = to_key.rpartition("/")[2]
             child = from_key.rpartition("/")[2]
             # The base chain read here is the child's dependency, as in `resolve_rest`.
-            self.resolving = self.index.record_by_block.get(child)
-            for method_name, block_id in methods_by_owner.get(child, ()):
+            self.resolving = self.index.record_by_block[child]
+            for method_name, block_id in methods_by_owner.of(child):
                 # Start at the base, not the child: the child's own method
                 # would otherwise match and the edge would be a self-loop.
                 base_method = self._resolve_self_method(base, method_name, prefer_body=False)
@@ -1202,8 +1418,8 @@ class _Builder:
         self.resolving = None
 
     def _resolve_within_record(self, record_id: str, name: str) -> str | None:
-        for block_id in self.index.blocks_by_record.get(record_id, ()):
-            row = self.index.rows.get(block_id)
+        for block_id in (self.index.blocks_by_record[record_id] or ()):
+            row = self.index.rows[block_id]
             if row and row.name == name and block_id not in self.index.shadowed:
                 return block_id
         return None
@@ -1257,13 +1473,12 @@ class _Builder:
         scope = rules_for(family).macro_scope
         if scope is None:
             return None
-        own = _macro_entry(self.index.macro_table_by_record.get(record_id, {}).get(name))
+        own = _macro_entry((self.index.macro_table_by_record[record_id] or {}).get(name))
         own_callees = own[1] if own and (line is None or own[0] < line) else None
         if call_file not in self._scoped_macros:
             seen: dict[str, list[str]] = {}
             for path in scope(self.index, call_file):
-                for macro, raw in self.index.macro_table_by_record.get(self.index.record_by_file.get(path, ""),
-                                                                       {}).items():
+                for macro, raw in (self.index.macro_table_by_record[(self.index.record_by_file[path] or "")] or {}).items():
                     entry = _macro_entry(raw)
                     if entry:  # defined in two headers: what either calls
                         seen[macro] = list(dict.fromkeys([*seen.get(macro, ()), *entry[1]]))
@@ -1319,7 +1534,7 @@ class _Builder:
             # `helpers::f()`, `crate::a::f()`: the path names the function, wherever the file's `use`s lead;
             # `convert::usize()` beside an inline `mod convert { .. }` is that module's.
             inline = self._namespace_member("", qualified_prefix.removeprefix("self::"), name,
-                                            self.index.record_by_file.get(call_file, ""))
+                                            (self.index.record_by_file[call_file] or ""))
             if inline:
                 return inline, CONFIDENCE_EXTRACTED, RESOLUTION_SAME_FILE
             return self._qualified_path_target(f"{qualified_prefix}{rules.qualified_path_separator}{name}",
@@ -1436,7 +1651,7 @@ class _Builder:
         segments = path.split(separator)
         tails = {".".join(segments[i:]): i for i in range(len(segments))}
         in_file = sorted((tails[tail], cid) for cid in self._eligible(self.index.candidates(name), family, relation)
-                         if self.index.file_by_block.get(cid) == defining
+                         if self.index.file_by_block[cid] == defining
                          and (tail := (self.index.rows[cid].qualified_name or "").partition(":")[2]) in tails)
         if not in_file or (len(in_file) > 1 and in_file[0][0] == in_file[1][0]):
             return None, CONFIDENCE_INFERRED, None
@@ -1444,13 +1659,18 @@ class _Builder:
 
     def _named_in(self, record_id: str | None, name: str) -> list[str]:
         """The blocks of one file with this name."""
-        held = self._by_record_name.get(record_id, {}).get(name) if record_id else None
-        if held is None:
+        if not record_id:
             return []
-        return list(held) if isinstance(held, list) else [held]
+        if self._nested_names:
+            held = (self._by_record_name[record_id] or {}).get(name)
+            if held is None:
+                return []
+            return list(held) if isinstance(held, list) else [held]
+        return list(self._by_record_name[(record_id, name)] or ())
 
     def _defined_in(self, file_path: str, name: str) -> list[str]:
-        return self._named_in(self.index.record_by_file.get(file_path), name)
+        record_id = self.index.record_by_file[file_path]
+        return self._named_in(record_id, name)
 
     def _eligible(self, candidates: list[str], family: str | None, relation: str) -> list[str]:
         """Same language family; a type for a type relation, a callable for a call."""
@@ -1461,8 +1681,8 @@ class _Builder:
             return typed or candidates
         if relation in _CALL_RELATIONS:
             if rules_for(family).bare_call_reaches_method == "never":
-                candidates = [cid for cid in candidates
-                              if (row := self.index.rows.get(cid)) is None or row.kind != "method"]
+                candidates = [cid for cid in candidates if (cid.kind if cid.__class__ is Cand else
+                              (r.kind if (r := self.index.rows[cid]) is not None else None)) != "method"]
             # Class exclusion: `select(Model)` is not a call to Model.
             callable_only = [cid for cid in candidates
                              if cid in self.index.callable_blocks and not self._is_constructor(cid)]
@@ -1479,7 +1699,7 @@ class _Builder:
         same_unit = rules_for(family).same_unit
         if same_unit is None:
             return candidates
-        verdicts = {cid: same_unit(self.index, call_file, self.index.file_by_block.get(cid) or "")
+        verdicts = {cid: same_unit(self.index, call_file, self.index.file_by_block[cid] or "")
                     for cid in candidates if STATIC in self.index.rows[cid].modifiers}
         if None in verdicts.values():
             return []
@@ -1487,7 +1707,9 @@ class _Builder:
 
     def _is_constructor(self, block_id: str) -> bool:
         """A method named for its type (Java, C#, C++, Kotlin): the call names the type."""
-        row = self.index.rows.get(block_id)
+        if block_id.__class__ is Cand:
+            return block_id.ctor
+        row = self.index.rows[block_id]
         if row is None or row.kind not in ("method", "constructor") or not row.qualified_name:
             return False
         # `method:img.Resizer.Resizer`: its owner is the segment before its name,
@@ -1507,7 +1729,7 @@ class _Builder:
         if not receiver or not name:
             return None
 
-        from_file = self.index.file_by_record.get(record_id) or ""
+        from_file = self.index.file_by_record[record_id] or ""
         family = lang_family(None, from_file)
         # Only a module this file imports: an untyped variable (`def run(config):
         # config.load()`) would otherwise bind to any repo file of that name.
@@ -1566,7 +1788,7 @@ class _Builder:
             owner = self._expr_type(receiver_type[1:], record_id, self._enclosing_type(block_id))
             if owner:
                 return self._methods_on(owner, name) or None, CONFIDENCE_INFERRED, RESOLUTION_TYPE
-            call_file = self.index.file_by_record.get(record_id) or ""
+            call_file = self.index.file_by_record[record_id] or ""
             if receiver and receiver.isidentifier() and (receiver in self.module_bindings.get(call_file, {})
                                                          or receiver in self.symbol_bindings.get(call_file, {})):
                 return None, CONFIDENCE_INFERRED, None  # a local the chain could not type still shadows an import
@@ -1619,7 +1841,7 @@ class _Builder:
                 mro = self._py_mro(owner)
                 order = mro[mro.index(start) + 1:] if start in mro else self._py_mro(start)[1:]
                 for cls in order:
-                    target = self.index.method_index.get((cls, name)) or self._method_by_owner_name(cls, name)
+                    target = self.index.method_index[(cls, name)] or self._method_by_owner_name(cls, name)
                     if target:
                         return target, CONFIDENCE_INFERRED, RESOLUTION_TYPE
                 return None, CONFIDENCE_INFERRED, None
@@ -1662,7 +1884,7 @@ class _Builder:
             if name in _PY_BUILTIN_METHODS:
                 return None, CONFIDENCE_INFERRED, ExternalRef("")  # a container's method: no repo code, no library
             last = (fact.get("qualifiedPrefix") or receiver or "").rsplit(".", 1)[-1]
-            call_file = self.index.file_by_record.get(record_id) or ""
+            call_file = self.index.file_by_record[record_id] or ""
             named = (self._py_named_like(last, name, call_file)
                      if _SEGMENT.fullmatch(last) and last not in ("self", "cls") else None)
             if named and self._py_reachable(call_file, named):
@@ -1696,10 +1918,10 @@ class _Builder:
         """Whether *method*, found on the impls the repo writes for an outside type (`_foreign_impls`), is a trait's
         the calling file does not bring into scope: `v.push(x)` on a `Vec` is Vec's own push, not the push of a
         repo trait implemented for Vec, unless the file uses that trait (under any name, `as _` too)."""
-        row = self.index.rows.get(owner)
+        row = self.index.rows[owner]
         if row is None or row.kind != "impl" or not isinstance(method, str):
             return False
-        parent = self.index.rows.get(self.index.rows[method].parent_block_id or "") if method in self.index.rows \
+        parent = self.index.rows[self.index.rows[method].parent_block_id or ""] if (self.index.rows[method] is not None) \
             else None
         if parent is None:
             return False
@@ -1711,9 +1933,9 @@ class _Builder:
             # That impl's own trait (not every impl's on the type); one outside the repo (`impl AsRef<X> for
             # String`) is std's trait method, which no repo trait in scope makes the repo's.
             traits = self._declared_bases(parent.key)
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         visible = set(self.symbol_bindings.get(call_file, {}).values())
-        return not any(t in visible or self.index.file_by_block.get(t) == call_file for t in traits)
+        return not any(t in visible or self.index.file_by_block[t] == call_file for t in traits)
 
     def _through_arrow(self, owner: str, name: str, pointee: str | None) -> str | None:
         """`x->open()` on `optional_ptr<Conn> x` (*pointee* Conn), whose type has no `open` but an `operator->`:
@@ -1728,7 +1950,7 @@ class _Builder:
         narrowed by the written qualifier, else by name alone. Never an alias or an enum: an alias's constructor is
         what it aliases (`v_atomicCounter n(0)` runs std::atomic's), and `new v_char8[n]` runs none."""
         scope = rules_for(family).type_scope
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         seen = scope(self.index, call_file, name, f"{qualifier}::{name}" if qualifier else None) if scope else []
         if not seen:
             seen = self._type_candidates(name, record_id, family)
@@ -1768,13 +1990,13 @@ class _Builder:
         receiver's, else one whose `this` type may be (unknown on either side, generic, or a base of the
         receiver's type); path proximity only breaks a tie among those."""
         hook = rules_for(family).extension_methods
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         visible = hook(self.index, call_file, fact.get("toName") or "") if hook else []
         if not visible:
             return None, CONFIDENCE_INFERRED, None
         receiver = fact.get("receiver")
         receiver_type = fact.get("receiverType") or (
-            self.index.type_table_by_record.get(record_id, {}).get(receiver) if receiver else None)
+            (self.index.type_table_by_record[record_id] or {}).get(receiver) if receiver else None)
         if receiver_type:
             exact = [cid for cid in visible if self._extended_type(cid) == _split_arity(receiver_type, family)[0]]
             accepted = self._receiver_type_names(receiver_type, record_id, family)
@@ -1803,7 +2025,7 @@ class _Builder:
     def _fixture_type(self, name: str, record_id: str) -> tuple[str | None, str]:
         """(type, the record whose imports name it) of the pytest fixture *name* a test parameter receives:
         the calling file's own, else the nearest conftest.py above it, as pytest looks them up."""
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         key = f"{_FIXTURE_KEY}{name}"
         folder, here = call_file.rpartition("/")[0], record_id
         while True:
@@ -1812,7 +2034,7 @@ class _Builder:
                 return typ, here
             if folder is None:
                 return None, record_id
-            here = self.index.record_by_file.get(f"{folder}/conftest.py" if folder else "conftest.py")
+            here = self.index.record_by_file[f"{folder}/conftest.py" if folder else "conftest.py"]
             folder = (folder.rpartition("/")[0] if "/" in folder else "") if folder else None
 
     def _imported_from_outside(self, call_file: str, name: str) -> bool:
@@ -1828,19 +2050,18 @@ class _Builder:
                 return placed
             type_name = type_name.rpartition(rules_for(family).qualified_path_separator)[2]
         type_name, arity = _split_arity(type_name, family)
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         if family == "py" and self._imported_from_outside(call_file, type_name):
             return []
         type_candidates = [
-            cid for cid in self.index.candidates(type_name)
-            if cid in self.index.type_blocks
-            and (family is None or self._family_of(cid) == family)
+            cid for cid in self.index.type_candidates(type_name)
+            if family is None or self._family_of(cid) == family
         ]
         type_candidates = self._by_arity(type_candidates, arity, family)
         if len(type_candidates) > 1:
             bound = self.symbol_bindings.get(call_file, {}).get(type_name)
             local = [cid for cid in type_candidates
-                     if cid in self.index.rows and self.index.rows[cid].file_path == call_file]
+                     if (self.index.rows[cid] is not None) and self.index.rows[cid].file_path == call_file]
             scope = rules_for(family).type_scope
             if bound in type_candidates:
                 type_candidates = [bound]
@@ -1857,14 +2078,14 @@ class _Builder:
         name (`use s::Daemon as DaemonSettings`) is that type; with none of that name, the impls the repo writes
         for a type it does not define (`impl PathBufExt for PathBuf`) stand for it."""
         separator = rules_for(family).qualified_path_separator or ""
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         if separator in type_name:
             defining = self.imports.resolve(type_name, call_file, family)
             if not defining and not self.imports.in_repo(type_name, call_file, family):
                 return []
             type_name = type_name.rpartition(separator)[2]
             placed = [cid for cid in self.index.candidates(type_name)
-                      if cid in self.index.type_blocks and self.index.file_by_block.get(cid) == defining]
+                      if cid in self.index.type_blocks and self.index.file_by_block[cid] == defining]
             if len(placed) == 1:
                 return placed
         named = [cid for cid in self.index.candidates(type_name)
@@ -1886,7 +2107,7 @@ class _Builder:
         build for it."""
         if file_path not in self._outside_imports:
             found: dict[str, str] = {}
-            for block_id in self.index.blocks_by_record.get(self.index.record_by_file.get(file_path, ""), ()):
+            for block_id in (self.index.blocks_by_record[(self.index.record_by_file[file_path] or "")] or ()):
                 for fact in self.index.rows[block_id].pending_edges:
                     if fact.get("relation") != RecordRelations.IMPORTS.value:
                         continue
@@ -1903,7 +2124,7 @@ class _Builder:
         or file named like its first segment (a vendored copy of the crate)."""
         package = specifier.split("::", 1)[0]
         for cid in candidates:
-            parts = (self.index.rows[cid].file_path or "").split("/") if cid in self.index.rows else []
+            parts = (self.index.rows[cid].file_path or "").split("/") if (self.index.rows[cid] is not None) else []
             if package and parts and (package in parts[:-1] or parts[-1].rsplit(".", 1)[0] == package):
                 return True
         return False
@@ -1942,7 +2163,7 @@ class _Builder:
         owner = None
         if segments:
             (head, called, first_arg), rest = segments[0], segments[1:]
-            py = lang_family(None, self.index.file_by_record.get(record_id)) == "py"
+            py = lang_family(None, self.index.file_by_record[record_id]) == "py"
             if ((head == "this" or (py and head in ("self", "cls"))) and not called) or (py and head == "cls"):
                 owner = this_type  # `cls(...)` in a classmethod constructs its class
             elif called and py and len(self._type_candidates(head, record_id, "py")) == 1:
@@ -1978,14 +2199,14 @@ class _Builder:
                                        self._member_type(owner, name, depth, suffix="<>"))
                     if owner is None and py:
                         # `self.model_admin` -> ModelAdmin
-                        owner = self._py_named_like(name, call_file=self.index.file_by_record.get(record_id))
+                        owner = self._py_named_like(name, call_file=self.index.file_by_record[record_id])
         return owner
 
     def _value_type(self, name: str, record_id: str, this_type: str | None, depth: int, *,
                     file_wide: bool = True) -> str | None:
         """A bare name: a typed variable, else a field of the class the code is in (C++ `m_list`), else a class it
         names (`Ctl.get()` is static)."""
-        family = lang_family(None, self.index.file_by_record.get(record_id))
+        family = lang_family(None, self.index.file_by_record[record_id])
         declared = self._types(record_id).get(name) if file_wide else None
         if declared:
             return self._declared_type(declared, record_id, this_type, depth)
@@ -1996,10 +2217,10 @@ class _Builder:
         candidates = self._type_candidates(name, record_id, family)
         if len(candidates) == 1:
             return candidates[0]
-        if family != "py" or self._imported_from_outside(self.index.file_by_record.get(record_id) or "", name):
+        if family != "py" or self._imported_from_outside(self.index.file_by_record[record_id] or "", name):
             return None
         return (self._py_imported_value(record_id, name, depth)
-                or self._py_named_like(name, call_file=self.index.file_by_record.get(record_id)))
+                or self._py_named_like(name, call_file=self.index.file_by_record[record_id]))
 
     def _py_imported_value(self, record_id: str, name: str, depth: int) -> str | None:
         """The type of a module-level value a Python file imports, read from the
@@ -2009,13 +2230,13 @@ class _Builder:
         reads a package `__init__.py`'s IMPORTS facts, as `_follow_reexport` does, so
         an incremental build that did not re-resolve the `__init__` agrees with a full one.
         """
-        file = self.index.file_by_record.get(record_id) or ""
+        file = self.index.file_by_record[record_id] or ""
         ref = self.value_imports.get(file, {}).get(name)
         for _ in range(_EXPR_DEPTH):
             if ref is None:
                 return None
             file, name = ref
-            target_record = self.index.record_by_file.get(file)
+            target_record = self.index.record_by_file[file]
             declared = self._types(target_record).get(name)
             if declared:
                 return self._declared_type(declared, target_record, None, depth + 1)
@@ -2026,9 +2247,9 @@ class _Builder:
         """``(module, name there)`` a package `__init__.py` imports ``name`` from."""
         if not file_path.endswith("__init__.py"):
             return None
-        record = self.index.record_by_file.get(file_path)
-        for block_id in self.index.blocks_by_record.get(record, ()):
-            row = self.index.rows.get(block_id)
+        record = self.index.record_by_file[file_path]
+        for block_id in (self.index.blocks_by_record[record] or ()):
+            row = self.index.rows[block_id]
             for fact in row.pending_edges if row else ():
                 if (fact.get("relation") == RecordRelations.IMPORTS.value
                         and (fact.get("localName") or fact.get("toName")) == name):
@@ -2050,11 +2271,16 @@ class _Builder:
         (a model `field` where only the models package is imported, not the forms one).
         """
         if self._py_classes is None:
-            self._py_classes = {}
-            for cid in self.index.type_blocks:
-                row = self.index.rows.get(cid)
-                if row is not None and row.name and self._family_of(cid) == "py":
-                    self._py_classes.setdefault(row.name.replace("_", "").lower(), []).append(cid)
+            # A function of the scan (kinds, names, families): kept for the build, not rebuilt by every unit's builder.
+            built = self.index.__dict__.get("_py_classes_by_name")
+            if built is None:
+                built = {}
+                for cid in self.index.type_blocks:
+                    row = self.index.rows[cid]
+                    if row is not None and row.name and self._family_of(cid) == "py":
+                        built.setdefault(row.name.replace("_", "").lower(), []).append(cid)
+                self.index.__dict__["_py_classes_by_name"] = built
+            self._py_classes = built
         seen_from = (name, method, call_file)
         if seen_from in self._named_from_memo:
             self._replay_misses(self._named_misses.get(seen_from))
@@ -2095,7 +2321,7 @@ class _Builder:
                 self._named_misses[memo_key] = misses
         if call_file and not is_test_path(call_file):
             # App code never resolves into a test file, even when one class matches.
-            roots = [cid for cid in roots if not is_test_path(self.index.file_by_block.get(cid) or "")]
+            roots = [cid for cid in roots if not is_test_path(self.index.file_by_block[cid] or "")]
         if len(roots) > 1 and call_file:
             roots = [cid for cid in roots if self._py_reachable(call_file, cid)]
         # Several unrelated classes the caller can all see: a guess would be a coin toss.
@@ -2105,14 +2331,14 @@ class _Builder:
         """Whether a guessed *target* is code *call_file* can see: its own file, a file it
         imports from, or a file under a package it imports (not the top-level package,
         which would cover the whole repo). App code never reaches into test files."""
-        target_file = self.index.file_by_block.get(target) or ""
+        target_file = self.index.file_by_block[target] or ""
         if target_file == call_file:
             return True
         if is_test_path(target_file) and not is_test_path(call_file):
             return False
         if call_file not in self._py_reach:
             files = set(self.module_imports.get(call_file, ()))
-            files |= {self.index.file_by_block.get(b) or "" for b in self.symbol_bindings.get(call_file, {}).values()}
+            files |= {self.index.file_by_block[b] or "" for b in self.symbol_bindings.get(call_file, {}).values()}
             files |= {f for f, _ in self.value_imports.get(call_file, {}).values()}
             files.discard("")
             packages = {f.rsplit("/", 1)[0] + "/" for f in files
@@ -2145,7 +2371,7 @@ class _Builder:
         if not name or name.startswith("__") or name in _PY_BUILTIN_METHODS:
             return None, CONFIDENCE_INFERRED, None
         head = re.split(r"[.(\[]", fact.get("qualifiedPrefix") or fact.get("receiver") or "", maxsplit=1)[0]
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         if head in _PY_BUILTINS or any(map(_is_external, (self.symbol_bindings.get(call_file, {}).get(head),
                                                           self.module_bindings.get(call_file, {}).get(head)))):
             return None, CONFIDENCE_INFERRED, ExternalRef("")
@@ -2159,7 +2385,7 @@ class _Builder:
         if declared.startswith("="):
             return self._expr_type(declared[1:], record_id, this_type, depth + 1, array=True)
         is_array = declared.endswith("[]")
-        family = lang_family(None, self.index.file_by_record.get(record_id))
+        family = lang_family(None, self.index.file_by_record[record_id])
         candidates = self._type_candidates(declared[:-2] if is_array else declared, record_id, family)
         if len(candidates) != 1:
             return None
@@ -2182,7 +2408,7 @@ class _Builder:
             if current in seen:
                 continue
             seen.add(current)
-            row = self.index.rows.get(current)
+            row = self.index.rows[current]
             if row is not None and row.name:
                 declared = self._types(row.record_id).get(f"{row.name}.{field_name}{suffix}")
                 if declared:
@@ -2232,7 +2458,7 @@ class _Builder:
                 # `T::default()` from `#[derive(Default)]`, which the index does not see, or a variant `E::Io(..)`
                 return owner
             return self._returned(method)
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         target, _, _ = self._qualified_path_target(called, name, call_file, family, RecordRelations.CALLS.value)
         return self._returned(target)
 
@@ -2279,14 +2505,14 @@ class _Builder:
 
     def _declared_return(self, target: str | None) -> tuple[str | None, str | None]:
         """(declared return type, owner) of a function or method block."""
-        row = self.index.rows.get(target) if target else None
+        row = self.index.rows[target] if target else None
         if row is None or not row.name:
             return None, None
         owner = self._enclosing_type(target)
         returned = self._returned_class(row)
         if returned:  # C++: on the blocks themselves, so no other file's type table is needed
             return returned, owner
-        owner_row = self.index.rows.get(owner) if owner else None
+        owner_row = self.index.rows[owner] if owner else None
         key = f"{owner_row.name}.{row.name}()" if owner_row is not None else f"{row.name}()"
         return self._types(row.record_id).get(key), owner
 
@@ -2316,7 +2542,7 @@ class _Builder:
 
     def _resolve_function(self, name: str, record_id: str) -> str | None:
         """A bare call's function, by import or same-file definition only: no counters, no guessing."""
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         bound = self.symbol_bindings.get(call_file, {}).get(name)
         if bound in self.index.callable_blocks:
             return bound
@@ -2326,7 +2552,7 @@ class _Builder:
     def _namespace_member(self, bound: str, receiver: str, name: str, record_id: str) -> str | None:
         """`Event.map()`: a function in a TS `namespace Event`, in the file the import
         binds (where it often shares its name with an interface) or in this file."""
-        bound_row = self.index.rows.get(bound)
+        bound_row = self.index.rows[bound]
         ns_record, ns_name = (bound_row.record_id, bound_row.name) if bound_row is not None else (record_id, receiver)
         for ns in self._named_in(ns_record, ns_name):
             if self.index.rows[ns].kind != "module":
@@ -2340,7 +2566,7 @@ class _Builder:
                            ) -> tuple[str | None, str, str | ExternalRef | None]:
         """`c.Get()` with `c *Client`: Go names a type by package, so `Client` is
         this package's and `rest.Client` the imported rest package's."""
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         qualifier, _, type_name = receiver_type.rpartition(".")
         if qualifier:
             package = self.module_bindings.get(call_file, {}).get(qualifier)
@@ -2365,7 +2591,7 @@ class _Builder:
         level, seen = [owner], {owner}
         while level:
             hits = {hit for t in level
-                    if (hit := self.index.method_index.get((t, name)) or self._method_by_owner_name(t, name))}
+                    if (hit := self.index.method_index[(t, name)] or self._method_by_owner_name(t, name))}
             if hits:
                 return hits.pop() if len(hits) == 1 else None
             level = [base for t in level for base in self._base_types_of(t) if base not in seen]
@@ -2377,7 +2603,7 @@ class _Builder:
         """`jobs.run()`, `ns.f()`, `Order.from_dict()`: a receiver an import or a
         same-file class names, or a type the family's scope shows the file
         (C++ `oatpp::base::Environment::tick()`). None when the receiver is none of those."""
-        call_file = self.index.file_by_record.get(record_id) or ""
+        call_file = self.index.file_by_record[record_id] or ""
         # `a.conn.f()`: a receiver after a dot is a member of what precedes it, never a written path.
         attribute = bool(qualifier) and qualifier != receiver and qualifier.endswith(f".{receiver}")
         if attribute and (ref := self._library_path_ref(qualifier, name, call_file)) is not None:
@@ -2397,9 +2623,11 @@ class _Builder:
         if member:
             return member, CONFIDENCE_EXTRACTED, RESOLUTION_IMPORT if bound else RESOLUTION_SAME_FILE
         if not bound:
-            local = [cid for cid in self.index.blocks_by_record.get(record_id, ())
-                     if cid in self.index.type_blocks
-                     and (self.index.rows[cid].name if cid in self.index.rows else None) == receiver]
+            # The record's blocks named like the receiver, then the types among them: the name is on the row the unit already
+            # holds, the type test costs a lookup of its own, so it runs on the few that match, not on every block of the file.
+            rows = self.index.rows
+            local = [cid for cid in (self.index.blocks_by_record[record_id] or ())
+                     if (row := rows[cid]) is not None and row.name == receiver and cid in self.index.type_blocks]
             bound = local[0] if len(local) == 1 else None
         family = lang_family(None, call_file)
         rules = rules_for(family)
@@ -2443,10 +2671,10 @@ class _Builder:
     def _top_level_in_file(self, file_path: str, name: str) -> str | None:
         key = (file_path, name)
         if key not in self._top_level_memo:
-            record = self.index.record_by_file.get(file_path)
+            record = self.index.record_by_file[file_path]
             self._top_level_memo[key] = next(
-                (candidate for candidate in self.index.blocks_by_record.get(record, ())
-                 if (row := self.index.rows.get(candidate)) and row.name == name and self._at_module_scope(row)
+                (candidate for candidate in (self.index.blocks_by_record[record] or ())
+                 if (row := self.index.rows[candidate]) and row.name == name and self._at_module_scope(row)
                  and candidate not in self.index.shadowed),
                 None)
         return self._top_level_memo[key]
@@ -2459,7 +2687,7 @@ class _Builder:
             if row.parent_block_id in seen:
                 return False
             seen.add(row.parent_block_id)
-            parent = self.index.rows.get(row.parent_block_id)
+            parent = self.index.rows[row.parent_block_id]
             if parent is None or parent.kind != "statements":
                 return False
             row = parent
@@ -2497,9 +2725,9 @@ class _Builder:
         # shortcut: Python binds in statement order, so a later `from .b import *` would override an earlier
         # named import; the named one always wins here. Follow the order if such packages show up.
         star_hits: set[str] = set()
-        record = self.index.record_by_file.get(file_path)
-        for block_id in self.index.blocks_by_record.get(record, ()):
-            row = self.index.rows.get(block_id)
+        record = self.index.record_by_file[file_path]
+        for block_id in (self.index.blocks_by_record[record] or ()):
+            row = self.index.rows[block_id]
             for fact in row.pending_edges if row else ():
                 if fact.get("relation") != RecordRelations.IMPORTS.value:
                     continue
@@ -2522,9 +2750,9 @@ class _Builder:
         """Whether a package `__init__.py` star-imports a module that defines *name* without exporting it."""
         if not package.endswith("__init__.py") or not rules_for(family).star_import_obeys_all:
             return False
-        record = self.index.record_by_file.get(package)
-        for block_id in self.index.blocks_by_record.get(record, ()):
-            row = self.index.rows.get(block_id)
+        record = self.index.record_by_file[package]
+        for block_id in (self.index.blocks_by_record[record] or ()):
+            row = self.index.rows[block_id]
             for fact in row.pending_edges if row else ():
                 if fact.get("relation") != RecordRelations.IMPORTS.value or fact.get("toName") != _STAR:
                     continue
@@ -2536,7 +2764,7 @@ class _Builder:
     def _star_exports(self, file_path: str, name: str) -> bool:
         """Whether `from m import *` of *file_path* brings *name*: its literal `__all__` when it has one (the
         parser keeps it in the type table, models.STAR_EXPORTS_MARK), else every name without a leading `_`."""
-        record = self.index.record_by_file.get(file_path)
+        record = self.index.record_by_file[file_path]
         declared = self._types(record).get("__all__", "")
         if declared.startswith(STAR_EXPORTS_MARK):
             return name in declared[len(STAR_EXPORTS_MARK):].split(",")
@@ -2550,14 +2778,15 @@ class _Builder:
         module_level: tuple[int, str] | None = None
         for import_block, import_line in self.module_binding_sites.get(file_path, {}).get(name, ()):
             site = (import_line or 0, import_block)
-            importer = self.index.rows.get(import_block)
+            importer = self.index.rows[import_block]
             if importer is None or importer.kind not in CALLABLE_KINDS:
                 module_level = max(module_level or site, site)
             elif caller and (caller == import_block or self._nested_in(caller, import_block)):
                 local = max(local or site, site)
         chosen = local or module_level
-        if chosen and (chosen[1], name) in self.module_binding_at:
-            return self.module_binding_at[(chosen[1], name)]
+        at = self.module_binding_at.get(file_path, {})
+        if chosen and (chosen[1], name) in at:
+            return at[(chosen[1], name)]
         return self.module_bindings.get(file_path, {}).get(name)
 
     def _own_definition_wins(self, file_path: str, name: str, caller: str | None, family: str | None,
@@ -2578,7 +2807,7 @@ class _Builder:
             return False
         module_level: list[int | None] = []
         for import_block, import_line in sites:
-            importer = self.index.rows.get(import_block)
+            importer = self.index.rows[import_block]
             if importer is None or importer.kind not in CALLABLE_KINDS:
                 module_level.append(import_line)
             elif caller and (caller == import_block or self._nested_in(caller, import_block)):
@@ -2595,7 +2824,7 @@ class _Builder:
         # line and runs where the `def` statement does.
         # shortcut: a one-line function (body on the `def` line) reads as its header, and call facts merge per
         # name per block keeping the first line; carry a header span on the block if either shows up.
-        row = self.index.rows.get(caller) if caller else None
+        row = self.index.rows[caller] if caller else None
         runs_in = caller
         if row is not None and isinstance(use_line, int) and isinstance(row.start_line, int) \
                 and use_line <= row.start_line:
@@ -2610,7 +2839,7 @@ class _Builder:
         """Whether *block_id* is a function (or nested in one), so its code runs after the module has loaded."""
         seen: set[str] = set()
         while block_id and block_id not in seen:
-            row = self.index.rows.get(block_id)
+            row = self.index.rows[block_id]
             if row is None:
                 return False
             if row.kind in CALLABLE_KINDS:
@@ -2647,13 +2876,13 @@ class _Builder:
         parent, so a single parent hop would miss the class.
         """
         seen: set[str] = set()
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         while row is not None and row.parent_block_id and row.parent_block_id not in seen:
             parent_id = row.parent_block_id
             seen.add(parent_id)
             if parent_id in self.index.type_blocks:
                 return parent_id
-            row = self.index.rows.get(parent_id)
+            row = self.index.rows[parent_id]
         return self._hooked_type(block_id)
 
     def _hooked_type(self, block_id: str) -> str | None:
@@ -2661,7 +2890,7 @@ class _Builder:
         hook = rules_for(self._family_of(block_id)).enclosing_type
         if hook is None:
             return None
-        return hook(self.index, block_id, _FileBindings(self.symbol_bindings, self.index.file_by_block.get(block_id, "")))
+        return hook(self.index, block_id, _FileBindings(self.symbol_bindings, (self.index.file_by_block[block_id] or "")))
 
     def _methods_on(self, owner: str, method_name: str) -> str | list[str] | None:
         """*method_name* on *owner*, or on each member when *owner* is a union alias."""
@@ -2674,7 +2903,7 @@ class _Builder:
 
     def _union_members(self, alias: str, depth: int = 0) -> list[str]:
         """The type blocks a `type X = A | B` alias stands for, nested aliases expanded."""
-        row = self.index.rows.get(alias)
+        row = self.index.rows[alias]
         if row is None or row.kind != "type_alias" or not row.name or depth > 3:
             return []
         value = self._types(row.record_id).get(f"{row.name}|") or ""
@@ -2704,11 +2933,11 @@ class _Builder:
             # A Rust type's impls are its parts, wherever they are: no lookup by name across the repo, which
             # reached another crate's same-named type.
             return next((found for _, parts in self._type_chain(owner) for part in parts
-                         if (found := self.index.method_index.get((part, method_name)))), None)
+                         if (found := self.index.method_index[(part, method_name)])), None)
         declared_only = None
         for current, parts in self._type_chain(owner):
             for part in parts:
-                found = self.index.method_index.get((part, method_name)) or self._method_by_owner_name(
+                found = self.index.method_index[(part, method_name)] or self._method_by_owner_name(
                     part, method_name)
                 # The owner's own `m` is the target even when abstract. On a base a declaration (interface,
                 # abstract, pure virtual) only names `m`: a base further along holds the body that runs (PHP
@@ -2740,7 +2969,7 @@ class _Builder:
         """A method declared outside its type's body (Go `func (c *Context) Render`):
         named `method:Context.Render`, in the type's own package (its folder), or
         where the family's rules look for it."""
-        row = self.index.rows.get(owner)
+        row = self.index.rows[owner]
         if row is None or not row.name or not row.file_path:
             return None
         wanted = f"{row.name}.{method_name}"
@@ -2755,8 +2984,8 @@ class _Builder:
                  if (path := (self.index.rows[cid].qualified_name or "").partition(":")[2]) == wanted
                  or (path == namespaced and cid in self.index.callable_blocks)]
         hits = [cid for cid in named
-                if (self.index.file_by_block.get(cid, "").rsplit("/", 1)[0]
-                    if "/" in self.index.file_by_block.get(cid, "") else "") == folder]
+                if ((self.index.file_by_block[cid] or "").rsplit("/", 1)[0]
+                    if "/" in (self.index.file_by_block[cid] or "") else "") == folder]
         if not hits and named and repo_wide:
             # `Foo::bar()` in src/foo.cpp for `class Foo` in include/foo.h: the nearest one.
             hits = path_proximity_winner(named, self.index.file_by_block, row.file_path)
@@ -2783,7 +3012,7 @@ class _Builder:
 
     def _declared_bases(self, block_id: str) -> list[str]:
         """The resolved bases one declaration names in its own heritage facts (one part of a type)."""
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         if row is None:
             return []
         family = self._family_of(block_id)
@@ -2815,7 +3044,7 @@ class _Builder:
             return [type_block, *rules.type_parts(self.index, type_block)]
         if not rules.impl_blocks_name_their_type:
             return [type_block]
-        row = self.index.rows.get(type_block)
+        row = self.index.rows[type_block]
         if row is not None and row.kind == "impl":   # the first of a type's impls stands for a foreign type
             return self._foreign_impls(row.name or "") or [type_block]
         if type_block not in self._impls_of_type:
@@ -2861,7 +3090,7 @@ class _Builder:
             target_file = self.imports.walk_barrel_chain(target_file, self.re_exports)
             narrowed = [
                 cid for cid in candidates
-                if self.index.file_by_block.get(cid) == target_file
+                if self.index.file_by_block[cid] == target_file
             ]
             if not narrowed and candidates:
                 # `models.Model`: the package `__init__` imports it from its defining module, as a
@@ -2876,10 +3105,10 @@ class _Builder:
         return narrowed if len(narrowed) == 1 else None
 
     def _parent_name(self, block_id: str) -> str | None:
-        row = self.index.rows.get(block_id)
+        row = self.index.rows[block_id]
         if row is None or not row.parent_block_id:
             return None
-        parent = self.index.rows.get(row.parent_block_id)
+        parent = self.index.rows[row.parent_block_id]
         return parent.name if parent else None
 
     def _resolve_type_name(self, name: str, from_file: str, family: str | None,
@@ -2918,13 +3147,13 @@ class _Builder:
             return pinned[0]
         if len(candidates) > 1:
             same_file = [cid for cid in candidates
-                         if self.index.file_by_block.get(cid) == from_file]
+                         if self.index.file_by_block[cid] == from_file]
             # The scope a heritage fact resolves in (`_resolve_direct`), so the base chain and INHERITS agree.
             rules = rules_for(family)
             scope = set(rules.implicit_scope(self.index, from_file)) if rules.implicit_scope else set()
             with_evidence = same_file or self._nearest_scope_level([
                 cid for cid in candidates
-                if self._has_module_evidence(cid, from_file) or self.index.file_by_block.get(cid) in scope
+                if self._has_module_evidence(cid, from_file) or self.index.file_by_block[cid] in scope
             ], from_file, rules)
             candidates = with_evidence or candidates
             candidates = prefer_non_test(candidates, self.index.file_by_block, from_file)
@@ -2939,7 +3168,7 @@ class _Builder:
         (C#: innermost namespace first); unchanged without such an order."""
         if len(candidates) > 1 and rules.scope_levels:
             for level in rules.scope_levels(self.index, from_file):
-                nearest = [cid for cid in candidates if self.index.file_by_block.get(cid) in level]
+                nearest = [cid for cid in candidates if self.index.file_by_block[cid] in level]
                 if nearest:
                     return nearest
         return candidates
@@ -2961,7 +3190,7 @@ class _Builder:
         The last safety net: a resolver bug can only make the graph smaller,
         never wrong.
         """
-        # The index's own maps, not copies: a full build in slices prunes once a slice.
+        # The index's own maps, not copies (membership only): a repo-sized set per slice or unit would be repo-sized memory.
         live_blocks = self.index.rows
         live_records = self.index.blocks_by_record
         return [
@@ -2971,7 +3200,7 @@ class _Builder:
         ]
 
     def _called_field(self, key: tuple[str, str, str]) -> BlockRow | None:
-        row = self.index.rows.get(key[1].partition("/")[2])
+        row = self.index.rows[key[1].partition("/")[2]]
         return row if key[2] == RecordRelations.CALLS.value and row is not None and row.kind == "field" else None
 
     def called_field_records(self, edges: list[tuple]) -> set[str]:
@@ -2992,7 +3221,7 @@ class _Builder:
         return out
 
     def _function_valued(self, row: BlockRow) -> bool:
-        owner = self.index.rows.get(row.parent_block_id) if row.parent_block_id else None
+        owner = self.index.rows[row.parent_block_id] if row.parent_block_id else None
         return owner is not None and \
             f"{owner.name}.{row.name}=>" in self._types(row.record_id)
 
@@ -3000,9 +3229,9 @@ class _Builder:
     def _endpoint_live(key: str, live_blocks: Container[str], live_records: Container[str]) -> bool:
         collection, _, ident = key.partition("/")
         if collection == CollectionNames.BLOCKS.value:
-            return ident in live_blocks
+            return live_blocks[ident] is not None
         if collection == CollectionNames.RECORDS.value:
-            return ident in live_records
+            return live_records[ident] is not None
         return False
 
 
@@ -3022,6 +3251,12 @@ async def build_code_graph_edges(
     dry_run: bool = False,
     log: logging.Logger | None = None,
     fence: Callable[[], Awaitable[None]] | None = None,
+    prior_selection: set[str] | None = None,
+    prior_skipped: set[str] = frozenset(),
+    persist_selection: Callable[[list[str]], Awaitable[None]] | None = None,
+    costs: BuildCosts | None = None,
+    guard: Callable[[str], None] | None = None,
+    generation: int = 0,
 ) -> EdgeBuildResult:
     """Resolve and write the repo's cross-file edges.
 
@@ -3038,35 +3273,40 @@ async def build_code_graph_edges(
 
     ``fence`` is awaited before every write and raises if this build may no
     longer write -- its lease was lost and another build may own the repo.
+
+    This build holds the whole repo's symbol index in memory. ``guard`` is called while it loads and after each slice it resolves, and
+    raises when the process has outgrown what the caller reserved (``bounded_build`` then builds the repo bounded).
+    ``persist_selection`` keeps the selection durably before the first write; a retry passes it back as
+    ``prior_selection`` and takes the union with a fresh one, with the files an earlier build left out
+    (``prior_skipped``), as the bounded build does.
     """
     started = time.monotonic()
     log = log or logger
     fence = fence or _no_fence
+    scan_guard = {"guard": guard} if guard is not None else {}
+    guard = guard or (lambda *_args: None)
 
-    block_count = await graph_provider.count_nodes_by_filters(
-        collection=CollectionNames.BLOCKS.value,
-        filters={"orgId": org_id, "recordGroupId": record_group_id},
-    )
-    if block_count > MAX_BLOCKS_PER_BUILD:
-        raise EdgeBuildTooLargeError(
-            f"{block_count} blocks is over the {MAX_BLOCKS_PER_BUILD} one build may load"
-        )
     files = await _scan_repo_files(graph_provider, org_id, record_group_id)
     repo_paths = set(files.paths.values())
     # The CPU-bound phases run in a worker thread: this runs on the connectors
     # service's event loop, which a large repo held for minutes -- no HTTP, no
     # other syncs, no lease renewal, and Kafka sessions timing out.
-    index = await _index_blocks(graph_provider, org_id, record_group_id, files)
+    index = await _index_blocks(graph_provider, org_id, record_group_id, files, **scan_guard)
+    guard("blocks indexed")
     ts_configs = await _load_ts_configs(facts_source, org_id, files.paths)
-    builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
+    builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
     builder.result.ts_configs_unread = len(ts_configs.unread)
+    # Voted over the whole repo's imports, not over the files this build resolves (an incremental build's touched
+    # files would otherwise vote alone and bind a Go import the whole build does not).
+    repo_globals = await take_repo_globals(index, builder.imports, org_id, facts_source)
+    repo_globals.apply(builder.imports)
     builder.result.blocks = len(index.rows)
     builder.result.files_total = len(index.blocks_by_record)
 
     changed_names = await _names_changed_by(graph_provider, index, org_id, touched_record_ids)
     if touched_record_ids is not None:
         changed_names |= deleted_names
-    reresolve = await asyncio.to_thread(
+    reresolve = await _off_loop(
         _select_reresolve_set, index, touched_record_ids, changed_names,
     )
     if touched_record_ids:
@@ -3075,28 +3315,47 @@ async def build_code_graph_edges(
         )
     if touched_record_ids is not None:
         dropped = await _type_imports_dropped(graph_provider, index, builder.imports, touched_record_ids)
-        reresolve = await asyncio.to_thread(
+        reresolve = await _off_loop(
             _with_impl_partners, index, reresolve, touched_record_ids, changed_names, dropped)
         reresolve |= _under_changed_ts_configs(ts_configs, files.paths, touched_record_ids, deleted_names)
+        # A retry: the edges the selection was taken from may be partly deleted by the build that died, so it also
+        # resolves what that build chose and what an earlier one could not build.
+        reresolve |= set(prior_selection or ()) | set(prior_skipped)
+    else:
+        # A full retry: the files with no blocks left that an earlier selection named still owe the removal of their old edges.
+        reresolve |= cleanup_only(index, set(prior_selection or ()) | set(prior_skipped))
+    if persist_selection is not None and not dry_run:
+        if touched_record_ids is not None and costs is not None and prefer_full(len(reresolve), costs):
+            # Past the crossover a full build is cheaper. A selected file with no blocks left is not part of it (it is in no
+            # block table) but still owes the removal of its old record-to-record edges: it is kept, and persisted with the "*".
+            reresolve = set(index.blocks_by_record) | cleanup_only(index, reresolve)
+            touched_record_ids = None
+        await persist_selection(["*", *sorted(cleanup_only(index, reresolve))] if touched_record_ids is None else sorted(reresolve))
+    persisted = set(reresolve)
+    builder.result.full = touched_record_ids is None
     builder.result.files_touched = len(touched_record_ids or ())
     builder.result.files_reresolved = len(reresolve)
+    kept: set[str] = set()      # files that keep the edges they have: no readable facts, or they read one that had none
     if facts_source is not None and touched_record_ids is not None \
-            and sum(1 for r in reresolve if r in index.blocks_by_record) > FULL_BUILD_CHUNK_FILES:
+            and sum(1 for r in reresolve if index.blocks_by_record[r] is not None) > FULL_BUILD_CHUNK_FILES:
         # An incremental build holds every re-resolved file's calls at once: a header edit in a
         # kernel-size repo re-resolves most of it, which ran out of memory past 12 GB. Past a
         # slice, every file is built in slices instead; a full build writes what it would.
         log.info("Incremental build re-resolves %d files, more than a slice; building every file in slices",
                  len(reresolve))
         # A union: a touched file emptied of blocks still has its own edges removed.
-        reresolve |= await asyncio.to_thread(_select_reresolve_set, index, None)
+        reresolve |= await _off_loop(_select_reresolve_set, index, None)
         builder.result.files_reresolved = len(reresolve)
-        builder.result.built_whole = True
+        builder.result.full = True
         touched_record_ids = None
+        if persist_selection is not None and not dry_run:
+            # What a retry reads is a full build's selection, as when the cost crossover turns a build full.
+            await persist_selection(["*", *sorted(cleanup_only(index, reresolve))])
 
     if facts_source is not None and touched_record_ids is None:
         return await _build_full_in_chunks(
             graph_provider, builder, index, org_id, record_group_id, reresolve,
-            facts_source, dry_run=dry_run, log=log, fence=fence, started=started,
+            facts_source, dry_run=dry_run, log=log, fence=fence, started=started, guard=guard, generation=generation,
         )
 
     if facts_source is not None:
@@ -3104,8 +3363,8 @@ async def build_code_graph_edges(
         # unindexed by policy and emptied files too: counted as unreadable, a fresh
         # repo's first build aborted on every retry (B3). They stay re-resolved, so
         # an emptied file still loses its old edges.
-        with_blocks = {r for r in reresolve if r in index.blocks_by_record}
-        unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log)
+        with_blocks = {r for r in reresolve if (index.blocks_by_record[r] is not None)}
+        unknown = await _load_facts(facts_source, index, org_id, with_blocks, builder.result, log, guard=guard)
         if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
                 and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
             raise EdgeBuildAbortedError(
@@ -3115,13 +3374,18 @@ async def build_code_graph_edges(
         # A file whose facts are unknown keeps the edges it has: resolving it
         # from its node residue alone used to delete every call and import
         # edge it owned and report the build a success.
+        unknown |= impl_owner_files(index, unknown) & reresolve
         reresolve -= unknown
+        kept |= unknown
         builder.result.files_reresolved = len(reresolve)
 
-    incremental = facts_source is not None and touched_record_ids is not None
+    # A full build whose reads left files out has the same gap an incremental one has: what a resolution read of them is noted, and the
+    # files that read it keep their edges (the dependency's bindings and type tables are absent from the build, not empty).
+    incremental = facts_source is not None and (touched_record_ids is not None or bool(kept))
     if incremental:
         builder.track_unloaded(reresolve, set(reresolve))
-    edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
+    edges = await _off_loop(_resolve, builder, index, reresolve)
+    guard("resolved")
     # Tried apart: a file first read for its type table may later need its bindings too.
     tried_bindings: set[str] = set()
     tried_types: set[str] = set()
@@ -3133,20 +3397,22 @@ async def build_code_graph_edges(
         # Base). Load the tables, re-resolve the files whose bindings were read, and
         # resolve again until nothing is missing, so what is written is what a full
         # build writes. Each round loads files no earlier round tried, so it ends.
-        unbound = {index.record_by_file.get(f) for f in builder.bindings_missing}
-        unbound = {r for r in unbound if r in index.blocks_by_record} - reresolve - tried_bindings
+        unbound = {index.record_by_file[f] for f in builder.bindings_missing}
+        unbound = {r for r in unbound if (index.blocks_by_record[r] is not None)} - reresolve - tried_bindings
         if unbound:   # a type file joining the build rewrites its heritage: its impls' files join too
-            unbound = await asyncio.to_thread(_with_impl_partners, index, unbound) - reresolve - tried_bindings
+            unbound = await _off_loop(_with_impl_partners, index, unbound) - reresolve - tried_bindings
         missing_types = set(builder.types_missing) - builder.types_loaded - tried_types
         tried_bindings |= unbound
         tried_types |= missing_types
         if unbound:
-            unknown = await _load_facts(facts_source, index, org_id, unbound, builder.result, log)
+            unknown = await _load_facts(facts_source, index, org_id, unbound, builder.result, log, guard=guard)
             reresolve |= unbound - unknown
             unreadable |= unknown
+            guard("dependency facts loaded")
         if missing_types - reresolve:
             readable = await _load_type_tables(facts_source, index, org_id, missing_types - reresolve)
             unreadable |= missing_types - reresolve - readable
+            guard("dependency type tables loaded")
         # A record whose resolution read a file that could not be read would be written
         # without what that file says, and lose edges a full build keeps: as a file whose
         # own facts are unreadable does, it keeps the edges it has.
@@ -3154,22 +3420,30 @@ async def build_code_graph_edges(
         if not unbound and not missing_types and not stale:
             break
         reresolve -= stale
+        kept |= stale
         # Not the unreadable ones: the next round must still note who reads them.
         loaded = (builder.types_loaded | missing_types | reresolve) - unreadable
         result = replace(builder.result, pending_edges_seen=0, ambiguous_skipped=0,
                          edges_by_type={}, external_refs=0, unresolved=0,
                          files_reresolved=len(reresolve))
-        builder = await asyncio.to_thread(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs)
+        builder = await _off_loop(_Builder, index, org_id, record_group_id, log, repo_paths, ts_configs, generation=generation)
+        repo_globals.apply(builder.imports)
         builder.result = result
         builder.track_unloaded(reresolve, loaded)
-        edges = await asyncio.to_thread(_resolve, builder, index, reresolve)
+        edges = await _off_loop(_resolve, builder, index, reresolve)
+        guard("resolved again")        # a round loads more tables and builds a larger edge set than the first resolution was checked at
     called_fields = builder.called_field_records(edges)
     if facts_source is None:
-        known = {r for r in called_fields if r in index.type_table_by_record}
+        known = {r for r in called_fields if (index.type_table_by_record[r] is not None)}
     else:
         known = (called_fields & reresolve) | \
             await _load_type_tables(facts_source, index, org_id, called_fields - reresolve)
     edges = builder.tag_callback_calls(edges, known)
+    guard("before writing")        # the last point at which a build over its reservation can still be bounded instead of written
+    if persist_selection is not None and not dry_run and touched_record_ids is not None and reresolve != persisted:
+        # Files joined the build while it resolved (a dependency's bindings were needed): a retry after a failure in the writes below
+        # must resolve them too, so the selection it finds is the one written.
+        await persist_selection(sorted(reresolve | kept))
 
     if not dry_run:
         # Write, then delete what this build did not write: deleting first
@@ -3178,15 +3452,19 @@ async def build_code_graph_edges(
         now = int(time.time() * 1000)
         for chunk in _chunks(edges):
             await fence()
-            await graph_provider.batch_upsert_node_relations(
-                [builder.edge_document(key, meta, now) for key, meta in chunk])
+            await _write_edges_as_owner(
+                graph_provider, [builder.edge_document(key, meta, now) for key, meta in chunk], fence)
         await _write_external_refs(graph_provider, builder, index, reresolve, fence)
         source_keys = _source_keys_for(index, reresolve)
         await fence()
         removed = await _delete_previous_edges(
-            graph_provider, org_id, record_group_id, source_keys, builder.build_id
+            graph_provider, org_id, record_group_id, source_keys, builder.build_id,
+            # An edge of a later generation is a later owner's write; this build's own generation is its own lineage
+            # (a retry under the same lease). An edge with no generation (written before it existed) qualifies.
+            before_generation=generation + 1, fence=fence,
         )
         builder.result.edges_removed = removed
+    builder.result.skipped_files = sorted(kept)
     builder.result.edges_written = len(edges)
     builder.result.duration_s = time.monotonic() - started
     return builder.result
@@ -3218,52 +3496,45 @@ async def _build_full_in_chunks(
     log: logging.Logger,
     fence: Callable[[], Awaitable[None]],
     started: float,
+    guard: Callable[..., None],
+    generation: int,
 ) -> EdgeBuildResult:
-    """A full build that holds one slice of files' call facts at a time.
+    """A full build that holds one slice of files' call facts at a time (the build of a repository that fits the host's memory).
 
     What resolving one file reads of another is its import bindings, its type
     table and its facts other than calls -- what an incremental build loads for
     the files it does not re-resolve. So every file's are loaded first, its
     imports bound, and then each slice's calls are resolved, written and dropped:
     the edges are those of resolving every file at once. The call facts read in
-    the first pass wait on local disk, so each blob is read once.
+    the first pass wait on local disk, so each blob is read once. ``guard`` watches the first pass,
+    while nothing is written, as it does the build that holds every file's facts.
     """
     result = builder.result
-    with_blocks = sorted(r for r in reresolve if r in index.blocks_by_record)
-    unknown: set[str] = set()
+    guard("full build")        # says the build is a full one now, whatever it was asked for: a fallback to the bounded build must be one too
+    with_blocks = record_order(index, [r for r in reresolve if index.blocks_by_record[r] is not None])
+    kept: set[str] = set()
     with tempfile.TemporaryFile() as spill:
-        for chunk in _chunks(with_blocks, FULL_BUILD_CHUNK_FILES):
-            loaded = await facts_source.load(org_id, set(chunk))
-            calls: dict[str, dict[str, list[dict]]] = {}
-            for record_id in chunk:
-                facts = loaded.get(record_id)
-                if facts is None or not facts.recognised:
-                    result.facts_missing += 1
-                    unknown.add(record_id)
-                    log.warning("No usable stored facts for record %s; keeping its existing edges", record_id)
-                    continue
-                result.facts_loaded += 1
-                if facts.type_table:
-                    index.type_table_by_record[record_id] = facts.type_table
-                for block_id in index.blocks_by_record.get(record_id, ()):
-                    index.rows[block_id] = replace(
-                        index.rows[block_id], pending_edges=_without_calls(facts.pending_edges.get(block_id, ())))
-                calls[record_id] = facts.pending_edges
-            await asyncio.to_thread(pickle.dump, calls, spill, pickle.HIGHEST_PROTOCOL)
-            del loaded, calls
+        async def park(calls: dict[str, dict[str, list[dict]]]) -> None:
+            await _off_loop(pickle.dump, calls, spill, pickle.HIGHEST_PROTOCOL)
+
+        unknown = await _load_facts(
+            facts_source, index, org_id, set(with_blocks), result, log, guard=guard, park=park, order=with_blocks)
         if unknown and len(unknown) >= _MIN_MISSING_FACTS_TO_ABORT \
                 and len(unknown) > _MAX_MISSING_FACTS_SHARE * len(with_blocks):
             raise EdgeBuildAbortedError(
                 f"stored facts unreadable for {len(unknown)} of {len(with_blocks)} files; "
                 "keeping the existing edges"
             )
+        # A file whose facts are unknown keeps the edges it has (see the build that holds every file's facts).
+        unreadable = set(unknown)
+        unknown |= impl_owner_files(index, unknown) & reresolve
         reresolve = reresolve - unknown
+        kept |= unknown
         result.files_reresolved = len(reresolve)
-        if unknown:
+        if kept:
             # A file whose resolution reads an unreadable file's bindings or type table keeps the edges it
             # has, as in an incremental build: resolved without them, it would lose calls a later build keeps.
             builder.track_unloaded(reresolve, set(reresolve))
-        kept: set[str] = set()
 
         now = int(time.time() * 1000)
         written = 0
@@ -3273,14 +3544,14 @@ async def _build_full_in_chunks(
             if records:
                 builder.written_from_elsewhere.update(
                     key for key in builder.edges if _source_record(index, key) not in records)
-            if unknown:
-                stale = builder.readers_of(unknown) & reresolve
+            if unreadable:
+                stale = builder.readers_of(unreadable) & reresolve
                 kept.update(stale)
                 for key in [key for key in builder.edges if _source_record(index, key) in stale]:
                     del builder.edges[key]
                     builder.edge_context.pop(key, None)
                 records = records - stale
-            edges = await asyncio.to_thread(builder.prune_dangling)
+            edges = await _off_loop(builder.prune_dangling)
             called_fields = builder.called_field_records(edges)
             known = (called_fields & reresolve) | \
                 await _load_type_tables(facts_source, index, org_id, called_fields - reresolve)
@@ -3288,36 +3559,46 @@ async def _build_full_in_chunks(
             if not dry_run:
                 for part in _chunks(edges):
                     await fence()
-                    await graph_provider.batch_upsert_node_relations(
-                        [builder.edge_document(key, meta, now) for key, meta in part])
+                    await _write_edges_as_owner(
+                        graph_provider, [builder.edge_document(key, meta, now) for key, meta in part], fence)
                 await _write_external_refs(graph_provider, builder, index, records, fence)
             written += len(edges)
             builder.edges.clear()
             builder.edge_context.clear()
             builder.external_refs_by_block.clear()
 
-        imports_work = [(block_id, fact) for record_id in sorted(reresolve)
-                        for block_id in index.blocks_by_record.get(record_id, ())
-                        for fact in index.rows[block_id].pending_edges]
-        await asyncio.to_thread(builder.resolve_imports, imports_work)
+        imports_work = record_work(index, reresolve)
+        await _off_loop(builder.resolve_imports, imports_work)
         builder.resolving = None
         del imports_work
+        guard("resolved")
+        guard("before writing")        # the last point at which a build over its reservation can still be bounded instead of written
         await flush(set())
 
         spill.seek(0)
-        for _ in _chunks(with_blocks, FULL_BUILD_CHUNK_FILES):
-            calls = await asyncio.to_thread(pickle.load, spill)
+        pending: dict[str, dict[str, list[dict]]] = {}
+        slices = 0
+        for chunk in _chunks([r for r in with_blocks if r not in unknown], FULL_BUILD_CHUNK_FILES):
+            # The parked batches hold every readable file in the order it was parked: a slice is the next chunk of them.
+            while not all(record_id in pending for record_id in chunk):
+                pending.update(await _off_loop(pickle.load, spill))
+            calls = {record_id: pending.pop(record_id) for record_id in chunk}
             for record_id, facts in calls.items():
-                for block_id in index.blocks_by_record.get(record_id, ()):
+                for block_id in (index.blocks_by_record[record_id] or ()):
                     index.rows[block_id] = replace(index.rows[block_id], pending_edges=facts.get(block_id, ()))
             records = set(calls)
-            await asyncio.to_thread(_resolve_calls, builder, index, records)
+            await _off_loop(_resolve_calls, builder, index, records)
+            # The slice's calls and edges are held now: a build over its reservation here is built bounded instead, at the same
+            # generation (its writes supersede what the earlier slices wrote: ``keep_newer``, and its final pass removes what it
+            # did not write).
+            guard("slice resolved")
             await flush(records)
             for record_id in records:
-                for block_id in index.blocks_by_record.get(record_id, ()):
+                for block_id in (index.blocks_by_record[record_id] or ()):
                     row = index.rows[block_id]
                     index.rows[block_id] = replace(row, pending_edges=_without_calls(row.pending_edges))
             builder.forget_per_file_lookups()
+            slices += 1
             del calls
 
     reresolve -= kept
@@ -3326,8 +3607,12 @@ async def _build_full_in_chunks(
         source_keys = _source_keys_for(index, reresolve)
         await fence()
         result.edges_removed = await _delete_previous_edges(
-            graph_provider, org_id, record_group_id, source_keys, builder.build_id
+            graph_provider, org_id, record_group_id, source_keys, builder.build_id,
+            # An edge of a later generation is a later owner's write; this build's own generation is its own lineage
+            # (a retry under the same lease). An edge with no generation (written before it existed) qualifies.
+            before_generation=generation + 1, fence=fence,
         )
+    result.skipped_files = sorted(kept)
     result.edges_written = written
     result.duration_s = time.monotonic() - started
     return result
@@ -3336,7 +3621,7 @@ async def _build_full_in_chunks(
 def _source_record(index: SymbolIndex, key: tuple[str, str, str]) -> str:
     """The file an edge starts in: its source block's, or the file itself (a TypeScript export)."""
     source = key[0].partition("/")[2]
-    return index.record_by_block.get(source, source)
+    return index.record_by_block[source] or source
 
 
 def _resolve_calls(builder: _Builder, index: SymbolIndex, records: set[str]) -> None:
@@ -3344,7 +3629,7 @@ def _resolve_calls(builder: _Builder, index: SymbolIndex, records: set[str]) -> 
     work = [
         (block_id, fact)
         for record_id in sorted(records)
-        for block_id in index.blocks_by_record.get(record_id, ())
+        for block_id in (index.blocks_by_record[record_id] or ())
         for fact in index.rows[block_id].pending_edges
     ]
     builder.result.pending_edges_seen += len(work)
@@ -3359,31 +3644,54 @@ async def _write_external_refs(graph_provider: IGraphDBProvider, builder: _Build
     list would add a write per block to each build. Compared with the stored list the scan read, so a stale one
     (Neo4j merges a re-projection) is cleared to [] and a missing one (Arango replaces the document) is written
     again; missing and empty are the same "no refs"."""
-    nodes = []
+    nodes: dict[str, dict[str, Any]] = {}
+    generation = builder.generation
     for record_id in sorted(record_ids):
-        for block_id in index.blocks_by_record.get(record_id, ()):
+        for block_id in (index.blocks_by_record[record_id] or ()):
             refs = sorted(builder.external_refs_by_block.get(block_id, ()))
-            row = index.rows.get(block_id)
+            row = index.rows[block_id]
             if refs != list(row.external_refs if row else ()):
-                nodes.append({"id": block_id, "externalRefs": refs})
-    builder.result.external_refs_written += len(nodes)
-    for chunk in _chunks(nodes):
+                nodes[block_id] = {"externalRefs": refs, "externalRefsGeneration": generation}
+    written = 0
+    keys = list(nodes)
+    for start in range(0, len(keys), _WRITE_CHUNK):
         await fence()
-        await graph_provider.batch_update_nodes(chunk, CollectionNames.BLOCKS.value)
+        # Written only while no later build has written the block's list (the generation is compared in the statement that writes, as
+        # for the edges): an owner whose lease lapsed between the fence above and this write cannot put its list over the new owner's.
+        written += len(await graph_provider.update_nodes_if(
+            CollectionNames.BLOCKS.value, {key: nodes[key] for key in keys[start:start + _WRITE_CHUNK]},
+            [Cond("externalRefsGeneration", NULL_OR_LE, generation)]))
+    builder.result.external_refs_written += written      # a sliced build writes a slice's blocks at a time
+
+
+def record_order(index: SymbolIndex, records: Iterable[str]) -> list[str]:
+    """The order a build resolves files in: by path, then record id. A bounded build resolves its units in it, so an edge that
+    several files' facts write (a Rust type's heritage, from each of its impls) keeps the same fact's data in both."""
+    return sorted(records, key=lambda r: (index.file_by_record[r] or "", r))
+
+
+def record_work(index: SymbolIndex, records: set[str]) -> list[tuple[str, dict]]:
+    """The facts of these records in the whole build's order: the files in ``record_order``, each file's blocks in block order."""
+    return [(b, f) for r in record_order(index, records) for b in (index.blocks_by_record[r] or ())
+            for f in index.rows[b].pending_edges]
 
 
 def _resolve(builder: _Builder, index: SymbolIndex, reresolve: set[str]) -> list[tuple]:
-    work = [
-        (block_id, fact)
-        for block_id, row in index.rows.items() if row.record_id in reresolve
-        for fact in row.pending_edges
-    ]
+    work = [(block_id, fact) for block_id, fact in record_work(index, reresolve)]
     builder.result.pending_edges_seen = len(work)
     builder.resolve_imports(work)
     builder.resolve_rest(work)
     builder.resolving = None
     builder.link_overrides(reresolve)
     return builder.prune_dangling()
+
+
+# Files whose facts are read and installed at a time: a whole repo's facts are never loaded in one call.
+_FACT_BATCH = 64
+# A file's facts are known only once read (a few blocks can carry up to CODE_BLOCK_MAX_FACTS each), so the first batch is small; it doubles
+# while a batch's facts stay under this many and halves when they do not, which keeps what one read holds before the guard looks bounded.
+_FACT_BATCH_START = 8
+_FACT_BATCH_FACTS = 100_000
 
 
 async def _load_facts(
@@ -3393,32 +3701,71 @@ async def _load_facts(
     record_ids: set[str],
     result: EdgeBuildResult,
     log: logging.Logger,
+    guard: Callable[..., None] | None = None,
+    park: Callable[[dict[str, dict[str, list[dict]]]], Awaitable[None]] | None = None,
+    order: list[str] | None = None,
 ) -> set[str]:
     """Swap the node residue for the blob's full facts on every re-resolved file.
 
+    With ``park``, a file's row keeps all its facts but its calls, and each batch's calls are handed to ``park``
+    instead of being held (a full build in slices resolves them later, a slice at a time); ``order`` is then the
+    order the files are read and parked in.
+
     Runs after the re-resolve set is chosen, which only needs what the nodes
     carry. Returns the files whose facts could not be read or predate code
-    metadata; the caller leaves their edges alone.
+    metadata; the caller leaves their edges alone. Read a batch of files at a
+    time, and ``guard`` (when given) is asked after each: a repo whose facts do
+    not fit is found out while loading, not after.
     """
-    loaded = await source.load(org_id, record_ids)
     unknown: set[str] = set()
-    for record_id in record_ids:
-        facts = loaded.get(record_id)
-        if facts is None or not facts.recognised:
-            result.facts_missing += 1
-            unknown.add(record_id)
-            log.warning(
-                "No usable stored facts for record %s; keeping its existing edges",
-                record_id,
-            )
-            continue
-        result.facts_loaded += 1
-        for block_id in index.blocks_by_record.get(record_id, ()):
-            index.rows[block_id] = replace(
-                index.rows[block_id], pending_edges=facts.pending_edges.get(block_id, [])
-            )
-        if facts.type_table:
-            index.type_table_by_record[record_id] = facts.type_table
+    ordered = order if order is not None else sorted(record_ids)
+    if guard is not None:
+        guard("facts begin")
+    done = 0
+    start, size = 0, min(_FACT_BATCH_START, _FACT_BATCH)
+    while start < len(ordered):
+        batch = ordered[start:start + size]
+        start += len(batch)
+        loaded = await source.load(org_id, set(batch))
+        held = sum(len(edges) for facts in loaded.values() for edges in facts.pending_edges.values())
+        size = min(_FACT_BATCH, size * 2) if held <= _FACT_BATCH_FACTS else max(1, size // 2)
+        parked: dict[str, dict[str, list[dict]]] = {}
+        for record_id in batch:
+            facts = loaded.get(record_id)
+            if facts is None or not facts.recognised:
+                result.facts_missing += 1
+                unknown.add(record_id)
+                log.warning(
+                    "No usable stored facts for record %s; keeping its existing edges",
+                    record_id,
+                )
+                continue
+            result.facts_loaded += 1
+            # A spilled index holds the unit's facts beside its rows (``pin``, dropped by ``unpin_all`` when the unit ends),
+            # so the rows table is not written after the scan; an in-memory one swaps the row, as it always did.
+            pin = getattr(index.rows, "pin", None)
+            for block_id in (index.blocks_by_record[record_id] or ()):
+                held = facts.pending_edges.get(block_id, [])
+                loaded_row = replace(index.rows[block_id], pending_edges=_without_calls(held) if park is not None else held)
+                if pin is not None:
+                    pin(block_id, loaded_row)
+                else:
+                    index.rows[block_id] = loaded_row
+            # A spilled index already holds the type table the pre-pass stored: writing the same table again, once per unit,
+            # would be a write to a table the partitions otherwise only read.
+            if facts.type_table and index.type_table_by_record[record_id] != facts.type_table:
+                index.type_table_by_record[record_id] = facts.type_table
+            if park is not None:
+                parked[record_id] = facts.pending_edges
+            done += 1
+            if guard is not None:      # per file: one fact-heavy file must not get a whole batch's memory before it is noticed
+                guard("facts", done, len(ordered))
+        del loaded
+        if park is not None:
+            await park(parked)
+        del parked
+        if guard is not None:
+            guard("facts loaded")
     return unknown
 
 
@@ -3489,7 +3836,7 @@ async def _names_changed_by(graph_provider: IGraphDBProvider, index: SymbolIndex
             names.update(module_refs_of_path(file_info.file_path))
             if not file_info.has_code_file:
                 # Nowhere to record its changes, so every name it defines.
-                names.update(index.names_by_record.get(record_id, ()))
+                names.update((index.names_by_record[record_id] or ()))
     return names
 
 
@@ -3547,7 +3894,7 @@ def _transitive_includers(index: SymbolIndex, changed_names: set[str]) -> set[st
     out: set[str] = set()
     for family, paths in by_family.items():
         hook = rules_for(family).includers
-        out.update(index.record_by_file[p] for p in (hook(index, paths) if hook else ()) if p in index.record_by_file)
+        out.update(index.record_by_file[p] for p in (hook(index, paths) if hook else ()) if index.record_by_file[p] is not None)
     return out
 
 
@@ -3564,13 +3911,28 @@ def _with_impl_partners(index: SymbolIndex, reresolve: set[str], touched: set[st
     names = _ImplNames.of(index)
     record = index.rows
     touched_impls = {name for name, blocks in names.impls.items() if any(record[b].record_id in touched for b in blocks)}
-    selected = set(reresolve) | {record[b].record_id for b in dropped_imports if b in record}
+    selected = set(reresolve) | {record[b].record_id for b in dropped_imports if (record[b] is not None)}
     for name in set(changed_names) | touched_impls:
         selected.update(record[b].record_id for linked in names.group(name) for b in names.types.get(linked, ()))
     type_names = {name for name, blocks in names.types.items() if any(record[b].record_id in selected for b in blocks)}
     for name in type_names:
         selected.update(record[b].record_id for linked in names.group(name) for b in names.impls.get(linked, ()))
     return selected
+
+
+def impl_owner_files(index: SymbolIndex, record_ids: set[str]) -> set[str]:
+    """The files that define the types the impls in ``record_ids`` name (Rust). An impl's heritage edge starts at the type it names, in the
+    type's file: a build that cannot read the impl's facts writes none of those edges, and the cleanup of the type's file would remove them,
+    so those files are left as they are (and owed) with the impl's."""
+    if not record_ids:
+        return set()
+    names = _ImplNames.of(index)
+    record = index.rows
+    owners: set[str] = set()
+    for name, blocks in names.impls.items():
+        if any(record[b].record_id in record_ids for b in blocks):
+            owners.update(record[b].record_id for linked in names.group(name) for b in names.types.get(linked, ()))
+    return owners
 
 
 async def _type_imports_dropped(graph_provider: IGraphDBProvider, index: SymbolIndex, imports: ImportResolution,
@@ -3580,7 +3942,7 @@ async def _type_imports_dropped(graph_provider: IGraphDBProvider, index: SymbolI
     for files whose family's impls name their type (`_with_impl_partners`)."""
     found: set[str] = set()
     for record_id in sorted(touched):
-        file_path = index.file_by_record.get(record_id)
+        file_path = index.file_by_record[record_id]
         family = lang_family(None, file_path)
         if not file_path or not rules_for(family).impl_blocks_name_their_type:
             continue
@@ -3593,11 +3955,16 @@ async def _type_imports_dropped(graph_provider: IGraphDBProvider, index: SymbolI
         if not before:
             continue
         now = {(imports.resolve(fact.get("qualifiedPrefix") or "", file_path, family), fact.get("toName"))
-               for block_id in index.blocks_by_record.get(record_id, ())
+               for block_id in (index.blocks_by_record[record_id] or ())
                for fact in index.rows[block_id].pending_edges
                if fact.get("relation") == RecordRelations.IMPORTS.value}
-        found.update(b for b in before if (index.file_by_block.get(b), index.rows[b].name) not in now)
+        found.update(b for b in before if (index.file_by_block[b], index.rows[b].name) not in now)
     return found
+
+
+def cleanup_only(index: SymbolIndex, record_ids: Iterable[str]) -> set[str]:
+    """The records among ``record_ids`` with no blocks (a file emptied since its edges were written): no facts to read, edges to remove."""
+    return {r for r in record_ids if r != "*" and index.blocks_by_record[r] is None}
 
 
 def _source_keys_for(index: SymbolIndex, record_ids: set[str]) -> list[str]:
@@ -3607,7 +3974,7 @@ def _source_keys_for(index: SymbolIndex, record_ids: set[str]) -> list[str]:
         keys.append(f"{CollectionNames.RECORDS.value}/{record_id}")
         keys.extend(
             f"{CollectionNames.BLOCKS.value}/{block_id}"
-            for block_id in index.blocks_by_record.get(record_id, ())
+            for block_id in (index.blocks_by_record[record_id] or ())
         )
     return keys
 
@@ -3647,15 +4014,36 @@ async def _records_pointing_into(
             if collection == CollectionNames.RECORDS.value:
                 found.add(ident)
             elif collection == CollectionNames.BLOCKS.value:
-                record_id = index.record_by_block.get(ident)
+                record_id = index.record_by_block[ident]
                 if record_id:
                     found.add(record_id)
     return found
 
 
+async def _write_edges_as_owner(graph_provider: IGraphDBProvider, edges: list[dict[str, Any]],
+                                fence: Callable[[], Awaitable[None]] | None = None) -> None:
+    """Write edges that never replace a newer build's. A store that refuses the write because another writer holds the edge (ArangoDB
+    error 1200 while a newer build's transaction is open) may be telling this build it is no longer the owner: ``fence`` says whether
+    it is (raising ``LeaseLostError`` when not). A build that still holds its lease gets the store's own error, so the failure is
+    recorded and retried by the normal policy."""
+    try:
+        await graph_provider.batch_upsert_node_relations(edges, keep_newer=True)
+    except Exception as exc:
+        await _fence_after_conflict(graph_provider, exc, fence)
+        raise
+
+
+async def _fence_after_conflict(graph_provider: IGraphDBProvider, exc: Exception,
+                                fence: Callable[[], Awaitable[None]] | None) -> None:
+    """After a write conflict, ask whether this build still owns its lease; ``fence`` raises ``LeaseLostError`` when it does not."""
+    if fence is not None and graph_provider.is_write_conflict(exc):
+        await fence()
+
+
 async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
                                  record_group_id: str, source_keys: list[str],
-                                 build_id: str) -> int:
+                                 build_id: str, before_generation: int | None = None,
+                                 fence: Callable[[], Awaitable[None]] | None = None) -> int:
     """Remove the code_graph edges sourced by the re-resolved files that this
     build (``build_id``) did not write.
 
@@ -3667,14 +4055,23 @@ async def _delete_previous_edges(graph_provider: IGraphDBProvider, org_id: str,
 
     removed = 0
     for chunk in _chunks(source_keys, 2000):
-        removed += await graph_provider.delete_edges_by_source_keys(
-            source_keys=chunk,
-            edge_collection=CollectionNames.RECORD_LINKS.value,
-            filters={
-                "source": CODE_GRAPH_SOURCE,
-                "orgId": org_id,
-                "recordGroupId": record_group_id,
-            },
-            exclude={"buildId": build_id},
-        )
+        if fence is not None:
+            await fence()
+        try:
+            removed += await graph_provider.delete_edges_by_source_keys(
+                source_keys=chunk,
+                edge_collection=CollectionNames.RECORD_LINKS.value,
+                filters={
+                    "source": CODE_GRAPH_SOURCE,
+                    "orgId": org_id,
+                    "recordGroupId": record_group_id,
+                },
+                exclude={"buildId": build_id},
+                # An owner whose lease lapsed mid-pass must not remove what the next owner has written since.
+                older_than={"buildGeneration": before_generation} if before_generation is not None else None,
+            )
+        except Exception as exc:
+            if before_generation is not None:
+                await _fence_after_conflict(graph_provider, exc, fence)
+            raise
     return removed

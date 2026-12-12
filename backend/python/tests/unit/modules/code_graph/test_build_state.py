@@ -1,4 +1,6 @@
 """A repo's build state: its rules, and how a build's settle survives races (O-3, O-5, O-6)."""
+import asyncio
+import contextlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -6,7 +8,6 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.modules.code_graph import build_state
 from app.modules.code_graph.build_state import (
-    REQUEST_IN_FLIGHT_MS,
     BuildOutcome,
     BuildState,
     BuildStateStore,
@@ -100,6 +101,13 @@ class TestRules:
         assert not is_due(BuildState(**stale, outcome=BuildOutcome.FAILED.value), 100_000)
         assert is_due(BuildState(**stale, outcome=BuildOutcome.RETRYING.value), 100_000)
 
+    def test_a_repository_an_older_release_refused_for_its_size_is_owed_at_once(self) -> None:
+        """No repository is refused for its size now. A row an older release left as ``too_large``, owed or not, with a day
+        of waiting still ahead if it kept it (a later change counted it again 24 hours later), is built at the next sweep."""
+        refused = BuildState(None, True, 0, next_attempt_at=100_000 + 24 * 3600_000, outcome=BuildOutcome.TOO_LARGE.value)
+        assert is_due(refused, 100_000)
+        assert is_due(BuildState(None, False, 0, outcome=BuildOutcome.TOO_LARGE.value), 100_000)    # v1.3.0 cleared the mark
+
     @pytest.mark.parametrize(("state", "status"), [
         (None, GraphStatus.NEVER_BUILT),
         (BuildState(None, True, 1), GraphStatus.NEVER_BUILT),
@@ -150,10 +158,25 @@ class TestReads:
         ])
         owed = await BuildStateStore(graph).all(owed_only=True)
         assert owed == [PendingBuild(ORG, CONN, REPO, BuildState(1000, True, 2000))]
-        query = graph.get_nodes_by_filters.await_args.kwargs
-        assert query["collection"] == CollectionNames.SYNC_POINTS.value
-        assert query["filters"] == {"syncDataPointType": "codeEdgeBuild",
-                                    "edgeBuildPending": True}
+        queries = [c.kwargs for c in graph.get_nodes_by_filters.await_args_list]
+        assert {q["collection"] for q in queries} == {CollectionNames.SYNC_POINTS.value}
+        # What is marked pending, and what an older release refused for its size and did not mark (the same row is listed once).
+        assert [q["filters"] for q in queries] == [
+            {"syncDataPointType": "codeEdgeBuild", "edgeBuildPending": True},
+            {"syncDataPointType": "codeEdgeBuild", "edgeBuildStatus": "too_large"}]
+
+    @pytest.mark.asyncio
+    async def test_a_repository_a_released_version_refused_for_its_size_is_owed_and_due(self) -> None:
+        """v1.0.0 to v1.3.0 settled ``too_large`` with ``edgeBuildPending`` false (unless a request came during the count), no counted
+        request id, and no next attempt. No size is refused now: the reconciler lists such a row and starts it."""
+        points = FakeSyncPoints()
+        points.points["repo-1/code-edge-build"] = {
+            "syncPointKey": "repo-1/code-edge-build", "syncDataPointType": "codeEdgeBuild", "orgId": ORG, "connectorId": CONN,
+            "edgeBuildStatus": "too_large", "edgeBuildPending": False, "edgeBuildNextAttemptAt": None, "lastEdgeBuildAt": 1000,
+            "edgeBuildLastError": "420000 blocks > 300000"}
+        owed = await _store(points).all(owed_only=True)
+        assert [(o.record_group_id, o.state.outcome) for o in owed] == [("repo-1", "too_large")]
+        assert is_due(owed[0].state, 10**12)
 
 
 class TestLifecycle:
@@ -250,65 +273,49 @@ class TestLifecycle:
         assert point["edgeBuildNextAttemptAt"] > 1000
 
     @pytest.mark.asyncio
-    async def test_too_large_is_reported_and_counted_again_a_day_later(self) -> None:
+    async def test_a_build_with_skipped_files_reports_partial_and_keeps_them_for_the_next_selection(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
         start = await store.begin(ORG, CONN, REPO, "l1")
-        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
-                                     started_at_ms=200, reason="400000 blocks")
+        await store.persist_selection(ORG, CONN, REPO, ["r2", "r1"])
+        assert (await store.read_or_empty(ORG, REPO)).selection == ("r1", "r2")
+        await store.settle_built(ORG, REPO, lease_token="l1", start=start, started_at_ms=200,
+                                 advance_watermark=True, full=False, skipped=["r9", "r3"])
         state = await store.read_or_empty(ORG, REPO)
-        assert graph_status(state) is GraphStatus.TOO_LARGE
-        assert state.last_error == "400000 blocks"
-        # Owed, so a raised limit builds it without waiting for a change to the repo; not before a day.
-        assert state.pending
-        assert not is_due(state, 200 + 23 * 3600_000)
-        assert is_due(state, 200 + 24 * 3600_000)
+        assert graph_status(state) is GraphStatus.PARTIAL
+        assert state.skipped == ("r3", "r9")
+        assert state.selection is None, "a completed build spends its persisted selection"
 
     @pytest.mark.asyncio
-    async def test_a_request_made_after_too_large_was_settled_waits_no_day(self) -> None:
-        """mark_requested keeps the daily deadline; the reconciler still serves the newer request, even when the
-        indexing service's clock is behind and stamps it before the count started."""
+    async def test_no_memory_is_a_wait_not_a_failure(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
-        start = await store.begin(ORG, CONN, REPO, "l1")
-        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
-                                     started_at_ms=5000, reason="400000 blocks")
-        await store.mark_requested(ORG, CONN, REPO, 4000)
+        await store.begin(ORG, CONN, REPO, "l1")
+        await store.settle_waiting(ORG, REPO, lease_token="l1", now_ms=1000, outcome=BuildOutcome.WAITING_ON_MEMORY,
+                                   reason="low")
         state = await store.read_or_empty(ORG, REPO)
-        assert state.next_attempt_at == 5000 + 24 * 3600_000
-        assert is_due(state, 4001 + REQUEST_IN_FLIGHT_MS)
+        assert graph_status(state) is GraphStatus.WAITING_ON_MEMORY
+        assert state.pending and state.attempts == 0
 
     @pytest.mark.asyncio
-    async def test_the_counted_request_waits_a_day_whatever_its_clock_says(self) -> None:
-        """The indexing service's clock ahead: the request the count served stamps after the count started."""
-        points = FakeSyncPoints()
-        store = _store(points)
-        await store.mark_requested(ORG, CONN, REPO, 300)
-        start = await store.begin(ORG, CONN, REPO, "l1")
-        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
-                                     started_at_ms=200, reason="400000 blocks")
-        state = await store.read_or_empty(ORG, REPO)
-        assert not is_due(state, 301 + REQUEST_IN_FLIGHT_MS)
-        assert not is_due(state, 200 + 23 * 3600_000)
-        assert is_due(state, 200 + 24 * 3600_000)
-
-    @pytest.mark.asyncio
-    async def test_a_request_made_while_too_large_was_counted_waits_no_day(self) -> None:
-        """A deletion may have shrunk the repo under the limit after it was counted."""
+    async def test_a_build_that_keeps_waiting_is_asked_less_often_and_a_build_that_gets_in_starts_over(self) -> None:
         points = FakeSyncPoints()
         store = _store(points)
         await store.mark_requested(ORG, CONN, REPO, 100)
+        gaps = []
+        waited = 0
+        for _ in range(7):
+            await store.begin(ORG, CONN, REPO, "l1")
+            await store.settle_waiting(ORG, REPO, lease_token="l1", now_ms=1000, outcome=BuildOutcome.WAITING_ON_MEMORY, reason="low", waited=waited)
+            state = await store.read_or_empty(ORG, REPO)
+            gaps.append(_point(points)["edgeBuildNextAttemptAt"] - 1000)
+            waited = state.waited_attempts
+        assert gaps == [60_000, 120_000, 240_000, 480_000, 600_000, 600_000, 600_000]
         start = await store.begin(ORG, CONN, REPO, "l1")
-        await store.mark_requested(ORG, CONN, REPO, 300)
-        await store.settle_too_large(ORG, REPO, lease_token="l1", start=start,
-                                     started_at_ms=200, reason="400000 blocks")
-        state = await store.read_or_empty(ORG, REPO)
-        assert graph_status(state) is GraphStatus.TOO_LARGE
-        assert state.pending
-        assert state.next_attempt_at is None
-        assert is_due(state, 301 + REQUEST_IN_FLIGHT_MS)
+        await store.settle_built(ORG, REPO, lease_token="l1", start=start, started_at_ms=200, advance_watermark=True, full=False)
+        assert (await store.read_or_empty(ORG, REPO)).waited_attempts == 0
 
     @pytest.mark.asyncio
     async def test_a_full_request_made_during_a_full_build_stays_owed(self) -> None:
@@ -320,3 +327,151 @@ class TestLifecycle:
         await store.settle_built(ORG, REPO, lease_token="l1", start=start, started_at_ms=5,
                                  advance_watermark=True, full=True)
         assert _point(points)["edgeBuildFullRequestId"] is not None
+
+
+class TestExpiredOwners:
+    @pytest.mark.asyncio
+    async def test_an_owner_that_stalled_in_begin_cannot_write_its_older_counter_over_a_later_build(self) -> None:
+        from app.modules.code_graph.edge_build_trigger import LeaseLostError
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.begin(ORG, CONN, REPO, "old")                    # generation 1
+        await store.settle_failed(ORG, REPO, lease_token="old", now_ms=0, error=ValueError())
+        stalled = _store(points)
+
+        async def later_builds() -> None:               # while the first owner pauses, two builds run and number 2 and 3
+            for token in ("b", "c"):
+                await store.begin(ORG, CONN, REPO, token)
+                await store.settle_failed(ORG, REPO, lease_token=token, now_ms=0, error=ValueError())
+
+        points.before_cas = later_builds
+        with pytest.raises(LeaseLostError):
+            await stalled.begin(ORG, CONN, REPO, "stalled")
+        assert (await store.read_or_empty(ORG, REPO)).generation == 3
+
+    @pytest.mark.asyncio
+    async def test_a_selection_is_written_only_while_the_lease_owns_the_state(self) -> None:
+        from app.modules.code_graph.edge_build_trigger import LeaseLostError
+        points = FakeSyncPoints()
+        store = _store(points)
+        await store.begin(ORG, CONN, REPO, "a")
+        await store.persist_selection(ORG, CONN, REPO, ["r2"], lease_token="a")
+        await store.begin(ORG, CONN, REPO, "b")                     # a took too long: b owns the state now
+        await store.persist_selection(ORG, CONN, REPO, ["r9"], lease_token="b")
+        with pytest.raises(LeaseLostError):
+            await store.persist_selection(ORG, CONN, REPO, ["r1"], lease_token="a")
+        assert (await store.read_or_empty(ORG, REPO)).selection == ("r9",)
+
+
+class _BothReadBeforeEitherWrites(FakeSyncPoints):
+    """Holds the first four state reads in pairs: both owners read before either writes, and both read again before either writes again."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+        self.gates = [asyncio.Event(), asyncio.Event()]
+        self.missing_seen, self.both_missing, self.create_calls = 0, asyncio.Event(), 0
+
+    async def get_nodes_by_filters(self, *args, **kwargs) -> list[dict]:
+        rows = await super().get_nodes_by_filters(*args, **kwargs)
+        self.reads += 1
+        if self.reads <= 4:
+            gate = self.gates[(self.reads - 1) // 2]
+            if self.reads % 2 == 0:
+                gate.set()
+            # the second pair only exists on a path that reads again before writing; a path that does not read twice is not held
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(gate.wait(), 30 if self.reads <= 2 else 0.3)
+        return rows
+
+    async def get_sync_point(self, key, collection, transaction=None, *, raise_on_error=False) -> dict | None:
+        found = await super().get_sync_point(key, collection, transaction, raise_on_error=raise_on_error)
+        if found is None:
+            # both owners hold their answer "missing" before either creates: the checkpoint the create has to be atomic across
+            self.missing_seen += 1
+            if self.missing_seen >= 2:
+                self.both_missing.set()
+            await asyncio.wait_for(self.both_missing.wait(), 30)
+        return found
+
+    async def create_sync_point_if_absent(self, *args, **kwargs) -> bool:
+        self.create_calls += 1
+        return await super().create_sync_point_if_absent(*args, **kwargs)
+
+
+class TestFirstClaimOfAMissingState:
+    @pytest.mark.asyncio
+    async def test_of_two_owners_that_both_see_no_state_exactly_one_gets_the_first_generation(self) -> None:
+        from app.modules.code_graph.edge_build_trigger import LeaseLostError
+        points = _BothReadBeforeEitherWrites()
+        points.edge_generation = 7
+        store = _store(points)
+        a, b = await asyncio.gather(store.begin(ORG, CONN, REPO, "lease-A"), store.begin(ORG, CONN, REPO, "lease-B"),
+                                    return_exceptions=True)
+        won = [r for r in (a, b) if not isinstance(r, BaseException)]
+        lost = [r for r in (a, b) if isinstance(r, LeaseLostError)]
+        assert len(won) == 1 and len(lost) == 1, (a, b)
+        assert points.create_calls == 2, "both owners must reach the create after seeing no state: the test did not hold the checkpoint"
+        assert won[0].generation == 8 and won[0].lease_token == _point(points)["edgeBuildLeaseToken"]
+
+
+class _TakenOverAfterTheClaim(FakeSyncPoints):
+    """Runs ``then`` once, right after a claim (a create or a compare-and-set) has been written: another owner begins before the first one reads back."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.then = None
+
+    async def _after(self) -> None:
+        hook, self.then = self.then, None
+        if hook is not None:
+            await hook()
+
+    async def create_sync_point_if_absent(self, *args, **kwargs) -> bool:
+        created = await super().create_sync_point_if_absent(*args, **kwargs)
+        await self._after()
+        return created
+
+    async def update_sync_point_if(self, *args, **kwargs) -> bool:
+        applied = await super().update_sync_point_if(*args, **kwargs)
+        await self._after()
+        return applied
+
+
+class TestAClaimIsTheOwnersOwn:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("marked", [False, True], ids=["no state", "marked by a request"])
+    async def test_an_owner_taken_over_right_after_its_claim_is_not_handed_the_new_owners_generation(self, marked) -> None:
+        from app.modules.code_graph.edge_build_trigger import LeaseLostError
+        points = _TakenOverAfterTheClaim()
+        a, b = _store(points), _store(points)
+        if marked:
+            await a.mark_requested(ORG, CONN, REPO, 1)
+        taken: list[BuildState] = []
+
+        async def b_begins() -> None:
+            taken.append(await b.begin(ORG, CONN, REPO, "lease-B"))
+
+        points.then = b_begins
+        with pytest.raises(LeaseLostError):
+            await a.begin(ORG, CONN, REPO, "lease-A")
+        assert taken and taken[0].lease_token == "lease-B" and taken[0].generation == 2
+
+
+class TestFirstClaim:
+    @pytest.mark.asyncio
+    async def test_a_first_begin_that_meets_a_request_mark_goes_on_to_claim_it(self) -> None:
+        """No state exists when ``begin`` reads, and a request marks it before ``begin`` creates it: the point is then a mark and no
+        owner's, so the build claims it (compare-and-set on the empty owner) and does not stop as if another build held it."""
+        points = FakeSyncPoints()
+        store, other = _store(points), _store(points)
+        create = points.create_sync_point_if_absent
+
+        async def mark_then_create(*args, **kwargs):  # noqa: ANN202
+            points.create_sync_point_if_absent = create
+            await other.mark_requested(ORG, CONN, REPO, 100)
+            return await create(*args, **kwargs)
+
+        points.create_sync_point_if_absent = mark_then_create
+        state = await store.begin(ORG, CONN, REPO, "lease-A")
+        assert (state.lease_token, state.generation, state.pending) == ("lease-A", 1, True)
