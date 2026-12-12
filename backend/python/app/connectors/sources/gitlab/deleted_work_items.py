@@ -788,7 +788,8 @@ class DeletedWorkItems:
 
     async def _d_batch(self, run: _Run, batch: list[int]) -> bool:
         """One batch. A 404 is a first one: it waits in ``confirm`` for step 4 of a run 15 minutes later.
-        ``False``: the sweep ends for this run with the cursor before the batch (``confirm`` or ``retry`` is full)."""
+        ``False``: the sweep ends for this run (``confirm`` or ``retry`` is full). A batch cut short (that, or a stop)
+        leaves the cursor after its last item handled, so the next run goes on from there."""
         s, idx = run.s, run.index
         present = await self._present(run, batch)
         if present is None:
@@ -796,25 +797,35 @@ class DeletedWorkItems:
             return True
         self._seen(run, present)
         pending = {iid for iid, _ in s["confirm"]}
-        for iid in batch:
-            if iid in present or iid in pending:
-                continue
-            row = idx.row(iid)
-            if row is None or self._held(run, row[2]):
-                continue
-            if len(s["confirm"]) >= DELETION_CONFIRM_MAX:
-                run.confirm_full = True
-                return False
-            if len(s["retry"]) >= DELETION_RETRY_MAX:
-                return False
-            outcome = await self._get(run, iid)
-            if outcome == "gone":
-                s["confirm"] = [*s["confirm"], [iid, self.clock.now_ms()]]   # the GET's time
-                run.first_404s += 1
-            elif outcome == "there":
-                run.found += 1
-            elif outcome == "retry" and iid not in s["retry"]:
-                s["retry"] = [*s["retry"], iid]
+        handled: int | None = None          # the last iid of the batch that needs nothing more in this pass
+        try:
+            for iid in batch:
+                if iid in present or iid in pending:
+                    handled = iid
+                    continue
+                row = idx.row(iid)
+                if row is None or self._held(run, row[2]):
+                    handled = iid
+                    continue
+                if len(s["confirm"]) >= DELETION_CONFIRM_MAX:
+                    run.confirm_full = True
+                    return False
+                if len(s["retry"]) >= DELETION_RETRY_MAX:
+                    return False
+                outcome = await self._get(run, iid)
+                if outcome == "gone":
+                    s["confirm"] = [*s["confirm"], [iid, self.clock.now_ms()]]   # the GET's time
+                    run.first_404s += 1
+                elif outcome == "there":
+                    run.found += 1
+                elif outcome == "retry" and iid not in s["retry"]:
+                    s["retry"] = [*s["retry"], iid]
+                handled = iid
+        finally:
+            # A batch cut short keeps what it did: slow lookups that fail would otherwise end every run inside the
+            # same batch, and the items after it would never be checked.
+            if handled is not None and handled != batch[-1]:
+                s["dcur"] = handled
         return True
 
     async def _present(self, run: _Run, batch: list[int]) -> set[int] | None:

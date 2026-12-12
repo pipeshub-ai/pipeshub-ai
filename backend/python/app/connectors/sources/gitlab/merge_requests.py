@@ -127,10 +127,11 @@ class MergeRequestsSync:
         async def ingest(items: list[Any]) -> bool:
             # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
             failed = FailedItems()
-            stored = await self.store_listed(project_id, items, {}, failed, keep_partial=False)
-            if failed.count:
-                c.note_sync_problem(f"{failed.count} merge request(s) of project {project_id} could not be synced")
-            return stored
+            try:
+                return await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            finally:        # also when the check stops mid-batch: an earlier item's failure is still reported
+                if failed.count:
+                    c.note_sync_problem(f"{failed.count} merge request(s) of project {project_id} could not be synced")
 
         c.deletion_checks.schedule(
             c.deleted_merge_requests, project_id, created_after=created_after, created_before=created_before,

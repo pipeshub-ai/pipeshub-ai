@@ -637,16 +637,31 @@ class TestRunOutcome:
     async def test_a_call_under_a_policy_gets_its_budget_and_leaves_the_rate_limit_mark_alone(self) -> None:
         c, runtime = _make_runtime()
         limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
-        inner = AsyncMock(return_value=limited)
-        runtime._call_with_auth_retry = inner
-        with call_policy(CallPolicy(60.0, lambda: None)):
+
+        async def slow() -> GitLabResponse:
+            await asyncio.sleep(30)
+            return limited
+
+        with call_policy(CallPolicy(0.05, lambda: None)):
             await runtime.call_with_auth_retry(MagicMock(return_value=limited))
-            await runtime.call_with_auth_retry(MagicMock(return_value=limited), timeout=20.0)
-        assert [call.kwargs["timeout"] for call in inner.call_args_list] == [60.0, 20.0]
-        assert all(call.kwargs["flag_rate_limit"] is False for call in inner.call_args_list)
+            timed_out = await asyncio.wait_for(runtime.call_with_auth_retry(slow), 5)
+        assert timed_out.success is False and timed_out.status_code == 504
         assert c.run_state.rate_limited is False
         await runtime.call_with_auth_retry(MagicMock(return_value=limited))       # outside the policy: as before
-        assert inner.call_args_list[-1].kwargs["timeout"] is None and c.run_state.rate_limited is True
+        assert c.run_state.rate_limited is True
+
+    @pytest.mark.parametrize("refreshed", [True, False])
+    async def test_no_attempt_after_a_refused_one_starts_once_the_policy_says_stop(self, refreshed: bool) -> None:
+        """The retry after a token refresh, and the credential check after a refresh that failed, are attempts too."""
+        refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
+        c, runtime = self._signed_out(MagicMock(return_value=refused))
+        runtime.force_refresh_oauth_token = AsyncMock(return_value=refreshed)
+        runtime._cannot_refresh = "no refresh token"
+        op = MagicMock(return_value=refused)
+        with call_policy(CallPolicy(60.0, lambda: "deadline" if op.call_count else None)), \
+                pytest.raises(CallsStopped):
+            await runtime.call_with_auth_retry(op)
+        assert op.call_count == 1 and c.data_source.get_user.call_count == 0
 
     async def test_no_call_starts_under_a_policy_that_says_stop(self) -> None:
         _, runtime = _make_runtime()

@@ -217,6 +217,38 @@ async def test_a_come_back_whose_reads_reach_the_deadline_stops_the_check_and_is
     assert web_issue_ids(1, 2, 3) <= set(db.by_type("TICKET"))
 
 
+async def test_an_earlier_come_back_failure_is_reported_when_the_check_then_stops(harness, gitlab, db, monkeypatch) -> None:
+    """Two items come back: the first one's attachments fail, then the deadline passes while the second is built.
+    The stop drops the batch, and the first item's failure is still reported."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+    from app.connectors.sources.gitlab.issues import IssuesSync
+
+    build_acme(gitlab)
+    _issues(gitlab, 1, 2)
+    await harness.sync()
+    gitlab.add_issue(WEB, 3, "Came back", OLD, created_at=OLD)
+    gitlab.add_issue(WEB, 4, "Came back too", OLD, created_at=OLD)
+    real = IssuesSync._issue_attachment_records
+
+    with monkeypatch.context() as m:
+        def past_the_deadline(self, run, res) -> None:
+            raise deletions.CheckStopped("deadline")
+
+        async def failing_then_late(self, item, record) -> object:
+            if getattr(item, "iid", None) == 3:
+                raise RuntimeError("upload read failed")
+            if getattr(item, "iid", None) == 4:
+                m.setattr(deletions.DeletedWorkItems, "_check_stop", past_the_deadline)
+            return await real(self, item, record)
+
+        m.setattr(IssuesSync, "_issue_attachment_records", failing_then_late)
+        connector = await harness.sync_incomplete()
+    assert not web_issue_ids(3, 4) & set(db.by_type("TICKET"))
+    assert any("could not be synced" in p for p in connector.sync_problems)
+    await harness.sync()
+    assert web_issue_ids(1, 2, 3, 4) <= set(db.by_type("TICKET"))
+
+
 async def test_a_check_an_earlier_sync_queued_does_not_run_in_the_next(harness, gitlab) -> None:
     """A sync was stopped after a listing queued its check; the next sync's listing fails, so it queues none: the old
     check (with the old sync's listing and bounds) must not run."""

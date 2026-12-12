@@ -351,6 +351,12 @@ class RuntimeHelper:
         python-gitlab's per-request timeout; we cannot cancel it.
         """
         budget = timeout if timeout is not None else _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS
+        policy = _CALL_POLICY.get()
+        if policy is not None:          # every attempt: the first, the one after a refresh, the credential check
+            cause = policy.stop()
+            if cause:
+                raise CallsStopped(cause)
+            budget = min(budget, policy.timeout)
         label = op_label or getattr(op, "__name__", "<gitlab op>")
 
         if inspect.iscoroutinefunction(op):
@@ -401,14 +407,9 @@ class RuntimeHelper:
         A 429 marks the run rate-limited, so it sends no notice for what the limit cut off.
         ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
         and must not silence the run's notices.
-        Inside ``call_policy`` the policy's budget and stop rule apply, and the mark is left alone.
+        Inside ``call_policy`` the mark is left alone, and each attempt keeps the policy's budget and stop rule.
         """
-        policy = _CALL_POLICY.get()
-        if policy is not None:
-            cause = policy.stop()
-            if cause:
-                raise CallsStopped(cause)
-            timeout = policy.timeout if timeout is None else min(timeout, policy.timeout)
+        if _CALL_POLICY.get() is not None:
             flag_rate_limit = False
         response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=flag_rate_limit)
         if flag_rate_limit and response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:

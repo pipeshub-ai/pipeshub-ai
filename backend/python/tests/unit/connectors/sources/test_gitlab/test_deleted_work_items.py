@@ -1548,16 +1548,38 @@ async def test_the_release_is_reported_when_the_first_run_past_24_hours_is_cut_s
     assert len(_released(h)) == 1
 
 
+async def test_slow_failing_lookups_do_not_hold_the_sweep_inside_one_batch() -> None:
+    """100 items GitLab does not show answer each lookup with a 500 after 10 s, so the deadline cuts every run inside
+    their batch. Each run goes on where the last one stopped, and a deleted item past them gets its first 404."""
+    h = stored_world(300)
+    h.world.delete(*range(1, 101), 250)
+
+    def slow_500(name: str, kw: dict) -> object:
+        if name == "get_issue" and kw["iid"] <= 100:
+            h.clock.t += 10
+            return fail(500)
+        return None
+
+    h.world.fault_when.append(slow_500)
+    for _ in range(8):
+        await h.run()
+        h.clock.advance(3600)
+        if 250 in [i for i, _ in h.state()["confirm"]] or 250 in h.store.removed:
+            break
+    assert 250 in [i for i, _ in h.state()["confirm"]] or h.store.removed == [250]
+    assert not set(h.store.removed) & set(range(1, 101))
+
+
 async def test_the_retry_queue_never_grows_past_its_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     """A batch holds 100 items whose lookups fail and the queue's bound is 50: the queue stops at its bound, the
-    cursor stays before that batch, and a merge of two runs' queues keeps the bound too."""
+    cursor stays after the last item looked up, and a merge of two runs' queues keeps the bound too."""
     h = stored_world(400)
     h.world.delete(*range(1, 101))
     h.world.fault_when.append(lambda name, kw: fail(500) if name == "get_issue" else None)
     with monkeypatch.context() as m:
         m.setattr(dwi, "DELETION_RETRY_MAX", 50)
         await h.run()
-    assert len(h.state()["retry"]) == 50 and h.state()["dcur"] == 0
+    assert len(h.state()["retry"]) == 50 and h.state()["dcur"] == 50
     s = default_state()
     merged = merge_states({**s, "retry": list(range(200))}, {**s, "retry": list(range(200, 400))}, s)
     assert len(merged["retry"]) == dwi.DELETION_RETRY_MAX

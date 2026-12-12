@@ -138,10 +138,11 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
             # and a throwaway watermark so it never moves a checkpoint.
             # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
             failed = FailedItems()
-            stored = await self.store_listed(project_id, items, {}, failed, keep_partial=False)
-            if failed.count:
-                c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
-            return stored
+            try:
+                return await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            finally:        # also when the check stops mid-batch: an earlier item's failure is still reported
+                if failed.count:
+                    c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
 
         c.deletion_checks.schedule(
             c.deleted_issues, project_id, created_after=created_after, created_before=created_before,
