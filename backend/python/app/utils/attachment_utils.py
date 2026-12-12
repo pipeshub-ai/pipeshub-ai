@@ -70,13 +70,13 @@ async def _chat_attachments_readable(
     for row in rows or []:
         record_id, vrid = row.get("id") or row.get("_key"), row.get("virtualRecordId")
         if (
-            record_id and vrid not in readable and is_chat_attachment(row, org_id)
+            record_id and (vrid not in readable or record_id < readable[vrid]) and is_chat_attachment(row, org_id)
             and await access.can_read_chat_content(
                 graph_provider, user_id=user_id, org_id=org_id, record=record_id,
                 conversation_id=conversation_id, acl_version=acl_version,
             )
         ):
-            readable[vrid] = record_id
+            keep_smallest(readable, vrid, record_id)  # the smallest copy the reader may read, whatever order the rows come in
     return readable
 
 
