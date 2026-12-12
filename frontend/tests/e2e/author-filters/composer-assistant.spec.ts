@@ -78,8 +78,8 @@ test.describe('Composer filters in the assistant @smoke', () => {
 
   test('a large org: the list stays about five rows high and says only the first 20 are listed', async ({ page }) => {
     await serveComposerWorld(page);
-    // A full page from the lookup: 15 linked people (three with a stored "(Unlicensed)" suffix), then 5 members.
-    const names = ['Nishchay Sharma (Unlicensed)', 'Ayushman Tiwari (Unlicensed)', 'Kushagra Tiwari (Unlicensed)'];
+    // A full page from the lookup: 15 linked people (three with a "(Contractor)" suffix), then 5 members.
+    const names = ['Asha Rao (Contractor)', 'Ben Ortiz (Contractor)', 'Kai Moreno (Contractor)'];
     const page20 = Array.from({ length: 20 }, (_, i) => ({
       id: `u-${i}`, name: names[i] ?? `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false, linked: i < 15,
     }));
@@ -88,7 +88,7 @@ test.describe('Composer filters in the assistant @smoke', () => {
     await page.goto('/chat');
     await openFilters(page);
     const list = filtersPanel(page).getByRole('listbox');
-    await expect(list.getByRole('option', { name: 'Nishchay Sharma (Unlicensed)' })).toBeVisible();
+    await expect(list.getByRole('option', { name: 'Asha Rao (Contractor)' })).toBeVisible();
     await shoot(page, 'composer-large-org');
 
     // About five rows (--space-9 * 5 + --space-7 is 360px): the list scrolls; the popover does not fill the screen.
@@ -99,7 +99,7 @@ test.describe('Composer filters in the assistant @smoke', () => {
     expect(panel!.height).toBeLessThan(page.viewportSize()!.height / 2 + 120);
 
     // Initials skip the suffix.
-    await expect(list.getByRole('option', { name: 'Nishchay Sharma (Unlicensed)' })).toContainText('NS');
+    await expect(list.getByRole('option', { name: 'Asha Rao (Contractor)' })).toContainText('AR');
 
     const note = filtersPanel(page).getByText('Showing the first 20 people. Type a name to find others.');
     await note.scrollIntoViewIfNeeded();

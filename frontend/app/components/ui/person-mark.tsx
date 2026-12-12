@@ -9,7 +9,7 @@ const STARTS_WITH_LETTER = new RegExp('^\\p{L}', 'u');
 /** One or two initials from a display name. Never derived from an email. */
 export function initialsOf(name: string): string {
   const all = name.trim().split(/\s+/).filter(Boolean);
-  // Words that start with a letter: a suffix such as "(Unlicensed)" or "-" gives no initial, unless no word does.
+  // Words that start with a letter: a suffix such as "(Contractor)" or "-" gives no initial, unless no word does.
   const lettered = all.filter((w) => STARTS_WITH_LETTER.test(w));
   const words = lettered.length > 0 ? lettered : all;
   if (words.length === 0) return '';
