@@ -8035,6 +8035,12 @@
       "refusedNotAllowed": "Only the person this task runs for can change what it sends. You can allow or deny it as asked.",
       "refusedNotOffered": "This request can't be edited. Allow or deny it as asked."
     },
+    "notApprovable": {
+      "sharedSources": "This chat is shared, and this answer used sources not everyone here can open, so the action can't run here.",
+      "sharedAnswer": "This would pass on an answer someone shared only with you, so the action can't run here.",
+      "sharedSkill": "This chat is shared, and this answer used sources not everyone here can open, so the skill can't be saved here.",
+      "refused": "This action can't run from this chat. You can deny it."
+    },
     "externalPolicy": {
       "why": "Your organization's policy system asked for a person to approve this. Nothing happens until you decide."
     },
@@ -9678,6 +9684,7 @@
       "files_one": "Edited {{count}} file",
       "files_other": "Edited {{count}} files",
       "askedYou": "Asked you a question",
+      "askedName": "Asked {{name}} a question",
       "approvals_one": "{{count}} approval",
       "approvals_other": "{{count}} approvals",
       "costSoFar": "{{cost}} so far"

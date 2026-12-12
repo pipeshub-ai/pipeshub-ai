@@ -25,6 +25,7 @@ from app.agents.constants.toolset_constants import get_toolset_tool_rules_path
 from app.harness.approvals import approval_policy, engine_guarded
 from app.harness.assembly.assembler import PipesHubRuntimeAssembler
 from app.harness.labels import SessionSourceLedger
+from app.harness.not_approvable import NotApprovableAsks
 from app.harness.tool_rules import ToolRulesPolicy
 from harness_core.effects.flow import (
     ENGINE_WRITES_RULE,
@@ -81,7 +82,9 @@ async def _chain(
     assembler = PipesHubRuntimeAssembler(services, model_factory=w.model_factory(port))
     runtime = await w.first_use(await assembler.build(w.claim(w.pinned_spec(tool_ids=[tool_id]))))
     await refresh_policy(runtime.approval)
-    rules = runtime.approval
+    # 8f: the card's own check is outermost; under it, the rules as before.
+    assert isinstance(runtime.approval, NotApprovableAsks), type(runtime.approval)
+    rules = runtime.approval.base
     while not isinstance(rules, ToolRulesPolicy):
         assert isinstance(rules, FlowGuardedPolicy), type(rules)
         rules = rules.base

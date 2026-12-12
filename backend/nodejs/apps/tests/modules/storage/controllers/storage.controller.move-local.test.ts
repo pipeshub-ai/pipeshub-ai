@@ -11,9 +11,13 @@ import LocalStorageAdapter from '../../../../src/modules/storage/providers/local
 import { DocumentModel } from '../../../../src/modules/storage/schema/document.schema'
 import { StorageNotFoundError } from '../../../../src/libs/errors/storage.errors'
 import { ConflictError } from '../../../../src/libs/errors/http.errors'
+import { itAsOrg } from '../../../helpers/request-org-context'
 
 // moveTreeLocal on a real folder: the directory is really renamed and the
 // rows are written from where each document's folder really is afterwards.
+
+// The document store acts for the org the request runs as: every move here is org1's.
+const it = itAsOrg('org1')
 describe('StorageController.moveTreeLocal on disk', () => {
   let mount: string
   let local: LocalStorageAdapter

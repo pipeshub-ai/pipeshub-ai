@@ -656,6 +656,32 @@ def _without_reread(first: OcrPage, threshold: float) -> str:
     return "unsupported_script" if any(_suspect(line) for line in first.lines) else "low_confidence"
 
 
+def _log_pages(result: OcrResult, page_numbers: Sequence[int]) -> None:
+    """One line per document read: how many pages, and how many of them were not read or read in part, by reason
+    (``memory_limit``, ``timed_out``, ``image_too_large`` from the renderer, a script, or ``not_read`` for a page that
+    failed with none). Counts only."""
+    reasons = dict(result.unread)
+    counts: dict[str, int] = {}
+    for number in result.failed_pages:
+        key = reasons.get(number, "not_read")
+        counts[key] = counts.get(key, 0) + 1
+    kept = {p.page_number for p in result.pages}
+    for number, reason in result.unread:
+        if number in kept:
+            counts[f"partial_{reason}"] = counts.get(f"partial_{reason}", 0) + 1
+    if not counts:
+        return
+    lost = any(key in counts for key in ("memory_limit", "timed_out", "not_read", "image_too_large", "unreadable_page"))
+    logger.log(
+        logging.WARNING if lost else logging.INFO,
+        "ocr.engine_pages",
+        extra={
+            "pages": len(set(page_numbers)), "pages_read": len(kept),
+            "page_reasons": ",".join(f"{key}:{value}" for key, value in sorted(counts.items())),
+        },
+    )
+
+
 class CpuOcrProvider:
     """``OcrProvider`` for ``cpu_local``."""
 
@@ -675,15 +701,25 @@ class CpuOcrProvider:
         return OcrIdentity.of("cpu_local", "cpu-chain", "3", **parts)
 
     async def _run(self, fn: Any, pdf: bytes, pages: Sequence[int], timeout_s: float, *extra: object) -> OcrResult:  # noqa: ANN401
+        from app.modules.ocr.pipeline import current_debt, engine_job
         from app.modules.parsers import parse_pool
         from app.services.resource_governor.kinds import ParseKind
 
+        # The worker marks the document's debt paid while the engine is in memory, and owed again when the job ends.
         return await parse_pool.submit(
-            fn, pdf, list(pages), self._limits, timeout_s, *extra, label=f"ocr-{fn.__name__}", size=len(pdf),
-            timeout=timeout_s + self._limits.page_timeout_s + 30.0, kind=ParseKind.OCR,
+            engine_job, current_debt(), fn, pdf, list(pages), self._limits, timeout_s, *extra,
+            label=f"ocr-{fn.__name__}", size=len(pdf), timeout=timeout_s + self._limits.page_timeout_s + 30.0,
+            kind=ParseKind.OCR,
         )
 
     async def recognize(
+        self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
+    ) -> OcrResult:
+        result = await self._recognize(pdf, page_numbers, timeout_s=timeout_s, script=script)
+        _log_pages(result, page_numbers)
+        return result
+
+    async def _recognize(
         self, pdf: bytes, page_numbers: Sequence[int], *, timeout_s: float, script: str | None = None
     ) -> OcrResult:
         started = time.monotonic()

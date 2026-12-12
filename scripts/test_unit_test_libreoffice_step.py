@@ -114,6 +114,11 @@ class LibreOfficeStepTest(unittest.TestCase):
         _, done, calls = self._run(lists=False, mirror_list=True, attempt=1, refresh=1, network=6)
         self.assertEqual(calls, ["update", "download", "update", "download"], done.stdout)
 
+    def test_the_mirror_fallback_refreshes_the_stale_lists_the_image_shipped(self) -> None:
+        """The image has lists, but they name versions the archive replaced: the retry refreshes them anyway."""
+        _, done, calls = self._run(lists=True, mirror_list=True, attempt=1, refresh=1, network=6)
+        self.assertEqual(calls, ["download", "update", "download"], done.stdout)
+
     def test_a_cache_with_every_package_installs_without_the_network(self) -> None:
         _, done, calls = self._run(lists=True, mirror_list=True, cached=("libreoffice-core.deb",), cached_rc=0)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

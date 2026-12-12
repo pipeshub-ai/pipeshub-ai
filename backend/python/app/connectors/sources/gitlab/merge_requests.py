@@ -48,8 +48,25 @@ from app.utils.time_conversion import datetime_to_epoch_ms, parse_timestamp, str
 from app.models.blocks import wire_block_group_parent_children
 
 from .common.utils import parse_item_id_from_url
+from .deleted_work_items import listed_iids
 from .issues import count_failed_work_item
 from .models import GitlabLiterals, RecordUpdate
+
+# Each commit's title and message in a merge request's record, in UTF-8 bytes, so 250 commits of real text keep it
+# under about 3 MB.
+# shortcut: JSON escaping grows the cut text: 250 messages of quotes or backslashes reach 3.19 MB, and of control
+# characters only (6 bytes each once escaped) 4.19 MB; count escaped bytes if such messages turn up.
+MR_COMMIT_MESSAGE_BYTES = 1_000
+MR_COMMIT_MESSAGE_CUT = "\n\n[commit message cut: the rest is not indexed]"
+
+
+def _cut_commit_message(text: str) -> str:
+    """The caller redacts first: cutting first could leave half a secret that redaction no longer matches."""
+    raw = text.encode("utf-8")
+    if len(raw) <= MR_COMMIT_MESSAGE_BYTES:
+        return text
+    return raw[:MR_COMMIT_MESSAGE_BYTES].decode("utf-8", "ignore") + MR_COMMIT_MESSAGE_CUT
+
 
 # A draft is an opened merge request; a locked one is still open, its
 # discussion frozen. Closed means dropped without merging.
@@ -110,16 +127,9 @@ class MergeRequestsSync:
         # ``IssuesSync.process_new_records``.
         watermarks: dict[str, int] = {}
         failed = FailedItems()
-        for i in range(0, len(all_prs), c.batch_size):
-            batch_records = await self._build_pr_records(all_prs[i : i + c.batch_size], failed)
-            if not await c.issues.process_new_records(batch_records, watermarks):
-                self.logger.warning(
-                    "Merge request batch failed for project %s at offset %s; stopping so the "
-                    "checkpoint stays behind the failure instead of skipping past it.",
-                    project_id, i,
-                )
-                c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
-                return
+        if not await self.store_listed(project_id, all_prs, watermarks, failed):
+            c.note_sync_problem(f"merge requests of project {project_id}: a batch could not be stored")
+            return
         if failed.count:
             self.logger.warning(
                 "%s merge request(s) in project %s could not be fully synced; the checkpoint "
@@ -129,18 +139,46 @@ class MergeRequestsSync:
             c.note_sync_problem(f"{failed.count} merge request(s) of project {project_id} could not be synced")
         for group_id, last_sync_time in watermarks.items():
             await c.issues._update_sync_checkpoint(group_id, failed.checkpoint(last_sync_time))
-        await c.deleted_merge_requests.reconcile(
-            project_id, listed=all_prs,
-            listed_everything=since_dt is None and updated_before is None,
-            created_after=created_after, created_before=created_before,
+
+        async def ingest(items: list[Any]) -> bool:
+            # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
+            failed = FailedItems()
+            try:
+                return await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            finally:        # also when the check stops mid-batch: an earlier item's failure is still reported
+                if failed.count:
+                    c.note_sync_problem(f"{failed.count} merge request(s) of project {project_id} could not be synced")
+
+        c.deletion_checks.schedule(
+            c.deleted_merge_requests, project_id, created_after=created_after, created_before=created_before,
+            modified_after=filter_after, modified_before=filter_before, ingest=ingest,
+            listed=listed_iids(all_prs),
         )
+
+    async def store_listed(
+        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems,
+        *, keep_partial: bool = True,
+    ) -> bool:
+        """Build and store merge requests read from GitLab; see ``IssuesSync.store_listed``."""
+        c = self.c
+        for i in range(0, len(items), c.batch_size):
+            batch_records = await self._build_pr_records(items[i : i + c.batch_size], failed, keep_partial=keep_partial)
+            if not await c.issues.process_new_records(batch_records, watermarks):
+                self.logger.warning(
+                    "Merge request batch failed for project %s at offset %s; stopping so the "
+                    "checkpoint stays behind the failure instead of skipping past it.",
+                    project_id, i,
+                )
+                return False
+            c.deleted_merge_requests.note_stored(project_id, batch_records)
+        return True
 
     # ------------------------------------------------------------------
     # Record building
     # ------------------------------------------------------------------
 
     async def _build_pr_records(
-        self, prs_batch: list[Any], failed: FailedItems | None = None
+        self, prs_batch: list[Any], failed: FailedItems | None = None, *, keep_partial: bool = True
     ) -> list[RecordUpdate]:
         """Build PullRequestRecord + attachment records from a batch of GitLab MRs.
 
@@ -172,6 +210,8 @@ class MergeRequestsSync:
                     getattr(pr, "iid", "?"), getattr(pr, "project_id", "?"), e,
                 )
                 count_failed_work_item(failed, pr)
+                if not keep_partial:
+                    record_updates_batch.pop()
                 continue
             # Attachments follow the parent MR's indexing flag
             if not mrs_enabled:
@@ -341,7 +381,7 @@ class MergeRequestsSync:
         list_remaining_attachments.extend(remaining_attachments)
 
         mr_commits_res = await c.runtime.ds_call(
-            c.data_source.list_merge_requests_commits, project_id=project_id, mr_iid=mr_number, get_all=True,
+            c.data_source.list_merge_requests_commits, project_id=project_id, mr_iid=mr_number,
         )
         if not mr_commits_res.success:
             raise_for_stream_fetch(
@@ -352,11 +392,11 @@ class MergeRequestsSync:
                 message=mr_commits_res.error,
             )
 
-        mr_commits = mr_commits_res.data or []
+        # Already a plain list, read in the worker; never truth-test or iterate a lazy GitLab list here.
+        commits_data = mr_commits_res.data or {}
+        mr_commits = commits_data.get("commits") or []
         commits_block_start = block_number
         for commit in mr_commits:
-            commit_message = getattr(commit, "message", "")
-            commit_title = getattr(commit, "title", "")
             commit_web_url = getattr(commit, "web_url", "")
             commit_id = getattr(commit, "id", "")
             commit_committed_date = getattr(commit, "committed_date", "")
@@ -367,13 +407,27 @@ class MergeRequestsSync:
                 sub_type=BlockSubType.COMMIT.value,
                 weburl=commit_web_url,
                 format=DataFormat.MARKDOWN,
-                data=redact_secrets(commit_message or "").text,
+                data=_cut_commit_message(redact_secrets(getattr(commit, "message", "") or "").text),
                 source_id=commit_id,
-                name=commit_title,
+                # GitLab's title is the whole first line of the message, uncut, so it is redacted and cut the same way.
+                name=_cut_commit_message(redact_secrets(getattr(commit, "title", "") or "").text),
                 source_creation_date=string_to_datetime(commit_committed_date),
             )
             block_number += 1
             blocks.append(block)
+
+        if commits_data.get("more"):
+            blocks.append(Block(
+                index=block_number,
+                parent_index=block_group_number,
+                type=BlockType.TEXT.value,
+                sub_type=BlockSubType.COMMIT.value,
+                format=DataFormat.MARKDOWN,
+                data=(f"This merge request has more than {len(mr_commits)} commits; "
+                      f"the newest {len(mr_commits)} are indexed."),
+                name="Commits not indexed",
+            ))
+            block_number += 1
 
         bg_new = BlockGroup(
             index=block_group_number,
@@ -388,7 +442,9 @@ class MergeRequestsSync:
         wire_block_group_parent_children(block_groups)
         blocks_container = BlocksContainer(blocks=blocks, block_groups=block_groups)
         await c.issues.process_new_records(list_remaining_attachments)
-        return blocks_container.model_dump_json(indent=2).encode(GitlabLiterals.UTF_8.value)
+        # Straight to UTF-8 bytes: model_dump_json's one str of the whole record takes 4 bytes per character as soon as
+        # one emoji is in it, which doubled the peak memory of a large merge request.
+        return blocks_container.__pydantic_serializer__.to_json(blocks_container, indent=2)
 
     # ------------------------------------------------------------------
     # Reindex helpers

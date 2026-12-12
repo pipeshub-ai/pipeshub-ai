@@ -1550,6 +1550,7 @@ export function describeClaimCases(
         'mcp_first_use',
         'model_fallback',
         'output_locale',
+        'pinned_history',
         'region_aware',
         'release_pin',
         'resolved_config',

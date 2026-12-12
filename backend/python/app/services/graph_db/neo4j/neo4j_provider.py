@@ -28165,7 +28165,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
@@ -28184,7 +28184,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
-                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
+                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName, p.email AS email,
                    e.sourceTimestamp AS sourceTimestamp"""
 
         rows = await self._execute_hinted(
@@ -28192,7 +28192,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {"ids": ids, "org_id": org_id, "edges": edges, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
             None, index=_RECORD_ID_INDEX,
         )
-        return pick_people_summary((dict(r) for r in rows or []), author_edges, modifier_edges)
+        return pick_people_summary(
+            (dict(r) for r in rows or []), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
@@ -29295,6 +29296,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        # The records of the connectors are filtered, then sorted and cut by the keyset in one statement: a Top-N over
+        # the filtered records, so the page is exact however many the connectors hold.
+        rows = await self.client.execute_query(
+            f"""
+            WITH {{id: 'recent', connectorIds: $connector_ids}} AS ref
+            MATCH (rec:Record) WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}
+            WITH rec, {self._entity_candidate_newest} AS sort_ts
+            WHERE $after_ts IS NULL OR sort_ts < $after_ts OR (sort_ts = $after_ts AND rec.id > $after_id)
+            RETURN rec.id AS id, sort_ts
+            ORDER BY sort_ts DESC, rec.id ASC
+            LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "record_types": None, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
 
     # One level of a walk: the children of the frontier it may enter, and on
     # the first level the records a root links to as their member. Only the

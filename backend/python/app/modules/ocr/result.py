@@ -23,6 +23,8 @@ _BOX_SOURCES: Final[tuple[BoxSource, ...]] = ("native", "estimated")
 SCHEMA_VERSION: Final = 1
 # Why a page was not read when the engine job's memory budget (``OCR_MEMORY_MB``) stopped it.
 MEMORY_LIMIT: Final = "memory_limit"
+# Why a page was not read when the job's deadline passed before it.
+TIMED_OUT: Final = "timed_out"
 
 
 class InvalidOcrResult(ValueError):

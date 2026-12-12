@@ -272,6 +272,36 @@ describe('UI-B1: run lists (ADR-UI-01 D1, D2)', () => {
       expect([...(await seen.read('org-1', 'user-2', ['ses-1']))]).to.deep.equal([]);
     });
 
+    it("UIB1-U10b: another person's run is named in the caller's list only when the build lets them watch it", async () => {
+      const runs: RunLists = {
+        personRuns: async () => [],
+        openRunsOfSessions: async () => [
+          run({ runId: 'theirs', sessionId: 'group', actorId: 'user-2' }),
+          run({ runId: 'mine', sessionId: 'solo', actorId: 'user-1' }),
+        ],
+        lastEndedRuns: async () => [],
+        sessionJobs: async () => [],
+      };
+      const asked: unknown[] = [];
+      const listFor = (mayWatch?: (watch: { runId: string; viewerId: string; actorId: string }) => Promise<boolean>) =>
+        new RunListService({
+          runs,
+          seen: new InMemoryConversationSeenMarks(),
+          access,
+          ...(mayWatch !== undefined ? { mayWatch } : {}),
+        }).conversationStates({ orgId: 'org-1', actorId: 'user-1' }, ['group', 'solo']);
+      const kept = new Map((await listFor(async (watch) => (asked.push(watch.runId), false))).map((s) => [s.sessionId, s]));
+      // The chat still shows as working; the run that works in it is not named to someone kept from watching it.
+      expect(kept.get('group')).to.deep.include({ runState: 'working', activeRun: null });
+      expect(kept.get('solo')).to.deep.include({ activeRun: { runId: 'mine', status: 'running' } });
+      expect(asked).to.deep.equal(['theirs']);
+      const shown = new Map((await listFor(async () => true)).map((s) => [s.sessionId, s]));
+      expect(shown.get('group')).to.deep.include({ activeRun: { runId: 'theirs', status: 'running' } });
+      // A rule that fails says no.
+      const failed = new Map((await listFor(async () => { throw new Error('down'); })).map((s) => [s.sessionId, s]));
+      expect(failed.get('group')).to.deep.include({ runState: 'working', activeRun: null });
+    });
+
     it("UIB1-U10: a chat list's states are read once per conversation, at most 200, for the caller's own org and person", async () => {
       const asked: unknown[][] = [];
       const runs: RunLists = {

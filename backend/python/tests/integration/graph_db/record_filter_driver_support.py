@@ -177,6 +177,117 @@ async def check_a_reach_wider_than_the_answer_is_complete(store: Store) -> None:
     await store.clear(w)
 
 
+async def check_a_narrow_filter_over_a_wide_reach_is_complete(store: Store, seeds: range) -> None:
+    """The read budget counts what the search reads (the records its filters keep), not everything the reader reaches: with a
+    department filter that keeps a fraction of the reader's reach, a ceiling equal to the answer completes and one below it is
+    incomplete, for the reach of directly granted records (``check_narrow_searches_by_access_path`` covers the hierarchy). Every store gives the same answer, so the same outcomes are asserted on each. Needs a seed
+    whose unfiltered answer is more than twice the filtered one (the walk's old budget)."""
+    g = store.provider
+    wide = 0
+    for seed in seeds:
+        w = rp.generated_copies_world(seed)
+        await store.load(w)
+        with store.scope(rp.ORG):
+            for dept, window in (("Legal", None), ("Sales", None), ("", {"source_created_after_ms": 3500})):
+                flt = {"departments": [dept]} if dept else {}
+                connectors = await _connectors(store, rp.ORG, rp.MEI, flt, frozenset())
+                want = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), flt, window))
+                every = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), {}, None))
+                wide += bool(want) and len(every) > 2 * len(want)
+                if not want:
+                    continue
+                exact, complete = await g.record_filter_readable(
+                    token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=window, ceiling=len(want))
+                assert complete and set(exact) == want, f"{store.kind} seed {seed} {dept or window}: ceiling == answer ({len(want)}) read as incomplete"
+                cut, complete_cut = await g.record_filter_readable(
+                    token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=window, ceiling=len(want) - 1)
+                assert (cut, complete_cut) == ([], False), f"{store.kind} seed {seed} {dept or window}: past the ceiling read as complete"
+        await store.clear(w)
+    assert wide, f"{store.kind}: no seed has a reach wider than twice the filtered answer"
+
+
+async def check_a_narrow_filter_over_inherited_records_is_complete(store: Store) -> None:
+    """The records the reader opens by inheriting from the space of a record-level connector (no grant of their own): three, one in
+    Legal. A ceiling equal to the filtered answer completes and one below it is incomplete, on every store."""
+    w = rp.world(restricted=False, readable=False)
+    for n in range(3):
+        rid = f"RP-inh-{n}"
+        w.records[rid] = {**rp._pdf(rid, rp.ORG, rp.SPACE, rule="OPEN", created=2000 + n), "vrid": f"v-{rid}", "departments": ["Legal"] if n == 0 else ["Sales"]}
+    await store.load(w)
+    g = store.provider
+    with store.scope(rp.ORG):
+        flt = {"departments": ["Legal"]}
+        connectors = await _connectors(store, rp.ORG, rp.MEI, flt, frozenset())
+        want = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), flt, None))
+        assert len(want) == 1, f"{store.kind}: the world answers {len(want)} for Legal"
+        got, complete = await g.record_filter_readable(
+            token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=None, ceiling=1)
+        assert complete and set(got) == want, f"{store.kind}: ceiling == answer over inherited records read as incomplete"
+        cut, complete_cut = await g.record_filter_readable(
+            token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters={}, time_range=None, ceiling=2)
+        assert (cut, complete_cut) == ([], False), f"{store.kind}: three records past a ceiling of two read as complete"
+    await store.clear(w)
+
+
+def _path_world(path: str, n: int, legal: set[int], seed: int, *, mixed_ids: bool = False) -> World:
+    """Mei reaches ``n`` records, by a grant on each (``direct``) or by a grant on a space of the connector whose records inherit
+    from it (``space``); those in ``legal`` are in the Legal department, the others Sales or none; created 1000, 1100, .... ``mixed_ids``: record ids of upper and lower case and
+    punctuation, whose order in a database collation differs from byte order (``COLLATE "C"``)."""
+    import random
+
+    from tests.unit.modules.retrieval.people_world import World as _World
+
+    rng = random.Random(seed)
+    w = _World(orgs=[rp.ORG], users={rp.MEI: {"id": rp.MEI, "org": rp.ORG, "email": "mei@rp-acme.test"}})
+    if path == "space":
+        w.grants.append({"kind": "space", "user": rp.MEI, "space": rp.SPACE})
+    for j in range(n):
+        rid = f"{('A-b', 'a_B', 'a.b', 'B-a', 'b B')[j % 5]}-{path}-{seed}-{j}" if mixed_ids else f"rf-{path}-{seed}-{j}"
+        rec = {"id": rid, "org": rp.ORG, "recordType": "FILE", "created": 1000 + 100 * j, "updated": 1000 + 100 * j,
+               "extension": "pdf", "mimeType": "application/pdf", "vrid": f"v-{rid}"}
+        if j in legal:
+            rec["departments"] = ["Legal"]
+        elif rng.random() < 0.5:
+            rec["departments"] = ["Sales"]
+        if path == "space":
+            rec["space"], rec["rule"] = rp.SPACE, "OPEN"
+        else:
+            w.grants.append({"kind": "user", "user": rp.MEI, "record": rid})
+        w.records[rid] = rec
+    return w
+
+
+async def check_narrow_searches_by_access_path(store: Store, sizes: tuple[int, ...] = (3, 8, 40)) -> None:
+    """A search that keeps a fraction of what the reader reaches, by a grant on each record or through a space: a department
+    filter, one nothing matches and a date window. A ceiling equal to the answer completes with exactly it; one below is
+    incomplete. The same on every store."""
+    import random
+
+    g = store.provider
+    for path in ("direct", "space"):
+        for n in sizes:
+            for seed in range(2):
+                rng = random.Random(1000 * n + seed)
+                w = _path_world(path, n, set(rng.sample(range(n), rng.randint(1, max(1, n // 4)))), seed)
+                await store.load(w)
+                with store.scope(rp.ORG):
+                    window = {"source_created_after_ms": 1000 + 100 * (n - 1) - 50}      # the last record only
+                    for label, flt, tr in (("legal", {"departments": ["Legal"]}, None), ("no match", {"departments": ["Nope"]}, None),
+                                           ("dates", {}, window), ("plain", {}, None)):
+                        connectors = await _connectors(store, rp.ORG, rp.MEI, flt, frozenset())
+                        want = set(await g.get_accessible_virtual_record_copies(token(rp.MEI), store.org(rp.ORG), flt, tr))
+                        where = f"{store.kind} {path} n={n} seed {seed} {label}"
+                        got, complete = await g.record_filter_readable(
+                            token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=tr, ceiling=len(want))
+                        assert complete and set(got) == want, f"{where}: ceiling == answer ({len(want)}) read as incomplete or wrong"
+                        if want:
+                            cut, complete_cut = await g.record_filter_readable(
+                                token(rp.MEI), store.org(rp.ORG), connector_ids=sorted(connectors), filters=flt, time_range=tr,
+                                ceiling=len(want) - 1)
+                            assert (cut, complete_cut) == ([], False), f"{where}: ceiling {len(want) - 1} read as complete"
+                await store.clear(w)
+
+
 # ---- both drivers, same answer ------------------------------------------------------------------------------------
 
 AUTHORSHIP_SPECS = [

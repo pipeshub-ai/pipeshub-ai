@@ -770,7 +770,7 @@ async def test_the_records_a_viewers_classes_admit_are_read_within_the_connector
         await con.execute("ANALYZE kg.records")
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         await con.execute("SET enable_seqscan = off")      # as above: the gate is about which index bounds the read
-        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"], None))
+        plan = json.loads(await con.fetchval("EXPLAIN (FORMAT JSON) " + permissions_module._KG_ADMITTED, org, app_sk, [], [1, 2], [3], ["r0001"], None, ""))
         loose = plan_gate.unkeyed(plan, "records", r"app_sk")
         assert plan_gate.scans(plan, "records") and not loose, f"admitted records read by {loose}"
     finally:

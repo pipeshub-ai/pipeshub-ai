@@ -38,7 +38,7 @@ _BY_EMAIL_COLLS = [c for c, _ in _BY_EMAIL]
 
 # $1 org, $2 record ids, $3 edge types. Both ends belong to the org: the record and the user or person node it points at.
 _PEOPLE_SUMMARY_SQL = """/* pipeshub:graph.get_records_people_summary */ SELECT e.from_id AS record_id, e.doc->>'edgeType' AS edge_type, p.id, p.coll,
-        p.doc->>'fullName' AS full_name, p.doc->>'firstName' AS first_name, p.doc->>'lastName' AS last_name,
+        p.doc->>'fullName' AS full_name, p.doc->>'firstName' AS first_name, p.doc->>'lastName' AS last_name, p.doc->>'email' AS email,
         CASE WHEN jsonb_typeof(e.doc->'sourceTimestamp') = 'number' THEN (e.doc->>'sourceTimestamp')::float8 END AS source_ts
     FROM graph.nodes r
     JOIN graph.edges e ON e.org_id = r.org_id AND e.coll = 'entityRelations' AND e.from_coll = 'records' AND e.from_id = r.id
@@ -285,7 +285,7 @@ class PeopleMixin(IdentityMixin):
         return [{"id": r["id"], "name": (d := _doc(r["doc"])).get("fullName"), "email": d.get("email")} for r in rows]
 
     async def get_records_people_summary(self, record_ids: Sequence[str], org_id: str, *, author_edges: Sequence[str],
-                                         modifier_edges: Sequence[str]) -> dict[str, dict[str, dict[str, Any] | None]]:
+                                         modifier_edges: Sequence[str], name_from_email: bool = False) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`: one statement, the pick in ``pick_people_summary``."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
         if not self._named_org(org_id) or not ids or not edges:
@@ -293,4 +293,5 @@ class PeopleMixin(IdentityMixin):
         rows = await self._id_rows(_PEOPLE_SUMMARY_SQL, [current_org_id(), ids, edges], None)
         return pick_people_summary(({"recordId": r["record_id"], "edgeType": r["edge_type"], "id": r["id"], "collection": r["coll"],
                                      "fullName": r["full_name"], "firstName": r["first_name"], "lastName": r["last_name"],
-                                     "sourceTimestamp": r["source_ts"]} for r in rows), author_edges, modifier_edges)
+                                     "email": r["email"], "sourceTimestamp": r["source_ts"]} for r in rows),
+                                   author_edges, modifier_edges, name_from_email=name_from_email)

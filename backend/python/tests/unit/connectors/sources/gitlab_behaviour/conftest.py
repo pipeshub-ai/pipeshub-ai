@@ -174,3 +174,25 @@ def token_refresher(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab, harness
     refresher = FakeTokenRefresher(harness.config, CONFIG_PATH, gitlab, new_token="token-2")
     monkeypatch.setattr(startup_service, "_token_refresh_service", refresher)
     return refresher
+
+
+@pytest.fixture(autouse=True)
+def no_deletion_check_pace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deletion check's own pace (a second or so on gitlab.com) is real time the fake GitLab does not need."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+
+    monkeypatch.setattr(deletions, "DELETION_PACE_GITLAB_COM_S", 0.0)
+    monkeypatch.setattr(deletions, "DELETION_PACE_OTHER_S", 0.0)
+    deletions._PACERS.clear()
+
+
+@pytest.fixture
+def deletion_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The deletion check's wall clock, moved forward by ``advance(seconds)``: a 404 removes an item only when a second
+    one comes at least 15 minutes after it, and these syncs run back to back."""
+    from app.connectors.sources.gitlab import deleted_work_items as deletions
+
+    clock = SimpleNamespace(offset_ms=0)
+    clock.advance = lambda seconds: setattr(clock, "offset_ms", clock.offset_ms + int(seconds * 1000))
+    monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + clock.offset_ms)
+    return clock

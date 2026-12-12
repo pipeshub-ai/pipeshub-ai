@@ -10,6 +10,7 @@ from gitlab_server_fake import FakeGitLab, SeenRequest, parse_time
 from gitlab_world import ALICE, BOB, WEB, build_acme, web_issue_ids, web_mr_ids
 
 from app.config.constants.arangodb import ProgressStatus
+from app.connectors.sources.gitlab.constants import DELETION_LAG_S
 
 if TYPE_CHECKING:
     from gitlab_store_fakes import FakeRecordsDb
@@ -326,7 +327,7 @@ async def test_every_issue_streams_when_a_group_is_simply_named_issues(harness, 
         assert f"BODY-{iid}" in await _stream_text(connector, db.records[str(NS_PROJ * 1000 + iid)])
 
 
-async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harness, gitlab, db) -> None:
+async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harness, gitlab, db, deletion_clock) -> None:
     _project_under(gitlab, "acme/issues/2024/web")
     for iid in (7, 8, 2024):
         gitlab.add_issue(NS_PROJ, iid, f"Issue {iid}", f"2026-09-0{iid % 9 + 1}T10:00:00Z", author=ALICE)
@@ -337,6 +338,7 @@ async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harne
 
     gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 8]  # 8 deleted
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("TICKET"))
@@ -345,7 +347,7 @@ async def test_the_deletion_check_removes_nothing_live_in_such_a_namespace(harne
 
 
 async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_such_a_namespace(
-    harness, gitlab, db
+    harness, gitlab, db, deletion_clock
 ) -> None:
     _project_under(gitlab, "acme/merge_requests/5/web")
     for iid in (1, 2, 3):
@@ -354,6 +356,7 @@ async def test_the_deletion_check_removes_nothing_live_among_merge_requests_in_s
     await harness.sync()
     gitlab.projects[NS_PROJ].merge_requests = [m for m in gitlab.projects[NS_PROJ].merge_requests if m["iid"] != 3]
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("PULL_REQUEST"))
@@ -378,7 +381,7 @@ async def test_a_record_whose_url_has_no_item_number_streams_a_400(harness, gitl
     assert isinstance(err.value.__cause__, ValueError)
 
 
-async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db) -> None:
+async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_issue(harness, gitlab, db, deletion_clock) -> None:
     """No issue 2024 exists; one other issue is deleted. The check removes that one and no live issue."""
     _project_under(gitlab, "acme/issues/2024/web")
     for iid in (7, 8, 9):
@@ -387,6 +390,7 @@ async def test_a_live_issue_is_never_removed_when_the_namespace_number_is_no_iss
     await harness.sync()
     gitlab.projects[NS_PROJ].issues = [i for i in gitlab.projects[NS_PROJ].issues if i["iid"] != 9]
     await harness.sync()
+    deletion_clock.advance(DELETION_LAG_S)              # the second 404 must come 15 minutes after the first
     await harness.sync()
 
     remaining = set(db.by_type("TICKET"))

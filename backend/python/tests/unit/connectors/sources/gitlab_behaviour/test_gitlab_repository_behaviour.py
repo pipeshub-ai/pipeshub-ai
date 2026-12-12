@@ -44,11 +44,16 @@ async def test_a_full_walk_follows_every_tree_page_and_skips_ignored_files(harne
     assert helpers.external_revision_id == blob_sha(b"def helper():\n    return 1\n")
 
 
+def tree_walks(gitlab) -> list:
+    """The repository tree reads (by ``fullPath``); the work-item reads of the deletion check go by project ``ids``."""
+    return [r for r in gitlab.calls("POST", r"^/api/graphql$") if b'"fullPath"' in r.body]
+
+
 async def test_an_incremental_sync_applies_edits_additions_and_deletions(harness, gitlab, db, checkpoints) -> None:
     build_acme(gitlab)
     await harness.sync()
     app_id = db.records[blob("src/app.py")].id
-    walks_before = len(gitlab.calls("POST", r"^/api/graphql$"))
+    walks_before = len(tree_walks(gitlab))
 
     head = gitlab.change_files(WEB, write={"src/app.py": "print('v2')\n", "docs/guide.md": "# guide\n"},
                                delete=("src/util/helpers.py",))
@@ -62,7 +67,7 @@ async def test_an_incremental_sync_applies_edits_additions_and_deletions(harness
     assert tree("src/util") not in folders(db)
     assert tree("src") in folders(db)
     assert gitlab.calls("GET", rf"^/api/v4/projects/{WEB}/repository/compare$")
-    assert len(gitlab.calls("POST", r"^/api/graphql$")) == walks_before
+    assert len(tree_walks(gitlab)) == walks_before
     assert checkpoints.code_checkpoint(WEB) == head
 
 

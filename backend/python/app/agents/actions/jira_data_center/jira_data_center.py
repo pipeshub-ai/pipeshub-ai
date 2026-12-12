@@ -26,6 +26,7 @@ from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
 from app.agents.actions.util.attachment_delivery import attachment_display_parameter, has_text
 from app.agents.actions.util.attachments import attachment_record_ids_parameter
+from app.agents.actions.util.error_log import log_upstream_error
 from app.agents.actions.util.tool_summaries import (
     args_template,
     confirmation,
@@ -44,6 +45,7 @@ from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_response import HTTPResponse
 from app.sources.client.jira.jira import JiraClient
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -481,7 +483,7 @@ class JiraDataCenter:
             if guidance:
                 error_response["guidance"] = guidance
 
-        logger.error(f"HTTP error {response.status}: {error_text}")
+        log_upstream_error(logger, "jira_data_center", response.status, error_text, getattr(response, "headers", None))
         return False, json.dumps(error_response)
 
     def _get_error_guidance(self, status_code: int) -> Optional[str]:
@@ -566,7 +568,8 @@ class JiraDataCenter:
                 if isinstance(data, list) and data:
                     return data[0].get("name") or data[0].get("key")
         except Exception as e:
-            logger.warning(f"Error resolving user to name: {e}")
+            # The class alone: a client error's text can carry the request URL, and the query (a name or an email) in it.
+            logger.warning("Jira Data Center user lookup failed: %s, query of %d characters", type(e).__name__, len(query))
         return None
 
     async def _get_site_url(self) -> Optional[str]:
@@ -934,7 +937,8 @@ class JiraDataCenter:
 
         warning_msg = "; ".join(warnings) if warnings else None
         if fixed_jql != original_jql:
-            logger.info(f"JQL auto-fixed: '{original_jql}' -> '{fixed_jql}'")
+            # JQL is request text (names, emails, search terms): the number of fixes and the lengths, never the query.
+            logger.info("JQL auto-fixed: %d fix(es), %d -> %d characters", len(warnings), len(original_jql), len(fixed_jql))
         return fixed_jql, warning_msg
 
     def _comment_url(self, site_url: str, issue_key: str, comment_id: str) -> str:
@@ -1828,7 +1832,10 @@ class JiraDataCenter:
             except Exception:
                 return error_result
         except Exception as e:
-            logger.error(f"Error searching issues - JQL: {jql}, error: {e}")
+            # No JQL and no exception text (a client error can quote the request); the stack keeps its frames.
+            error_class.log_failure(
+                logger, "jira_data_center.search_issues", e, include_error_text=False, jql_chars=len(jql),
+            )
             return False, json.dumps({"error": str(e), "jql_query": jql})
 
     @tool(
