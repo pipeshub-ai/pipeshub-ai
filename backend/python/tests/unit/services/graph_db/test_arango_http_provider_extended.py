@@ -22,6 +22,7 @@ from app.services.graph_db.arango.arango_http_provider import (
     ArangoHTTPProvider,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.edition_defaults import refused_record_group_reindex_code
 
 
 def _grant_asked(user_key, org_id, *, node_ids=(), **_kwargs) -> "AccessCheck":
@@ -843,6 +844,9 @@ class TestReindexRecordGroupRecords:
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"id": "rg1"})
+        # A caller who may reach the group, so the answer is about the group's own state whichever is checked first.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1", "_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         result = await connected_provider.reindex_record_group_records(
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
@@ -876,7 +880,7 @@ class TestReindexRecordGroupRecords:
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == refused_record_group_reindex_code()
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):

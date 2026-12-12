@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from tests.support.edition_defaults import route_config_updates_to_set_config
+
 if TYPE_CHECKING:
     from app.connectors.sources.slack.team.connector import ProcessingContext
 
@@ -10313,6 +10315,7 @@ class TestFailedPageDoesNotAdvanceCheckpoint:
         ds = MagicMock()
         ds.conversations_history = _pages(_slack_ok([root]))
         ds.conversations_replies = _pages(_slack_failure(error))
+        route_config_updates_to_set_config(c.config_service)
 
         with (
             patch.object(SlackConnector, "_fresh_datasource", new=AsyncMock(return_value=ds)),

@@ -34,11 +34,15 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (  # noqa: F401  (
 )
 from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode, _graph
 from tests.support.chat_turn_fixtures import FRONTEND, stable
+from tests.support.edition_defaults import (
+    edition_chat_driver,  # noqa: F401 - a fixture, used by name
+    golden_snapshot,
+)
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
-pytestmark = pytest.mark.usefixtures("loop_caller_verified")
+pytestmark = pytest.mark.usefixtures("loop_caller_verified", "edition_chat_driver")
 
-_SNAPSHOT = Path(__file__).parent / "golden" / "chat_turn_off_compact.json"
+_SNAPSHOT = golden_snapshot(Path(__file__).parent / "golden" / "chat_turn_off_compact.json")
 _TIME = {"currentTime": "2026-12-04T10:00:00+00:00", "timezone": "UTC"}
 _FETCH = "knowledgegraph__fetch_record"
 _PLAN_ID = "rec-plan-0009"

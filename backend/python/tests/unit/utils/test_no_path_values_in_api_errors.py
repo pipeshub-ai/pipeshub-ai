@@ -18,6 +18,8 @@ import ast
 import re
 from pathlib import Path
 
+from tests.support.edition_defaults import path_value_error_baseline_extra
+
 APP = Path(__file__).resolve().parents[3] / "app"
 
 _PATH_PARAM = re.compile(r"\{(\w+)(?::\w+)?\}")
@@ -29,6 +31,7 @@ BASELINE = {
     "connectors/api/router.py": 6,
     # :3470 (agent toolset auth, after the agent and instance matched).
     "api/routes/toolsets.py": 1,
+    **path_value_error_baseline_extra(),
 }
 
 
