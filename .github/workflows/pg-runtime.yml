@@ -19,6 +19,11 @@ on:
       - 'backend/python/app/core/**'
       - 'backend/python/app/services/vector_db/collection_pin.py'
       - 'backend/python/app/services/pg_*.py'
+      # The membership token (pg_state arm), its two-process and refused-mark tests, and what they run.
+      - 'backend/python/app/services/vector_db/membership.py'
+      - 'backend/python/app/services/vector_db/membership_seq.py'
+      - 'backend/python/tests/support/membership_*.py'
+      - 'backend/python/tests/integration/graph_db/refused_mark_contract.py'
       - 'backend/python/app/services/llm_gateway/rate_bucket*.py'
       - 'backend/python/app/services/messaging/**'
       # The window of the coalesced re-purge runs on the state tables in PostgreSQL mode (PgWindowStore).
@@ -82,6 +87,59 @@ on:
       - 'backend/python/app/services/graph_db/graph_db_provider_factory.py'
       - 'backend/python/app/models/permission.py'
       - 'backend/python/tests/integration/graph_db/postgres/**'
+      # postgres/test_people_candidates.py runs the cases of graph_db/people_candidates_support.py on the oracle's world
+      - 'backend/python/tests/integration/graph_db/people_candidates_support.py'
+      - 'backend/python/tests/integration/graph_db/people_filter_support.py'
+      # postgres/test_people_lookup.py: the people a caller may pick in a people filter (GET /search/people)
+      - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
+      - 'backend/python/app/modules/retrieval/people_lookup.py'
+      - 'backend/python/app/api/routes/entity_tools.py'
+      # postgres/test_agent_people.py resolves the knowledge tools' people argument on the store
+      - 'backend/python/tests/integration/graph_db/agent_people_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/people_args.py'
+      # postgres/test_records_matching.py: get_record_ids_matching held to the reference model
+      - 'backend/python/tests/integration/graph_db/records_matching_support.py'
+      # postgres/test_search_under_filters.py: the search scope's golden parity and search, grep and titles end to end
+      - 'backend/python/app/modules/retrieval/retrieval_service.py'
+      - 'backend/python/tests/integration/graph_db/search_under_filters_support.py'
+      - 'backend/python/tests/integration/graph_db/search_e2e_support.py'
+      - 'backend/python/app/agents/actions/knowledge_graph/ops/search.py'
+      - 'backend/python/app/modules/retrieval/title_hits.py'
+      - 'backend/python/app/utils/pattern_match.py'
+      # postgres/test_restricted_page_search.py: a restricted page never crowds a readable one out of the search
+      - 'backend/python/tests/integration/graph_db/restricted_page_support.py'
+      - 'backend/python/tests/integration/graph_db/provenance_property_support.py'
+      - 'backend/python/tests/integration/graph_db/goldens/**'
+      - 'backend/python/tests/integration/graph_db/title_store_support.py'
+      # postgres/test_record_people_summary.py: a hit's Author and Last modified by, one query per response
+      - 'backend/python/tests/integration/graph_db/records_people_summary_support.py'
+      - 'backend/python/app/modules/retrieval/result_provenance.py'
+      # postgres/test_kh_author_filter.py: the Knowledge listing's Author filter and options, held to graph_db/kh_author_support.py
+      - 'backend/python/tests/integration/graph_db/kh_author_support.py'
+      - 'backend/python/app/connectors/sources/localKB/**'
+      - 'backend/python/app/modules/retrieval/allowed_scope.py'
+      # postgres/test_record_filter_{oracle,driver,review}.py run the record-filter engine and both its drivers, on cases shared
+      # with the Neo4j and ArangoDB suites, and the test-only membership kind
+      - 'backend/python/app/modules/retrieval/record_filter/**'
+      - 'backend/python/tests/integration/graph_db/record_filter_*_support.py'
+      - 'backend/python/tests/support/membership_kind.py'
+      - 'backend/python/app/harness/knowledge/read_gate.py'
+      - 'backend/python/app/modules/retrieval/people_filter.py'
+      - 'backend/python/tests/unit/modules/retrieval/people_*.py'
+      - 'backend/python/app/modules/retrieval/person_roles.py'
+      - 'backend/python/app/modules/retrieval/entity_permissions.py'
+      - 'backend/python/tests/integration/test_duplicate_copies_found_by_real_search_e2e.py'
+      - 'backend/python/tests/integration/test_duplicate_handoff_window_e2e.py'
+      - 'backend/python/tests/integration/test_duplicate_handoff_window_fuzz_e2e.py'
+      - 'backend/python/tests/support/followers_world.py'
+      - 'backend/python/app/modules/pipeline/followers*.py'
+      - 'backend/python/app/events/events.py'
+      - 'backend/python/app/events/dedup.py'
+      - 'backend/python/app/modules/transformers/swap_commit.py'
+      - 'backend/python/app/modules/indexing/record_republish.py'
+      - 'backend/python/app/indexing_main.py'
+      - 'backend/python/tests/integration/test_duplicate_searchable_while_classifying_e2e.py'
       # The cleanup contract (tests/cleanup_contract) and the cleanup code it reaches outside services/graph_db and vector_db.
       - 'backend/python/tests/cleanup_contract/**'
       - 'backend/python/app/connectors/services/trash_purge.py'
@@ -94,6 +152,11 @@ on:
       - 'backend/python/tests/integration/graph_db/test_stage_states_it.py'
       - 'backend/python/tests/integration/graph_db/fresh_org_support.py'
       - 'backend/python/tests/integration/graph_db/sync_point_contract.py'
+      # The GitLab deleted-item check's state document (postgres/test_gitlab_deletion_state.py) and the compare-and-set it goes through.
+      - 'backend/python/tests/integration/graph_db/deletion_state_contract.py'
+      - 'backend/python/app/connectors/sources/gitlab/deletion_state.py'
+      - 'backend/python/app/connectors/core/base/sync_point/**'
+      - 'backend/python/app/connectors/core/base/data_store/**'
       # The authenticator link cases postgres/test_authenticator_link_pg.py runs.
       - 'backend/python/tests/integration/graph_db/authenticator_link_support.py'
       # The shared drivers of the record diagnostics tests that run on every store (their PostgreSQL files are in postgres/).
@@ -175,12 +238,12 @@ jobs:
         # (scripts/pg_runtime_shards.py, PLAN_SHARDS) puts those files in shards 1 to 5 and nowhere else, whatever the durations say, and shard-times
         # expects exactly these legs (expected_legs); scripts/test_pg_runtime_shards.py holds the three together. The failures seen on 17 alone were in
         # those gates, whose plans differ between versions; the nightly and manual runs keep both versions in every shard.
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11}]' || '[]') }}
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"pg":"17","shard":6},{"pg":"17","shard":7},{"pg":"17","shard":8},{"pg":"17","shard":9},{"pg":"17","shard":10},{"pg":"17","shard":11},{"pg":"17","shard":12}]' || '[]') }}
         pg: ['17', '18']
         # Every shard runs the same command with its own number. scripts/pg_runtime_shards.py (a pytest plugin, --pg-shard) splits
         # tests/integration/graph_db/postgres by the per-test seconds in scripts/pg_runtime_shard_durations.json, so no file or test is
         # named here and a new test needs no entry. SHARDS there is this list's length (scripts/test_pg_runtime_shards.py checks).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     services:
       redis:
         image: redis:7.4.12-bookworm@sha256:2e3eb11462c4e3759e6972678dd051d150ff54b1e60714b3c33b701260172a90
@@ -191,10 +254,24 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # tests/integration/graph_db/postgres/test_duplicate_copies_found_by_real_search_pg.py (shard 4): the real vector search of the
+      # duplicate-copy proof. The image is the one backend-matrix runs.
+      qdrant:
+        image: qdrant/qdrant:v1.15.5@sha256:0fb8897412abc81d1c0430a899b9a81eb8328aa634e7242d1bc804c1fe8fe863
+        ports:
+          - 6333:6333
+          - 6334:6334
+        options: >-
+          --health-cmd "bash -c ':> /dev/tcp/127.0.0.1/6333'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       PG_BIN: /usr/lib/postgresql/${{ matrix.pg }}/bin
       CI: 'true'
       KERNEL_TEST_PORT_BASE: '62500'
+      QDRANT_IT_HOST: localhost
+      QDRANT_IT_PORT: '6333'
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -292,7 +369,9 @@ jobs:
         run: |
           PG_PORT="$("$GITHUB_WORKSPACE/scripts/ensure_pg_cluster.sh" "${{ matrix.pg }}")"
           eval "$(PG_ADMIN_URL="postgresql://postgres@127.0.0.1:${PG_PORT}/postgres" PREPARE_PG_PYTHON="$RUNNER_TEMP/migrate-venv/bin/python" "$GITHUB_WORKSPACE/scripts/prepare_pg_test_db.sh")"
-          args=(tests/integration/graph_db/postgres -m integration -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          args=(tests/integration/graph_db/postgres -m "integration and not stress" -p no:cacheprovider -p pg_runtime_shards --pg-shard ${{ matrix.shard }})
+          # postgres/test_people_filter.py's generated worlds: 3 per pull request, 200 fresh ones each night.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then export PEOPLE_WORLD_SEEDS=200 PEOPLE_WORLD_SEED_BASE=$((GITHUB_RUN_ID % 1000000)); fi
           python "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" --collect "$RUNNER_TEMP/py-graph.collected" "${args[@]}"
           python -m pytest "${args[@]}" --timeout=600 --durations=30 --junitxml="$RUNNER_TEMP/py-graph-junit.xml"
 

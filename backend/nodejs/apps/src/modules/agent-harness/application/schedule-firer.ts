@@ -446,7 +446,10 @@ export class ScheduleFirer {
         event: firingEvent(event),
       });
       if (!created) continue;
-      await this.fire(firing, schedule);
+      // A webhook delivery reaches here with no org bound: the firing runs as its schedule's org, as a tick's does.
+      await forEnumeratedOrg(schedule.orgId, SCHEDULE_JOB, () =>
+        this.fire(firing, schedule),
+      );
       fired.push(
         (await this.store.getFiring(firing.orgId, firing.id)) ?? firing,
       );

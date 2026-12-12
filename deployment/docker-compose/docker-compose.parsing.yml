@@ -12,6 +12,7 @@ services:
       - PARSING_SERVICE_URL=http://parsing:8092
       # Parses in flight per app process toward the parsing service; empty keeps the CPU-derived slots.
       - PARSING_SERVICE_CONCURRENCY=${PARSING_SERVICE_CONCURRENCY:-}
+      - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}
     depends_on:
       parsing:
         condition: service_healthy
@@ -51,6 +52,11 @@ services:
       - PAID_CACHE_WRITE=${PAID_CACHE_WRITE:-}
       # The same Docling table-structure mode as the app (this container runs Docling locally).
       - PDF_DOCLING_TABLE_MODE=${PDF_DOCLING_TABLE_MODE:-accurate}
+      # The same PDF parser settings as the app: which parser reads a PDF, how long a PDF Docling takes, and how many
+      # pages without a text layer are read by OCR (0 turns that off; set it on the app too).
+      - ENABLE_PDFPLUMBER_PROCESSOR=${ENABLE_PDFPLUMBER_PROCESSOR:-false}
+      - PDF_DOCLING_MAX_PAGES=${PDF_DOCLING_MAX_PAGES:-30}
+      - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}
       # Model credentials and endpoints the parser may need when a saved model configuration omits them
       # (OCR and table summaries run here): the same values as the app.
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -81,6 +87,8 @@ services:
       - REDIS_DB=${REDIS_DB:-0}
       # The same outbound-address policy as the app, for the model endpoints this service calls.
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      # This service fetches images and pages that documents link to, so it follows the same page-fetch proxy switch.
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - REDIS_URL=redis://:${REDIS_PASSWORD:-}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}
       - REDIS_CACHE_URL=${REDIS_CACHE_URL:-}
       - ETCD_URL=http://etcd:2379

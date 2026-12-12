@@ -160,9 +160,12 @@ class PipesHubPresenter:
         report_confidence: bool = True,
         max_turns: int | None = None,
         model: str | None = None,
+        history_pinned: bool = False,
     ) -> None:
         """``report_confidence``: the run's own confidence goes on the answer, as legacy's agent route
-        reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False."""
+        reports it; its ``/chat/stream`` does not (``run_chat_stream``), so a chat run passes False.
+        ``history_pinned``: the run's model is given its host's earlier turns, so its label counts no import
+        (``own_work``)."""
         from app.agents.agent_loop.tool_summarizer import PipesHubToolSummarizer
 
         self._report_confidence = report_confidence
@@ -171,6 +174,7 @@ class PipesHubPresenter:
         # What ``run_usage`` names (opt-in telemetry): the run's turn cap and model, as legacy's agent had them.
         self._max_turns = max_turns
         self._model = model
+        self._history_pinned = history_pinned
         self._context = context
         self._registry = registry
         self._summarizer = summarizer or PipesHubToolSummarizer()
@@ -408,11 +412,14 @@ class PipesHubPresenter:
         from app.agents.agent_loop.protocol.transcript_collector import saved_text
 
         # A failure is shown by its code, which Node reads off the outcome: neither the detail nor a summary made
-        # from it reaches the person's stream (ERR-UX); the owner reads the detail in the activity panel.
-        content = "" if result.is_error else _result_preview(result.content)
+        # from it reaches the person's stream (ERR-UX), only words the tool wrote for the caller (``public_reason``);
+        # the owner reads the detail in the activity panel. A call a hook refused ran nothing: it is blocked, with
+        # the hook's reason, as legacy's TOOL_BLOCKED shows it.
+        blocked = result.is_error and result.denied
+        content = _result_preview(result.content if blocked or not result.is_error else result.public_reason or "")
         data: dict[str, Any] = {
             "callId": call.id,
-            "status": "failed" if result.is_error else "completed",
+            "status": "blocked" if blocked else "failed" if result.is_error else "completed",
             "content": content,
         }
         refs = self._refs()
@@ -588,7 +595,7 @@ class PipesHubPresenter:
             if ending.answer is not None
             else (ending.texts[-1] if ending.texts else "")
         )
-        label, integrity = own_work(ending.events, run_id)
+        label, integrity = own_work(ending.events, run_id, history_pinned=self._history_pinned)
         clarifying = _clarification(ending)
         if clarifying is not None:
             intent, questions, card = clarifying

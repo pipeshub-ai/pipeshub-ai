@@ -419,11 +419,14 @@
       ],
       "properties": {
         "earlierTurns": {
-          "const": "answers",
-          "description": "Each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole."
+          "enum": [
+            "answers",
+            "pinned"
+          ],
+          "description": "answers: each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole. pinned: the host chose the earlier turns this run's model is given and pinned them on the run's input (previousConversations); the model is given exactly those, then the run's own turn whole, and nothing else of the session's journal: no imported history, no other run's entries, and no compaction summary written before this run."
         }
       },
-      "description": "How the run's model is given the session's earlier turns. Pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
+      "description": "How the run's model is given the session's earlier turns. answers: pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. pinned: pinned by Node on a run whose host gave it its earlier turns, and only on a run that requires the worker feature pinned_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
     },
     "memory": {
       "type": "object",
@@ -599,6 +602,7 @@
         "mcp_first_use",
         "model_fallback",
         "output_locale",
+        "pinned_history",
         "region_aware",
         "release_pin",
         "resolved_config",
@@ -611,6 +615,7 @@
         "steering_references",
         "trace_content",
         "trigger_context",
+        "turn_filters",
         "turn_labels",
         "vendor_signin",
         "workspace_forks"

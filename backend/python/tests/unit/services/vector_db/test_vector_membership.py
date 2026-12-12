@@ -28,6 +28,7 @@ from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults, write_batch
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
@@ -287,7 +288,7 @@ class TestVectorStoreWritesMembership:
         from app.services.vector_db.membership import set_membership_context
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
@@ -305,7 +306,7 @@ class TestVectorStoreWritesMembership:
 
         tokens = set_membership_context(["conn-1"], ["rg-1"])
         try:
-            await vs._embed_and_upsert_documents(
+            await write_batch(vs,
                 [Document(page_content="hello", metadata={"virtualRecordId": "vr-1"})],
                 "rec-1",
                 "records",
@@ -332,7 +333,7 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
         from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 
@@ -364,7 +365,7 @@ class TestBulkDeleteMembership:
             config_service=AsyncMock(),
             graph_provider=AsyncMock(),
             collection_registry=_make_collection_registry(),
-            vector_db_service=AsyncMock(),
+            vector_db_service=with_write_path_defaults(AsyncMock()),
         )
         from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 
@@ -782,7 +783,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         vs = VectorStore(
@@ -817,7 +818,7 @@ class TestVectorStoreBindMembership:
         from app.modules.transformers.vectorstore import VectorStore
         from app.services.vector_db.models import VectorDBCapabilities
 
-        mock_vdb = AsyncMock()
+        mock_vdb = with_write_path_defaults(AsyncMock())
         mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
         mock_vdb.get_service_name = MagicMock(return_value="mock")
         gp = AsyncMock()
@@ -1592,7 +1593,7 @@ class TestPostIndexResyncFailure:
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-1"])
         app_doc = {"_key": "c1", "vectorMembershipBackfilled": True} if app is None else app
 
-        async def get_document(key: str, collection: str) -> dict | None:
+        async def get_document(key: str, collection: str, **_kwargs: object) -> dict | None:
             return app_doc if collection == "apps" else {"connectorId": "c1"}
 
         gp.get_document = AsyncMock(side_effect=get_document)

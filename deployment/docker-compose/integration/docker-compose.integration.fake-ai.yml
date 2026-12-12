@@ -1,0 +1,22 @@
+# The fake model provider (integration-tests/perf/fake_ai/server.py) on the integration network, for the suites that
+# need a vision model and an embedding model without a provider key. Layered over the integration compose file:
+#
+#   docker compose -f docker-compose.integration.neo4j.yml -f docker-compose.integration.fake-ai.yml up -d
+#
+# The app reaches it as http://fake-ai:8080/v1 (chat and vision, and embeddings of 384 dimensions). It has no
+# published port. The suite points TEST_OPENAI_COMPATIBLE_ENDPOINT at it.
+services:
+  fake-ai:
+    image: ${FAKE_AI_IMAGE:-python:3.12-slim@sha256:f77ac9e44ae96ef2c90b8053ea08c31f8be030f824196b0ae4db6d462c84e51f}
+    command: ["python", "/srv/fake_ai/server.py", "--port", "8080", "--base-ms", "50", "--fake-embeddings", "--embedding-dim", "384"]
+    volumes:
+      - ../../../integration-tests/perf/fake_ai:/srv/fake_ai:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+    mem_limit: 256m
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8080/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

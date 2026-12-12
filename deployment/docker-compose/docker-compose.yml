@@ -222,6 +222,7 @@ services:
       - WEB_CONNECTOR_ALLOWED_HOSTS=${WEB_CONNECTOR_ALLOWED_HOSTS:-}
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
       # --ai-mode writes it. The bundled local model server (profile local-ai) and the key the app calls it with.
@@ -261,6 +262,11 @@ services:
 
       # Public endpoints
       - FRONTEND_PUBLIC_URL=${FRONTEND_PUBLIC_URL:-}
+      # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
+      # container's own port, so a copy on another port still sends sign-ins to itself.
+      - APP_PORT=${APP_PORT:-3000}
+      # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
+      - OAUTH_ISSUER=${OAUTH_ISSUER:-}
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
 
@@ -422,7 +428,8 @@ services:
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
 
       # Auth / tokens
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
       - REFRESH_TOKEN_EXPIRY=${REFRESH_TOKEN_EXPIRY:-720h}
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-20m}
@@ -559,6 +566,7 @@ services:
       - PDF_OCR_DETECTION_WORKERS=${PDF_OCR_DETECTION_WORKERS:-1}
       - ENABLE_PDFPLUMBER_PROCESSOR=${ENABLE_PDFPLUMBER_PROCESSOR:-false}
       - PDF_DOCLING_MAX_PAGES=${PDF_DOCLING_MAX_PAGES:-30}
+      - PDF_PAGE_OCR_MAX_PAGES=${PDF_PAGE_OCR_MAX_PAGES:-25}
       - PDF_DOCLING_TABLE_MODE=${PDF_DOCLING_TABLE_MODE:-accurate}
       # CONNECTOR_SYNC_MAX_CONCURRENT caps how many syncs run at once.
       - CONNECTOR_SYNC_MAX_CONCURRENT=${CONNECTOR_SYNC_MAX_CONCURRENT:-8}
@@ -586,6 +594,7 @@ services:
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
       - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
+      - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
@@ -609,6 +618,12 @@ services:
       - EMBEDDING_SERVER_QUERY_RESERVED_SLOTS=${EMBEDDING_SERVER_QUERY_RESERVED_SLOTS:-}
       - EMBEDDING_SERVER_MODEL_IDLE_SECONDS=${EMBEDDING_SERVER_MODEL_IDLE_SECONDS:-}
       - EMBEDDING_SERVER_PRECISION=${EMBEDDING_SERVER_PRECISION:-}
+      # The CPU embedder, written by `install.sh --ai-mode cpu` on a new install only; empty keeps today's runtime.
+      - EMBEDDING_SERVER_RUNTIME=${EMBEDDING_SERVER_RUNTIME:-}
+      - EMBEDDING_SERVER_MAX_SEQ_LENGTH=${EMBEDDING_SERVER_MAX_SEQ_LENGTH:-}
+      - EMBEDDING_SERVER_RERANK_THREADS=${EMBEDDING_SERVER_RERANK_THREADS:-}
+      # Threads one OpenVINO embed runs on (empty: as OMP_NUM_THREADS).
+      - EMBEDDING_SERVER_THREADS=${EMBEDDING_SERVER_THREADS:-}
       # Request size caps (HTTP 413 over a cap); empty keeps the defaults.
       - EMBEDDING_SERVER_MAX_REQUEST_BYTES=${EMBEDDING_SERVER_MAX_REQUEST_BYTES:-}
       - EMBEDDING_SERVER_MAX_INPUTS=${EMBEDDING_SERVER_MAX_INPUTS:-}
@@ -1835,8 +1850,11 @@ services:
       - "-fa"
       - "on"
       - "--jinja"
+      # Thinking only when a request asks for it, capped by the request, and returned apart from the answer.
       - "--reasoning"
       - "off"
+      - "--reasoning-format"
+      - "deepseek"
       - "--no-kv-unified"
       - "--cache-reuse"
       - "0"

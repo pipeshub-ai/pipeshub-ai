@@ -48,6 +48,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_KB_PUSH: False,
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
 }
 
 
@@ -77,6 +78,8 @@ class FakeConfigurationService:
             config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value: None,
             # No service endpoints saved: a durable run's write disclosure (OWD-18) names its session without a link.
             config_node_constants.ENDPOINTS.value: {},
+            # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
+            config_node_constants.AI_MODELS.value: None,
             **(nodes or {}),
         }
         self._prefixes = dict(prefixes or {})
@@ -86,6 +89,13 @@ class FakeConfigurationService:
 
     def add_change_listener(self, listener: Callable[[str], None]) -> None:
         self._listeners.append(listener)
+
+    def change_feed_seen_at(self) -> float | None:
+        """Never delivering: readers of the AI mode keep their shortest cache age."""
+        return None
+
+    async def publish_change_heartbeat(self) -> None:
+        return None
 
     def notify(self, key: str) -> None:
         """The store's change notification for ``key``, as a write or delete by another process publishes it."""

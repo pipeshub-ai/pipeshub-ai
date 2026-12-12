@@ -2,7 +2,7 @@
 # Install with pip install --require-hashes --no-deps -r integration-tests/sdk_tests/requirements/tests.lock.
 # CPython 3.12 on Linux (x86_64, aarch64) and Apple-silicon macOS.
 # inputs-sha256: a5fbaf9a3c1be225b555b8dfeafc67b7e9c0143748bb062c400ef8c9d1feb4ee
-# exclude-newer: 2026-11-05T00:00:00Z
+# exclude-newer: 2026-12-01T00:00:00Z
 
 execnet==2.1.2 ; (python_full_version < '3.13' and platform_machine == 'arm64' and platform_python_implementation == 'CPython' and sys_platform == 'darwin') or (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:63d83bfdd9a23e35b9c6a3261412324f964c2ec8dcd8d3c6916ee9373e0befcd \

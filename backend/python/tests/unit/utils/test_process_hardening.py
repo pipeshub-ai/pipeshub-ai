@@ -151,6 +151,47 @@ def test_token_counters_are_exact_offline_after_bootstrap(tmp_path: Path) -> Non
     assert list(tmp_path.iterdir()) == []
 
 
+def test_the_resident_budget_is_passed_only_by_memory_in_use() -> None:
+    from app.utils.process_hardening import resident_budget
+
+    over = resident_budget(32 << 20)
+    assert not over()
+    held = bytearray(b"x" * (64 << 20))  # written, so resident
+    assert over() and held
+
+
+def test_no_resident_budget_without_a_size() -> None:
+    from app.utils.process_hardening import resident_budget
+
+    assert resident_budget(None)() is False and resident_budget(0)() is False
+
+
+@pytest.mark.parametrize(
+    ("exc", "memory"),
+    [(MemoryError(), True), (RuntimeError("RUNTIME_EXCEPTION : std::bad_alloc"), True),
+     (RuntimeError("Failed to allocate memory for requested buffer"), True), (ValueError("bad page"), False)],
+)
+def test_allocation_failures_are_told_from_other_errors(exc: BaseException, memory: bool) -> None:
+    from app.utils.process_hardening import is_memory_failure
+
+    assert is_memory_failure(exc) is memory
+
+
+def test_reserved_but_untouched_address_space_does_not_pass_the_budget() -> None:
+    """What the OCR engines' per-CPU threads do: reserve address space and never touch most of it. A budget that read
+    the address space (VmSize) instead of resident memory would trip here, on any number of CPUs."""
+    import mmap
+
+    from app.utils.process_hardening import resident_budget
+
+    over = resident_budget(256 << 20)
+    reserved = mmap.mmap(-1, 2 << 30)  # 2 GiB of address space, no page written
+    try:
+        assert not over()
+    finally:
+        reserved.close()
+
+
 def test_offline_install_uses_the_price_map_litellm_ships() -> None:
     from app.utils.process_hardening import use_bundled_litellm_price_map
 

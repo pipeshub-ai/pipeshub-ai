@@ -21,6 +21,13 @@ on:
     paths:
       - 'Dockerfile'
       - 'scripts/check_image_git_floor.py'
+      - 'scripts/check_image_docling_models.py'
+      - 'backend/python/app/modules/parsers/pdf/docling_models.py'
+      - 'backend/python/app/modules/parsers/pdf/docling_processor.py'
+      - 'backend/python/tests/fixtures/docling_baked/**'
+      - 'deployment/docling-models/**'
+      - 'deployment/docker-compose/tests/docling_*'
+      - '.dockerignore'
       - 'deployment/sandbox/**'
       - 'backend/python/pyproject.toml'
       - 'backend/python/requirements/**'
@@ -101,6 +108,26 @@ jobs:
           docker run --rm --entrypoint python3 \
             -v "${GITHUB_WORKSPACE}/scripts/check_image_git_floor.py:/check.py:ro" \
             "pipeshubai/pipeshub-ai:${CI_TAG}" /check.py
+
+      # The first PDF parse makes no Hugging Face request: the image's models are complete and read-only, a PDF parses with
+      # no network, the service asks the Hub for nothing, and the baked models give the same document as a filled cache.
+      - name: Docling PDF models in the app image
+        run: |
+          set -euo pipefail
+          bash deployment/docker-compose/tests/docling_offline_first_parse.sh "pipeshubai/pipeshub-ai:${CI_TAG}"
+
+      # Report only: whether the layout model's default revision on the Hub is still the pinned one. Docling asks for the
+      # default when the models in the image cannot be used, so a moved default is worth a re-pin, not a failed run.
+      - name: Has the layout model moved on the Hub (report only)
+        if: github.event_name == 'schedule'
+        run: |
+          set -uo pipefail
+          pin="$(docker run --rm --entrypoint python "pipeshubai/pipeshub-ai:${CI_TAG}" -c 'import sys;sys.path.insert(0,"/app/python");from app.modules.parsers.pdf import docling_models as d;print(d.DOCLING_PDF_MODELS[0].revision)')"
+          main="$(curl -fsS --max-time 30 https://huggingface.co/api/models/docling-project/docling-layout-heron/revision/main | python3 -c 'import json,sys;print(json.load(sys.stdin)["sha"])' || true)"
+          if [ -n "$main" ] && [ "$main" != "$pin" ]; then
+            echo "::warning::docling-layout-heron main is ${main}, the image pins ${pin}"
+            echo "The layout model's default revision moved from the pinned ${pin} to ${main}; re-pin docling_models.py." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Build the sandbox image
         run: docker build -t "pipeshubai/pipeshub-sandbox:${CI_TAG}" deployment/sandbox

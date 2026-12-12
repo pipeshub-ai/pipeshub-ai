@@ -14,6 +14,7 @@ import {
 } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EnterpriseFeatureNotice } from '@/config';
+import { planOf } from '@/app/(main)/workspace/enterprise/enterprise-overview';
 import { SettingsSaveBar } from '../components/settings-save-bar';
 import { ConfirmationDialog } from '../components/confirmation-dialog';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
@@ -375,9 +376,18 @@ export default function AuthenticationPage() {
                   />
                 );
               })}
+              {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
+              {unavailableMethods.includes('samlSso') && (
+                <EnterpriseFeatureNotice
+                  availableIn={planOf('samlSso')}
+                  title={t('workspace.authentication.lockedSaml.title')}
+                  description={t('workspace.authentication.lockedSaml.description')}
+                />
+              )}
               <EnterpriseFeatureNotice
-                title={t('workspace.authentication.enterpriseSso.title')}
-                description={t('workspace.authentication.enterpriseSso.description')}
+                availableIn={planOf('oidc')}
+                title={t('workspace.authentication.lockedOidc.title')}
+                description={t('workspace.authentication.lockedOidc.description')}
               />
             </Flex>
         </Flex>

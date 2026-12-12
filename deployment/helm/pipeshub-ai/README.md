@@ -795,13 +795,56 @@ carry the label `pipeshub.ai/workload: parsing`.
 | `parsing.resources` | 1 CPU / 2Gi requested | keep the CPU request set; limits 4 CPU / 8Gi |
 | `parsing.nodeSelector`, `parsing.tolerations`, `parsing.affinity` | empty | place parse pods on a dedicated node pool |
 | `parsing.spreadAcrossNodes` | `true` | prefer one parse pod per node (ignored with `affinity`) |
-| `parsing.podDisruptionBudget.*` | enabled, `maxUnavailable: 1` | disruption budget |
+| `parsing.podDisruptionBudget.*` | enabled, `maxUnavailable: 1` | disruption budget (`maxUnavailable: 0` is refused) |
 | `parsing.healthCheck.*` | see `values.yaml` | probes on `/health` |
 | `parsing.terminationGracePeriodSeconds` | `120` | time for an in-flight parse to finish |
 | `parsing.extraEnv`, `parsing.podAnnotations`, `parsing.podLabels` | empty | extras |
 | `parsing.networkPolicy.extraIngress` | empty | with network policy on (`networkPolicy.enabled` or `hardened`), extra ingress rules; the pods' own policy admits the app pods on `parsing.port` and lets them reach DNS, the key-value store and `networkPolicy.appExternalEgress` |
 
 The parsing pods share the app pods' environment (`pipeshub-ai.appEnv`), so they also mount the root key file (`secretKeyAsFile`) and, with etcd, its client certificate. Node and the agent harness do not run there; their settings are set on the app pods only.
+
+## Pod disruption budgets
+
+`podDisruptionBudget` (the app) and `parsing.podDisruptionBudget` (the parsing pods) cap how many pods a node
+drain, a node-group upgrade or a node consolidation may take down at once. The app's default is
+`maxUnavailable: 1` with `minAvailable: null`, so one pod may move even at `replicaCount: 1` (the pod restarts
+elsewhere; run two or more replicas, with a budget that leaves at least one of them up, to avoid that outage). Set `minAvailable` (a number or `N%`) instead to keep
+that many pods up. When it is set it wins over `maxUnavailable`.
+
+The chart refuses a budget that would allow no disruption at the lowest replica count (`autoscaling.minReplicas`
+when autoscaling is on, otherwise `replicaCount`; `parsing.replicas` for the parsing pods), because such a budget
+pins the pod to its node for good. It follows the Kubernetes disruption controller, which rounds percentages up:
+
+| Setting | Refused when |
+| --- | --- |
+| `minAvailable`, a number | at least the replica count |
+| `minAvailable`, `N%` | `N%` of the replica count, rounded up, is the whole replica count (`50%` at 1 replica, `51%` at 2) |
+| `maxUnavailable`, a number | 0 |
+| `maxUnavailable`, `N%` | `N` is 0 (`1%` at 1 replica allows one pod) |
+
+A value that is not an integer or `N%` (0 to 100) is refused too, for example the string `"1"`, `"101%"`, an empty
+string `""` in the field the budget uses, or an integer above 2147483647. The parsing budget takes only `maxUnavailable`; a
+`parsing.podDisruptionBudget.minAvailable` is refused.
+
+**Upgrading.** Earlier releases defaulted `minAvailable: 1`. Plain `--reuse-values` keeps that value, and
+`--set podDisruptionBudget.minAvailable=null` does not remove it when the old release set `minAvailable` itself (Helm
+puts the old value back), so where the replica floor is 1 (`autoscaling.minReplicas` with autoscaling on, otherwise
+`replicaCount`; a floor of 0 counts as 1) the upgrade is refused. Use
+`--reset-then-reuse-values --set podDisruptionBudget.minAvailable=null` (Helm 3.14 or later) to take the new default
+and keep your other values. Without `--reuse-values`, an upgrade that passes no values keeps the previous release's
+own values, so a release that set `minAvailable: 1` itself keeps it and is refused the same way. Adding any
+`--set` turns that copying off (Helm then uses only the values you pass), so do not add
+`--set podDisruptionBudget.minAvailable=null` alone: use `--reset-then-reuse-values` as above, or on Helm 3.11 to 3.13
+pass your previous values again (`-f values.yaml`) together with the null override. If the previous release also set
+`podDisruptionBudget.maxUnavailable: 0` (the earlier template ignored it while `minAvailable` was set), add
+`--set podDisruptionBudget.maxUnavailable=1` to that command, because the budget then uses `maxUnavailable`, and 0 is refused.
+A `minAvailable: 0` set by hand was ignored before (zero is falsy in the old template, on every Helm for a value you pass with
+`-f` or `--set`) and is now applied, which allows
+every pod to be evicted at once: remove it (`minAvailable=null`, by the same routes) if you rely on a `maxUnavailable` to
+keep the old one-pod limit. Otherwise nothing needs to change. A
+`minAvailable` you set yourself is refused only where it would allow no disruption. An empty string in the field
+the budget uses (`minAvailable: ""`, or `maxUnavailable: ""` while `minAvailable` is unset) used to be ignored and is
+now refused.
 
 ## High-Value Features
 
@@ -854,7 +897,7 @@ changes every install gets whatever it says (network policy, non-root stores, st
 
 `metrics.enabled` (the default) turns on two per-pod Prometheus endpoints, each on a container port of its own. Scrape the pods (Prometheus' `kubernetes_sd_configs` role `pod`, or a ServiceMonitor or PodMonitor of your own), never the Service's address: that answers from a different replica each time, so with two replicas a counter or gauge alternates between them.
 
-The chart serves the indexing governor's Prometheus metrics (a fixed set of series with closed labels: no pid, pod, org or record label, at most 300 series). Each pod publishes `/metrics` on the container port named `metrics` (`metrics.port`, default `9091`, plain HTTP, no authentication). `metrics.bind` is the address it listens on: `podIP` (the default) binds the pod's own address through the downward API, `0.0.0.0` listens on every interface, and any other IP address is used as given. The chart sets `PIPESHUB_METRICS_ENABLED`, `PIPESHUB_METRICS_PORT` and `PIPESHUB_METRICS_BIND` from these values.
+The chart serves the indexing governor's Prometheus metrics (a fixed set of series with closed labels: no pid, pod, org or record label, at most 320 series). Each pod publishes `/metrics` on the container port named `metrics` (`metrics.port`, default `9091`, plain HTTP, no authentication). `metrics.bind` is the address it listens on: `podIP` (the default) binds the pod's own address through the downward API, `0.0.0.0` listens on every interface, and any other IP address is used as given. The chart sets `PIPESHUB_METRICS_ENABLED`, `PIPESHUB_METRICS_PORT` and `PIPESHUB_METRICS_BIND` from these values.
 
 - Point your Prometheus at the container port named `metrics` of the application pods (path `/metrics`; the pods carry the label `app.kubernetes.io/component: main`).
 - The chart no longer renders the application `PodMonitor`. If your release had `metrics.podMonitor.enabled`, the upgrade deletes it: create your own `PodMonitor`, or an equivalent scrape configuration, before you upgrade, or scraping stops. The Redis subchart still renders its own `PodMonitor` when `redis.metrics.enabled` and `redis.metrics.podMonitor.enabled` are both true, so keep the PodMonitor CRD installed in that case.
@@ -905,7 +948,7 @@ SMOKE_VARIANT=arangodb-redis bash deployment/helm/tests/kind_smoke.sh
   an environment variable, without `sandbox-broker` code runs on `docker` (and `config.sandboxMode=broker` is
   refused), and without `agent-harness` the harness is off
 - Configure ingress/TLS
-- Enable `podDisruptionBudget` for HA
+- Enable `podDisruptionBudget` for HA (see Pod disruption budgets)
 - Set `hardened=true` (new installs), which turns `networkPolicy` on (ADR-OPS-04); keep it on, on a CNI that enforces it, and set `networkPolicy.ingressControllers`, `clusterCidrs` and, for a KV store outside the cluster, `networkPolicy.sandboxBroker.extraEgress`
 - Check the open-file limit the MongoDB pods run with (see Open-file limits); 64000 is what mongod asks for
 - Validate upgrade path in non-production first

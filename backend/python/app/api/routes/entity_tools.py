@@ -27,7 +27,7 @@ import asyncio
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -68,6 +68,7 @@ from app.api.connection_limit import (
     hide_record_source_paths,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
+from app.api.middlewares.identified_caller import require_live_person
 from app.api.routes.knowledge_search import (
     SEARCH_SCOPES,
     _entity_state,
@@ -81,6 +82,8 @@ from app.api.routes.search import (
     _retrieve_chunks,
     _retrieve_fetch_limit,
 )
+from app.config.constants.arangodb import CollectionNames
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.named_entities.domain.config import load_named_entity_config
 from app.modules.named_entities.linking.mentions import MAX_MENTIONS, parse_mentions
 from app.modules.named_entities.linking.records import readable_records
@@ -88,12 +91,32 @@ from app.modules.retrieval.entity_permissions import (
     SEARCHABLE_ENTITY_TYPES,
     EntityAccessError,
 )
+from app.modules.retrieval.people_lookup import (
+    MAX_LIMIT as PEOPLE_MAX_LIMIT,
+)
+from app.modules.retrieval.people_lookup import (
+    MIN_QUERY_CHARS as PEOPLE_MIN_QUERY_CHARS,
+)
+from app.modules.retrieval.people_lookup import (
+    lookup_readable_people,
+    lookup_recent_people,
+    narrowed,
+)
+from app.modules.retrieval.person_roles import (
+    AUTHOR_FACET_ROLES,
+    LAST_MODIFIED_FACET_ROLES,
+)
 from app.modules.retrieval.retrieval_service import (
     RetrievalService,  # noqa: TC001 - FastAPI reads the annotation
 )
-from app.modules.retrieval.selection_scope import within_connection
+from app.modules.retrieval.selection_scope import (
+    SelectionNotReadyError,
+    SelectionTooLargeError,
+    within_connection,
+)
 from app.services.graph_db.interface.graph_db_provider import (
-    IGraphDBProvider,  # noqa: TC001 - FastAPI reads the annotation
+    STRICT_SCOPE_FILTER_KEY,
+    IGraphDBProvider,
 )
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
@@ -251,6 +274,154 @@ async def records_by_person(
         state, person=body.person, roles=body.roles, record_types=body.recordTypes,
         limit=body.limit, cursor=body.cursor,
     ))
+
+
+# ---------------------------------------------------------------------------
+# people to pick in a people filter
+# ---------------------------------------------------------------------------
+PEOPLE_QUERY_TOO_SHORT_MSG = f"Type at least {PEOPLE_MIN_QUERY_CHARS} characters of a name or a whole email."
+PEOPLE_LOOKUP_FAILED_MSG = "People could not be looked up right now; try again."
+PEOPLE_AGENT_TOO_LARGE_MSG = "This agent's knowledge is too large to search."
+PEOPLE_MAX_CONNECTOR_IDS = 100
+PEOPLE_CONNECTOR_IDS_MAX_LENGTH = 8000
+PEOPLE_TOO_MANY_CONNECTORS_MSG = f"Name at most {PEOPLE_MAX_CONNECTOR_IDS} sources."
+_CONNECTOR_IDS_PATTERN = r"^[A-Za-z0-9_\-:.,]*$"
+_PEOPLE_ROLES = {"author": AUTHOR_FACET_ROLES, "editor": LAST_MODIFIED_FACET_ROLES}
+# The agent keys that mean "no saved agent": the default assistant reads whatever the caller reads.
+_NO_AGENT_KEYS = frozenset({"agentIdPlaceholder"})
+
+
+class PersonOption(BaseModel):
+    id: str
+    name: str
+    isCurrentUser: bool
+
+
+async def _agent_filters(
+    request: Request, graph_provider: IGraphDBProvider, org_id: str, user_id: str, agent_key: str,
+) -> dict[str, Any]:
+    """The turn filters a chat with ``agent_key`` would search, for the caller, as the agent chat route resolves
+    them; a 404 for an agent the caller cannot use, whatever the reason."""
+    from app.agents.run_definition import ASSISTANT_AGENT_KEY
+    from app.api.middlewares.identified_caller import refuse_unidentified_caller
+    from app.api.routes.agent import (
+        AgentNotFoundError,
+        _assert_agent_belongs_to_caller_org,
+        _get_user_document,
+        _require_live_person,
+        _resolve_turn_filters,
+        agent_for_chat,
+    )
+
+    container = request.app.container
+    logger = container.logger()
+    user = request.state.user or {}
+    refuse_unidentified_caller(user)
+    if agent_key == ASSISTANT_AGENT_KEY:
+        raise AgentNotFoundError(agent_key)
+    agent = await graph_provider.get_agent(agent_key, org_id)
+    if not agent:
+        raise AgentNotFoundError(agent_key)
+    await _assert_agent_belongs_to_caller_org(agent, graph_provider, org_id, agent_key)
+    user_doc = await _get_user_document(user_id, graph_provider, logger)
+    _require_live_person(user_doc)
+    if not await graph_provider.check_agent_permission(agent_key, user_doc["_key"], org_id):
+        raise AgentNotFoundError(agent_key)
+    agent = await agent_for_chat(agent, graph_provider, org_id, agent_key, container.config_service())
+    # Read as the caller, never as an agent's service account: the list names only people the caller can read.
+    filters = await _resolve_turn_filters(
+        agent_id=agent_key,
+        agent_knowledge=agent.get("knowledge") or [],
+        requested_filters=None,
+        graph_provider=graph_provider,
+        caller_user_id=user_id,
+        org_id=org_id,
+        logger=logger,
+        connection_sources=connection_limit(user),
+        retrieval_user_id=user_id,
+        admit_project_collections=False,
+    )
+    # An agent left with no source reads nothing, never everything the caller reads.
+    return {**filters, STRICT_SCOPE_FILTER_KEY: True}
+
+
+async def _caller_nodes(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str,
+) -> tuple[str, list[tuple[str, str]], dict[str, Any]]:
+    """The caller's graph key in the org, their user nodes (their own and any other of their email) and their user
+    document. The user is read by id; a document of another org, or none, is unknown state."""
+    users = CollectionNames.USERS.value
+    try:
+        doc = await graph_provider.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id) or {}
+        key = str(doc.get("_key") or doc.get("id") or "")
+        if not key or doc.get("orgId") != org_id:
+            raise PermissionVerificationUnavailableError()
+        email = (doc.get("email") or "").strip()
+        same = await graph_provider.find_users(org_id, email, limit=PEOPLE_MAX_LIMIT) if email else []
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    nodes = [(users, key), *((users, u["id"]) for u in same if (u.get("email") or "").casefold() == email.casefold() and u.get("id"))]
+    return key, list(dict.fromkeys(nodes)), doc
+
+
+@router.get(
+    "/search/people", dependencies=[Depends(require_scopes(*SEARCH_SCOPES))], response_model=list[PersonOption],
+)
+async def search_people(
+    request: Request,
+    q: str = Query("", max_length=200),
+    agentKey: str | None = Query(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_\-:.]+$"),
+    role: Literal["author", "editor"] = "author",
+    limit: int = Query(PEOPLE_MAX_LIMIT, ge=1, le=PEOPLE_MAX_LIMIT),
+    connectorIds: str | None = Query(None, max_length=PEOPLE_CONNECTOR_IDS_MAX_LENGTH, pattern=_CONNECTOR_IDS_PATTERN),
+    graph_provider: IGraphDBProvider = Depends(_graph_provider),
+) -> list[PersonOption]:
+    """People to pick in an Author (or, with ``role=editor``, a Last modified by) filter: those whose name starts with
+    ``q`` (or whose email is ``q``) and who are linked by that role to a record the caller can read, inside the
+    agent's knowledge when ``agentKey`` is given and inside ``connectorIds`` (apps or collections) when given. An empty
+    ``q`` lists the caller first, then the people linked by that role to the caller's most recent searchable (indexed)
+    readable records (up to ``RECENT_RECORD_SCAN`` of them), newest first by the record's source last-modified time,
+    else its update time. A listed person is named by their name; an exact-email search may not find them."""
+    org_id, user_id = _user(request)
+    asked = " ".join(q.split())
+    if asked and len(asked) < PEOPLE_MIN_QUERY_CHARS:
+        raise HTTPException(status_code=400, detail=PEOPLE_QUERY_TOO_SHORT_MSG)
+    within = None if connectorIds is None else [c for c in connectorIds.split(",") if c]
+    if within is not None and len(within) > PEOPLE_MAX_CONNECTOR_IDS:
+        raise HTTPException(status_code=400, detail=PEOPLE_TOO_MANY_CONNECTORS_MSG)
+    logger = request.app.container.logger()
+    state = await _entity_state(request, graph_provider)
+    if agentKey and agentKey not in _NO_AGENT_KEYS:
+        try:
+            state["filters"] = await _agent_filters(request, graph_provider, org_id, user_id, agentKey)
+        except SelectionTooLargeError as exc:
+            raise HTTPException(status_code=400, detail=PEOPLE_AGENT_TOO_LARGE_MSG) from exc
+        except (SelectionNotReadyError, PermissionVerificationUnavailableError) as exc:
+            raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
+    try:
+        me_key, mine, me = await _caller_nodes(graph_provider, org_id, user_id)
+        # A removed or switched-off account lists no one, even on a session that has not expired yet.
+        require_live_person(me)
+        try:
+            context = narrowed(await load_entity_access_context(state), within)
+        except (EntityAccessError, SelectionNotReadyError) as exc:
+            raise PermissionVerificationUnavailableError() from exc
+        if not asked:
+            name = (me.get("fullName") or "").strip() or (me.get("email") or "").strip()
+            people = await lookup_recent_people(
+                graph_provider, context, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+                caller={"id": me_key, "name": name, "isCurrentUser": True} if name else None,
+            )
+            return [PersonOption(**p) for p in people]
+        people = await lookup_readable_people(
+            graph_provider, context, q=asked, roles=_PEOPLE_ROLES[role], limit=limit, caller_nodes=mine,
+        )
+    except PermissionVerificationUnavailableError as exc:
+        logger.warning("search_people.lookup_failed", extra={"error_class": type(exc).__name__})
+        raise HTTPException(status_code=503, detail=PEOPLE_LOOKUP_FAILED_MSG) from exc
+    return [PersonOption(**p) for p in people]
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { guidCheck, integerCheck } from '../utils/zod-formats';
+import { emailCheck, guidCheck, integerCheck } from '../utils/zod-formats';
+import { PERSON_ROLES } from './person-roles';
 import { redactTokens } from '../../modules/agent-harness/domain/token-redaction';
 
 /**
@@ -156,6 +157,121 @@ const entityFiltersSchema = z
 /** Most ids one request may select, across every filter key. */
 export const MAX_FILTER_IDS = 200;
 
+const MAX_PEOPLE_CLAUSES = 5;
+const MAX_CLAUSE_ENTRIES = 20;
+const MAX_ROLES = PERSON_ROLES.length;
+export const MAX_PERSON_ID_LENGTH = 256;
+const MAX_EMAIL_LENGTH = 320;
+
+/**
+ * Trims ASCII whitespace only and lower-cases. `String.trim` also strips a BOM and other Unicode spaces
+ * that Python's `strip` treats differently; the query service trims exactly this set.
+ */
+const asciiTrimLower = (value: string): string =>
+  value.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, '').toLowerCase();
+
+const sortedUnique = (values: string[]): string[] =>
+  [...new Set(values)].sort();
+
+type PeopleClause = {
+  roles: string[];
+  ids?: string[];
+  emails?: string[];
+  self?: boolean;
+};
+
+/**
+ * One `filters.people` clause: a person matches by any of its roles (OR) and by any of its
+ * selectors. Values leave in the form the cache key is built from: roles, ids and emails
+ * sorted and de-duplicated, `self` only when true. Mirrors `validate_people_clauses` in
+ * `app/modules/retrieval/filter_schema.py`; the shared case table keeps the two equal.
+ */
+const peopleClauseSchema = z
+  .object(
+    {
+      roles: z
+        .array(z.string().overwrite(asciiTrimLower).pipe(z.enum(PERSON_ROLES)))
+        .min(1)
+        .max(MAX_ROLES)
+        .refine((roles) => new Set(roles).size === roles.length, {
+          message: 'roles must not repeat a role',
+        }),
+      ids: z
+        .array(z.string().min(1).max(MAX_PERSON_ID_LENGTH))
+        .min(1)
+        .max(MAX_CLAUSE_ENTRIES)
+        .optional(),
+      emails: z
+        .array(
+          z
+            .string()
+            .overwrite(asciiTrimLower)
+            .max(MAX_EMAIL_LENGTH, {
+              message: `Each entry in emails must be at most ${String(MAX_EMAIL_LENGTH)} characters`,
+            })
+            .check(emailCheck('Each entry in emails must be an email address')),
+        )
+        .min(1)
+        .max(MAX_CLAUSE_ENTRIES)
+        .optional(),
+      self: z.boolean().optional(),
+    },
+    {
+      error: (issue) =>
+        issue.code === 'unrecognized_keys'
+          ? 'A people clause takes only roles, ids, emails and self'
+          : undefined,
+    },
+  )
+  .strict()
+  .refine(
+    (clause) =>
+      clause.self === true ||
+      clause.ids !== undefined ||
+      clause.emails !== undefined,
+    { message: 'A people clause needs ids, emails or self: true' },
+  )
+  .transform((clause): PeopleClause => {
+    const out: PeopleClause = { roles: sortedUnique(clause.roles) };
+    if (clause.ids) out.ids = sortedUnique(clause.ids);
+    if (clause.emails) out.emails = sortedUnique(clause.emails);
+    if (clause.self === true) out.self = true;
+    return out;
+  });
+
+/** The clause as one string, for a stable order of clauses. */
+const clauseKey = (clause: PeopleClause): string =>
+  JSON.stringify([
+    clause.roles,
+    clause.ids ?? null,
+    clause.emails ?? null,
+    clause.self === true,
+  ]);
+
+const peopleSchema = z
+  .array(peopleClauseSchema)
+  .min(1)
+  .max(MAX_PEOPLE_CLAUSES)
+  .transform((clauses) =>
+    [...clauses].sort((a, b) => {
+      const left = clauseKey(a);
+      const right = clauseKey(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    }),
+  );
+
+/** Ids a filter value selects: a list counts its entries, `people` its ids and emails. */
+const selectedIds = (key: string, value: unknown): number => {
+  if (key === 'people' && Array.isArray(value)) {
+    return value.reduce<number>(
+      (count, clause: PeopleClause) =>
+        count + (clause.ids?.length ?? 0) + (clause.emails?.length ?? 0),
+      0,
+    );
+  }
+  return Array.isArray(value) ? value.length : 0;
+};
+
 const filtersShape = {
   apps: z
     .array(
@@ -183,6 +299,7 @@ const filtersShape = {
   recordsExact: z
     .array(filterIdSchema('recordsExact', 'a record id (a UUID)'))
     .optional(),
+  people: peopleSchema.optional(),
 };
 
 /** Keys a client may send in `filters` (`where` is reserved and always refused). */
@@ -197,7 +314,35 @@ export const REQUEST_FILTER_KEYS = Object.keys(filtersShape).filter(
  * records (with everything under them) and single records — plus `entityFilters`. Classification
  * names (departments, topics...) are internal-only for now. A key outside this list is refused with the allowed list.
  */
-export const requestFiltersSchema = z
+/** Keys whose `null` means "not given". */
+const NULL_AS_ABSENT = new Set([
+  'apps',
+  'kb',
+  'recordGroups',
+  'records',
+  'recordsExact',
+  'entityFilters',
+]);
+
+/**
+ * `null` means "not given": JSON clients and generated SDKs send an unset field as null. A null
+ * `filters`, or a null source list in it, is dropped before the schema reads it, so the request runs
+ * as if the field were left out (in an agent chat: the agent's own sources). An empty list keeps its
+ * meaning: nothing of that kind. Any other key keeps its null, so the schema still refuses it: a null
+ * `people` (as the query service does, tests/contract/people-filter-cases.json), `where`, or a key
+ * outside the list.
+ */
+const withoutNulls = (value: unknown): unknown => {
+  if (value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter(
+      ([k, v]) => v !== null || !NULL_AS_ABSENT.has(k),
+    ),
+  );
+};
+
+const filtersObjectSchema = z
   .object(filtersShape)
   .loose()
   .superRefine((filters, ctx) => {
@@ -214,10 +359,53 @@ export const requestFiltersSchema = z
   })
   .refine(
     (filters) =>
-      Object.values(filters).reduce<number>(
-        (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
+      Object.entries(filters).reduce<number>(
+        (count, [key, value]) => count + selectedIds(key, value),
         0,
       ) <= MAX_FILTER_IDS,
     { message: `At most ${MAX_FILTER_IDS} ids may be selected in one request` },
   )
   .optional();
+
+export const requestFiltersSchema = z
+  .preprocess(withoutNulls, filtersObjectSchema)
+  .optional();
+
+/**
+ * One Author clause as the composer shows it. `labels` are the display names the
+ * client chose, so a replayed chat shows the same chips. Nothing server-side reads
+ * them to resolve a person, and appliedFilters never reaches retrieval: `filters` does.
+ */
+const appliedPeopleClauseSchema = z.object({
+  roles: z.array(z.enum(PERSON_ROLES)).max(PERSON_ROLES.length),
+  ids: z.array(z.string().min(1).max(MAX_PERSON_ID_LENGTH)).max(20),
+  labels: z.array(z.string().max(200)).max(20),
+});
+
+/** Rich filter node (appliedFilters) — used for display/persistence only. */
+// The display fields are optional: a scope stored from an API caller's ids holds the id alone
+// (stored-scope.ts), and asking again resends the stored scope as it is.
+const appliedFilterNodeSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  nodeType: z.string().optional(),
+  connector: z.string().optional(),
+  // For the chip's file-type icon.
+  extension: z.string().optional(),
+  mimeType: z.string().optional(),
+  // Named in the question with @, so it is shown as a chip there.
+  mentioned: z.boolean().optional(),
+});
+
+/**
+ * `appliedFilters`: the chips a message was asked with, stored for replay. The chat routes and a
+ * durable run's input hold them to the same shape and limits.
+ */
+export const appliedFiltersSchema = z.object({
+  apps: z.array(appliedFilterNodeSchema).optional(),
+  kb: z.array(appliedFilterNodeSchema).optional(),
+  recordGroups: z.array(appliedFilterNodeSchema).optional(),
+  records: z.array(appliedFilterNodeSchema).optional(),
+  recordsExact: z.array(appliedFilterNodeSchema).optional(),
+  people: z.array(appliedPeopleClauseSchema).max(5).optional(),
+});

@@ -1265,6 +1265,94 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- end -}}
 
 {{/*
+The parsing pod's stop settings as they stand before the checks in templates/parsing.yaml, as JSON:
+  delay, inflight, answer: the PARSING_DRAIN_* value as set (an extraEnv entry wins over parsing.drain), "" when not set
+    (empty or null); a blank extraEnv entry is not set.
+  overridden: the PARSING_DRAIN_* names an extraEnv entry sets (the chart does not render its own for them).
+  unread: an extraEnv entry sets one of them without a value the chart can read (valueFrom).
+  window: how long the Service may still route to the pod after it is told to stop. A deleted pod leaves the Service's
+    ready endpoints at once while other pods are ready. When it is the only one (one replica, a node drain, the last pod
+    of a scale-down) the Service keeps routing to it while it is serving, and so does it for a pod the kubelet stops
+    without deleting it (a liveness restart, an eviction for node pressure, a node shutdown, as far as the kubelet's own
+    grace period allows): until /health/ready has failed readinessProbe.failureThreshold times, max(periodSeconds,
+    timeoutSeconds) apart. The change then takes up to 10 s to reach every node. A pod that stops accepting before the
+    window ends refuses requests, which the caller cannot tell from an outage.
+  default: the delay when none is set: the window, shortened to what the grace period leaves after the in-flight bound
+    (the one set, at least the answer window set plus 10 s, and at least 15 s) and the 30 s after it, but never below the earlier
+    default (10 s, or grace - 45 down to 0), so a release that does not set the delay still renders. When a value is
+    unread the earlier default is kept: the chart computes the other two from the delay, and only the earlier one is
+    known to leave room for what the pod will read.
+  unreadNames: the PARSING_DRAIN_* names whose value is unread.
+  graceForWindow: the grace period NOTES asks for, after its fix (every PARSING_DRAIN_* extraEnv entry removed, the delay
+    and the in-flight bound left for the chart to compute, an answer window kept): window + 30 s + the larger of 15 s and
+    the answer window + 10 s, for the larger of the answer window in effect and parsing.drain.answerSeconds, since either
+    can be the one kept. Meaningless while the answer window is unread.
+*/}}
+{{- define "pipeshub-ai.parsingDrainSettings" -}}
+{{- $drain := .Values.parsing.drain | default dict -}}
+{{- $names := dict "PARSING_DRAIN_DELAY_SECONDS" "delay" "PARSING_DRAIN_INFLIGHT_SECONDS" "inflight" "PARSING_DRAIN_ANSWER_SECONDS" "answer" -}}
+{{- $drainSet := dict "delay" (toString $drain.delaySeconds) "inflight" (toString $drain.inflightSeconds) "answer" (toString $drain.answerSeconds) -}}
+{{- $overridden := list -}}
+{{- $unread := false -}}
+{{- $unreadNames := list -}}
+{{- range .Values.parsing.extraEnv -}}
+{{- $v := toString .value -}}
+{{- if and (hasKey $names .name) (not (and (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) -}}
+{{- $_ := set $drainSet (get $names .name) $v -}}
+{{- $overridden = append $overridden .name -}}
+{{- if not (hasKey . "value") -}}{{- $unread = true -}}{{- $unreadNames = append $unreadNames .name -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $v := $drainSet -}}{{- if eq $v "<nil>" -}}{{- $_ := set $drainSet $key "" -}}{{- end -}}{{- end -}}
+{{- $probe := (.Values.parsing.healthCheck | default dict).readinessProbe | default dict -}}
+{{- /* A probe that hangs fails only at its timeout, so failures are max(period, timeout) apart. */ -}}
+{{- $spacing := max (int ($probe.periodSeconds | default 10)) (int ($probe.timeoutSeconds | default 1)) -}}
+{{- $window := add (mul $spacing (int ($probe.failureThreshold | default 3))) 10 -}}
+{{- /* The in-flight bound the stop sequence needs: the one set, and never less than the answer window + 10 s or 15 s
+(templates/parsing.yaml refuses a bound below either). */ -}}
+{{- $inflightNeeded := 15 -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.inflight -}}
+{{- $inflightNeeded = max $inflightNeeded (int $drainSet.inflight) -}}
+{{- end -}}
+{{- if regexMatch "^[0-9]+$" $drainSet.answer -}}
+{{- $inflightNeeded = max $inflightNeeded (add (int $drainSet.answer) 10) -}}
+{{- end -}}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds -}}
+{{- $room := sub (sub $grace 30) $inflightNeeded -}}
+{{- /* Never below the earlier default (10 s, shortened to grace - 45), so a release that rendered before still renders. */ -}}
+{{- $earlier := max 0 (min 10 (sub $grace 45)) -}}
+{{- $_ := set $drainSet "overridden" $overridden -}}
+{{- $_ := set $drainSet "window" $window -}}
+{{- $_ := set $drainSet "unread" $unread -}}
+{{- $_ := set $drainSet "default" (ternary $earlier (max $earlier (min $window $room)) $unread) -}}
+{{- $_ := set $drainSet "unreadNames" $unreadNames -}}
+{{- /* The fix removes the extraEnv entries, so the answer window that remains may be parsing.drain's rather than the one in
+effect: the figure covers both. */ -}}
+{{- $answerBound := 15 -}}
+{{- range list $drainSet.answer (toString $drain.answerSeconds) -}}
+{{- if regexMatch "^[0-9]+$" . -}}{{- $answerBound = max $answerBound (add (int .) 10) -}}{{- end -}}
+{{- end -}}
+{{- $_ := set $drainSet "graceForWindow" (add (add $window 30) $answerBound) -}}
+{{- $drainSet | toJson -}}
+{{- end -}}
+
+{{/*
+The path the parsing pod's liveness probe asks. An explicit parsing.healthCheck.livenessProbe.path always wins. Otherwise
+the shallow /health/live, when the image can answer it (capability live-probes), and the deep /health when it cannot:
+a chart upgraded ahead of its image would otherwise probe a route the image lacks, get a 404 and restart the pod in a loop.
+*/}}
+{{- define "pipeshub-ai.parsingLivenessPath" -}}
+{{- $explicit := .Values.parsing.healthCheck.livenessProbe.path | default "" | toString | trim -}}
+{{- if $explicit -}}
+{{- $explicit -}}
+{{- else if eq (include "pipeshub-ai.imageCan" (dict "root" . "cap" "live-probes")) "true" -}}
+/health/live
+{{- else -}}
+/health
+{{- end -}}
+{{- end -}}
+
+{{/*
 The app's liveness probe path. An explicit healthCheck.livenessProbe.path wins. Otherwise the shallow
 /api/v1/health/live, but only for an image whose label lists live-probes (image.capabilities): an older image has no
 such route and would answer 404 until the pod restarts. The deep /api/v1/health also probes the connectors service
@@ -1631,6 +1719,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.codeEdgeBuildMaxPerOrg | quote }}
             - name: CODE_EDGE_BUILD_MAX_BLOCKS
               value: {{ .Values.config.codeEdgeBuildMaxBlocks | quote }}
+            - name: CODE_EDGE_BUILD_CHUNK_FILES
+              value: {{ .Values.config.codeEdgeBuildChunkFiles | quote }}
             - name: CODE_EDGE_BUILD_MAX_FAILURES
               value: {{ .Values.config.codeEdgeBuildMaxFailures | quote }}
             - name: CODE_GRAPH_ENABLED
@@ -1751,6 +1841,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.allowedOrigins | quote }}
             - name: PIPESHUB_BLOCK_PRIVATE_ADDRESSES
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
+            - name: PIPESHUB_WEB_FETCH_VIA_PROXY
+              value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
             - name: PIPESHUB_PRIVATE_AI_MODES
               value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP
@@ -2085,3 +2177,57 @@ The limit is a Kubernetes quantity (a plain number, a decimal or binary suffix, 
 {{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The spec fields of a PodDisruptionBudget, or a refusal when the budget would allow no voluntary disruption
+(a drain, node upgrade or consolidation could then never move the pod) or is not an integer or N%.
+Arguments (a dict): pdb (the values map), floor (the lowest replica count the budget will see), path (the values
+path of the map, for messages), floorText (where the floor comes from), advice (how to fix a budget that blocks
+every drain), hint (extra text for a minAvailable refusal, may be empty), maxOnly (true when the pods take no
+minAvailable, so setting one is refused).
+The rounding is the disruption controller's: a percentage rounds up, so only 0% blocks maxUnavailable, and a
+minAvailable percentage blocks once it rounds up to the floor.
+*/}}
+{{- define "pipeshub-ai.pdbSpec" -}}
+{{- $floor := int64 (default 0 .floor) -}}
+{{- if lt $floor 1 -}}{{- $floor = 1 -}}{{- end -}}
+{{- if and .maxOnly (not (kindIs "invalid" .pdb.minAvailable)) -}}
+{{- fail (printf "%s.minAvailable is not supported here: only %s.maxUnavailable sets this budget. Remove minAvailable (set it to null) and use maxUnavailable." .path .path) -}}
+{{- end -}}
+{{- $key := "maxUnavailable" -}}
+{{- $v := .pdb.maxUnavailable -}}
+{{- if not (kindIs "invalid" .pdb.minAvailable) -}}
+{{- $key = "minAvailable" -}}
+{{- $v = .pdb.minAvailable -}}
+{{- else if kindIs "invalid" $v -}}
+{{- $v = 1 -}}
+{{- end -}}
+{{- if typeIs "json.Number" $v -}}
+{{- /* Helm 3.18 and later load YAML numbers as json.Number, whose kind is string: read it as the number it is. */ -}}
+{{- $v = float64 (toString $v) -}}
+{{- end -}}
+{{- $n := int64 -1 -}}
+{{- $pct := false -}}
+{{- if or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) -}}
+{{- if and (eq (float64 $v) (floor $v)) (le (float64 $v) 2147483647.0) -}}{{- $n = int64 $v -}}{{- end -}}
+{{- else if and (kindIs "string" $v) (regexMatch "^[0-9]{1,3}%$" $v) -}}
+{{- $n = atoi (trimSuffix "%" $v) | int64 -}}
+{{- $pct = true -}}
+{{- if gt $n 100 -}}{{- $n = int64 -1 -}}{{- end -}}
+{{- end -}}
+{{- if lt $n 0 -}}
+{{- fail (printf "%s.%s is %s, which is not an integer or N%% (0 <= N <= 100); an integer must be at most 2147483647" .path $key (toJson $v)) -}}
+{{- end -}}
+{{- $blocks := false -}}
+{{- if ne $key "minAvailable" -}}
+{{- $blocks = eq $n 0 -}}
+{{- else if $pct -}}
+{{- $blocks = ge (div (add (mul $n $floor) 99) 100) $floor -}}
+{{- else -}}
+{{- $blocks = ge $n $floor -}}
+{{- end -}}
+{{- if $blocks -}}
+{{- fail (printf "%s.%s=%s would allow no voluntary disruption with %d replica(s) (%s), so a node drain or upgrade could never move the pod. %s%s" .path $key (toJson $v) $floor .floorText .advice (ternary (printf " %s" (default "" .hint)) "" (and (eq $key "minAvailable") (ne (default "" .hint) "")))) -}}
+{{- end -}}
+{{ $key }}: {{ if $pct }}{{ $v | quote }}{{ else }}{{ $n }}{{ end }}
+{{- end }}

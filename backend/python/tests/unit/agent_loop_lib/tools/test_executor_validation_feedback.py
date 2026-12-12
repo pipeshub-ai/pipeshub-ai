@@ -86,6 +86,30 @@ class TestValidationErrorUsageHint:
         assert "expected type 'string'" in result.content
         assert "Correct usage of `run_code`:" in result.content
 
+    async def test_the_person_sees_the_argument_problem_without_the_usage_hint(self) -> None:
+        executor = ToolExecutor(_registry_with(_RunCodeLikeTool()))
+
+        result = await executor.call_tool(ToolCall(id="c1", name="run_code", arguments={}))
+
+        assert (result.error_code, result.public_reason) == ("invalid_call", "missing required argument 'code'")
+
+    async def test_a_tools_own_failure_has_no_public_reason_unless_it_says_so(self) -> None:
+        class _Raises(_RunCodeLikeTool):
+            async def execute(self, **kwargs: object) -> ToolOutput:
+                raise RuntimeError("bolt://10.0.0.7:7687 refused")
+
+        class _Worded(_RunCodeLikeTool):
+            async def execute(self, **kwargs: object) -> ToolOutput:
+                return ToolOutput(success=False, error="detail", error_code="invalid_call", public_reason="Bad range")
+
+        raised = await ToolExecutor(_registry_with(_Raises())).call_tool(
+            ToolCall(id="c1", name="run_code", arguments={"code": "x"}))
+        worded = await ToolExecutor(_registry_with(_Worded())).call_tool(
+            ToolCall(id="c1", name="run_code", arguments={"code": "x"}))
+
+        assert (raised.is_error, raised.public_reason) == (True, None)
+        assert (worded.is_error, worded.error_code, worded.public_reason) == (True, "invalid_call", "Bad range")
+
     async def test_valid_call_has_no_usage_hint(self) -> None:
         executor = ToolExecutor(_registry_with(_RunCodeLikeTool()))
         call = ToolCall(id="c1", name="run_code", arguments={"code": "print(1)"})

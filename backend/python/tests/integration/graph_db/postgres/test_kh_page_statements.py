@@ -1,17 +1,20 @@
 """The statements one Knowledge Hub page sends: what a page reads once instead of once per window, and that it still lists exactly the same rows."""
 from __future__ import annotations
 
+import logging
+
 import pytest
 
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres import kh_listing
+from tests.support.log_capture import failure_line
 
-from .pg_support import new_org, round_trips, statements
+from .pg_support import new_org, round_trips, statements, window_classes
 from .test_kg_depth import _recompute, _world
-from .test_kg_derivation import ctx
-from .test_kg_read import _admin
-from .test_kh_listing_flat import _wide_world, prov, seed, walk
+from .test_kg_derivation import ctx, edge
+from .test_kg_read import _admin, flip
+from .test_kh_listing_flat import _wide_world, asks, prov, seed, walk
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -115,7 +118,10 @@ async def test_a_navigate_three_levels_below_a_group_makes_a_pinned_number_of_ro
     assert seen["kg.browse_start"] == 1, seen
     assert seen["kg.read_profile"] == 0 and seen["RELEASE"] == 0, seen
     assert seen["kg.held_twice"] == 3, seen           # the start and the two levels it walks down: whose id kg holds twice
-    assert sum(seen.values()) == 86, seen
+    # 90: the page also reads its rows' authors and last modifiers (``get_records_people_summary``, #7203) in a transaction of its own: its BEGIN, a WITH and
+    # its COMMIT, and the statement itself, four more round trips than the 86 before it. (The hides read changed its name, ``kg.listing_hiders`` to ``kg.listing_hides``,
+    # and still runs once.)
+    assert sum(seen.values()) == 90, seen
 
 
 async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_marks_its_windows_once(pg_db, monkeypatch) -> None:
@@ -154,4 +160,127 @@ async def test_a_navigate_three_levels_below_a_connector_over_the_class_bound_ma
     assert sorted(r.id for r in view.rows) == want
     assert windows and all(w.count("r.hdepth = ") >= 4 for w in windows), windows      # a read per range: depths 1 to 3, and 0
     assert all(w.count("graph.edges e") == 1 and w.count("unnest('{1,2,3}'::smallint[])") == 1 for w in windows), windows
-    assert sum(seen.values()) == 94, seen
+    # 98: the people summary read of the page (#7203) as in the group walk above, four more round trips than the 94 before it.
+    assert sum(seen.values()) == 98, seen
+
+
+async def _spread(p, db, org: str, n: int, every: int) -> list[str]:
+    """``seed``'s connector of ``n`` records, the viewer granted every ``every``-th one (each grant a class of its own, spread over the order). Returns the granted ids."""
+    await seed(p, db, org, n, readable=0, promote=False)
+    granted = [f"r{i:04d}" for i in range(0, n, every)]
+    with ctx(org):
+        await p.batch_create_edges([edge("u1", "users", g, "records", type="USER", role="READER") for g in granted], "permission")
+    await flip(db, org)
+    return granted
+
+
+async def test_a_listing_decided_window_by_window_reads_its_windows_ahead_and_lists_the_same_rows(pg_db, monkeypatch) -> None:
+    """1,200 records, every 97th readable, on a connector whose classes are too many to read whole (CLASS_MAX 0): each window is decided by the classes it holds. Past the
+    first windows the page reads WINDOW_AHEAD rows (200 here) in one statement and their new classes in one read, and hands them out as the windows of 50 they were: the
+    same rows, sizes and totals as a statement per window, in fewer statements, and no statement reads past the scan budget."""
+    p, org = prov(pg_db), new_org()
+    granted = await _spread(p, pg_db, org, 1200, 97)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))
+    reads: list[int] = []
+    real = kh_listing.HeldProfile.fetch
+
+    async def spy(self, sql, values) -> list:
+        got = await real(self, sql, values)
+        if "kg.listing_page " in sql[:40]:
+            reads.append(len(got))
+        return got
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
+    runs = {}
+    for sort_dir in ("DESC", "ASC"):
+        for rows in (50, 120, 200):      # 120: windows of 50 leave part of a read ahead, read on from its last row
+            monkeypatch.setattr(kh_listing, "WINDOW_AHEAD", rows)
+            by_window = window_classes(monkeypatch)
+            with statements(monkeypatch) as seen:
+                got, sizes, first = await walk(p, org, 2, granted_ids=granted, sort_dir=sort_dir)
+            runs[sort_dir, rows] = (got, sizes, first["total"], first.get("totalCapped"), by_window["windows"], seen["kg.listing_page"], seen["kg.listing_classes_of"],
+                                    sum(seen.values()))
+        assert all(runs[sort_dir, rows][:5] == runs[sort_dir, 50][:5] for rows in (120, 200)), runs
+    one, ahead = runs["DESC", 50], runs["DESC", 200]
+    assert sorted(one[0]) == sorted(granted) and runs["ASC", 50][0] == one[0][::-1], runs
+    assert (one[5], ahead[5]) == (37, 13), runs      # window statements
+    assert (one[6], ahead[6]) == (14, 8), runs       # class reads
+    assert (one[7], ahead[7]) == (172, 133), runs    # every statement of the pages: a change here is a change for every such listing, recount it on purpose
+    monkeypatch.setattr(kh_listing, "MAX_SCANNED", 120)
+    pages = {}
+    for rows in (50, 200):
+        monkeypatch.setattr(kh_listing, "WINDOW_AHEAD", rows)
+        reads.clear()
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=2, sort_dir="DESC")
+        pages[rows] = ([r["id"] for r in page["rows"]], page.get("resume"), page["hasMore"], sum(reads))
+    assert pages[200][:3] == pages[50][:3] and pages[50][1], pages      # the scan budget hands back the same position
+    assert pages[200][3] <= 120, pages                                  # read ahead, never past the scan budget
+
+
+async def test_a_failed_read_ahead_of_classes_is_logged_once_and_each_window_reads_its_own(pg_db, monkeypatch, caplog) -> None:
+    """The classes of rows read ahead of their windows fail to read: the page logs one text-free ``graph.provider.step_failed`` line for it, each window then reads
+    its own classes as before, and the page lists what it lists when the read succeeds."""
+    p, org = prov(pg_db), new_org()
+    granted = await _spread(p, pg_db, org, 1200, 97)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))
+    expected, _, _ = await walk(p, org, 2, granted_ids=granted, sort_dir="DESC")
+    real = kh_listing.WindowClasses._classes
+    calls: list[str] = []
+
+    async def first_fails(self, new, why) -> object:
+        calls.append("prime" if not why and not calls else "read")
+        if len(calls) == 1:
+            raise RuntimeError("secret-class-read-text")
+        return await real(self, new, why)
+    monkeypatch.setattr(kh_listing.WindowClasses, "_classes", first_fails)
+    caplog.set_level(logging.WARNING)
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=2, sort_dir="DESC")
+    assert [r["id"] for r in page["rows"]] == expected[:2]
+    assert calls[0] == "prime" and len(calls) > 1, calls
+    fields = failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "secret-class-read-text")
+    assert (fields.get("op"), fields.get("step")) == ("prime", "window_classes_ahead"), fields
+
+
+async def test_a_refusal_rewind_reads_no_row_again_and_stays_within_the_scan_budget(pg_db, monkeypatch) -> None:
+    """Windows of 4 and a scan budget of 8: the first read takes 8 rows ahead, the page fills from the first window, and a refused row rewinds the page to it. The
+    rewound windows come from the rows already read, so the page reads no more than its budget of 8 rows (it read 12), and lists the same rows and position as a
+    statement per window does."""
+    p, org = prov(pg_db), new_org()
+    granted = await _spread(p, pg_db, org, 40, 1)
+    monkeypatch.setattr(kh_listing, "CLASS_MAX", 0)
+    monkeypatch.setattr(kh_listing, "WINDOW_MAX", 4)
+    monkeypatch.setattr(kh_listing, "MAX_SCANNED", 8)
+    monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))
+    reads: list[int] = []
+    real_fetch, real_refuse = kh_listing.HeldProfile.fetch, kh_listing.WindowClasses.refuse
+
+    async def fetch(self, sql, values) -> list:
+        got = await real_fetch(self, sql, values)
+        if "kg.listing_page " in sql[:40]:
+            reads.append(len(got))
+        return got
+    refused: list[str] = []
+
+    async def refuse(self, rows) -> set:
+        drop = await real_refuse(self, rows)
+        if not refused and rows:
+            refused.append(rows[-1]["id"])      # the page's last row: its document is refused once, so the page rewinds to it
+            drop |= {rows[-1]["id"]}
+        return drop
+    monkeypatch.setattr(kh_listing.HeldProfile, "fetch", fetch)
+    monkeypatch.setattr(kh_listing.WindowClasses, "refuse", refuse)
+    pages = {}
+    for rows in (4, 8_000):
+        monkeypatch.setattr(kh_listing, "WINDOW_AHEAD", rows)
+        reads.clear()
+        refused.clear()
+        with ctx(org):
+            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=granted), limit=2, sort_dir="DESC")
+        pages[rows] = ([r["id"] for r in page["rows"]], page.get("resume"), page["hasMore"], list(reads))
+    assert refused and pages[8_000][:3] == pages[4][:3], pages
+    assert max(sum(pages[4][3]), sum(pages[8_000][3])) <= 8, pages      # the rows read, never past the scan budget

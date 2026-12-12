@@ -1249,6 +1249,21 @@ describe('ConfigurationManager Controller', () => {
       expect(scopeFlag.hidden).to.not.equal(true)
     })
 
+    it('should include ENABLE_KNOWLEDGE_GRAPH_VIEW in Labs, defaulting to disabled', async () => {
+      const handler = getAvailablePlatformFeatureFlags()
+      const req = createMockRequest()
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await handler(req, res, next)
+
+      const flags = res.json.firstCall.args[0].flags
+      const graphFlag = flags.find((f: any) => f.key === 'ENABLE_KNOWLEDGE_GRAPH_VIEW')
+      expect(graphFlag).to.exist
+      expect(graphFlag.defaultEnabled).to.equal(false)
+      expect(graphFlag.hidden).to.not.equal(true)
+    })
+
     it('should list the knowledge graph flags in Labs: tools and people and companies on', async () => {
       const handler = getAvailablePlatformFeatureFlags()
       const req = createMockRequest()
@@ -4037,6 +4052,22 @@ describe('ConfigurationManager Controller', () => {
       expect(body).to.not.include('secret')
     })
 
+    it('marks the models of an entry declared local, and only those', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({ llm: [
+        { provider: 'openAICompatible', modelKey: 'k-local', locality: 'local', isReasoning: true,
+          configuration: { model: 'gemma-a, gemma-b', endpoint: 'http://local-llm:8080/v1' } },
+        { provider: 'openAI', modelKey: 'k-cloud', configuration: { model: 'gpt-x' } },
+      ] }))
+      const kvs = createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
+      const res = createMockResponse()
+      await getAvailableModelsByType(kvs)(createMockRequest({ params: { modelType: 'llm' } }), res, createMockNext())
+
+      const models = res.json.firstCall.args[0].models
+      expect(models.map((m: any) => m.locality)).to.deep.equal(['local', 'local', undefined])
+      expect(models[2]).to.not.have.property('locality')
+      expect(JSON.stringify(models)).to.not.include('local-llm:8080')
+    })
+
     describe('defaultReasoningEffort', () => {
       async function availableLlms(entries: Record<string, unknown>[]): Promise<any[]> {
         mockEncService.decrypt.returns(JSON.stringify({ llm: entries }))
@@ -6339,6 +6370,59 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(422)).to.be.true
     })
 
+    it("relays the health check's refusal code with its message and status, adding or editing a model", async () => {
+      const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
+      const stored = {
+        llm: [{ modelKey: 'k1', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'k' }, isDefault: true }],
+        embedding: [], ocr: [], slm: [], reasoning: [], multiModal: [],
+      }
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 400, data: refusal } as any)
+      const body = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k', endpoint: 'http://10.0.0.5/v1' } }
+
+      const added = createMockResponse()
+      await addAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(createMockRequest({ body: { modelType: 'llm', ...body } }), added, createMockNext())
+      const edited = createMockResponse()
+      await updateAIModelProvider(
+        createMockKeyValueStore({ get: sinon.stub().resolves(mockEncService.encrypt(JSON.stringify(stored))) }),
+        createMockEventService(), appConfig,
+      )(
+        createMockRequest({
+          params: { modelType: 'llm', modelKey: 'k1' },
+          body: { provider: 'openai', configuration: { model: 'gpt-4o', apiKey: 'k' } },
+        }),
+        edited, createMockNext(),
+      )
+
+      for (const res of [added, edited]) {
+        expect(res.status.calledWith(400)).to.be.true
+        expect(res.json.firstCall.args[0].error).to.deep.equal({
+          status: 'error', message: words, reasonCode: 'AI_MODE_MODEL_NOT_LOCAL',
+        })
+      }
+    })
+
+    it('adds no reason code when the health check sent none', async () => {
+      const appConfig = { aiBackend: 'http://localhost:8000', cmBackend: 'http://localhost:3001' } as any
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+        statusCode: 422, data: { message: 'Invalid API key', details: { error_code: 'Not a code!' } },
+      } as any)
+      const res = createMockResponse()
+      await addAIModelProvider(createMockKeyValueStore(), createMockEventService(), appConfig)(
+        createMockRequest({ body: { modelType: 'llm', provider: 'openai', configuration: { model: 'gpt-4', apiKey: 'x' } } }),
+        res, createMockNext(),
+      )
+      expect(res.status.calledWith(422)).to.be.true
+      expect(res.json.firstCall.args[0].error).to.not.have.property('reasonCode')
+    })
+
     it('should add provider with no existing config', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(null),
@@ -8448,6 +8532,30 @@ describe('ConfigurationManager Controller', () => {
         expect(error.metadata?.reason).to.equal('budget exceeded')
       })
     }
+
+    it("relays a Private AI mode's refusal code from the health check's shape (AI_MODE_MODEL_NOT_LOCAL)", async () => {
+      // The body `health.py` `_private_mode_refusal` answers (test_settings_health_locality.py pins it).
+      const words = "This model can't be used here, because this workspace runs in a Private AI mode."
+      const refusal = {
+        status: 'error', message: words, error: words, code: 'AI_MODE_MODEL_NOT_LOCAL',
+        details: { error_code: 'AI_MODE_MODEL_NOT_LOCAL' }, timestamp: 1,
+      }
+      stubAiService((uri) =>
+        uri.endsWith('/llm-health-check')
+          ? { statusCode: 400, data: refusal }
+          : { statusCode: 200, data: { status: 'healthy' } },
+      )
+      const handler = createAIModelsConfig(createMockKeyValueStore(), createMockEventService(), appConfig)
+      const next = createMockNext()
+      const config = { provider: 'openAICompatible', configuration: { model: 'm', apiKey: 'k' } }
+
+      await handler(createMockRequest({ body: { llm: [config] } }), createMockResponse(), next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(400)
+      expect(error.message).to.equal(words)
+      expect(error.metadata?.reasonCode).to.equal('AI_MODE_MODEL_NOT_LOCAL')
+    })
 
     it('does not call the endpoint check when only llm and embedding are saved', async () => {
       stubAiService(() => ({ statusCode: 200, data: { status: 'healthy' } }))

@@ -312,8 +312,11 @@ spreadAcrossNodes: false
 # Pod Disruption Budget for High Availability
 podDisruptionBudget:
   enabled: true
-  minAvailable: 1
-  # maxUnavailable: 1  # Alternative: allow max 1 pod to be unavailable
+  # One pod may be unavailable at a time. This also holds at replicaCount: 1 (a node drain then
+  # restarts the pod). Set minAvailable (a number or N%) instead to keep that many pods up; the chart
+  # refuses a budget that would allow no disruption at the lowest replica count.
+  maxUnavailable: 1
+  minAvailable: null
 
 # Network isolation (ADR-OPS-04, SEC-D-09). With `hardened` (or enabled: true): a
 # default-deny policy, then one allow per component pair. The app reaches its stores on their client
@@ -671,7 +674,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (300000)
+  codeEdgeBuildMaxBlocks: ""  # (3000000)
+  codeEdgeBuildChunkFiles: ""  # (2000)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
@@ -731,6 +735,12 @@ config:
   # and cloud metadata addresses are refused either way; OLLAMA_API_URL stays allowed.
   # Model traffic sent through HTTP(S)_PROXY is not address-checked: filter it on the proxy.
   blockPrivateAddresses: ""
+  # "true" sends untrusted web fetches (pages the assistant reads, the Web and RSS connectors)
+  # through HTTP(S)_PROXY too, honouring NO_PROXY; empty: they connect to the checked address
+  # directly. Addresses PipesHub can resolve are still checked; a name only the proxy resolves
+  # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
+  # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
+  webFetchViaProxy: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode
@@ -1584,8 +1594,16 @@ parsing:
   # empty answerSeconds = inflightSeconds - 10. The chart refuses a grace period that cannot hold the sequence; an
   # extraEnv entry with one of the PARSING_DRAIN_* names replaces the value and is the one checked. delaySeconds: 0
   # stops at once, with no in-flight bound and the answer window the grace period less 20 s, as before.
-  # An empty delaySeconds is "not set": 10, or less (down to 0) when the grace period is too short to hold the sequence, so a
-  # release that does not set it always renders (NOTES says when it was shortened). Values you set are refused when they do not fit.
+  # An empty delaySeconds is "not set": as long as the Service may still route to a stopping pod. While other parsing pods are
+  # ready a deleted pod leaves at once, but the only pod (one replica, a node drain, the last pod of a scale-down), and a pod the
+  # kubelet stops without deleting it (a liveness restart, an eviction, a node shutdown), stay routed until
+  # healthCheck.readinessProbe has failed: failureThreshold x max(periodSeconds, timeoutSeconds), plus 10 s for the change to
+  # reach every node (40 s with the probe below). The pod parses as usual during the delay, so with computed inflight and answer
+  # windows a parse running at the stop is answered at the same time whatever the delay (grace - 40 s). The delay is shortened
+  # when the grace period cannot hold it with the in-flight bound, never below 10 s (or grace - 45, down to 0), so a release
+  # that does not set it always renders (NOTES says when it was shortened, and when a delay you set is shorter than that
+  # window). An extraEnv PARSING_DRAIN_* entry with valueFrom, which the chart cannot read, keeps the earlier 10 s. Values you
+  # set are refused when they do not fit.
   drain:
     delaySeconds: ""
     inflightSeconds: ""
@@ -1609,11 +1627,15 @@ parsing:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 60
+    # Also sets how long a stopping pod keeps accepting when parsing.drain.delaySeconds is empty (see above).
     readinessProbe:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 3
     livenessProbe:
+      # Empty: /health/live when image.capabilities lists live-probes (the image answers it without taking any lock),
+      # otherwise the deep /health. A value set here is used as it is.
+      path: ""
       periodSeconds: 20
       timeoutSeconds: 10
       failureThreshold: 6

@@ -6,6 +6,7 @@ import logging
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import RecordRelations
 
 from .neighbours import _override_closure
@@ -75,9 +76,9 @@ async def find_symbol_path_impl(
     """
     unknown = [e for e in (edge_types or []) if e not in CODE_RELATIONS]
     if unknown:
-        return {"error": (
+        return public_error(
             f"unknown edge_types {unknown}. Valid: {', '.join(CODE_RELATIONS)}"
-        )}
+        )
 
     max_depth = max(1, min(int(max_depth or DEFAULT_MAX_DEPTH), MAX_PATH_DEPTH))
 

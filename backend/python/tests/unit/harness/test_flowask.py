@@ -161,6 +161,21 @@ async def test_a_skill_load_then_a_web_search_is_public_and_never_asks() -> None
     assert (label.complete, label.sources) == (True, frozenset())
 
 
+async def test_a_pinned_run_that_read_nothing_asks_before_a_web_search_its_context_unknown() -> None:
+    """The host pinned the run's earlier turns: its model holds them though no event names them, so a search out of
+    the run asks as unknown rather than going out as public."""
+    world = World(extension_writers={CITATIONS_EVENT: frozenset({"worker"})})
+    world.tools.add(SEARCH, web, effect=SEARCH_EFFECT)
+    pinned = {**EXT, "history": {"earlierTurns": "pinned"}}
+    spec = minimal_run_spec().model_copy(update={"extensions": {"x.pipeshub": pinned}})
+    world.admit(spec=validate_contract(RunSpec, spec.model_dump(mode="json", by_alias=True, exclude_none=True)))
+    done = await world.run(_kernel(world, search("pipeshub pricing"), reply("ok")))
+    assert done.status == "suspended"
+    [explained] = _explained(world)
+    assert explained.data["sensitivity"] == "unknown"
+    assert _ran(world, SEARCH) == 0
+
+
 async def test_a_skill_load_beside_a_knowledge_read_asks_as_private_naming_the_record() -> None:
     world = _world()
     done = await world.run(_kernel(world, SKILL, READ, search("pipeshub pricing")))

@@ -876,7 +876,7 @@ class TestSyncReminders:
             await user_access.save_invite(store, "c1", invite)
         await user_access.save_connection(store, "c1", _connection("wait", status=STATUS_REVOKED))
         connector.data_entities_processor.get_user_by_user_id.side_effect = (
-            lambda uid: SimpleNamespace(email=f"{uid}@acme.com", is_active=True))
+            lambda uid, *, org_id: SimpleNamespace(email=f"{uid}@acme.com", is_active=True) if org_id == "org-1" else None)
         connector._ask_to_connect = AsyncMock(return_value=True)
         with patch(f"{_MOD}.get_epoch_timestamp_in_ms", return_value=now):
             await connector._send_due_reminders({"conn"})

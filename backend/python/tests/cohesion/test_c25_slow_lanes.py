@@ -32,6 +32,7 @@ GATE_RUNS: dict[str, str] = {
     "tests/integration/ai_mode/test_local_llama_live.py": (
         "local-ai live gate, by hand against a llama.cpp with the profile's flags (PIPESHUB_LIVE_LLAMA_URL)"
     ),
+    "tests/perf/test_local_cpu_models.py": "CPU model parity and rerank latency (local-cpu-models.yml: weekly and on a change)",
     "tests/perf/indexing_throughput/test_embed_throughput.py": "Embedding throughput cases against a fake provider (perf-embedding.yml: nightly and by hand)",
     "tests/perf/indexing_throughput/test_record_concurrency_tail.py": "Record-concurrency heavy-tail worlds over fresh seeds (perf-embedding.yml: nightly and by hand)",
     "tests/unit/harness/engines/test_live_claude_code.py": "live model lane (spends; keys)",
@@ -45,6 +46,15 @@ GATE_RUNS: dict[str, str] = {
     "tests/integration/graph_db/test_replace_edges_to_memory_real_neo4j.py": (
         "main's Neo4j memory-preset run, by hand against a neo4j at NEO4J_IT_PRESET=small (backend-matrix.yml skips it)"
     ),
+    # The people filter's generated worlds: every run of the store jobs, PEOPLE_WORLD_SEEDS worlds (3 per pull request, 200 nightly).
+    "tests/integration/graph_db/test_people_filter_real_backends.py": "backend-matrix.yml graph shards (no marker filter; nightly 200 worlds)",
+    "tests/integration/graph_db/postgres/test_people_filter.py": "pg-runtime.yml graph shard 5 (no marker filter; nightly 200 worlds)",
+    # The records-matching suites (generated worlds): every run of the store jobs.
+    "tests/integration/graph_db/test_records_matching_real_backends.py": "backend-matrix.yml graph shards (no marker filter)",
+    "tests/integration/graph_db/postgres/test_records_matching.py": "pg-runtime.yml graph shard 5 (no marker filter)",
+    # The people lookup's generated worlds (GET /search/people): every run of the store jobs.
+    "tests/integration/graph_db/test_people_lookup_real_backends.py": "backend-matrix.yml graph shards (no marker filter)",
+    "tests/integration/graph_db/postgres/test_people_lookup.py": "pg-runtime.yml graph shards (no marker filter)",
     # Main's (166e620897, #5503): the same memory-preset run as its sibling above.
     "tests/integration/graph_db/test_graph_memory_limit_real_neo4j.py": (
         "main's Neo4j memory-preset run, by hand against a neo4j at NEO4J_IT_PRESET=small (backend-matrix.yml skips it)"

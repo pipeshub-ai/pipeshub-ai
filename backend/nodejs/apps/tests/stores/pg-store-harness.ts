@@ -2,12 +2,12 @@
  * A real PostgreSQL (migrated to Alembic head, row-level security on) behind PgBouncer, for running the repository
  * contract suites against the PostgreSQL stores. The suites call repositories without an organisation context, as
  * the Mongo ones do; a unit of work on PostgreSQL runs as an organisation, so `scoped` wraps a repository and runs each
- * call in the context of the organisation its arguments name.
+ * call in the context of the organisation its arguments name, or of the one the test bound.
  */
 import { tmpdir } from 'node:os';
 import { Client, Pool } from 'pg';
 import { PgRuntime, QueryCatalog, configurePg, createPgPool } from '../../src/libs/db';
-import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
+import { getCurrentOrgId, makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
 import { PgUnitOfWork } from '../../src/libs/repositories/pg';
 import { PgDocumentRepository } from '../../src/libs/repositories/document/pg';
 import { setSessionClockSource } from '../../src/libs/utils/session-clock';
@@ -174,13 +174,26 @@ export class OrgLedger {
 /** Positional index of the `orgId` argument, per method; methods not listed take it from an object argument or an id they were given before. */
 export type OrgArgs = Record<string, number>;
 
+/** Where each conversation repository method takes its org, for `scoped`: the Mongo and PostgreSQL suites run alike. */
+export const CONVERSATION_ORG_ARGS: OrgArgs = {
+  findIdsByContent: 0, listArtifactMarkerContents: 1, updateUserQueryContent: 1, patchTurnSession: 1, reserveChangeRevs: 1, retireMessages: 1, findLive: 2, findDetail: 2, renameSession: 2, softDeleteGranted: 1, softDeleteAgent: 1, setArchived: 2, applyEditionUpdate: 2, countByProject: 0, listVisibleSummaries: 0, appendMessages: 1, replaceMessage: 1, deleteMessages: 1,
+  appendFeedback: 1, findMessage: 1, findOpeningMessage: 1, replaceTitle: 1, countMessages: 1, findLatestQuestionBefore: 1, findAnswers: 1, getCitations: 1, deleteCitations: 1, discardSession: 1,
+  listMessageLabels: 0, listMessagesOfRuns: 0, listAnswerClosures: 0, saveAnswerClosures: 0, listShareMarks: 0,
+  findGranted: 2, findHarnessSession: 1, setHarnessFields: 1, listIdleSessions: 0, expireIdleSession: 0, sessionDeletionStates: 0,
+  listUserSessionsAfter: 0, markAttachmentsRemoved: 0, findAttachmentCarriers: 0, redactRecordText: 0, listCitedRecordIds: 0, listReadRecordIds: 0, listRedactedRecordIds: 0,
+  listOwnedForHandover: 0, transferOwners: 0, markDeletedForErasure: 0, listSessionIdsAfter: 0, deleteOrgCitations: 0, bumpAclVersion: 0,
+  softDeleteByAgent: 0, softDeleteByProject: 0, softDeleteByOwner: 0, citationIdsInUse: 0, markAccessRevoked: 0, markEphemeral: 0,
+  listSessionAttachmentRefs: 0, listCarriedAttachments: 0, liveSessionIdsOfProject: 0,
+};
+
 export function scoped<T extends object>(repo: T, ledger: OrgLedger, orgArgs: OrgArgs = {}): T {
   return new Proxy(repo, {
     get(target, prop, receiver) {
       const v = Reflect.get(target, prop, receiver) as unknown;
       if (typeof v !== 'function' || typeof prop !== 'string') return v;
       return (...args: unknown[]) => {
-        const org = ledger.orgFor(args, orgArgs[prop]);
+        // An org the test bound wins, as a request's does: a call for another org's ids then runs as the bound one.
+        const org = getCurrentOrgId() ?? ledger.orgFor(args, orgArgs[prop]);
         ledger.learn(args);
         const out = inOrg(org, () => (v as (...a: unknown[]) => unknown).apply(target, args)) as Promise<unknown>;
         // a synchronous method (a pure check) answers as it is

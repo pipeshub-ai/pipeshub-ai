@@ -23,6 +23,7 @@
 import { z } from 'zod';
 import { AIServiceCommand } from '../../libs/commands/ai_service/ai.service.command';
 import { HttpMethod } from '../../libs/enums/http-methods.enum';
+import { PERSON_ROLES } from '../../libs/validators/person-roles';
 import { ToolRegistrar } from './code-graph.tools';
 
 interface ToolResult {
@@ -105,21 +106,6 @@ const RECORD_ENTITY_TYPES = [
 const NAMED_ENTITY_TYPE = 'named_entity';
 // The query service's linking.mentions.MAX_MENTIONS: names past it would not be looked up.
 const MAX_MENTIONS = 5;
-// The query service's people.ROLE_EDGES.
-const PERSON_ROLES = [
-  'assignee',
-  'reporter',
-  'creator',
-  'author',
-  'owner',
-  'editor',
-  'shared_with',
-  'reviewer',
-  'recipient',
-  'lead',
-  'mentioned',
-  'involved',
-] as const;
 
 /** The actions each tool serves for these capabilities, in a fixed order. */
 export function entityActions(caps: EntityCapabilities): {
@@ -195,7 +181,55 @@ const CALL_RENAMES: Array<[string, string]> = [
   ],
 ];
 
-export function rewriteGuidance(text: string): string {
+const NAVIGATE_CALL = 'pipeshub_get_record_content(mode="navigate")';
+
+/** The highest page the service reaches by number (`MAX_PAGE_WALK`); past it only a cursor goes on. */
+const MAX_PAGE = 50;
+
+/**
+ * The page that continues a navigate answer, or undefined when no page number does. Page N skips
+ * (N-1) * limit rows, so the next page is a number only when the shown page ended on a multiple of
+ * the limit: a short page (the scan stopped at its budget) is continued by its cursor alone.
+ */
+function nextPageOf(text: string, limit: number): number | undefined {
+  // The heading line itself: a node named "Children 1-100" can appear in Path: or a row before it.
+  const shown = /^Children \d+-(\d+)(?: of (?:at least )?\d+)?:$/m.exec(text);
+  const next = shown !== null ? Number(shown[1]) / limit + 1 : NaN;
+  return Number.isInteger(next) && next <= MAX_PAGE ? next : undefined;
+}
+
+/** The arguments of the listing a navigate answer came from that a page of it must repeat, as the tool takes them. */
+function listingArgs(listing: Record<string, unknown>): string {
+  const args: string[] = [];
+  for (const key of ['limit', 'depth']) {
+    const value = listing[key];
+    if (typeof value === 'string' || typeof value === 'number')
+      args.push(`${key}=${String(value)}`);
+  }
+  if (Array.isArray(listing.nodeTypes))
+    args.push(`nodeTypes=${JSON.stringify(listing.nodeTypes.map(String))}`);
+  for (const key of [
+    'createdAfter',
+    'createdBefore',
+    'modifiedAfter',
+    'modifiedBefore',
+  ])
+    if (typeof listing[key] === 'string')
+      args.push(`${key}=${JSON.stringify(listing[key])}`);
+  return args.join(', ');
+}
+
+const NO_PAGE_HINT =
+  'more children exist that no page number reaches from here: pipeshub_get_record_content(mode="navigate") again with a larger limit (up to 200), nodeTypes, or a createdAfter/createdBefore/modifiedAfter/modifiedBefore range narrows the listing';
+
+/**
+ * `listing`: the query of the navigate call `text` answers (limit, depth, nodeTypes, date range),
+ * so a page hint continues that listing and not an unfiltered one.
+ */
+export function rewriteGuidance(
+  text: string,
+  listing: Record<string, unknown> = {},
+): string {
   let out = text
     // Read a record: the agent's fetch takes a list, the MCP read one id at a time.
     .replace(
@@ -219,6 +253,25 @@ export function rewriteGuidance(text: string): string {
       /\bknowledgegraph__navigate\b/g,
       'pipeshub_get_record_content(mode="navigate")',
     )
+    // The tool takes no cursor: a page number continues the listing where one does.
+    .replace(
+      /(?<![\w."])navigate\(([^)]*?),?\s*cursor="[^"]*"\)( for more)?/g,
+      (_m, args: string, more: string | undefined) => {
+        const limit = Number(listing.limit ?? 50);
+        const page = nextPageOf(text, limit > 0 ? limit : 50);
+        if (page === undefined) return NO_PAGE_HINT;
+        const at = args.trim() !== '' ? `${args}, ` : '';
+        return `navigate(${at}page=${String(page)})${more ?? ''}`;
+      },
+    )
+    // The agent's bare navigate(...) hints, snake_case arguments included.
+    .replace(/(?<![\w."])navigate\(([^)]*)\)/g, (_m, args: string) => {
+      const extra = /\bpage=/.test(args) ? listingArgs(listing) : '';
+      const mapped = [args.replace(/\bnode_id=/g, 'nodeId=').trim(), extra]
+        .filter(Boolean)
+        .join(', ');
+      return `${NAVIGATE_CALL.slice(0, -1)}${mapped !== '' ? `, ${mapped}` : ''})`;
+    })
     // pipeshub_search has no entity scope: what it can still do is search the words.
     .replace(
       /knowledgegraph__search\(([^)]*?),?\s*entity_ids=\[[^\]]*\]\)/g,

@@ -42,6 +42,7 @@ import { HARNESS_ENABLED } from './support/rollout';
 import { testCipher } from './support/data-protection';
 import { describeSessionParticipantRecorderContract } from './support/session-participant-recorder-contract';
 import { inMongoDurableTransaction } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
+import { asRequestUser } from '../../helpers/request-org-context';
 
 const V2 = { ...HARNESS_ENABLED, harnessMajor: 2 as const };
 const RECIPIENT = String(new Types.ObjectId());
@@ -115,8 +116,8 @@ describe('SS1 participant events on a MongoDB replica set', function () {
   ): Promise<unknown> => {
     const next = sinon.stub();
     const res = { status: () => res, json: () => res };
-    // As the route mounts it: the sharing guard grants the chat, then the handler changes its participants.
-    await behindGuard(realGuards(), 'manageSharing', handler)(
+    // As the route mounts it, behind the auth middleware: the sharing guard grants the chat, then the handler changes its participants.
+    await asRequestUser({ userId: h.tenant.actorId, orgId: h.tenant.orgId }, () => behindGuard(realGuards(), 'manageSharing', handler)(
       {
         headers: { authorization: 'Bearer owner' },
         params: { conversationId: sessionId },
@@ -127,7 +128,7 @@ describe('SS1 participant events on a MongoDB replica set', function () {
       } as never,
       res as never,
       next as never,
-    );
+    ));
     return next.firstCall?.args[0];
   };
 

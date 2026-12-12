@@ -1,0 +1,103 @@
+{
+  "valid": [
+    {
+      "question": "files Priya wrote last month",
+      "tool": "search",
+      "arguments": {
+        "query": "files",
+        "created_after": "2026-10-01",
+        "created_before": "2026-10-31",
+        "people": [{"person": "Priya", "roles": ["author"]}]
+      }
+    },
+    {
+      "question": "tickets assigned to me",
+      "tool": "search",
+      "arguments": {"query": "tickets", "people": [{"person": "me", "roles": ["assignee"]}]}
+    },
+    {
+      "question": "what did dev@acme.com report or get assigned that mentions the outage",
+      "tool": "search",
+      "arguments": {
+        "query": "outage",
+        "people": [{"person": "dev@acme.com", "roles": ["reporter", "assignee"]}]
+      }
+    },
+    {
+      "question": "pages Sam last edited that I own, about pricing",
+      "tool": "search",
+      "arguments": {
+        "query": "pricing",
+        "people": [
+          {"person": "Sam Patel", "roles": ["editor"]},
+          {"person": "me", "roles": ["owner"]}
+        ]
+      }
+    },
+    {
+      "question": "how the migration plan Priya wrote evolved this year",
+      "tool": "search_timeline",
+      "arguments": {
+        "query": "migration plan",
+        "start": "2026-01-01",
+        "people": [{"person": "Priya", "roles": ["author"]}]
+      }
+    },
+    {
+      "question": "summarize the emails Dana sent me about renewals",
+      "tool": "summarize",
+      "arguments": {
+        "query": "renewals",
+        "people": [
+          {"person": "Dana", "roles": ["author"]},
+          {"person": "me", "roles": ["recipient"]}
+        ]
+      }
+    },
+    {
+      "question": "which files in this folder did I write",
+      "tool": "navigate",
+      "arguments": {"node_id": "folder-1", "people": [{"person": "me", "roles": ["author"]}]}
+    }
+  ],
+  "invalid": [
+    {
+      "why": "more than 3 entries",
+      "tool": "search",
+      "arguments": {
+        "query": "x",
+        "people": [
+          {"person": "a", "roles": ["author"]},
+          {"person": "b", "roles": ["author"]},
+          {"person": "c", "roles": ["author"]},
+          {"person": "d", "roles": ["author"]}
+        ]
+      }
+    },
+    {
+      "why": "a role the registry does not have",
+      "tool": "search",
+      "arguments": {"query": "x", "people": [{"person": "Priya", "roles": ["writer"]}]}
+    },
+    {
+      "why": "no roles",
+      "tool": "search_timeline",
+      "arguments": {"query": "x", "people": [{"person": "Priya", "roles": []}]}
+    },
+    {
+      "why": "missing person",
+      "tool": "summarize",
+      "arguments": {"query": "x", "people": [{"roles": ["author"]}]}
+    },
+    {
+      "why": "a bare string instead of an entry",
+      "tool": "search",
+      "arguments": {"query": "x", "people": ["Priya"]}
+    },
+    {
+      "why": "an extra field",
+      "tool": "navigate",
+      "arguments": {"people": [{"person": "me", "roles": ["author"], "orgId": "org-2"}]}
+    }
+  ]
+}

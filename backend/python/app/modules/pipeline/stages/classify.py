@@ -58,6 +58,42 @@ from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 CLASSIFY_PROMPT_VERSION = 3
 
 
+#: The extra top-level key a classification output carries (additive: an older release parses the
+#: same JSON with ``SemanticMetadata`` and ignores it).
+RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the resolution snapshot.
+    A save that resolved nothing (resolution off, or shadow) carries ``null`` under the key: the output says that no
+    resolution applies, which a copy settles from without a resolver, unlike an output of an earlier release that has
+    no key at all. Old readers must see a superset of what they read today."""
+    return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def resolution_is_absent(output: str | None) -> bool:
+    """Whether a kept output says its save resolved nothing (the key is there and null), as opposed to a v1 output with no key."""
+    if not output:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and RESOLUTION_SNAPSHOT_KEY in data and data[RESOLUTION_SNAPSHOT_KEY] is None
+
+
+def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept classification output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(RESOLUTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
 class ClassifyIO(StageIO, Protocol):
     async def current_record_ids(self, job: StageJob) -> list[str]:
         """Bound records still on ``job.rev``; empty when every one moved on."""
@@ -151,6 +187,8 @@ class ClassifyStage:
             )
         except (RevisionSuperseded, RecordBusy, StoredRecordMissing, ValueError):
             return False
+        # An IndexingError (the summary point was not stored, even after its re-send) is left to reach the consumer, which retries the delivery:
+        # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
@@ -251,6 +289,6 @@ class ClassifyStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=metadata.model_dump_json(),
+            output=classification_output(metadata, getattr(io, "resolution_snapshot", lambda: None)()),
         )
 

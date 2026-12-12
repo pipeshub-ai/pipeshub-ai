@@ -25,6 +25,7 @@ from tests.support.index_world import (
     make_store,
     parse,
 )
+from tests.support.write_batch import write_batch
 
 N = 100
 
@@ -62,7 +63,7 @@ def _point_ids(db: InMemoryVectorDBService) -> set[str]:
 async def _legacy_record(store, db) -> Blob:
     """The record as an older version stored it: random block ids, metadata of no scheme."""
     legacy = parse(_doc())
-    await store._embed_and_upsert_documents(documents(legacy), RID, COLL)
+    await write_batch(store, documents(legacy), RID, COLL)
     store._embed_documents_with_retry.reset_mock()
     blob = Blob()
     blob.saved = ReconciliationService().build_metadata(legacy).to_dict()

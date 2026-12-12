@@ -79,10 +79,11 @@ from app.services.resource_governor.shape_estimate import (  # noqa: F401 - Reco
     RecordNeedsMoreMemory,
     RecordShape,
 )
-from app.services.resource_governor.signals import LeaseWaitMeter
+from app.services.resource_governor.signals import LeaseWaitMeter, LeaseWaitReading
 from app.utils.error_class import log_failure
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import reset_admitted_in, set_admitted_in
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -106,6 +107,7 @@ if TYPE_CHECKING:
     from app.services.messaging.config import StreamMessage
     from app.services.messaging.lease import LeaseHandle, LeaseRenewer
     from app.services.resource_governor import ResourceGovernor
+    from app.services.resource_governor.gate import Permit
     from app.services.resource_governor.shared_slots import SlotHold
 
 logger = logging.getLogger(__name__)
@@ -367,6 +369,19 @@ def _counted(
             if lease_token is not None:
                 backlog.lease_meter.left(lease_token)  # type: ignore[union-attr]
             backlog.remove(tier, phase, pool, message)  # type: ignore[union-attr]
+
+
+class HostLeaseWait:
+    """``SignalSource`` over one consumer's lease waits: reads the host's meter when asked, so a meter the host replaces is still the one read.
+
+    ``snapshot()`` is ``None`` while the host measures nothing (a missing signal, never a wait of zero)."""
+
+    def __init__(self, host: object) -> None:
+        self._host = host
+
+    def snapshot(self) -> LeaseWaitReading | None:
+        meter = lease_meter_of(self._host)
+        return None if meter is None else meter.snapshot()
 
 
 def lease_meter_of(host: object) -> LeaseWaitMeter | None:
@@ -1589,6 +1604,8 @@ class Admission:
     tier: ParseTier | None = None
     cost: int = 1
     released: bool = False
+    # The gate's permit, for an index admission: the record's identity from admission to landing (``Permit.land``).
+    permit: Permit | None = None
 
 
 @dataclass
@@ -1632,12 +1649,12 @@ async def acquire_index_slot(
         # No timeout is passed here, so False is unreachable today — the point
         # is that adding one can't silently corrupt the gate's accounting.
         try:
-            granted = await gate.acquire(**_priority_kwargs(host))
+            permit = await gate.acquire(**_priority_kwargs(host))
         except BaseException:
             if ordered is not None:
                 ordered.release()
             raise
-        if not granted:
+        if permit is None:
             if ordered is not None:
                 ordered.release()
             raise RuntimeError(
@@ -1647,7 +1664,8 @@ async def acquire_index_slot(
         if ordered is not None:
             admission = Admission(
                 tier=resolved_tier,
-                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at), ordered.release()),
+                _release=lambda: (gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit), ordered.release()),
+                permit=permit,
             )
             # Not a dataclass field: the class gate's permit, so the index permit can move to its class in place.
             admission.ordered = ordered  # type: ignore[attr-defined]
@@ -1657,7 +1675,8 @@ async def acquire_index_slot(
         # few very large records would drag up (policy._track_hold_time).
         return Admission(
             tier=resolved_tier,
-            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at),
+            _release=lambda: gate.release(held_seconds=time.monotonic() - admitted_at, permit=permit),
+            permit=permit,
         )
 
     legacy_semaphore = host.indexing_semaphore
@@ -1737,11 +1756,15 @@ class RequeueWithoutAttempt(Exception):
         self.log_level = log_level
 
 
+# The give-up reason of a message that was never admitted (a wait for capacity each time).
+NOT_ADMITTED = "without being admitted"
+
+
 def backstop_give_up_reason(error: RequeueWithoutAttempt, cycles: int, backstop: int) -> str:
     """The reason a message is given up on when its hand-backs reach the delivery backstop."""
     if error.give_up_label:
         return f"{error.give_up_label}: handed back {cycles} times (backstop {backstop})"
-    return f"handed back {cycles} times without being admitted (backstop {backstop})"
+    return f"handed back {cycles} times {NOT_ADMITTED} (backstop {backstop})"
 
 
 class ProgressRequeue(RequeueWithoutAttempt):
@@ -1787,10 +1810,37 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
     dead-lettered for having queued behind long parses.
     """
 
+    # Read by ``user_errors`` (which cannot import this module): a wait for capacity is not a fact about the file.
+    waits_for_capacity = True
+
     def __init__(self, pool: str, waited: float) -> None:
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
+        self.queued_reason = WAITING_FOR_PARSING_CAPACITY
+
+
+def admission_wait_in(exc: BaseException | None) -> ParseAdmissionTimeout | None:
+    """The first wait for capacity in *exc*'s ``__cause__`` chain, or None: a ``ParseAdmissionTimeout``, or the
+    member budget's own ``AdmissionTimeout`` (as a ``ParseAdmissionTimeout``).
+
+    A reader that wraps every failure (``DocumentProcessingError(...) from e``, a PDF the inspection could not open)
+    hides it, and the record would then fail as a bad file. One walk at the handler boundary finds it again, so the
+    record goes back in line instead, as any admission wait does. Only explicit causes are followed: an error raised
+    while a wait was being handled (its ``__context__``) is its own verdict, such as a fallback that found the file
+    damaged."""
+    from app.capacity.member_budget import AdmissionTimeout
+
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen and len(seen) < 20:
+        if isinstance(current, ParseAdmissionTimeout):
+            return current
+        if isinstance(current, AdmissionTimeout):
+            return ParseAdmissionTimeout("parsing", 0.0)
+        seen.add(id(current))
+        current = current.__cause__
+    return None
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):

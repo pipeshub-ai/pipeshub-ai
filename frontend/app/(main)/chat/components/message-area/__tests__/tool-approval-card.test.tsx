@@ -24,7 +24,7 @@ vi.mock('../../../runtime', () => ({ buildStreamChatRequestForSlot: chat.buildSt
 vi.mock('../../../store', () => ({
   useChatStore: Object.assign(
     (selector: (state: typeof chat.state) => unknown) => selector(chat.state),
-    { getState: () => chat.state },
+    { getState: () => chat.state, subscribe: () => () => undefined },
   ),
 }));
 

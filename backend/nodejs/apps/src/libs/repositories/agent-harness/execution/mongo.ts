@@ -1,3 +1,4 @@
+import { earlierRunLabel } from '../../../../modules/agent-harness/domain/admission';
 import { eq, idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -70,7 +71,11 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  SuspendReason,
+  expiresApprovals,
+  approvalWaitExpired,
+  leftToApprovalExpiry,
   waitsForPerson,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
@@ -80,6 +85,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -263,9 +269,12 @@ export class MongoExecutionStore
    * A run that begins waiting for a person keeps its working time left and stays
    * answerable for the wait window (`personWaitDeadline`, in DB time).
    */
-  private personWaitFields(): Record<string, unknown> {
+  private personWaitFields(
+    suspendedFor: SuspendReason | null | undefined,
+    openInteractions: readonly string[],
+  ): Record<string, unknown> {
     const now = this.time.expr();
-    const deployment = waitForPersonMs();
+    const deployment = deploymentWaitMs(suspendedFor, openInteractions);
     // C4.10 `interactions.waitS`: the run's pin may only shorten the deployment's window.
     const window = {
       $min: [
@@ -512,9 +521,13 @@ export class MongoExecutionStore
     const candidates = await AgentRunModel.find(
       {
         ...this.dueFor(role),
-        // `$not` keeps a run admitted before classes (no rank): it reads as interactive.
+        // A run admitted before classes (no rank) reads as interactive: `$not` keeps it above every lower class.
         ...(order.above !== undefined
-          ? { priorityRank: { $not: { $gte: priorityRank(order.above) } } }
+          ? {
+              priorityRank: unrankedIsAbove(order.above)
+                ? { $not: { $gte: priorityRank(order.above) } }
+                : { $lt: priorityRank(order.above) },
+            }
           : {}),
         $expr: {
           $and: [
@@ -974,6 +987,26 @@ export class MongoExecutionStore
     return this.throwAttemptFailure(command.orgId, command.runId);
   }
 
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const documents = await AgentRunModel.find({
+      status: 'waiting_approval',
+      suspendedFor: 'approval',
+      harnessMajor: 2,
+      workLeftMs: { $ne: null },
+      'openInteractions.0': { $exists: true },
+      // Only tool approvals expire: a connect or an unknown outcome among them keeps the person wait.
+      openInteractions: { $not: { $elemMatch: { $not: /^ix\.approve\./ } } },
+      $expr: { $lte: ['$absoluteDeadlineAt', this.time.expr()] },
+    })
+      .sort({ absoluteDeadlineAt: 1 })
+      .limit(limit)
+      .lean();
+    return documents
+      .map((document) => this.toRun(document))
+      .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
     const documents = await AgentRunModel.find({
@@ -1197,7 +1230,12 @@ export class MongoExecutionStore
                     ...(effects.suspendedFor !== undefined
                       ? { suspendedFor: { $literal: effects.suspendedFor } }
                       : {}),
-                    ...(holds ? this.personWaitFields() : {}),
+                    ...(holds
+                      ? this.personWaitFields(effects.suspendedFor, [
+                          ...(current.openInteractions ?? []),
+                          ...requested,
+                        ])
+                      : {}),
                     ...(releasesWorker
                       ? {
                           workerId: null,
@@ -1253,7 +1291,7 @@ export class MongoExecutionStore
                   updated.updatedAt,
                 );
                 await AgentRunModel.collection.updateOne(
-                  { _id: updated._id },
+                  { _id: updated._id, orgId: command.orgId },
                   { $set: fields },
                   { session },
                 );
@@ -1499,7 +1537,10 @@ export class MongoExecutionStore
             for (const interactionId of resolving)
               assertResolvable(current, interactionId);
             if (RESUMABLE_RUN_STATUSES.has(current.status)) {
-              if (current.absoluteDeadlineAt <= (await this.time.read())) {
+              if (
+                current.absoluteDeadlineAt <= (await this.time.read()) &&
+                !expiresApprovals(command)
+              ) {
                 throw new HarnessConflictError(
                   'DEADLINE_EXCEEDED',
                   'Run deadline has elapsed',
@@ -1925,7 +1966,10 @@ export class MongoExecutionStore
             .lean()
         : [];
 
-    const now = leaseExpired.length > 0 ? await this.time.read() : 0;
+    const now =
+      leaseExpired.length + pastDeadline.length > 0
+        ? await this.time.read()
+        : 0;
     let swept = 0;
     for (const document of leaseExpired) {
       const current = this.toRun(document);
@@ -1973,6 +2017,7 @@ export class MongoExecutionStore
     }
     for (const document of pastDeadline) {
       const current = this.toRun(document);
+      if (leftToApprovalExpiry(current, now)) continue;
       // A child's wait for a person moves its joined parent's deadline without a revision (WAITCHILD).
       const won = await this.expireFailed(
         current,
@@ -2319,7 +2364,7 @@ export class MongoExecutionStore
       createdAt: { $lte: createdAt },
     })
       .sort({ createdAt: -1, _id: -1 })
-      .select('runId label')
+      .select('runId label requires')
       .lean();
     const visible =
       seen === null || seen.visible.length === 0
@@ -2329,10 +2374,13 @@ export class MongoExecutionStore
             sessionId: run.sessionId,
             runId: { $in: seen.visible },
           })
-            .select('runId label')
+            .select('runId label requires')
             .lean();
     const labelOf = (document: unknown): TurnLabel | null =>
-      parseTurnLabel((document as { label?: unknown }).label);
+      earlierRunLabel(
+        document as { requires?: unknown },
+        parseTurnLabel((document as { label?: unknown }).label),
+      );
     return [
       ...(latest === null ? [] : [labelOf(latest)]),
       ...(seen?.visible ?? []).map((runId) => {

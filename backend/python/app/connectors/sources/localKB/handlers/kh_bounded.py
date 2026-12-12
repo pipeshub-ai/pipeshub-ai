@@ -14,6 +14,7 @@ import base64
 import binascii
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -114,7 +115,7 @@ _CURSOR_PREFIX = "lim1."
 #: They are parsed and validated again on every request that brings them back.
 CARRIED_TEXT = (
     "q", "sort_by", "sort_order", "node_types", "record_types", "origins", "connector_ids",
-    "indexing_status", "created_at", "updated_at", "size",
+    "indexing_status", "created_at", "updated_at", "size", "author_ids", "listing_ext",
 )
 CARRIED_FLAGS = ("only_containers", "flattened")
 
@@ -131,6 +132,8 @@ class BoundedCursor:
     params: dict[str, str | bool] = field(default_factory=dict)
     #: ``bound_key`` of the limit the listing was read under.
     bound: str | None = None
+    #: When the page was issued (epoch seconds), stamped only when it carries ``listing_ext``; 0 when not stamped.
+    issued_at: int = 0
 
 
 def bound_key(sources: Mapping[str, Iterable[str]] | None) -> str:
@@ -157,6 +160,8 @@ def encode_bounded_cursor(
         payload["f"] = carried
     if bound is not None:
         payload["b"] = bound
+    if carried.get("listing_ext") is not None:
+        payload["t"] = int(time.time())     # an extended listing's cursor is short-lived; see EXT_CURSOR_MAX_AGE
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return _CURSOR_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
@@ -191,8 +196,10 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     cursor, page, skip = payload.get("c"), payload.get("p", 1), payload.get("s", 0)
     params = payload.get("f", {})
     bound = payload.get("b")
+    issued_at = payload.get("t", 0)
     valid = (
         (bound is None or isinstance(bound, str)) and
+        isinstance(issued_at, int) and not isinstance(issued_at, bool) and issued_at >= 0 and
         mode in ("browse", "search")
         and all(isinstance(v, int) and not isinstance(v, bool) for v in (seen, page, skip))
         and seen >= 0 and page >= 1 and skip >= 0
@@ -201,4 +208,4 @@ def decode_bounded_cursor(token: str) -> BoundedCursor:
     )
     if not valid:
         raise ValueError("unreadable cursor")
-    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip), params, bound)
+    return BoundedCursor(mode, seen, Position(cursor=cursor, page=page, skip=skip), params, bound, issued_at)

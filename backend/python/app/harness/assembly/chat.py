@@ -64,6 +64,7 @@ async def build_chat_environment(
     )
     from app.harness.assembly.scope import requested_filters
     from app.harness.assembly.tool_environment import ToolEnvironment, _attachment, _log
+    from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
     from app.services.featureflag.platform_settings import is_user_context_enabled
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.user_lookup import get_user_or_503
@@ -113,7 +114,8 @@ async def build_chat_environment(
         "query": run.query,
         "limit": 50,
         "previous_conversations": previous_conversations,
-        "filters": requested_filters(run.knowledge),
+        # The turn's people and types narrow inside the pinned knowledge.
+        "filters": {**requested_filters(run.knowledge), **run.turn_filters},
         "retrievalMode": "HYBRID",
         "quickMode": False,
         "chatMode": run.chat_mode,
@@ -127,6 +129,7 @@ async def build_chat_environment(
         "runId": run.run_id,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
     }
     try:
         setup = await prepare_chat_state(
@@ -187,7 +190,11 @@ async def shape_chat_goal(
     import logging
 
     from app.agents.agent_loop.retrieval_ledger import emit_prefetch_retrieval_context
-    from app.agents.chat_modes.setup import apply_prefetch, start_prefetch
+    from app.agents.chat_modes.setup import (
+        apply_prefetch,
+        read_whole_target,
+        start_prefetch,
+    )
 
     legacy_log = logging.getLogger("app.harness.assembly.chat")
     started = start_prefetch(
@@ -201,6 +208,7 @@ async def shape_chat_goal(
     )
     prefetched = await started if started is not None else None
     apply_prefetch(context, goal, prefetched, registry=registry, log=legacy_log)
+    await read_whole_target(context, goal, log=legacy_log)
     # Into the presenter's sink: journaled with the pre-run commit (inert unless the run opted in).
     await emit_prefetch_retrieval_context(context, scheduled=started is not None, result=prefetched)
     log.info(

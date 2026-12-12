@@ -690,7 +690,6 @@ class GraphTransactionStore(TransactionStore):
         connector_id: str,
         status_filters: list[str],
         limit: Optional[int] = None,
-        offset: int = 0,
         record_group_id: Optional[str] = None,
         is_placeholder: Optional[bool] = None,
         after_key: Optional[str] = None,
@@ -707,7 +706,6 @@ class GraphTransactionStore(TransactionStore):
             connector_id,
             status_filters,
             limit,
-            offset,
             transaction=self.txn,
             record_group_id=record_group_id,
             is_placeholder=is_placeholder,
@@ -815,8 +813,11 @@ class GraphTransactionStore(TransactionStore):
             record_id, transaction=self.txn, raise_on_error=raise_on_error
         )
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> Optional[User]:
-        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> Optional[User]:
+        scope = {} if org_id is None else {"org_id": org_id}
+        return await self.graph_provider.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
 
     async def delete_record_by_key(self, key: str) -> None:
         self._memo_forget_record(key)
@@ -1721,6 +1722,11 @@ class GraphTransactionStore(TransactionStore):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         return await self.graph_provider.upsert_sync_point(sync_point_key, sync_point_data, collection=CollectionNames.SYNC_POINTS.value, transaction=self.txn)
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        return await self.graph_provider.update_sync_point_if(
+            sync_point_key, expected, sync_point_data, collection=CollectionNames.SYNC_POINTS.value
+        )
+
     async def batch_upsert_record_group_permissions(
         self, record_group_id: str, permissions: list[Permission], connector_id: str, org_id: str
     ) -> None:
@@ -2473,7 +2479,7 @@ _HARMLESS_WRITERS = frozenset({
     "create_user_group_membership", "batch_create_user_app_edges", "batch_upsert_user_groups",
     "batch_upsert_app_roles", "batch_upsert_app_users", "ensure_team_app_edge", "upsert_authenticated_as", "remove_authenticated_as", "set_directory_link",
     "batch_upsert_orgs", "commit", "rollback", "publish_with_commit", "create_user_groups", "create_users", "create_orgs", "create_sync_point",
-    "delete_sync_point", "update_sync_point", "batch_create_entity_relations",
+    "delete_sync_point", "update_sync_point", "update_sync_point_if", "batch_create_entity_relations",
     "remove_nodes_by_field", "create_taxonomy_node_if_absent", "add_taxonomy_aliases", "take_back_kept_record_group",
     "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive", "soft_delete_records", "restore_records",
     "delete_record_by_external_id", "compare_and_set_indexing_status",

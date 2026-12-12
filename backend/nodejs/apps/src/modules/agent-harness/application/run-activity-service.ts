@@ -1,3 +1,10 @@
+import { SharedCitationService } from './shared-citations';
+import { CitationAccess } from '../projection/citation-access';
+import {
+  OwnerRecords,
+  ownerSources,
+  RunReads,
+} from '../projection/owner-records';
 import type { PipeshubCommandFinishedEvent } from '../contracts/generated/ext/pipeshub/events/x-pipeshub-command-finished';
 import {
   ActivityPanelDisabledError,
@@ -58,6 +65,8 @@ export interface RunActivityDependencies {
   bus: LiveBus<ActivityFrame> | null;
   setting: ActivityPanelSetting;
   content: Pick<RunContentService, 'read'>;
+  /** Decides the owner's access to what an opened step's call read; absent: every record is hidden. */
+  citations?: Pick<SharedCitationService, 'decide'>;
   logger?: HarnessLogger;
   heartbeatMs?: number;
 }
@@ -96,11 +105,12 @@ export class RunActivityService {
     return run;
   }
 
-  /** Streams to `sink` until the run ends or `close`; `run` came from `authorize`. */
+  /** Streams to `sink` until the run ends or `close`; `run` came from `authorize`. `authorization`: the owner's own. */
   stream(
     run: HarnessRun,
     sink: FrameSink,
     requestId?: string,
+    authorization?: string,
   ): ActivityStreamHandle {
     return new ActivityStream(
       this.deps,
@@ -109,6 +119,7 @@ export class RunActivityService {
       run,
       sink,
       requestId,
+      authorization,
     ).start();
   }
 
@@ -120,6 +131,7 @@ export class RunActivityService {
     scope: SessionExecutionScope,
     runId: string,
     toolCallId: string,
+    viewer: { authorization?: string; requestId?: string } = {},
   ): Promise<ActivityStepDetail> {
     const run = await this.authorize(scope, runId);
     const events = await readRunEvents(
@@ -130,7 +142,13 @@ export class RunActivityService {
     );
     const detail = stepDetail(foldTimeline(events, runId), toolCallId);
     if (detail === null) throw new HarnessNotFoundError();
-    return detail;
+    // The result is shown only while the owner can still read every record the call read, as a conversation read
+    // judges its answers; a check that cannot be made withholds it.
+    const reads = new RunReads();
+    const read = reads.add(events, runId);
+    if (read.length === 0) return detail;
+    const owner = await ownerRecordsOf(this.deps, run, viewer, reads, read);
+    return owner.step(toolCallId, detail);
   }
 
   /** A finished command's full, redacted output; not found when it has none. */
@@ -171,6 +189,33 @@ export class RunActivityService {
   }
 }
 
+/** The owner's access to what `read` names, the run's calls judged by it; no decider or a failed check hides records. */
+async function ownerRecordsOf(
+  deps: RunActivityDependencies,
+  run: HarnessRun,
+  viewer: { authorization?: string; requestId?: string },
+  reads: RunReads,
+  read: readonly unknown[],
+): Promise<OwnerRecords> {
+  const access =
+    deps.citations === undefined
+      ? CitationAccess.denyRecords(true)
+      : await deps.citations.decide(
+          {
+            authorization: viewer.authorization,
+            orgId: run.orgId,
+            sessionId: run.sessionId,
+            runId: run.runId,
+            ...(viewer.requestId !== undefined
+              ? { requestId: viewer.requestId }
+              : {}),
+            surface: 'stream',
+          },
+          ownerSources(read),
+        );
+  return new OwnerRecords(access, reads);
+}
+
 const sseEvent = (name: string, data: unknown): string =>
   `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 
@@ -190,6 +235,10 @@ class ActivityStream implements ActivityStreamHandle {
   /** The client is behind: deltas wait, and one snapshot catches it up on drain. */
   private congested = false;
   private behind = false;
+  /** What each call read, and the owner's access to it: a step whose call read what they cannot read has no outcome. */
+  private readonly reads = new RunReads();
+  private readonly read: unknown[] = [];
+  private owner: OwnerRecords | null = null;
   private resolveDone!: () => void;
   readonly done: Promise<void>;
 
@@ -200,6 +249,7 @@ class ActivityStream implements ActivityStreamHandle {
     private readonly run: HarnessRun,
     private readonly sink: FrameSink,
     private readonly requestId?: string,
+    private readonly authorization?: string,
   ) {
     this.runStatus = run.status;
     this.followups = run.followups ?? [];
@@ -326,6 +376,24 @@ class ActivityStream implements ActivityStreamHandle {
     );
     if (events.length === 0) return false;
     for (const event of events) this.fold.apply(event);
+    const added = this.reads.add(events, this.run.runId);
+    if (added.length > 0) {
+      this.read.push(...added);
+      this.owner = await ownerRecordsOf(
+        this.deps,
+        this.run,
+        {
+          ...(this.authorization !== undefined
+            ? { authorization: this.authorization }
+            : {}),
+          ...(this.requestId !== undefined
+            ? { requestId: this.requestId }
+            : {}),
+        },
+        this.reads,
+        this.read,
+      );
+    }
     this.journalSeq = events[events.length - 1]?.seq ?? this.journalSeq;
     const now = await this.deps.executions.get(this.run.orgId, this.run.runId);
     if (now !== null) {
@@ -341,9 +409,14 @@ class ActivityStream implements ActivityStreamHandle {
 
   /** True when the snapshot has the run's end: `end` follows, and the stream closes. */
   private snapshot(): boolean {
-    this.current = withoutHiddenOutput(
+    const view = withoutHiddenOutput(
       mergeLive(this.fold.view(this.runStatus, this.followups), this.live),
     );
+    const owner = this.owner;
+    this.current =
+      owner === null
+        ? view
+        : { ...view, tools: view.tools.map((tool) => owner.tool(tool)) };
     this.write('snapshot', this.current, true);
     if (!ENDED.has(this.current.status)) return false;
     this.write('end', { status: this.current.status }, true);

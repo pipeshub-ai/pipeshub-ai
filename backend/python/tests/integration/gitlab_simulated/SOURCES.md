@@ -20,6 +20,7 @@ How the specs are enforced:
 - Required fields the simulator does not model are filled with sentinels (`__sim_unmodelled__`, `-987654321`). If the connector reads one, the test fails. The read is caught by wrapping python-gitlab's `RESTObject.__getattr__`.
 - If the connector reads a field the payload does not contain, the test fails. The only exceptions are fields GitLab really leaves out of some payloads. They are listed in `world.py` (`ABSENT_ON_PURPOSE`), each with its reason.
 - GraphQL: the simulator answers only the connector's tree query, compared as text (whitespace aside) with `specs/connector_tree_query.graphql`, which was validated against the gitlab.com schema when it was saved. Any other query is a gap, so a changed query fails until that file is updated and checked again.
+- GraphQL `Time` values (`createdAt`, `updatedAt`) are whole seconds on gitlab.com (REST gives milliseconds); the simulator's work-item reads answer whole seconds too (read-only check against gitlab.com, 2026-12-11).
 
 "Live" below means checked read-only on 2026-10-23 against gitlab.com:
 - public `gitlab-org/gitlab`;
@@ -38,6 +39,7 @@ Only GET requests and one GraphQL read query were sent. The 2026-10-24 rows come
 | Guest reads issues. Planner (15) and up read confidential issues and internal notes. The author and assignees of a confidential issue read it too | GitLab permissions docs; MR 257800 (Planner has `read_internal_note`) | High |
 | Code and merge requests of a private project need Reporter (20) and up. Public and internal projects: any reader | GitLab permissions docs | High |
 | Notes carry `internal` (and the older `confidential`) | GitLab source `lib/api/entities/note.rb`. Live: both keys present | High |
+| Notes lists take `activity_filter`: `only_comments` returns user notes, `only_activity` system notes, `all_notes` (default) both | docs.gitlab.com/api/notes (issue and merge request notes lists) | High |
 | A new comment moves the issue's `updated_at` | Live: in 12 recent gitlab-org/gitlab issues the newest user note was within ~1 s before the issue's `updated_at`. Switch `note_bumps_issue` | High for new comments. Medium for edits and deletions (not observed separately) |
 | `updated_after` / `updated_before` / `created_*` are inclusive ("on or after") | docs/issues.md | High |
 | Offset pages (`page=N`), with `x-next-page`, `x-total`, `Link` headers | docs/rest__index.md. Live headers on gitlab.com | High |
@@ -50,6 +52,8 @@ Only GET requests and one GraphQL read query were sent. The 2026-10-24 rows come
 | A project's old path answers 301 to `/projects/:id` after a rename or transfer (GET only) | docs/rest__index.md "Redirects" | High |
 | For an old path with a dot (`user.name/x`), gitlab.com's 301 keeps the ref from the first dot (`/projects/<id>.name%2Fx`), so following it ends in 404 | Live 2026-10-24, renaming a scratch project under a user namespace with a dot | High (seen) |
 | A deleted project first stays readable, renamed `<path>-deletion_scheduled-<id>`, until it is removed for good | Live 2026-10-24 on gitlab.com | High (seen); not modelled |
+| `GET /projects/:id/merge_requests/:iid/diffs` pages the changed files (`per_page` up to 100) with the patches expanded, so a medium patch is not emptied. `/changes` is deprecated since 15.7 and answers every file in one response | GitLab source `lib/api/merge_requests.rb` (`diffs` serves `expanded: true`), docs/merge_requests.md; not in `openapi_v2.yaml` (see `supplement.json`) | High (docs and source); not checked live. GitLab's diff limits still apply (a patch can come back emptied, `too_large` or `collapsed`; `/changes` sets `overflow` when it cut the file list). The simulator answers every fixture file in full, so its paging tests do not show that GitLab returns every changed file |
+| `GET /projects/:id/merge_requests/:iid/commits` lists newest first and honours `per_page`; no `x-total` above 10,000 commits | docs/merge_requests.md, docs/rest__index.md. Live: MRs with 10,785 and 11,175 commits returned no `x-total`; a 9-commit MR returned `x-total: 9` | High |
 | Deleted or unreadable project, issue or merge request: 404 | docs; GitLab answers 404 rather than 403 for things you cannot see | High |
 | Issues feature off: issue listing 403 | Behaviour of GitLab feature access levels | Medium |
 | Upload download `GET /projects/:id/uploads/:secret/:filename` needs Guest and up (GitLab 17.4+) | docs/project_markdown_uploads.md | High |

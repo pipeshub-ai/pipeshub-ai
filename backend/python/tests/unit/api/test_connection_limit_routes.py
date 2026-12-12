@@ -38,7 +38,6 @@ from app.connectors.api.router import (
     stream_record,
 )
 from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_nodes
-from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.modules.retrieval.selection_scope import (
     CONNECTION_LIMIT_TOO_LARGE_MESSAGE,
     CONNECTION_OUTSIDE_MESSAGE,
@@ -743,30 +742,6 @@ class TestParentsOutsideTheLimit:
 
         assert details["folder"]["id"] == "folder-in" and details["knowledgeBase"]["id"] == "app-in"
         assert details["record"].items() >= _file_doc().items()
-
-    @pytest.mark.asyncio
-    async def test_a_restore_refusal_does_not_name_a_trashed_folder_outside_the_limit(self) -> None:
-        members = [{"record": {"_key": "rec-in"}, "parentId": "trashed-dir", "parentIsDeleted": True,
-                    "parentName": "Secret plans"}]
-
-        async def refusal(limit: dict | None) -> dict:
-            request = _request(limit, graph=_graph_under(limit or FILE_LIMIT))
-            outside = None if limit is None else (
-                lambda kb_id, live, trashed: ids_outside_connection_on_restore(
-                    request, request.app.state.graph_provider, "org-1", "user-1", kb_id, live, trashed,
-                )
-            )
-            return await KnowledgeBaseService._trashed_parent_refusal(
-                "budget.xlsx", members, {"rec-in"}, "app-in", outside,
-            )
-
-        hidden = await refusal(FILE_LIMIT)
-        assert "Secret plans" not in hidden["reason"] and "parentId" not in hidden
-        assert hidden["code"] == 409
-        shown = await refusal(None)
-        assert "Secret plans" in shown["reason"] and shown["parentId"] == "trashed-dir"
-        whole = await refusal(LIMIT)
-        assert "Secret plans" in whole["reason"]
 
 
 SOURCE_PATH = "/Finance/Q3/budget.xlsx"

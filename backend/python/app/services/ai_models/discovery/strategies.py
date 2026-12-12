@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
 
+from app.config.constants.ai_models import fallback_embedding_model
 from app.services.ai_models.discovery.http import (
     MAX_MODELS,
     MAX_PAGES,
@@ -1150,7 +1151,8 @@ def build_registry() -> dict[str, DiscoveryStrategy]:
         "voyage": _StaticStrategy(_VOYAGE),
         "whisper": _StaticStrategy(_WHISPER),
         "wispr": _StaticStrategy(_static([("flow-v1", ["stt"])])),
-        "default": _StaticStrategy(_static([("BAAI/bge-large-en-v1.5", ["embedding"])])),
+        # The model the built-in server embeds with on this install (the deployment floor is fixed per process).
+        "default": _StaticStrategy(_static([(fallback_embedding_model(), ["embedding"])])),
         "vertexAI": _StaticStrategy(_VERTEX),
         "typesafe": _StaticStrategy(_TYPESAFE),
     }

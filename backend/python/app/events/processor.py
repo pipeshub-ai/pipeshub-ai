@@ -5,7 +5,17 @@ import json
 import logging
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, List, Optional, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    AsyncGenerator,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    cast,
+)
 
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.config.constants.arangodb import (
@@ -42,6 +52,7 @@ from app.models.blocks import (
 from app.models.entities import Record
 from app.models.record_convert import (
     convert_record_dict_to_record,  # re-exported for existing importers
+    stamp_parse_outcome,  # re-exported: the one place the OCR flag is stamped
 )
 from app.modules.artifacts.reader import (
     LegacyRecordArtifactReader,
@@ -60,6 +71,8 @@ from app.modules.indexing.parse_now_marker import (
     shape_status_write,
     store_only_active,
 )
+from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
+from app.modules.ocr.result import MEMORY_LIMIT
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
@@ -68,7 +81,11 @@ from app.modules.parsers.code_parser.routing import (
     plan_code_file,
     repository_text_skip,
 )
-from app.modules.parsers.csv.csv_parser import CSVParser
+from app.modules.parsers.csv.csv_parser import (
+    CSVParser,
+    cap_tables,
+    delimited_text,
+)
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
@@ -78,9 +95,13 @@ from app.modules.parsers.markdown.image_references import extract_and_replace_im
 from app.modules.parsers.markdown.markdown_parser import MarkdownParser
 from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
-from app.modules.parsers.pdf.page_ocr import ocr_textless_pages
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
+)
+from app.modules.parsers.plain_table_layout import (
+    is_row_cap_note,
+    row_cap_note,
+    table_row_cap,
 )
 from app.modules.parsers.push_origin import (
     assert_images_inline,
@@ -94,6 +115,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -129,6 +151,7 @@ from app.services.parsing.text_fallback import (
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
+from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
 from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
@@ -145,16 +168,35 @@ from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    IMAGE_HAS_NO_TEXT,
+    IMAGE_TEXT_NOT_READ,
+    IMAGE_TOO_LARGE_FOR_MEMORY,
+    IMAGE_TOO_WIDE,
+    INDEXING_NOTE_FIELD,
     SCANNED_DOCUMENT_NEEDS_OCR,
+    image_over_its_caps,
+    image_partly_read,
+    page_detection_failed_note,
     text_file_too_large,
     unreadable_pages_note,
 )
 
 if TYPE_CHECKING:
+    from app.modules.ocr.limits import OcrLimits
+    from app.modules.ocr.provider import OcrProvider
     from app.modules.pipeline.ingress import StageIngress
 
 
 SCANNED_PDF_NO_OCR_MESSAGE = SCANNED_DOCUMENT_NEEDS_OCR
+
+
+class Checkpoint(NamedTuple):
+    """What an interrupted run stored for a revision: its blocks, semantic metadata and whether OCR read it whole."""
+
+    blocks: BlocksContainer
+    semantic: Any
+    is_vlm_ocr_processed: bool | None = None
+
 # A mail's worker past this is stuck on the file, not slow.
 MSG_PARSE_TIMEOUT_SECONDS = 60
 
@@ -241,6 +283,8 @@ class Processor:
         provided_properties: object = NOT_PROVIDED,
         downloaded_rev: str | None = None,
         pushed_revision_id: str | None = None,
+        *,
+        whole_document_ocr: bool = False,
     ) -> TransformContext:
         """Create TransformContext with per-invocation reconciliation context.
 
@@ -248,7 +292,11 @@ class Processor:
         (``push_properties``); ``NOT_PROVIDED`` puts nothing in the settings. ``downloaded_rev`` is the
         ``contentRev`` of the bytes the run parsed: the sink stores the run's content under it, not under
         whatever revision the record names when the sink reads it.
+
+        ``whole_document_ocr`` says that OCR read the whole document: the record's ``isVLMOcrProcessed`` is stamped
+        from it, so every indexing writes the flag of the parse it indexes and never a stale one.
         """
+        stamp_parse_outcome(record, whole_document_ocr=whole_document_ocr)
         # The parse-now run, if any, rides in the settings (see parse_now_marker).
         settings = run_settings()
         if provided_properties is not NOT_PROVIDED:
@@ -267,8 +315,8 @@ class Processor:
 
     async def load_checkpoint(
         self, virtual_record_id: str, org_id: str, rev: str
-    ) -> tuple[BlocksContainer, Any] | None:
-        """The blocks and semantic metadata the interrupted run stored for ``virtual_record_id``.
+    ) -> Checkpoint | None:
+        """The blocks, semantic metadata and OCR flag the interrupted run stored for ``virtual_record_id``.
 
         Loading is only a shortcut, so anything that stops it (a missing, oversized, truncated or
         undecodable document, a storage outage, a blob written for another revision than ``rev``)
@@ -297,7 +345,7 @@ class Processor:
                 "Stored blocks of %s could not be loaded (%s); parsing again", virtual_record_id, type(exc).__name__
             )
             return None
-        return container, semantic
+        return Checkpoint(container, semantic, blob.get("is_vlm_ocr_processed") is True)
 
     async def load_stored_blocks(self, virtual_record_id: str, org_id: str) -> BlocksContainer | None:
         """The blocks stored for ``virtual_record_id``, whatever revision wrote them; ``None`` when nothing is stored.
@@ -312,13 +360,13 @@ class Processor:
     async def resume_from_checkpoint(
         self,
         record_id: str,
-        checkpoint: tuple[BlocksContainer, Any],
+        checkpoint: Checkpoint,
         virtual_record_id: str,
         event_type: Optional[str] = None,
         prev_virtual_record_id: Optional[str] = None,
     ) -> AsyncGenerator[PipelineEvent, None]:
         """Index a record from the blocks an interrupted run stored, without parsing or enriching it again."""
-        container, semantic = checkpoint
+        container, semantic, whole_document_ocr = checkpoint
         record_doc = await self.graph_provider.get_document(
             record_id, CollectionNames.RECORDS.value, raise_on_error=True
         )
@@ -331,7 +379,9 @@ class Processor:
         record.virtual_record_id = virtual_record_id
         if semantic is not None:
             record.semantic_metadata = semantic
-        ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+        ctx = self._create_transform_context(
+            record, event_type, prev_virtual_record_id, whole_document_ocr=whole_document_ocr is True
+        )
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
@@ -426,6 +476,59 @@ class Processor:
             ) from e
 
 
+    async def process_image_with_ocr(
+        self, record_id: str, content: bytes, virtual_record_id: str, *, provider: "OcrProvider", limits: "OcrLimits",
+        extension: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """A picture in a Private AI mode: its text read by the org's local OCR provider (``ocr.images``) and indexed
+        as plain text. A picture with no text, or one the caps or the engines left unread, ends EMPTY with a reason."""
+        record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record is None:
+            raise RecordDeletedError(record_id)
+        try:
+            read = await read_image(content, provider, limits, self.logger)
+        except UnreadableImageError:
+            raise UnreadableFileError(extension, damaged_file_reason(extension)) from None
+        content = None
+        text = read.text
+        if not text.strip():
+            reasons = set(read.skipped.values())
+            if reasons == {"image_too_wide"}:
+                reason = IMAGE_TOO_WIDE
+            elif MEMORY_LIMIT in reasons and reasons <= CAP_REASONS:
+                reason = IMAGE_TOO_LARGE_FOR_MEMORY
+            elif reasons and reasons <= CAP_REASONS:
+                reason = image_over_its_caps(reasons, limits.max_page_mpixels, limits.max_pages)
+            elif reasons:
+                reason = IMAGE_TEXT_NOT_READ
+            else:
+                reason = IMAGE_HAS_NO_TEXT
+            await self._mark_record(
+                record_id, ProgressStatus.EMPTY, extra_fields={"reason": reason},
+                event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+            )
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            return
+        async for event in self.process_plain_text_document(
+            str(record.get("recordName") or "image"), record_id, text, virtual_record_id,
+            event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE and read.skipped:
+                # A fresh note: the end of the run keeps it (a full read later drops it, as a parse's note).
+                # Registered before the write, so a failed write leaves the note already stored in place.
+                self.__dict__.setdefault("fallback_noted", set()).add(record_id)
+                try:
+                    await self.graph_provider.update_node(
+                        record_id, CollectionNames.RECORDS.value,
+                        {INDEXING_NOTE_FIELD: image_partly_read(
+                            read.frames - len(read.skipped), read.frames, read.skipped.values(), limits.max_page_mpixels,
+                        )},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note the unread pages of %s: %s", record_id, type(exc).__name__)
+            yield event
+
     async def process_gmail_message(
         self,
         recordName: str,
@@ -474,10 +577,17 @@ class Processor:
 
             # Phase 1: Parse PDF layout (no LLM calls)
             source = spool_handle if spool_handle is not None else pdf_binary
-            parsed_data = await processor.parse_document(record_name, source)
-            # Pages drawn as outlines have no text layer; read them with OCR, replacing their regions.
-            await ocr_textless_pages(source, parsed_data, self.config_service, self.logger)
+            # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
+            # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
+            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
+            # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
+            if parsed.detection_failed:
+                await self._note_unreadable_pages(recordId, [], note=page_detection_failed_note())
+            elif parsed.unread_pages:
+                await self._note_unreadable_pages(recordId, parsed.unread_pages)
+            parsed = None
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -730,9 +840,10 @@ class Processor:
                 record = self._convert_record(record)
                 record.block_containers = combined_block_containers
                 record.virtual_record_id = virtual_record_id
-                record.is_vlm_ocr_processed = True
 
-                ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
+                ctx = self._create_transform_context(
+                    record, event_type, prev_virtual_record_id, whole_document_ocr=True
+                )
                 pipeline = self._pipeline()
                 await pipeline.apply(ctx)
 
@@ -1562,9 +1673,12 @@ class Processor:
 
         try:
             self.logger.debug("Processing Excel content")
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM, orgId):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
@@ -1588,21 +1702,28 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for summaries)
-            blocks_containers = await document_parser.create_blocks(llm)
+            # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
+            private = (await indexing_mode(orgId)).private
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain(private=private)
+            else:
+                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
+                blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
             document_parser = None
 
-            record = await self.graph_provider.get_document(
+            record_doc = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
+            if record_doc is None:
                 raise RecordDeletedError(recordId)
-            record = self._convert_record(record)
+            record = self._convert_record(record_doc)
             record.block_containers = blocks_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, blocks_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1670,20 +1791,30 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
+            # another separator; the cloud reads it as before.
+            private = (await indexing_mode()).private
+            # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
+            text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
+
+            # The org bound to the work (this path has no org argument): an AI mode that turns table summaries off
+            # indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             # A large file is read, and its tables found, in a parse worker
             # process: both steps hold the GIL, so a thread would not free the loop.
             in_worker = parse_pool.should_offload(len(file_binary))
             if in_worker:
-                tables = await parser.read_tables_in_worker(file_binary, recordName)
+                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
                 has_rows = tables is not None
             else:
                 try:
                     all_rows = await offload_if_large(
-                        parser.read_raw_rows, io.StringIO(decode_text(file_binary)), sized_arg=file_binary
+                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
                     )
                     self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
@@ -1710,13 +1841,16 @@ class Processor:
                     parser.find_tables_in_csv, all_rows, sized_arg=file_binary
                 )
             self.logger.debug(f"Detected {len(tables)} table(s) in delimited file")
+            # A Private mode indexes the first rows of a very long table: each row is a passage to embed.
+            if private:
+                cap_tables(tables, table_row_cap())
 
-            record = await self.graph_provider.get_document(
+            record_doc = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
+            if record_doc is None:
                 raise RecordDeletedError(recordId)
-            record = self._convert_record(record)
+            record = self._convert_record(record_doc)
             record.virtual_record_id = virtual_record_id
 
             # Signal parsing complete after delimited file is parsed (before LLM block creation)
@@ -1724,13 +1858,18 @@ class Processor:
 
             # Process all tables using unified multi-table logic
             self.logger.debug(f"Processing {len(tables)} table(s)")
-            block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                # Every row of every table becomes a block: off the event loop, as the file's own parse is.
+                block_containers = await asyncio.to_thread(parser.build_plain_blocks, tables, private=private)
+            else:
+                block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             record.block_containers = block_containers
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, block_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1745,6 +1884,17 @@ class Processor:
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_row_cap(self, record_id: str, record_doc: Mapping[str, Any], container: BlocksContainer) -> None:
+        """Say on the record which tables the row cap cut ("Indexed the first N of M rows"), or drop a cap note an
+        earlier version of the file left. Best effort: the record is indexed either way."""
+        note = row_cap_note(container.block_groups)
+        if note is None and not is_row_cap_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            return
+        try:
+            await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, {INDEXING_NOTE_FIELD: note})
+        except Exception as exc:
+            self.logger.warning("Could not note the row cap on %s: %s", record_id, type(exc).__name__)
 
     async def _mark_record(
         self, record_id, indexing_status: ProgressStatus, reason: str | None = None,
@@ -2732,15 +2882,19 @@ class Processor:
                 details={"error": str(e)},
             ) from e
 
-    async def _note_unreadable_pages(self, recordId: str, pages: list[int]) -> None:
-        """Say on the record which pages OCR could not read whole; marked fresh so the end of the run keeps it."""
+    async def _note_unreadable_pages(self, recordId: str, pages: list[int], note: str | None = None) -> None:
+        """Say on the record which pages OCR could not read whole (or *note*); marked fresh so the end of the run keeps it."""
         self.__dict__.setdefault("fallback_noted", set()).add(recordId)
         try:
             await self.graph_provider.update_node(
-                recordId, CollectionNames.RECORDS.value, {"indexingNote": unreadable_pages_note(pages)},
+                recordId, CollectionNames.RECORDS.value, {"indexingNote": note or unreadable_pages_note(pages)},
             )
         except Exception as exc:
-            self.logger.warning("Could not note the unread pages of %s: %s", recordId, type(exc).__name__)
+            PARSE_NOTE_WRITE_FAILED.inc("in_process")
+            self.logger.warning(
+                "parse.note_write_failed",
+                extra={"record_id": recordId, "error_type": type(exc).__name__},
+            )
 
     async def _read_as_text(
         self, recordName: str, recordId: str, text: str, virtual_record_id: str, extension: str,

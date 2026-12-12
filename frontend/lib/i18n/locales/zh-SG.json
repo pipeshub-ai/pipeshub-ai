@@ -14,74 +14,6 @@
       "retryClassificationError": "重试分类失败",
       "retryEntitiesStart": "实体提取重试已加入队列",
       "retryEntitiesError": "重试实体提取失败"
-    },
-    "trash": {
-      "menuLabel": "最近删除",
-      "title": "最近删除",
-      "back": "返回集合",
-      "retentionNote": "已删除的项目会在此保留至少 {{days}} 天。之后，定期清理会将其永久删除，届时将无法恢复。",
-      "columns": {
-        "name": "名称",
-        "type": "类型",
-        "location": "位置",
-        "deletedAt": "删除时间",
-        "deletedBy": "删除者",
-        "removedAfter": "永久删除"
-      },
-      "typeFolder": "文件夹",
-      "typeFile": "文件",
-      "folderWithItems_one": "包含 {{count}} 个项目的文件夹",
-      "folderWithItems_other": "包含 {{count}} 个项目的文件夹",
-      "fileWithAttachments_one": "包含 {{count}} 个附件的文件",
-      "fileWithAttachments_other": "包含 {{count}} 个附件的文件",
-      "topLevel": "顶层",
-      "unknownUser": "未知",
-      "untitled": "未命名",
-      "removedAfterDate": "{{date}} 之后",
-      "removedAfterDays": "{{days}} 天后",
-      "parentInTrash": "文件夹“{{folder}}”也已删除。请先恢复它。",
-      "restore": "恢复",
-      "restoreSelected_one": "恢复 {{count}} 个项目",
-      "restoreSelected_other": "恢复 {{count}} 个项目",
-      "selected_one": "已选择 {{count}} 个",
-      "selected_other": "已选择 {{count}} 个",
-      "clearSelection": "清除选择",
-      "selectAll": "选择本页全部",
-      "selectItem": "选择 {{name}}",
-      "restoring": "正在恢复…",
-      "emptyTitle": "最近没有删除任何内容",
-      "empty": "从此集合中删除的文件和文件夹会显示在这里，方便你恢复。",
-      "loadFailed": "无法加载最近删除的项目。请检查网络连接，然后重试。",
-      "noPermission": "你没有恢复此项目的权限。请向集合所有者申请编辑权限。",
-      "gone": "此项目已不在回收站中，可能已被恢复或永久删除。请刷新列表。",
-      "changed": "此项目在恢复过程中发生了变化。请刷新列表后重试。",
-      "restoreFailed": "无法恢复此项目。请稍后重试。",
-      "failureLine": "“{{name}}”：{{reason}}",
-      "moreFailures_one": "……还有 {{count}} 个",
-      "moreFailures_other": "……还有 {{count}} 个",
-      "restoreFailedTitle": "无法恢复“{{name}}”",
-      "noneRestored_one": "{{count}} 个项目均无法恢复",
-      "noneRestored_other": "{{count}} 个项目均无法恢复",
-      "reindexPending": "已恢复，但部分文件无法加入索引队列，暂时还搜索不到。PipesHub 会在大约一小时内自动重新将其加入队列。如需更快，请打开每个文件的菜单并选择“{{action}}”。",
-      "searchableAfterIndexing": "恢复的项目已回到原来的位置，索引完成后会重新出现在搜索结果中。",
-      "renamed": "“{{from}}”已恢复为“{{to}}”，因为该位置已有同名项目。",
-      "partiallyRestored": "已恢复 {{restored}}/{{total}} 个项目",
-      "restoredOne": "已恢复“{{name}}”",
-      "restoredMany_one": "已恢复 {{count}} 个项目",
-      "restoredMany_other": "已恢复 {{count}} 个项目",
-      "showing": "第 {{from}}–{{to}} 项，共 {{total}} 项",
-      "showingAtLeast": "第 {{from}}–{{to}} 项，共 {{total, number}}+ 项",
-      "previous": "上一页",
-      "next": "下一页",
-      "nameAndMore_one": "{{name}} 及另外 {{count}} 项",
-      "nameAndMore_other": "{{name}} 及另外 {{count}} 项",
-      "deletedTogether_one": "一起删除的 {{count}} 个项目",
-      "deletedTogether_other": "一起删除的 {{count}} 个项目",
-      "withOthers": "连同 {{names}}",
-      "withOthersAndMore_one": "连同 {{names}} 及另外 {{count}} 项",
-      "withOthersAndMore_other": "连同 {{names}} 及另外 {{count}} 项",
-      "restoredOneAndMore_one": "已恢复“{{name}}”及另外 {{count}} 项",
-      "restoredOneAndMore_other": "已恢复“{{name}}”及另外 {{count}} 项"
     }
   },
   "resetPassword": {
@@ -230,7 +162,9 @@
       "imageUntrusted": "此智能体的沙箱镜像未使用本服务器信任的密钥签名，因此未启动任何内容。请联系管理员。",
       "outOfMemory": "此任务内存不足，已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
       "outOfMemoryLimit": "此任务内存不足（上限 {{limit}}），已停止。请尝试较小的任务，或向管理员询问编码引擎的内存。",
-      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。"
+      "engineNotSetUp": "编程引擎尚未设置。你的管理员可以在 AI 设置中完成设置。",
+      "aiModeAgentsOff": "此工作区的 AI 模式已关闭智能体。请改为在助手中提问，或请管理员选择允许智能体的模式。",
+      "aiModePlacementRefused": "此工作区的私有 AI 模式不允许所选模型，因此没有向它发送任何内容。请选择在此网络中运行的模型，或联系管理员。"
     },
     "toolFailure": {
       "unavailable": "无法连接 {{tool}}。",
@@ -258,8 +192,16 @@
       "deadlineExceeded": "此运行耗时过长，已被停止。请重新发送你的消息再试一次。",
       "budgetExhausted": "此回复已停止，因为已达到其支出上限。请让管理员提高上限，或每次少问一些。",
       "budgetInsufficient": "此回复已停止，因为其支出上限剩余不足以完成下一步。请让管理员提高上限，或每次少问一些。",
-      "approvalExpired": "此任务一直在等待一项无人及时给出的批准，因此未执行该操作。请重新发送你的消息再试一次。"
+      "approvalExpired": "此任务一直在等待一项无人及时给出的批准，因此未执行该操作。请重新发送你的消息再试一次。",
+      "modelTimeout": "AI 模型开始回答的时间过长。请重试，或提一个更简短的问题。",
+      "modelTimeoutCpu": "本地 AI 模型开始回答的时间过长。请重试或提一个更简短的问题。如果问题持续出现，请向你的管理员咨询 GPU 部署。",
+      "answerCutOff": "AI 模型在回答中途停止了响应，因此这个回答不完整。请重试，或提一个更简短的问题。",
+      "answerCutOffCpu": "本地 AI 模型在回答中途停止了响应，因此这个回答不完整。请重试或提一个更简短的问题。如果问题持续出现，请向你的管理员咨询 GPU 部署。",
+      "modelBusy": "AI 模型正忙于回答其他问题，未能及时处理这个问题。请一分钟后重试。",
+      "modelBusyCpu": "本地 AI 模型正忙于回答其他问题，未能及时处理这个问题。请一分钟后重试。如果经常出现，请向你的管理员咨询 GPU 部署。",
+      "modelUnreachable": "PipesHub 无法连接到 AI 模型。请一分钟后重试；如果问题持续出现，请让你的管理员检查模型服务器是否在运行。"
     },
+    "errorDetail": "提供商返回：{{detail}}",
     "providerWait": "正在等待 AI 模型（繁忙或请求过多），{{seconds}} 秒后重试…",
     "providerWaitNow": "正在等待 AI 模型（繁忙或请求过多），正在重试…",
     "sandboxWait": "正在等待空闲的沙箱…",
@@ -455,7 +397,7 @@
     },
     "stepAiMode": {
       "title": "AI 调用应在哪里运行？",
-      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。你可以稍后在 设置 → AI 模型 中更改。"
+      "intro": "除非此部署指定了私有模式或你切换到私有模式，否则将继续使用云端模型。CPU 模式用于评估；生产环境请使用 GPU 模式。你可以稍后在 设置 → AI 模型 中更改。"
     }
   },
   "nav": {
@@ -607,6 +549,14 @@
     "source": "来源",
     "connector": "连接器",
     "connectors": "连接器",
+    "author": "作者",
+    "authors": "作者",
+    "authorYou": "{{name}}（你）",
+    "authorUnlisted": "不在此列表中的人员",
+    "authorsMinChars": "至少输入 2 个字符来查找人员。",
+    "authorsNone": "没有匹配的作者。请输入更多姓名。",
+    "authorsError": "无法加载人员。请重试。",
+    "authorsLimit": "最多可按 {{max}} 位作者筛选，仅使用前 {{max}} 位。",
     "createdAt": "创建于",
     "folder": "文件夹",
     "file": "文件",
@@ -695,7 +645,9 @@
     "size": "大小",
     "created": "创建时间",
     "updated": "更新时间",
+    "lastModifiedBy": "最后修改者：{{name}}",
     "source": "来源",
+    "author": "作者",
     "actions": "操作",
     "noData": "没有可用数据",
     "loading": "正在加载数据...",
@@ -790,7 +742,9 @@
     "docs": "文档",
     "enterprise": {
       "label": "企业版提供",
+      "labelBusiness": "Business 和企业版提供",
       "tooltip": "PipesHub 企业版包含此功能",
+      "tooltipBusiness": "Business 方案和 PipesHub 企业版包含此功能",
       "short": "EE"
     },
     "errorBoundary": {
@@ -1025,6 +979,7 @@
     "record": "记录"
   },
   "chat": {
+    "waitingForUpload": "正在等待上传完成…",
     "promptLibrary": {
       "title": "提示词库",
       "newTitle": "新建提示词",
@@ -1067,8 +1022,6 @@
       "open": "打开 {{source}}",
       "openIn": "在 {{source}} 中打开",
       "openInCollections": "在集合中打开",
-      "syncedJustNow": "刚刚同步",
-      "syncedAgo": "{{age}}前已同步",
       "relevance": "相关度：{{percent}}%"
     },
     "results": "结果",
@@ -1156,6 +1109,8 @@
     "recents": "最近",
     "sharedChats": "共享的聊天",
     "sharedBy": "由 {{name}} 共享",
+    "sharedReadOnly": "此聊天已与您共享。您可以阅读，但不能回复。",
+    "sharedReadOnlyBy": "{{name}} 与您共享了此聊天。您可以阅读，但不能回复。",
     "noSharedChats": "没有共享的聊天",
     "yourChats": "您的聊天",
     "noChatsFound": "未找到聊天",
@@ -1222,6 +1177,7 @@
     "copiedAsText": "已复制为纯文本",
     "citations": "引用",
     "citationUnavailable": "您无法访问此来源",
+    "citationDeleted": "来源已删除",
     "artifactUnavailable": "您无法访问此文件",
     "showMoreCitations_one": "显示另外 {{count}} 条引用",
     "showMoreCitations_other": "显示另外 {{count}} 条引用",
@@ -1839,6 +1795,8 @@
       "medium": "中",
       "high": "高",
       "max": "最高",
+      "off": "关闭",
+      "localHint": "在自托管模型上，思考会让回答变慢，在 CPU 上尤其明显。",
       "effortLabel": "强度",
       "faster": "更快",
       "smarter": "更聪明",
@@ -2275,6 +2233,7 @@
       "sources_one": "已读取 {{count}} 个来源。",
       "sources_other": "已读取 {{count}} 个来源。",
       "nothingGathered": "它在收集到任何内容之前就停止了。",
+      "answeredAbove": "答案在上方；文件未写好。如需该文件，请再次提出请求。",
       "kept": "收集到的内容已保存在此对话的文件中。",
       "lost": "收集到的内容无法保存，因此重试会从头开始。",
       "writtenByEngine": "{{name}} 包含任务停止时已写的内容；最后一部分可能缺失。",
@@ -2314,6 +2273,32 @@
       "startedBy": "由以下计划启动",
       "startedByUnnamed": "由一个计划启动",
       "manage": "管理计划"
+    },
+    "composerFilters": {
+      "button": "筛选",
+      "buttonWithCount_other": "筛选，已设置 {{count}} 项",
+      "tooltip": "筛选：仅根据你选择的作者回答",
+      "title": "仅根据以下内容回答",
+      "helper": "应用于你的下一个问题，在你移除前一直有效。",
+      "author": "作者",
+      "authors": "作者",
+      "lastModifiedBy": "最后修改者",
+      "noAuthorNote": "设置作者后，未记录作者的来源将被排除。",
+      "you": "{{name}}（你）",
+      "people_other": "{{count}} 人",
+      "setCount_other": "已设置 {{count}} 项",
+      "peopleMinChars": "至少输入 2 个字符来查找人员。",
+      "peopleNone": "没有匹配的作者",
+      "peopleError": "无法加载人员。请重试。",
+      "unnamedPerson": "未命名人员",
+      "otherPeople": "人员",
+      "peopleLimit_other": "最多可以选择 {{count}} 位作者。",
+      "searchPeople": "搜索人员",
+      "groupPeople": "人员",
+      "cleared": "筛选已清除",
+      "clearedDescription": "您的下一个问题不再受作者限制。",
+      "removeChip": "移除 {{name}}",
+      "selectedCount_other": "已选择 {{count}} 项"
     },
     "quickFilters": {
       "tab": "快速筛选",
@@ -2729,12 +2714,13 @@
           "included": "包含",
           "notIncluded": "不包含",
           "communityHas": {
-            "permissionSync": "需要许可证密钥后，仅限各连接器的创建者使用",
+            "permissionSync": "需要许可证密钥后，经过 21 天宽限期，仅限各连接器的创建者使用",
             "samlSso": "密码、邮件一次性验证码、Google 和 Microsoft",
             "scim": "手动管理用户",
             "collaborativeChat": "共享聊天供阅读",
             "groups": "团队",
-            "oidc": "Google 和 Microsoft"
+            "oidc": "Google 和 Microsoft",
+            "personalConnectors": "需要许可证密钥后，经过 21 天宽限期，每个应用最多 5 人"
           }
         },
         "faq": {
@@ -2745,7 +2731,7 @@
           },
           "proVsEnterprise": {
             "question": "Business 和企业版有什么区别？",
-            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
+            "answer": "Business 是您为此安装在线购买的许可证密钥，用于开启权限同步和 SAML 登录，并取消个人连接器的数量限制。企业版是由我们的团队与您一起部署的独立版本：包含 Business 的全部功能，以及本页的其余功能。"
           },
           "getPro": {
             "question": "如何获得 Business？",
@@ -2822,6 +2808,22 @@
           "oidc": {
             "name": "OpenID Connect (OIDC) 登录",
             "description": "通过任何 OpenID Connect 提供商登录。"
+          },
+          "personalConnectors": {
+            "name": "人人可用的个人连接器",
+            "description": "每个人都可以连接自己的应用账户，即使该连接器会带入他人与其共享的内容，例如邮箱或网盘。"
+          },
+          "quickFilters": {
+            "name": "快速筛选",
+            "description": "将一组来源、操作和 MCP 工具以名称保存，在任何聊天中使用，并与人员和团队共享。"
+          },
+          "serviceAccountScopes": {
+            "name": "服务账户的精细权限",
+            "description": "将使用 client credentials 的应用限制在您选择的来源、空间、文件夹和文件内。"
+          },
+          "semanticCache": {
+            "name": "语义缓存",
+            "description": "复用之前相似搜索的结果，让回答更一致、重复搜索更快。每次复用都会按此人可查看的内容进行检查。"
           }
         }
       },
@@ -3429,15 +3431,15 @@
           },
           "cpu": {
             "name": "私有 · CPU",
-            "description": "适用于没有 GPU 的服务器。"
+            "description": "用于在没有 GPU 的服务器上进行评估和概念验证。回答较慢，能同时提问的人也较少；生产环境请使用 GPU 模式。"
           },
           "gpu_small": {
             "name": "私有 · 小型 GPU",
-            "description": "适用于一块小型 GPU。"
+            "description": "适用于一块小型 GPU。推荐用于生产环境。"
           },
           "gpu_large": {
             "name": "私有 · 大型 GPU",
-            "description": "适用于一块或多块大型 GPU。"
+            "description": "适用于一块或多块大型 GPU。推荐用于用户较多的生产环境。"
           },
           "unrecognised": "无法识别的模式（{{mode}}）"
         },
@@ -4212,10 +4214,10 @@
         "dismiss": "忽略",
         "failed": "无法保存您的选择。请重试。",
         "changes": {
-          "asks": "在将公司内容发送到组织外部（Slack 帖子、电子邮件、新工单）之前，代理会先征求用户同意。",
+          "asks": "代理在聊天中读取贵组织的数据后，任何内容离开贵组织之前（例如 Slack 帖子、电子邮件或新工单），都会先请用户批准。",
           "steering": "代理工作期间发送的消息会加入正在运行的任务，“停止”会保留已写出的回答。",
           "screens": "新的设置页面：审批、记忆，以及面向管理员的“未知结果”。",
-          "legacy": "“计划并执行”、通用代理模式和项目聊天照旧运行；在这些模式中，代理读取公司内容后不会将其发送到外部，并会说明这一点。"
+          "legacy": "“计划并执行”、通用代理模式和项目聊天仍使用经典聊天。这些聊天无法请求批准，因此代理在其中读取贵组织的数据后，不会向组织外发送任何内容，并会向用户说明原因。"
         }
       },
       "conflict": {
@@ -4292,9 +4294,13 @@
           "oauth": "OAuth"
         }
       },
-      "enterpriseSso": {
-        "title": "SAML 单点登录和 OpenID Connect",
-        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 或 OpenID Connect 身份提供商登录。"
+      "lockedSaml": {
+        "title": "SAML 单点登录",
+        "description": "让成员通过 Okta、OneLogin 或其他 SAML 2.0 身份提供商登录。"
+      },
+      "lockedOidc": {
+        "title": "OpenID Connect 登录",
+        "description": "让成员通过任意 OpenID Connect 身份提供商登录。"
       }
     },
     "connectors": {
@@ -6240,6 +6246,13 @@
         "offForEveryone": "管理员已为所有人关闭。",
         "everyoneLabel": "向所有人提供演示",
         "everyoneDescription": "关闭后，演示数据会从所有人的回答、搜索和记录中隐藏，示例账号也无法登录。不会删除任何数据。"
+      },
+      "chatPanel": {
+        "description": "在每个聊天旁打开显示每个回答的来源、引用和产出的面板。你仍可在任何聊天中打开或关闭它。",
+        "failed": "无法保存此设置，请重试。",
+        "label": "默认显示上下文面板",
+        "loadFailed": "无法加载此设置。",
+        "title": "聊天"
       }
     },
     "services": {
@@ -6592,6 +6605,7 @@
         "revokeSuccessTitle": "令牌已撤销",
         "revokeErrorTitle": "无法撤销令牌",
         "mintErrorTitle": "无法创建令牌",
+        "closeWhileMinting": "正在创建令牌，显示后即可关闭。",
         "loadErrorTitle": "无法加载令牌",
         "copyNowTitle": "请立即复制此令牌",
         "copyNowBody": "这是唯一一次显示。系统只存储它的哈希值，因此无法再次取回。",
@@ -6841,7 +6855,7 @@
       },
       "on": "开启",
       "off": "关闭",
-      "notEnforced": "此版本暂不要求许可证密钥，因此所有功能保持开启。",
+      "notEnforced": "此版本暂不要求许可证密钥，因此权限同步保持开启。SAML 登录需要包含该功能的密钥。",
       "installTitle": "安装许可证密钥",
       "installDescription": "粘贴许可证密钥文件的内容，或上传该文件。当前使用的密钥显示在本页的状态中。",
       "keyLabel": "许可证密钥",
@@ -6880,6 +6894,11 @@
         "buyDescription": "Business 会开启权限同步和 SAML 登录。通过 Stripe 用银行卡按月或按年付费。我们会先发送验证码到您的邮箱以确认地址。付款返回后，密钥会安装到这里，并在订阅期间自动续期。",
         "buy": "购买",
         "seatsLabel": "用户数",
+        "totalYearly": "每位用户每年 {{price}} × {{users}} = 每年 {{total}}",
+        "totalMonthly": "每位用户每月 {{price}} × {{users}} = 每月 {{total}}",
+        "launchOffer": "首发优惠：{{date}} 前首次购买，前 12 个月享 {{percent}}% 折扣。",
+        "launchOfferYearly": "第一年：{{total}}。",
+        "launchOfferMonthly": "前 12 个月每月：{{total}}。",
         "billingEmailLabel": "接收收据和密钥的邮箱",
         "continueToPayment": "继续付款",
         "claiming": "正在安装您购买的密钥…",
@@ -6890,9 +6909,8 @@
         "planLabel": "计费周期",
         "planAnnual": "按年",
         "planMonthly": "按月",
-        "continue": "继续",
         "devTitle": "免费 Business 开发密钥",
-        "devDescription": "用于开发和测试：最多 10 位用户，有效期一年，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。用同一地址再次获取即可续期一年。",
+        "devDescription": "用于开发和测试：最多 10 位用户，有效期六个月，不可用于生产环境。我们会发送验证码到您的邮箱以确认地址。此密钥仅发放一次，不可续期：到期后如需继续使用 Business，请购买许可证。",
         "getDevKey": "获取免费开发密钥",
         "devInstalled": "开发密钥已安装",
         "processing": "您的银行付款正在处理中。到账后我们会通过邮件发送密钥；届时请选择“再次检查”。",
@@ -6904,7 +6922,7 @@
         "renewsOn": "将于 {{date}} 续订",
         "cancelledEndsOn": "已取消，将于 {{date}} 结束",
         "pastDue": "上次付款失败。请在“管理订阅”中更新银行卡以保留许可证。",
-        "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后还有 14 天宽限期。",
+        "revoked": "此订阅已被撤销。这里的密钥在到期前仍可使用，之后在其宽限期内仍可使用。",
         "changeSeats": "更改席位",
         "seatsChanged": "席位已更改。新密钥已安装。",
         "manageSubscription": "管理订阅",
@@ -6923,7 +6941,8 @@
           "code_expired": "此验证码已过期。请重新发送。",
           "not_found": "找不到该验证码请求。请重新发送验证码。",
           "already_licensed": "此安装或此邮箱已有付费许可证。",
-          "development_used": "此邮箱已在另一安装上拥有开发密钥，或此安装已有其他邮箱的开发密钥。",
+          "development_used": "此邮箱或此安装已获取过开发密钥。开发密钥仅发放一次，不可续期。",
+          "paid_install": "此安装曾有付费订阅，因此被视为生产环境安装，无法获取开发密钥。如需继续使用，请购买 Business，或在单独的测试安装上获取开发密钥。",
           "email_not_verified": "请重新验证邮箱。验证有效期为一小时。",
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
@@ -7203,8 +7222,8 @@
     "svcAcctAckKnowledge": "我了解适用哪些知识、搜索将使用我（保存此智能体的人）的权限，并且我组织中的用户可能会看到从我可访问的这些来源内容中得出的答案。",
     "svcAcctAckToolsets": "我了解工具集使用为此智能体存储的凭据（面板中的钥匙图标），并且使用此智能体的人不会以他们个人的登录信息运行工具集。",
     "svcAcctAckOrg": "我了解此智能体对我组织中的所有人可用。",
-    "svcAcctCheckboxHintConvert": "勾选全部三个复选框以进行转换。",
-    "svcAcctCheckboxHintCreate": "勾选全部三个复选框以进行创建。",
+    "svcAcctCheckboxHintConvert": "勾选所有复选框以进行转换。",
+    "svcAcctCheckboxHintCreate": "勾选所有复选框以进行创建。",
     "toolsetCredentialsTitle": "智能体工具集凭据",
     "toolsetCredentialsBadge": "服务智能体",
     "toolsetCredentialsDesc": "仅为此智能体存储。所有人的运行都将使用这些凭据。",
@@ -7915,7 +7934,7 @@
       "titleTo": "{{action}}到 {{destination}}？",
       "titleIn": "在 {{app}} 中{{action}}？",
       "titleAction": "{{action}}？",
-      "whyPrivate": "在此对话中，代理之前读取了私有内容，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
+      "whyPrivate": "在此对话中，代理之前读取了贵组织的数据，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
       "whyUnknown": "在此对话中，代理之前使用了来自已连接应用或工具、无法核实来源的内容，而此操作会把内容发送到您的组织之外。在您决定之前不会发送任何内容。",
       "willSend": "将发送的内容",
       "nothingToSend": "没有内容，只有操作本身。",
@@ -7996,6 +8015,12 @@
       "openActions": "打开操作",
       "refusedNotAllowed": "只有此任务所代表的人可以更改它要发送的内容。你可以按请求允许或拒绝。",
       "refusedNotOffered": "此请求无法编辑。请按请求允许或拒绝。"
+    },
+    "notApprovable": {
+      "sharedSources": "此聊天已共享，且此回答使用了并非所有人都能打开的来源，因此无法在此执行该操作。",
+      "sharedAnswer": "这会转发他人仅与你分享的回答，因此无法在此执行该操作。",
+      "sharedSkill": "此聊天已共享，且此回答使用了并非所有人都能打开的来源，因此无法在此保存该技能。",
+      "refused": "无法从此聊天执行该操作。你可以拒绝它。"
     },
     "externalPolicy": {
       "why": "您组织的策略系统要求由人来批准此操作。在您做出决定之前不会执行任何操作。"
@@ -8109,7 +8134,14 @@
       "thisApp": "此应用",
       "help": "连接此应用的用户只能搜索和阅读您在此处选择的内容，且绝不会超出他们自己可见的范围。",
       "everything": "每位用户可见的全部内容",
-      "everythingHint": "包括之后添加的来源。"
+      "everythingHint": "包括之后添加的来源。",
+      "clientCredentials": {
+        "title": "服务账号的细粒度权限",
+        "description": "将使用 client_credentials 的应用限制为你选择的来源、空间、文件夹和文件。",
+        "kept_other": "此应用有之前设置的限制：可以查看 {{count}} 个已选项目。在你移除该限制之前，它无法获得 client_credentials 令牌。",
+        "remove": "移除限制",
+        "removeToSave": "要使用 client_credentials，请在“细粒度权限”标签页中移除知识限制。"
+      }
     },
     "appLimited_other": "{{appName}} 只能查看其创建者选择的 {{count}} 个项目，且仅限您可见的部分。"
   },
@@ -8354,6 +8386,7 @@
       "partial": "部分链接组无法加载。请重试。"
     },
     "title": "代码图谱",
+    "knowledgeTitle": "知识图谱",
     "ui": {
       "back": "后退",
       "forward": "前进",
@@ -8423,8 +8456,21 @@
       "relationshipsHint": "点击一项，仅显示这些链接。",
       "familiesLabel": "显示的链接",
       "moreRow": "显示更多",
+      "moreCount": "还有 {{n}} 个",
+      "help": "关于此视图",
       "countAtLeast": "{{n}}+",
-      "groupHead": "{{title}} · {{count}}"
+      "groupHead": "{{title}} · {{count}}",
+      "canvas": "图",
+      "hideDetails": "隐藏详情",
+      "showDetails": "显示详情",
+      "backHint": "在此之前打开的节点",
+      "forwardHint": "在此之后打开的节点",
+      "collapse": "收起",
+      "includeTestsShort": "测试",
+      "nodeMenu": "节点菜单",
+      "rightClick": "右键单击",
+      "zoomTo": "缩放到节点",
+      "loadMore": "加载更多"
     },
     "capped": "图中只显示此视图的一部分，表格列出全部内容。",
     "crowded": "此视图越来越拥挤。请用筛选器缩小范围。",
@@ -8512,6 +8558,58 @@
       "CONTAINS": {
         "out": "包含",
         "in": "位于"
+      },
+      "PARENT_CHILD": {
+        "out": "包含",
+        "in": "位于其中"
+      },
+      "userAppRelation": {
+        "out": "可访问",
+        "in": "被访问于"
+      },
+      "memberOf": {
+        "out": "属于",
+        "in": "成员"
+      },
+      "mentionsEntity": {
+        "out": "提及",
+        "in": "被提及于"
+      },
+      "belongsToTopic": {
+        "out": "属于主题",
+        "in": "主题涵盖"
+      },
+      "belongsToCategory": {
+        "out": "属于分类",
+        "in": "分类涵盖"
+      },
+      "belongsToLanguage": {
+        "out": "属于语言",
+        "in": "语言涵盖"
+      },
+      "belongsToDepartment": {
+        "out": "属于部门",
+        "in": "部门涵盖"
+      },
+      "ATTACHMENT": {
+        "out": "有附件",
+        "in": "附于"
+      },
+      "SIBLING": {
+        "out": "同级于",
+        "in": "同级于"
+      },
+      "LINKED_TO": {
+        "out": "链接到",
+        "in": "被链接自"
+      },
+      "CREATED_BY": {
+        "out": "创建者",
+        "in": "创建了"
+      },
+      "AUTHORED_BY": {
+        "out": "作者",
+        "in": "撰写了"
       }
     },
     "code": {
@@ -8519,7 +8617,15 @@
       "loading": "正在加载代码…",
       "failed": "无法加载代码。",
       "open": "在代码库中打开",
-      "atLine": "第 {{n}} 行的代码"
+      "atLine": "第 {{n}} 行的代码",
+      "lead": "无需知道名称。打开下方的起点，图谱会从那里开始绘制。",
+      "noRepos": "尚未同步任何代码库。请连接代码库，等待同步完成后再回到这里。",
+      "finding": "正在查找此代码库的起点…",
+      "noStart": "此代码库中暂时没有可打开的内容。",
+      "optionalSearch": "如果已经知道名称，可以直接搜索。",
+      "directions": "“两者”同时显示两个方向。“被谁使用”只显示使用它的代码。“使用了”只显示它使用的代码。后退和前进可在已打开的节点之间切换。",
+      "searchTitle": "查找代码",
+      "startTitle": "或从仓库开始"
     },
     "path": {
       "start": "查找连接方式",
@@ -8532,6 +8638,46 @@
       "none": "在你可以看到的代码中，没有 6 步以内的路径连接这两者。",
       "limited": "搜索在检查完所有链接之前就停止了，在已检查的范围内没有找到路径。两者仍可能在更远处相连。",
       "back": "返回图"
+    },
+    "knowledge": {
+      "why": "为什么我能看到这个？",
+      "step": "步骤",
+      "tab": "知识",
+      "codeTab": "代码",
+      "lead": "从你自己或搜索开始，图会一步步扩展。",
+      "search": "搜索记录、人员、主题",
+      "finding": "查找中…",
+      "find": "查找",
+      "me": "我",
+      "apps": "从应用开始",
+      "none": "没有你可以查看的匹配项。",
+      "searchFailed": "无法完成搜索。",
+      "open": "在图中打开",
+      "group": {
+        "in": "入链",
+        "out": "出链"
+      },
+      "links": "链接",
+      "folder": "文件夹",
+      "file": "文件",
+      "emptyNode": "这里面还没有内容。",
+      "connector": {
+        "KB": "集合"
+      },
+      "kind": {
+        "record_group": "群组",
+        "topic": "主题",
+        "category": "类别",
+        "subcategory": "子类别",
+        "department": "部门",
+        "language": "语言",
+        "named_entity": "命名实体",
+        "user": "人员",
+        "person": "人员",
+        "team": "团队",
+        "group": "群组",
+        "role": "角色"
+      }
     }
   },
   "accessNotice": {
@@ -9468,6 +9614,7 @@
       "files_one": "编辑了 {{count}} 个文件",
       "files_other": "编辑了 {{count}} 个文件",
       "askedYou": "向您提了一个问题",
+      "askedName": "向 {{name}} 提了一个问题",
       "approvals_one": "{{count}} 项批准",
       "approvals_other": "{{count}} 项批准",
       "costSoFar": "目前 {{cost}}"
@@ -10095,8 +10242,8 @@
     "why": {
       "flowReadUnknown_one": "这会把文字发送到 {{destination}}。之前的步骤带入了无法核实的内容，因此在任何内容离开您的组织之前先询问您。",
       "flowReadUnknown_other": "这些会把文字发送到 {{destination}}。之前的步骤带入了无法核实的内容，因此在任何内容离开您的组织之前先询问您。",
-      "flowReadPrivate_one": "这会把文字发送到 {{destination}}。此对话中代理之前读取了私密内容，因此在任何内容离开您的组织之前先询问您。",
-      "flowReadPrivate_other": "这些会把文字发送到 {{destination}}。此对话中代理之前读取了私密内容，因此在任何内容离开您的组织之前先询问您。",
+      "flowReadPrivate_one": "这会把文字发送到 {{destination}}。此对话中代理之前读取了贵组织的数据，因此在任何内容离开您的组织之前先询问您。",
+      "flowReadPrivate_other": "这些会把文字发送到 {{destination}}。此对话中代理之前读取了贵组织的数据，因此在任何内容离开您的组织之前先询问您。",
       "siteUpload": "此对话读取过私密数据，因此发往 {{destination}} 的请求需要等待您的批准：链接或上传可能带走它读到的内容。在此期间，软件包安装照常进行。"
     },
     "paused": "已暂停，等待您决定",
@@ -10129,6 +10276,7 @@
       "decided": "您已决定",
       "answered": "您的回答：{{answer}}",
       "skipped": "已跳过（您发送了新消息）",
+      "answeredWithheld": "已回答",
       "named": "{{title}} · {{decision}}",
       "deniedBecause": "你已拒绝，理由：“{{reason}}”",
       "approvedWithChanges": "已按你的更改批准"
@@ -11237,6 +11385,54 @@
     "deniedLine": "链接已取消。你可以关闭此页面。",
     "otherOrg": "此链接属于另一个组织。请登录发送此链接的 Slack 机器人所属组织的 PipesHub 账户。"
   },
+  "search": {
+    "provenance": {
+      "author": "作者",
+      "created": "创建于 {{date}}",
+      "modified": "最后修改于 {{date}}",
+      "by": "修改人",
+      "lastModifiedBy": "最后修改人",
+      "filterByAuthor": "仅显示 {{name}} 的项目",
+      "filterByModifier": "仅显示 {{name}} 最后修改的项目",
+      "modifiedTip": "{{date}} 在 {{source}} 中修改。{{age}}同步到 PipesHub。",
+      "modifiedTipNoSync": "{{date}} 在 {{source}} 中修改。",
+      "syncedTip": "{{age}}同步到 PipesHub。"
+    },
+    "filters": {
+      "rowLabel": "缩小这些结果",
+      "author": "作者",
+      "lastModifiedBy": "最后修改人",
+      "you": "{{name}}（你）",
+      "authorsPlural_other": "作者",
+      "peoplePlural_other": "人员",
+      "sourcesPlural_other": "来源",
+      "noAuthors": "这些结果没有记录作者",
+      "noModifiers": "这些结果没有记录修改人",
+      "clearAll": "全部清除",
+      "showing_other": "显示 {{count}} 个结果中的 {{shown}} 个",
+      "hiddenNoAuthor_other": "{{count}} 个结果没有记录作者，因此已隐藏",
+      "hiddenNoModifier_other": "{{count}} 个结果没有记录最后修改人，因此已隐藏",
+      "hiddenNoPerson_other": "{{count}} 个结果没有记录作者或最后修改人，因此已隐藏",
+      "hiddenTip": "未记录此信息的来源：{{sources}}",
+      "noneTitle": "没有结果符合这些筛选条件",
+      "noneBody": "移除一个筛选条件，或使用这些筛选条件搜索全部内容。",
+      "noneBodySearchedEverything": "搜索全部内容也没有找到结果。移除一个筛选条件以查看更多结果。",
+      "narrowNote": "筛选条件只缩小上方的结果，不会重新搜索。",
+      "searchEverything": "使用这些筛选条件搜索全部内容",
+      "searchedEverything_other": "使用这些筛选条件搜索全部内容得到 {{count}} 个结果",
+      "searchFailed": "无法使用这些筛选条件搜索。请重试。",
+      "showMore": "显示更多",
+      "peopleLimit_other": "最多可选择 {{count}} 人。"
+    },
+    "sources": {
+      "showing_other": "显示 {{count}} 个来源中的 {{shown}} 个。",
+      "answerUnchanged": "筛选此列表不会改变回答。若只想根据这些来源重新回答，请在下一个问题中添加这些筛选条件。",
+      "noneTitle": "没有来源符合这些筛选条件",
+      "hiddenNoAuthor_other": "{{count}} 个来源没有记录作者，因此已隐藏",
+      "hiddenNoModifier_other": "{{count}} 个来源没有记录最后修改人，因此已隐藏",
+      "hiddenNoPerson_other": "{{count}} 个来源没有记录作者或最后修改人，因此已隐藏"
+    }
+  },
   "licenseNotices": {
     "dismiss": "关闭",
     "developmentKey": "此安装实例使用开发许可证密钥运行，不可用于生产环境。",
@@ -11267,7 +11463,9 @@
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
     "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。在 {{date}} 之前仍可添加新用户。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。"
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户。",
+    "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
+    "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },
   "apiError": {
     "cancelled": "请求已取消。",

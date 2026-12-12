@@ -18,6 +18,7 @@ In-repo design docs:
 - [Search record cut — fusing deeper and spreading a search's results across records (`FUSION_RECORD_CUT`)](./search-record-cut.md)
 - [API Toolsets — agent tools from the OpenAPI spec of an internal REST API: setup, writing a spec agents use well, security, design](./api-toolsets.md)
 - [Answer rules — the ANSWER_COMPOSITION_RULES, THOROUGH_RETRIEVAL and MULTI_STEP_ANSWER_RULES switches](./answer-rules.md)
+- [Local Repository store — put it on a volume of its own, and the limits it derives](./deployment/local-repository-store.md)
 - [Vector database sizing — how much memory Qdrant needs for a given corpus, and the Services page warning](./deployment/vector-db-sizing.md)
 - [Upgrading to Qdrant 1.20 and the self-correcting vector layout — what changes for existing deployments, what to watch, how to opt out](./deployment/upgrading-vector-storage.md)
 - [Vector storage autotune — first principles, measured layout choices, and how a deployment short of memory corrects itself](./deployment/vector-storage-autotune.md)

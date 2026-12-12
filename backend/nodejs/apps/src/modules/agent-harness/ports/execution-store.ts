@@ -307,6 +307,11 @@ export interface ExecutionStore {
    */
   sweep(limit: number, transcripts?: SweptTranscripts): Promise<number>;
   /**
+   * APPROVAL-DEADLINE: runs whose approval wait passed with nobody deciding (`approvalWaitExpired`), across orgs,
+   * oldest deadline first. A read: the caller expires each approval through `control`.
+   */
+  approvalWaitsDue(limit: number): Promise<HarnessRun[]>;
+  /**
    * Interactive root runs (no schedule trigger, no parent) still queued with
    * no attempt counted, claimable and unchanged for `ageMs` (DB time), oldest
    * first (UX3). The age counts from the later of the last change and

@@ -90,10 +90,14 @@ async def link_changed_files(
     pr: Record,
     groups: Iterable[BlockGroup],
     code_external_id: Callable[[str], str],
+    also_changed: Iterable[FileChangeMetadata] = (),
 ) -> Linked | None:
     """After a connector built *pr*'s blocks from its (successfully read) file list: link the files its
-    PR_FILE_CHANGE *groups* describe. A failure is logged, never raised: the PR's content still indexes."""
+    PR_FILE_CHANGE *groups* describe, and *also_changed* (files the PR changed whose diff was left out of the
+    blocks; they stay linked, since the links are replaced as a whole). A failure is logged, never raised: the
+    PR's content still indexes."""
     changes = [g.file_change_metadata for g in groups if g.file_change_metadata is not None]
+    changes.extend(also_changed)
     try:
         linked = await processor.on_pr_file_changes(pr, changes, code_external_id)
     except Exception:

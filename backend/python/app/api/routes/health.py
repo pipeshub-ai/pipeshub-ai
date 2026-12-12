@@ -804,6 +804,7 @@ async def _settings_refusal(model_type: str, config: dict) -> JSONResponse | Non
         or _endpoint_path_refusal(config)
         or await _endpoint_refusal(config)
         or _missing_credential_refusal(model_type, config)
+        or _missing_field_refusal(model_type, config)
     )
 
 
@@ -835,6 +836,8 @@ async def _private_mode_refusal(model_type: str, config: dict) -> JSONResponse |
                 "message": _settings_wording(refused),
                 "error": _settings_wording(refused),
                 "code": "AI_MODE_MODEL_NOT_LOCAL",
+                # Where Node reads a check's machine code (`details.error_code`), relayed as `error.reasonCode`.
+                "details": {"error_code": "AI_MODE_MODEL_NOT_LOCAL"},
                 "timestamp": get_epoch_timestamp_in_ms(),
             },
         )
@@ -877,6 +880,48 @@ async def _probe_local_endpoint(config: dict, logger: Logger) -> None:
         await asyncio.wait_for(probe_and_store(config_service, config), PROBE_TIMEOUT_S * 3)
     except Exception as exc:
         log_failure(logger, "ai_mode.endpoint_probe_failed", exc, include_error_text=False)
+
+
+# Required in the form, but the client builder supplies a value when it is blank: Bedrock's region
+# from the server's environment (AWS_DEFAULT_REGION), Fireworks' embedding endpoint from its stock URL.
+_ENVIRONMENT_DEFAULTED_FIELDS = frozenset({("bedrock", "region"), ("fireworks", "endpoint")})
+
+
+def _missing_field_refusal(model_type: str, config: dict) -> JSONResponse | None:
+    """A 400 for a config whose required setting (an endpoint, a deployment name) is empty, else None.
+
+    The client builders read these with ``configuration["endpoint"]``, so an empty one used to come
+    back as a 500 carrying a bare ``KeyError: 'endpoint'``. A field with a default is left to it.
+    """
+    from app.config.ai_models.providers import ai_model_registry
+    from app.config.ai_models.types import MODEL_TYPE_TO_CAPABILITY
+
+    configuration = config.get("configuration")
+    provider = config.get("provider") or ""
+    meta = ai_model_registry.get_provider(provider)
+    if not isinstance(configuration, dict) or meta is None:
+        return None
+    for field in meta.get("fields", {}).get(MODEL_TYPE_TO_CAPABILITY.get(model_type, ""), []):
+        name = field["name"]
+        if (
+            not field.get("required")
+            or field.get("isSecret")
+            or field.get("fieldType") not in ("URL", "TEXT")
+            or field.get("defaultValue") not in (None, "")
+            or name in ("model", "modelFriendlyName")
+            or (provider, name) in _ENVIRONMENT_DEFAULTED_FIELDS
+        ):
+            continue
+        value = configuration.get(name)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            label = field.get("displayName") or name
+            article = "an" if label[:1].lower() in "aeiou" else "a"
+            return _config_error(
+                f"{meta.get('name') or provider} models need {article} {label}. "
+                "Enter it in Workspace > AI Models, then try again.",
+                config, configuration.get("model", ""), error_code="missing_required_field", field=name,
+            )
+    return None
 
 
 def _missing_credential_refusal(model_type: str, config: dict) -> JSONResponse | None:
@@ -1328,7 +1373,7 @@ async def handle_model_change(
 
     if existing_vector_size != 0:
         try:
-            await recreate_collection(retrieval_service, embedding_size, logger)
+            await recreate_collection(retrieval_service, embedding_size, logger, embedding_model=new_model_name)
         except Exception as e:
             # Reporting success would let the caller save (or delete) the model.
             # The rebuild drops each collection before creating it, so the empty
@@ -1343,7 +1388,7 @@ async def handle_model_change(
                 "vector_store_rebuild_failed",
             ) from e
 
-async def recreate_collection(retrieval_service, embedding_size, logger) -> None:
+async def recreate_collection(retrieval_service, embedding_size, logger, *, embedding_model: str | None = None) -> None:
     """Rebuild every managed records collection for the new embedding dimension.
 
     Routed through CollectionRegistry so each rebuilt collection gets the same
@@ -1356,7 +1401,7 @@ async def recreate_collection(retrieval_service, embedding_size, logger) -> None
     """
     registry = retrieval_service.collection_registry
     try:
-        recreated = await registry.recreate_records_collections(embedding_size)
+        recreated = await registry.recreate_records_collections(embedding_size, embedding_model=embedding_model)
         if not recreated:
             # Nothing managed yet. There is no collection to rebuild, and
             # creating one here would have to invent a context — which under a

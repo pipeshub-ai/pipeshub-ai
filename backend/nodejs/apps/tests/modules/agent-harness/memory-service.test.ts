@@ -195,6 +195,24 @@ describe('P7.3 memory service (SV)', () => {
     expect(await store.get(ORG, discarded.memoryId)).to.equal(null);
   });
 
+  it('a run whose host pinned its earlier turns settles unknown: its own-work label leaves those turns out', async () => {
+    // The model read the pinned turns, which its label does not count: an agent memory (recalled for anyone) would
+    // carry their content under a complete label. Settled unknown, it is discarded; a person's waits for review.
+    const pinned = {
+      orgId: ORG,
+      runId: 'run-pinned',
+      sessionId: 'ses-1',
+      requires: { foldVersion: 1, features: ['pinned_history'] },
+    } as unknown as HarnessRun;
+    const user = await seed({ runId: 'run-pinned', status: 'pending', label: null });
+    const agent = await seed({ runId: 'run-pinned', scope: 'agent', agentKey: 'agent-1', status: 'pending', label: null });
+    await service.settleRun(pinned, cleanOf('r1'));
+    const kept = await store.get(ORG, user.memoryId);
+    expect(kept?.status).to.equal('proposed');
+    expect(kept?.label?.complete).to.equal(false);
+    expect(await store.get(ORG, agent.memoryId)).to.equal(null);
+  });
+
   it('SV-8b: a settlement failure is logged once and never reaches the run\'s ending', async () => {
     const broken = new MemoryService({
       store: Object.assign(Object.create(store) as InMemoryMemoryStore, { list: async () => { throw new Error('mongo down'); } }),

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -61,13 +62,17 @@ from app.services.graph_db.common.inheritance_walk import (
     walk_inheritance,
 )
 from app.services.graph_db.common.query_shape import clamp_hops
+from app.services.graph_db.common.record_people_summary import (
+    check_people_summary_args,
+    pick_people_summary,
+)
 from app.services.graph_db.common.trash_rules import live_held_records
 from app.services.graph_db.common.uncalled_scan import (
     DEFAULT_CHUNK,
     Candidate,
     find_uncalled,
 )
-from app.services.graph_db.common.utils import record_status_field
+from app.services.graph_db.common.utils import kh_author_edges, record_status_field
 from app.utils.db_query_log import expecting
 
 if TYPE_CHECKING:
@@ -82,6 +87,8 @@ if TYPE_CHECKING:
 
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
+    from app.services.graph_db.common.record_filter_spec import PeopleSpec
+    from app.services.graph_db.copy_fence import CopyFence
 from app.config.constants.neo4j import (
     COLLECTION_TO_LABEL,
     EDGE_COLLECTION_TO_RELATIONSHIP,
@@ -98,6 +105,7 @@ from app.config.constants.service import DefaultEndpoints, config_node_constants
 from app.config.constants.service_accounts import cypher_not_a_service_account
 from app.core.org_context import (
     MissingOrgContext,
+    current_org_id,
     for_org,
     org_optional,
     require_system,
@@ -223,7 +231,9 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     cypher_holds_vrid,
     cypher_live_record,
+    cypher_placeholder_filter,
     cypher_record_visibility,
+    cypher_record_visibility_flat,
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
@@ -241,6 +251,7 @@ from app.services.graph_db.common.utils import (
     CANONICAL_PARENT_RELATION_TYPES,
     CONTAINER_INHERIT_MAX_DEPTH,
     CONTAINMENT_MAX_DEPTH,
+    EMAIL_NODES_MAX,
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
     PATH_MAX_CANDIDATES,
@@ -253,6 +264,8 @@ from app.services.graph_db.common.utils import (
     EntityCandidateRows,
     PermittedEntityRows,
     build_connector_stats_response,
+    check_records_matching_ids,
+    check_window_mode,
     cleans_taxonomy_points,
     collapse_repeated_records,
     decode_agent_json_fields,
@@ -262,8 +275,10 @@ from app.services.graph_db.common.utils import (
     encode_agent_json_fields,
     is_full_address,
     jira_issue_browse_url_regex,
+    linked_people_args,
     merge_same_id_record_docs,
     new_incarnation_id,
+    people_param,
     person_query_ref,
     record_created_at_insert_only,
     record_incarnation_write,
@@ -294,10 +309,15 @@ from app.services.graph_db.conditions import (
     EdgeSpec,
     check_conditions,
 )
+from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.dated_scope import (
+    READ_BUDGET_FACTOR,
     DatedRow,
+    bounded_vrids,
+    copies_of,
     frozen_filters,
     read_within,
+    rows_within,
     scope_for,
 )
 from app.services.graph_db.entity_index_queries import (
@@ -314,16 +334,22 @@ from app.services.graph_db.errors import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     ACCESS_WALK_MAX_DEPTH,
+    CLASSIFY_OWED_FIELD,
     CONTAINER_SCOPE_FILTER_KEYS,
     DUPLICATE_RECONCILE_ATTEMPTS_FIELD,
     DUPLICATE_RECONCILE_DUE_AT_FIELD,
     DUPLICATE_RECONCILE_GRACE_MS,
     DUPLICATE_RECONCILE_PENDING_FIELD,
+    DUPLICATE_RECONCILE_TOKEN_FIELD,
+    ENTITIES_OWED_FIELD,
+    EXTRACTION_WAITING_KINDS,
     GATE_GRANTEE_SCAN_MAX,
     KH_CHILDREN_ORDER_FLAG,
     KH_LISTING_STATE_FLAG,
     KH_SKIP_READS,
     MAX_INDEXED_COPIES_PER_ITEM,
+    OWED_FIELDS,
+    OWED_SINCE_FIELD,
     REF_LINKS_PER_DOC,
     STRICT_SCOPE_FILTER_KEY,
     UNSUPPORTED_PAGE_FIELDS,
@@ -337,7 +363,10 @@ from app.services.graph_db.interface.graph_db_provider import (
     WaitingRecordPage,
     _distinct_connector_types,
     _unsupported_container_filters,
-    promoted_duplicate_extraction_status,
+    copy_enrichment_fields,
+    gate_opens_every_record,
+    next_reconcile_token,
+    record_filter_scope,
     refuse_key_field,
     requested_scope_ids,
 )
@@ -526,6 +555,10 @@ def _kb_edge_role_ok(edge: str) -> str:
 # The dates a time range bounds, read beside each record of a shared timeline
 # walk (``dated_scope``): as columns, as fields of a collected pair, and back
 # out of the pair.
+_DATED_COLUMNS = (
+    ", r.sourceCreatedAtTimestamp AS created, r.sourceLastModifiedTimestamp AS updated,"
+    f" r.{SOURCE_TIMESTAMP_ORIGIN_FIELD} AS origin"
+)
 _DATED_PAIR_FIELDS = (
     ", created: r.sourceCreatedAtTimestamp, updated: r.sourceLastModifiedTimestamp,"
     f" origin: r.{SOURCE_TIMESTAMP_ORIGIN_FIELD}"
@@ -615,7 +648,7 @@ def _cypher_read_by_app(v: str) -> str:
     own connector's rules (the batch check decides a node in its own App), so every listing arm ends in
     this test, once. A group that carries access only (``accessOnly``) is never a row: what hangs under it is listed
     under its other parents."""
-    return f"({v}.connectorId = app.id AND NOT coalesce({v}.accessOnly, false))"
+    return f"({v}.connectorId = app.id AND NOT coalesce({v}.accessOnly, false) AND NOT coalesce({v}.isDeletedAtSource, false))"
 
 
 def _cypher_kh_held(v: str, stub: Callable[[str], str], container: str) -> str:
@@ -1149,6 +1182,14 @@ _RECORD_ORG_ID_INDEX = "record_org_id_key"
 _RECORD_UNDECIDED_INDEX = "record_org_extraction_status"
 _RECORD_UNDECIDED_HINT = "USING INDEX SEEK rec:Record(orgId, extractionStatus)"
 _RECORD_ORG_ID_HINT = "USING INDEX record:Record(orgId, id)"
+# The unique id index of records (``_unique_id_constraint``): a by-id read of a page names it so the org tested beside the id cannot move the seek to (orgId, id).
+_RECORD_ID_INDEX = "record_id_unique"
+_RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
+# The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
+_VRID_COPIES_INDEX = "record_virtual_record_id"
+_VRID_COPIES_HINT = "USING INDEX SEEK r:Record(virtualRecordId)"
+_VRID_COPIES_HINT_WARNING = "The virtual-record copies index %s is not ready; reading the copies without it until it is: %s"
+
 # The children a record query's walk may enter. At module level, not in the class
 # body, so the query-text guard can prove the walk statements built from it closed.
 _WALK_CHILD_OK = "c.orgId = $org_id AND NOT coalesce(c.isDeleted, false) AND c.recordType IN $record_types"
@@ -1167,6 +1208,10 @@ _KEYSET_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "orgId")): ("record_parked_flag", _PARKED_FLAG_HINT),
 }
 _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
+# A connector's record listing reads its records in id order: by (connector, id), or (connector, status, id) for a status filter.
+_CONNECTOR_KEY_INDEX = "record_connector_id_key"
+_CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
+_CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -1357,7 +1402,54 @@ _STAGE_STATE_INDEXES = (
     "CREATE INDEX stage_state_virtual_record IF NOT EXISTS FOR (n:StageState) ON (n.virtualRecordId)",
     # A stage retry pages a connector's states in one status by id, off this index alone.
     "CREATE INDEX stage_state_page IF NOT EXISTS FOR (n:StageState) ON (n.connectorId, n.stage, n.status, n.id)",
+    # The coordinator republishes follower jobs of terminal states whose ``followersDue`` still stands.
+    "CREATE INDEX stage_state_followers_due IF NOT EXISTS FOR (n:StageState) ON (n.followersDue, n.updatedAtMs)",
 )
+
+
+_OWED_CLASSIFY_HINT = "USING INDEX SEEK n:Record(orgId, classifyOwedDueAt, id)"
+_OWED_ENTITIES_HINT = "USING INDEX SEEK n:Record(orgId, entitiesOwedDueAt, id)"
+_OWED_DUE_HINTS = {"classifyOwedDueAt": _OWED_CLASSIFY_HINT, "entitiesOwedDueAt": _OWED_ENTITIES_HINT}
+
+
+_EXTRACTION_QUEUED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionStatus, id)"
+_EXTRACTION_DEFERRED_HINT = "USING INDEX SEEK n:Record(orgId, indexingStatus, extractionDeferred, extractionStatus, id)"
+_EXTRACTION_WAITING_HINTS = {"queued": _EXTRACTION_QUEUED_HINT, "deferred": _EXTRACTION_DEFERRED_HINT}
+
+
+def extraction_waiting_page_query(kind: str, label: str, *, hinted: bool = True) -> str:
+    """The page of ``get_extraction_waiting_page``: a seek of the set's composite index (every property but the key bound by an
+    equality), read in its own order, so no row outside the set and no sort is touched."""
+    if kind == "queued":
+        where = "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionStatus = 'QUEUED'"
+        order = "n.orgId, n.indexingStatus, n.extractionStatus, n.id"
+    else:
+        where = (
+            "n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND n.extractionDeferred = true AND n.extractionStatus = 'NOT_STARTED'"
+        )
+        order = "n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id"
+    return f"""
+            MATCH (n:{label})
+            {_EXTRACTION_WAITING_HINTS[kind] if hinted else ''}
+            WHERE {where} AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY {order}
+            LIMIT $limit
+            """
+
+
+def _owed_due_cypher(label: str, due_field: str, *, hinted: bool = True) -> str:
+    """The keyset page of owed copies whose due time has come: one seek on the ``(orgId, dueAt, id)`` index."""
+    return f"""
+            MATCH (n:{label})
+            {_OWED_DUE_HINTS[due_field] if hinted else ''}
+            WHERE n.orgId = $org AND n.{due_field} >= $after_due AND n.{due_field} <= $due
+              AND n.id >= ''  /* the planner seeks a composite index only with a predicate on every property */
+              AND (n.{due_field} > $after_due OR n.id > $after_id)
+            RETURN properties(n) AS doc
+            ORDER BY n.{due_field}, n.id
+            LIMIT $limit
+            """
 
 
 def _unique_id_constraint(label: str) -> str:
@@ -1366,6 +1458,16 @@ def _unique_id_constraint(label: str) -> str:
 
 
 _EXISTING_KEYS_CHUNK = 20000
+
+# Whether ``node`` has an Author-facet edge (``$kh_author_edges``) to one of ``$kh_author_ids``, a user or a person node of
+# ``$org_id``: what the Knowledge listing's Author filter reads (`_kh_v2_filters_cypher`).
+# Every Author read keeps to the same records: no placeholder, no internal record (as the options and the limited root's people probe).
+_KH_AUTHOR_CYPHER = (
+    "NOT coalesce(node.isPlaceholder = true, false) AND NOT coalesce(node.isInternal = true, false) AND "
+    f"EXISTS {{ MATCH (node)-[kh_ae:{edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)}]->(kh_ap) "
+    f"WHERE kh_ae.edgeType IN $kh_author_edges AND kh_ap.id IN $kh_author_ids AND kh_ap.orgId = $org_id "
+    f"AND (kh_ap:User OR kh_ap:{collection_to_label(CollectionNames.PEOPLE.value)}) }}"
+)
 
 # The ids a split browse decided to list (`Neo4jProvider._kh_split_listed`), read by id in place of the walk. They were decided by
 # earlier statements, so a node deleted or moved to another App since then is dropped here, as the walk would drop it.
@@ -1376,7 +1478,7 @@ LISTED = """CALL () {{
                 UNWIND $kh_listed AS kh_lid
                 MATCH (kh_x:Record|RecordGroup {{id: kh_lid}})
                 WITH collect(DISTINCT kh_x) AS kh_found
-                RETURN [kh_x IN kh_found WHERE kh_x.orgId = $org_id AND kh_x.connectorId = $app_id AND NOT coalesce(kh_x.accessOnly, false)
+                RETURN [kh_x IN kh_found WHERE kh_x.orgId = $org_id AND kh_x.connectorId = $app_id AND NOT coalesce(kh_x.accessOnly, false) AND NOT coalesce(kh_x.isDeletedAtSource, false)
                   AND NOT coalesce(kh_x.isDeleted, false)] AS {name}
             }}"""
 
@@ -2001,6 +2103,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "CREATE INDEX record_virtual_record_id IF NOT EXISTS "
             "FOR (n:Record) ON (n.virtualRecordId)"
         )
+        # Owed-enrichment due times of duplicate copies (keyset pages by (dueAt, id), owed rows only: a
+        # row without the property is not in the index).
+        for _marker, due_field in OWED_FIELDS.values():
+            indexes.append(
+                f"CREATE INDEX record_{due_field.lower()} IF NOT EXISTS "
+                f"FOR (n:Record) ON (n.orgId, n.{due_field}, n.id)"
+            )
+        # Indexed records whose classification has not run (QUEUED; deferred to first use): keyset pages by (org, indexing status, extraction
+        # state, id). The deferred index holds only the rows that carry the flag (a row without the property is not in it).
+        indexes.append(
+            "CREATE INDEX record_extraction_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionStatus, n.id)"
+        )
+        indexes.append(
+            "CREATE INDEX record_extraction_deferred_waiting IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.indexingStatus, n.extractionDeferred, n.extractionStatus, n.id)"
+        )
         # The virtual record a record is indexing into: the holder lookups also match it (record_visibility.cypher_holds_vrid)
         indexes.append(
             "CREATE INDEX record_pending_virtual_record_id IF NOT EXISTS "
@@ -2049,6 +2168,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "CREATE INDEX record_org_id_key IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.id)"
         )
+
 
         # SINGLE: duplicateReconcilePending. The reconcile retry sweep looks for
         # the few records with it set; unindexed that is a label scan per tick.
@@ -2737,7 +2857,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
             # A query that reads a property key no node has ever held carries a notification, which the driver logs with
             # the whole query on every run: the listing reads accessOnly long before most graphs hold an access-only group.
-            await self._apply_schema(["CALL db.createProperty('accessOnly')"], "property keys")
+            await self._apply_schema(["CALL db.createProperty('accessOnly')", "CALL db.createProperty('isDeletedAtSource')"], "property keys")
             self.logger.info("✅ Neo4j schema initialized (constraints and indexes)")
 
             try:
@@ -6221,51 +6341,81 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         An empty list means no record matched; a listing that could not be read
         raises GraphQueryError. A status_field that is not a record status
         field raises ValueError before any query runs."""
+        if offset:
+            raise ValueError("get_records_by_status pages by after_key; an offset re-reads every earlier page")
         status_attr = record_status_field(status_field)
-        limit_clause = f"SKIP {offset} LIMIT {limit}" if limit else ""
-        after_key_clause = "AND r.id > $after_key" if after_key else ""
+        page_clause = "LIMIT $limit" if limit else ""
         # NOT (null IN list) is null in Cypher, which would drop a record with no indexingStatus.
         exclude_clause = (
             "AND NOT coalesce(r.indexingStatus, '') IN $exclude_statuses" if exclude_statuses else ""
         )
-
         record_group_clause = "AND r.recordGroupId = $record_group_id" if record_group_id else ""
-        if is_placeholder is True:
-            placeholder_clause = "AND coalesce(r.isPlaceholder, false) = true"
-        elif is_placeholder is False:
-            placeholder_clause = "AND coalesce(r.isPlaceholder, false) = false"
-        else:
-            placeholder_clause = ""
+        placeholder_clause = cypher_placeholder_filter("r", is_placeholder=is_placeholder)
 
-        query = f"""
-        MATCH (r:Record)
-        WHERE r.orgId = $org_id
-          AND r.connectorId = $connector_id
-          AND ($status_filters IS NULL OR size($status_filters) = 0 OR r.{status_attr} IN $status_filters)
-          AND {cypher_record_visibility("r", visibility)}
-          {record_group_clause}
-          {placeholder_clause}
-          {exclude_clause}
-          {after_key_clause}
+        # The records are limited in index order BEFORE their type is read: the type expand and the
+        # collect run on one page, not on every record of the connector (3.8M db hits per page at 300k
+        # records). A status filter is a seek of the (connector, status, id) index, one per status,
+        # merged by id; with no filter the (connector, id) index is read in order.
+        if any(s is None for s in status_filters or []):
+            raise ValueError("status_filters holds a None: pass None or [] for any status")
+        statuses = list(dict.fromkeys(status_filters or []))
+        if statuses and status_attr == "indexingStatus":
+            unwind, scope = "UNWIND $status_filters AS st", "(st) {\n          WITH st"
+            index, hint = _UNSUPPORTED_PAGE_INDEX, _CONNECTOR_STATUS_HINT
+            status_pred = "AND r.indexingStatus = st"
+            order = "r.connectorId, r.indexingStatus, r.id"
+        else:
+            unwind, scope = "", "() {"
+            index, hint = _CONNECTOR_KEY_INDEX, _CONNECTOR_KEY_HINT
+            status_pred = f"AND r.{status_attr} IN $status_filters" if statuses else ""
+            order = "r.connectorId, r.id"
+
+        # `WITH st` is kept inside `CALL (st) {`: it makes the per-status seek explicit whatever the planner version (the
+        # form without it was seen to scan the whole index when the index hint is not applied). The unscoped `CALL {` is
+        # deprecated (removed in Cypher 25).
+        def listing(using: str) -> str:
+            return f"""
+        {unwind}
+        CALL {scope}
+          MATCH (r:Record)
+          {using  # vocabulary: closed (using is the index hint constant of the branch above, or "" for the unhinted twin)
+          }
+          WHERE r.connectorId = $connector_id
+            {status_pred  # vocabulary: closed (empty, or "AND r.<field> IN $status_filters" where field passed record_status_field: one of RECORD_STATUS_FIELDS, any other raises)
+            }
+            AND r.id > $after_key
+            AND r.orgId = $org_id
+            AND {cypher_record_visibility_flat("r", visibility)}
+            {record_group_clause}
+            {placeholder_clause}
+            {exclude_clause}
+            AND EXISTS {{ (r)-[:IS_OF_TYPE]->() }}
+          WITH r ORDER BY {order}
+          {page_clause}
+          RETURN r AS cand
+        }}
+        WITH cand AS r ORDER BY r.id
+        {page_clause}
         MATCH (r)-[:IS_OF_TYPE]->(typeDoc)
         WITH r, head(collect(typeDoc)) AS typeDoc
         ORDER BY r.id
-        {limit_clause}
         RETURN r, typeDoc
         """
 
         try:
-            results = await self.client.execute_query(
-                query,
-                parameters={
+            results = await self._execute_hinted(
+                listing(hint), listing(""),
+                {
                     "org_id": org_id,
                     "connector_id": connector_id,
-                    "status_filters": status_filters,
+                    "status_filters": statuses,
                     "record_group_id": record_group_id,
-                    "after_key": after_key,
+                    "after_key": after_key or "",
                     "exclude_statuses": exclude_statuses,
+                    **({"limit": int(limit)} if limit else {}),
                 },
-                txn_id=transaction
+                transaction,
+                index=index,
             )
         except Exception as e:
             raise GraphQueryError(
@@ -9674,6 +9824,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         virtual_record_id: str | None = None,
         transaction: str | None = None,
         reason: str | None = None,
+        *,
+        entities_owed: bool = False,
     ) -> int:
         """
         Find all QUEUED duplicate records with the same md5 hash and update their status.
@@ -9694,7 +9846,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
 
             # First get the record info for the reference record. Only a live one
-            # promotes: a reference in the trash is losing its vectors.
+            # promotes: a reference in the trash is headed for the purge, which takes its vectors.
             record_query = f"""
             MATCH (record:Record {{id: $record_id}})
             WHERE {cypher_live_record("record")}
@@ -9729,16 +9881,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # this org's virtualRecordId. No orgId fails closed, as dedup does.
             if not org_id:
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
-                return 0
-
-            extraction_status = promoted_duplicate_extraction_status(
-                new_indexing_status, ref_record
-            )
-            if extraction_status is None:
-                self.logger.info(
-                    "Record %s is indexed but its enrichment has not ended; its queued duplicates wait",
-                    record_id,
-                )
                 return 0
 
             # Find all queued duplicate records directly from RECORDS collection
@@ -9814,7 +9956,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
-                    "extractionStatus": extraction_status,
+                    # The status and the owed-enrichment markers are one write: a copy is searchable
+                    # as soon as its twin is indexed, and carries what it still owes from then on.
+                    **copy_enrichment_fields(
+                        new_indexing_status, ref_record, current_timestamp, entities_owed=entities_owed
+                    ),
                     **run_reference({}, WriteKind.STATUS_VAR, current_timestamp, status=new_indexing_status),
                     **(parser_plan or {}).get(record_key, {}),
                 }
@@ -9832,6 +9978,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "id": record_id,
                     DUPLICATE_RECONCILE_PENDING_FIELD: True,
                     DUPLICATE_RECONCILE_ATTEMPTS_FIELD: 0,
+                    DUPLICATE_RECONCILE_TOKEN_FIELD: next_reconcile_token(ref_record),
                     DUPLICATE_RECONCILE_DUE_AT_FIELD: current_timestamp + DUPLICATE_RECONCILE_GRACE_MS,
                 }], CollectionNames.RECORDS.value, transaction)
                 if not bookkeeping_ok:
@@ -9879,7 +10026,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         source_key: str,
         target_key: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        fence: CopyFence | None = None,
     ) -> bool:
         """
         Copy all relationships (edges) from source document to target document.
@@ -9889,50 +10038,134 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             source_key (str): Key/ID of the source document
             target_key (str): Key/ID of the target document
             transaction (Optional[str]): Optional transaction ID
+            fence (Optional[CopyFence]): with it each edge type is copied by one statement that takes the write locks of both
+                records (in key order), checks the revisions they hold and writes only if both are the fence's; a refusal
+                raises ``CopyFenceError``. The statements run in one transaction (the caller's, which commits, or one of
+                its own), so nothing can move a record until it ends and there is nothing to take back. Without real
+                transactions (``NEO4J_CREATE_TRANSACTIONS`` off) each statement is still atomic, but the edge types are
+                separate statements: a twin that moves between two of them gets the earlier types copied for the old
+                revision, the later ones refused (the copy then stays owed, or ends ``SKIPPED`` holding those edges).
 
         Returns:
             bool: True if successful, False otherwise
         """
         try:
+            if fence is not None:
+                return await self._copy_relationships_fenced(source_key, target_key, transaction, fence)
             self.logger.debug(f"🚀 Copying relationships from {source_key} to {target_key}")
-
-            relationship_types = [
-                edge_collection_to_relationship(edge)
-                for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
-                if edge != CollectionNames.MENTIONS_ENTITY.value
-            ]
-
-            # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
-            # nodes. Resolving to a single hardcoded collection dropped every
-            # subcategory edge on copy (batch_create_edges MATCHes on the
-            # label). Build rel_type -> {label: collection} from the same
-            # taxonomy map get_taxonomy_entities_for_record uses, so the real
-            # node label picked out below always resolves correctly.
-            label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
-            for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
-                rel_type_key = edge_collection_to_relationship(edge_collection)
-                label_to_collection_by_rel_type[rel_type_key] = {
-                    collection_to_label(coll): coll for coll in node_map
-                }
-
-            for rel_type in relationship_types:
-                # Each step re-reads what the target lacks, so it is safe to
-                # repeat after a deadlock with another copy onto the same hubs.
-                await self._retry_idempotent_write(
-                    lambda rel_type=rel_type: self._copy_relationships_of_type(
-                        source_key, target_key, rel_type,
-                        label_to_collection_by_rel_type.get(rel_type, {}), transaction,
-                    ),
-                    transaction,
-                )
-
+            await self._copy_all_relationship_types(source_key, target_key, transaction)
             self.logger.debug(f"✅ Successfully copied all relationships to {target_key}")
             return True
 
+        except CopyFenceError:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="copy_document_relationships")
             return False
+
+    async def _in_copy_transaction(
+        self, transaction: str | None, work: Callable[[str | None], Awaitable[bool]]
+    ) -> bool:
+        """Run ``work`` in the caller's transaction, or in one of its own that commits when ``work`` returns and is run again after a
+        deadlock with another writer. Without real transactions (``NEO4J_CREATE_TRANSACTIONS`` off) ``work`` runs as separate
+        auto-commit statements."""
+        if transaction is not None:
+            return await work(transaction)
+        if not self.opens_explicit_transaction(True):
+            return await work(None)
+        for attempt in range(WRITE_CONFLICT_ATTEMPTS):
+            tx = await self.begin_transaction([], [], explicit=True)
+            try:
+                done = await work(tx)
+                await self.commit_transaction(tx)
+                return done
+            except BaseException as exc:
+                with contextlib.suppress(Exception):
+                    await self.rollback_transaction(tx)
+                if attempt + 1 < WRITE_CONFLICT_ATTEMPTS and isinstance(exc, Exception) and self.is_transient_error(exc, explicit=True):
+                    await asyncio.sleep(random.uniform(0.02, 0.1) * (attempt + 1))
+                    continue
+                raise
+        raise AssertionError("unreachable")
+
+    async def _copy_relationships_fenced(self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence) -> bool:
+        async def work(tx: str | None) -> bool:
+            await self._copy_all_relationship_types(source_key, target_key, tx, fence)
+            return True
+
+        return await self._in_copy_transaction(transaction, work)
+
+    async def _copy_all_relationship_types(
+        self, source_key: str, target_key: str, transaction: str | None, fence: CopyFence | None = None
+    ) -> None:
+        relationship_types = [
+            edge_collection_to_relationship(edge)
+            for edge in RECORD_ENRICHMENT_EDGE_COLLECTIONS
+            if edge != CollectionNames.MENTIONS_ENTITY.value
+        ]
+
+        # BELONGS_TO_CATEGORY targets both Categories and Subcategories1/2/3
+        # nodes. Resolving to a single hardcoded collection dropped every
+        # subcategory edge on copy (batch_create_edges MATCHes on the
+        # label). Build rel_type -> {label: collection} from the same
+        # taxonomy map get_taxonomy_entities_for_record uses, so the real
+        # node label picked out below always resolves correctly.
+        label_to_collection_by_rel_type: dict[str, dict[str, str]] = {}
+        for edge_collection, node_map in self._TAXONOMY_EDGE_GROUPS.values():
+            rel_type_key = edge_collection_to_relationship(edge_collection)
+            label_to_collection_by_rel_type[rel_type_key] = {
+                collection_to_label(coll): coll for coll in node_map
+            }
+
+        for rel_type in relationship_types:
+            # Each step re-reads what the target lacks, so it is safe to
+            # repeat after a deadlock with another copy onto the same hubs.
+            await self._retry_idempotent_write(
+                lambda rel_type=rel_type: self._copy_relationships_of_type(
+                    source_key, target_key, rel_type,
+                    label_to_collection_by_rel_type.get(rel_type, {}), transaction, fence,
+                ),
+                transaction,
+            )
+
+    async def _copy_relationships_of_type_fenced(
+        self, source_key: str, target_key: str, rel_type: str, transaction: str | None, fence: CopyFence
+    ) -> None:
+        """One statement: lock both records (a no-op write, in key order), check their revisions, and only if both are the fence's copy
+        the edges the target lacks. The check and the write cannot be separated by another writer, with or without an explicit transaction."""
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND [$source_key, $target_key] AS key
+            MATCH (record:Record {{id: key}})
+            WITH record ORDER BY record.id
+            SET record.id = record.id
+            WITH collect(record) AS held
+            WITH [x IN held WHERE x.id = $source_key][0] AS source, [x IN held WHERE x.id = $target_key][0] AS target
+            WITH source, target, (
+                source IS NOT NULL AND target IS NOT NULL
+                AND coalesce(source.contentRev, '') = $source_rev AND coalesce(target.contentRev, '') = $target_rev
+            ) AS ok
+            CALL {{
+                WITH source, target, ok
+                MATCH (source)-[r:{rel_type}]->(node)
+                // An edge the target already has keeps its own spelling.
+                WHERE ok AND NOT EXISTS {{ MATCH (target)-[:{rel_type}]->(node) }}
+                MERGE (target)-[c:{rel_type}]->(node)
+                ON CREATE SET c.createdAtTimestamp = coalesce(r.createdAtTimestamp, $now),
+                              c.extractedName = r.extractedName, c.extractedNames = r.extractedNames
+                RETURN count(c) AS made
+            }}
+            RETURN ok, made
+            """,
+            parameters={
+                "source_key": source_key, "target_key": target_key, "source_rev": fence.source_rev, "target_rev": fence.target_rev,
+                "now": get_epoch_timestamp_in_ms(),
+            },
+            txn_id=transaction,
+        )
+        if not rows or not rows[0].get("ok"):
+            raise CopyFenceError(f"record {target_key} or its source is no longer on the revision the copy was read against")
 
     async def _copy_relationships_of_type(
         self,
@@ -9941,7 +10174,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         rel_type: str,
         label_to_collection: dict[str, str],
         transaction: str | None,
+        fence: CopyFence | None = None,
     ) -> None:
+        if fence is not None:
+            await self._copy_relationships_of_type_fenced(source_key, target_key, rel_type, transaction, fence)
+            return
         query = f"""
         MATCH (source:Record {{id: $source_key}})-[r:{rel_type}]->(target)
         // An edge the target already has keeps its own spelling.
@@ -10177,12 +10414,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId for a specific connector with all permission paths.
 
         With ``with_dates``, every row the walk reached instead, with the dates
-        its time bounds read, for a shared timeline walk (``dated_scope``).
+        its time bounds read, for a shared timeline walk (``dated_scope``);
+        with ``limit`` too, at most that many rows (``record_filter_readable``).
 
         The records that inherit, at any depth, from a record or record group granted
         to the user, or from the App when the user passes its gate. A prefilter:
@@ -10266,7 +10505,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND grantedNodes + grantedApps AS seed
             RETURN collect(DISTINCT elementId(seed)) AS seeds
             """
-
             parameters.update(metadata_parameters)
 
             # A record the walk returns: a live, searchable record of this connector that has both ids, and passes the filters.
@@ -10329,7 +10567,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             # Execute query
             if with_dates:
-                return [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
+                rows = [DatedRow(*payload) for payload in dict.fromkeys(tuple(p) for p in found)]
+                return rows if limit is None else rows[:limit]
 
             # Build virtualRecordId -> recordId map (first seen wins for dedup)
             virtual_id_to_record_id: dict[str, str] = {}
@@ -10360,10 +10599,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         raise_on_error: bool = False,
         with_dates: bool = False,
+        limit: int | None = None,
     ) -> dict[str, str] | list[DatedRow]:
         """
         Get a mapping of virtualRecordId -> recordId from Knowledge Bases (RecordGroups).
-        With ``with_dates``, every row instead, with its dates (``dated_scope``).
+        With ``with_dates``, every row instead, with its dates (``dated_scope``); with ``limit`` too, at most that many.
 
         Args:
             user_id: The userId field value
@@ -10449,6 +10689,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE pair IS NOT NULL AND pair.virtualId IS NOT NULL AND pair.recordId IS NOT NULL
             RETURN {"pair.virtualId AS virtualId, pair.recordId AS recordId" + _DATED_PAIR_COLUMNS if with_dates else "collect([pair.virtualId, pair.recordId]) AS pairs"}
             """
+            if with_dates and limit is not None:
+                query += "LIMIT $rowLimit\n"
+                parameters["rowLimit"] = int(limit)
 
             parameters.update(metadata_parameters)
 
@@ -11068,6 +11311,101 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
     ) -> dict[str, str]:
+        """See ``_accessible_virtual_ids``."""
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
+            exclude_app_ids=exclude_app_ids,
+        )
+
+    async def get_accessible_virtual_record_copies(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        exclude_app_ids: frozenset[str] = frozenset(),
+    ) -> dict[str, tuple[str, ...]]:
+        """See :meth:`IGraphDBProvider.get_accessible_virtual_record_copies`: the walks of
+        ``get_accessible_virtual_record_ids`` read live, every record they reach kept. Raises on any failure."""
+        return await self._accessible_virtual_ids(
+            user_id, org_id, filters, time_range, raise_on_error=True,
+            exclude_app_ids=exclude_app_ids, copies=True,
+        )
+
+    async def record_filter_readable(
+        self,
+        user_id: str,
+        org_id: str,
+        *,
+        connector_ids: Sequence[str],
+        filters: Mapping[str, Any] | None,
+        time_range: Mapping[str, Any] | None,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        ceiling: int,
+    ) -> tuple[list[str], bool]:
+        """See :meth:`IGraphDBProvider.record_filter_readable`: the walks of ``get_accessible_virtual_record_copies``,
+        one at a time, each with ``LIMIT READ_BUDGET_FACTOR * ceiling + 1``, and, for every Collection or app-level
+        connector of the search the user passes the gate of (``_kh_gate_cypher``), every record of it
+        (``_app_member_rows``): ``check_access`` admits each of those, whichever grant passed the gate, and the
+        enumeration follows only some of the grants. Past ``ceiling`` vrids it is incomplete."""
+        if not connector_ids:
+            return [], True
+        user = await self._asking_user(user_id, org_id, raise_on_error=True)
+        if not user:
+            return [], False
+        row_limit = READ_BUDGET_FACTOR * max(1, int(ceiling)) + 1
+        tr = dict(time_range) if time_range else None
+        found = await self._accessible_virtual_ids(
+            user_id, org_id, record_filter_scope(filters, connector_ids), tr, raise_on_error=True,
+            exclude_app_ids=exclude_app_ids, copies=True, row_limit=row_limit,
+        )
+        if found is None:
+            return [], False
+        wide = gate_opens_every_record(
+            await self.get_gated_apps(str(user.get("id") or user.get("_key") or ""), org_id), connector_ids, exclude_app_ids)
+        members = await bounded_vrids(
+            [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
+             for app_id in wide for filed in (False, True)], tr, row_limit)
+        if members is None:
+            return [], False
+        found = set(found) | members
+        if len(found) > ceiling:
+            return [], False
+        return sorted(found), True
+
+    async def _app_member_rows(self, org_id: str, app_id: str, time_range: dict[str, Any] | None, limit: int,
+                               *, filed: bool = False) -> list[DatedRow]:
+        """Every searchable record of ``app_id``, at most ``limit`` rows, with its dates: what ``check_access`` admits of an
+        app that opens every record to whoever passes its gate. Its own records (its connector id), or with ``filed`` the
+        records of other connectors filed under it (BELONGS_TO)."""
+        parameters: dict[str, Any] = {"org_id": org_id, "appId": app_id, "rowLimit": int(limit),
+                                      "completedStatus": ProgressStatus.COMPLETED.value}
+        # Closed text (query vocabulary): `_build_time_range_conditions` writes fixed text per accepted key; the bounds are parameters.
+        dates = self._build_time_range_conditions(time_range, parameters)
+        source = ("MATCH (:App {id: $appId})<-[:BELONGS_TO]-(r:Record) WHERE r.connectorId <> $appId WITH r" if filed
+                  else "MATCH (r:Record {connectorId: $appId})")
+        query = f"""
+            {source}
+            WHERE {self._RF_RECORD}
+              {dates}
+            RETURN r.virtualRecordId AS virtualId, r.id AS recordId{_DATED_COLUMNS}
+            LIMIT $rowLimit
+        """
+        return _dated_rows(await self.client.execute_query(query, parameters=parameters))
+
+    async def _accessible_virtual_ids(
+        self,
+        user_id: str,
+        org_id: str,
+        filters: dict[str, list[str]] | None = None,
+        time_range: dict[str, int] | None = None,
+        *,
+        raise_on_error: bool = False,
+        exclude_app_ids: frozenset[str] = frozenset(),
+        copies: bool = False,
+        row_limit: int | None = None,
+    ) -> Any:  # noqa: ANN401
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
 
@@ -11177,6 +11515,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 and self.accessible_records_cache.enabled
                 and not metadata_filters
                 and not time_range
+                and not copies
             )
 
             # A dated read inside a timeline takes its records from one walk
@@ -11184,6 +11523,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             shared = scope_for(time_range) if not use_cache else None
 
             def connector_task(connector_id: str) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_virtual_ids_for_connector(  # type: ignore[return-value]
+                        user_id, org_id, connector_id, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("connector", user_id, org_id, connector_id, frozen_filters(metadata_filters)),
+                        lambda span: self._get_virtual_ids_for_connector(
+                            user_id, org_id, connector_id, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
                 if use_cache:
                     return self._get_connector_virtual_ids_cached(
                         user_id, org_id, connector_id, app_permission_map.get(connector_id),
@@ -11205,6 +11559,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 )
 
             def kb_task(kb_filter: list[str] | None) -> "Awaitable[dict[str, str]]":
+                if copies and row_limit is not None:
+                    return lambda: self._get_kb_virtual_ids(  # type: ignore[return-value]
+                        user_id, org_id, kb_filter, metadata_filters, time_range=time_range,
+                        raise_on_error=True, with_dates=True, limit=row_limit,
+                    )
+                if copies:
+                    return rows_within(
+                        shared,
+                        ("kb", user_id, org_id, tuple(kb_filter or ()), frozen_filters(metadata_filters)),
+                        lambda span: self._get_kb_virtual_ids(
+                            user_id, org_id, kb_filter, metadata_filters, time_range=span,
+                            raise_on_error=True, with_dates=True,
+                        ),
+                        time_range,
+                    )
                 if use_cache:
                     return self._get_kb_virtual_ids_cached(
                         user_id, org_id, kb_filter, raise_on_error=raise_on_error
@@ -11264,6 +11633,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 self.logger.warning("No tasks to execute")
                 return {}
 
+            if row_limit is not None:
+                # Bounded (record_filter_readable): one walk at a time, so at most one walk's rows are held.
+                return await bounded_vrids(tasks, time_range, row_limit)
             self.logger.debug(f"Executing {len(tasks)} parallel queries...")
             results = await asyncio.gather(*tasks, return_exceptions=True)
             failed = next((r for r in results if isinstance(r, Exception)), None)
@@ -11271,6 +11643,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # One source whose permissions could not be read makes the map
                 # incomplete, and nothing downstream could tell.
                 raise failed
+            if copies:
+                return copies_of([r for r in results if not isinstance(r, Exception)])
 
             # Step 6: Merge all virtualRecordId -> recordId dicts (first seen wins)
             virtual_id_to_record_id: dict[str, str] = {}
@@ -11296,7 +11670,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
-                                    op="get_accessible_virtual_record_ids")
+                                    op="_accessible_virtual_ids")
             return {}
 
     async def get_records_by_record_ids(
@@ -16600,7 +16974,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             // Folders are folder records (a folder mimeType) linked via BELONGS_TO
             OPTIONAL MATCH (folderRecord:Record)-[:BELONGS_TO]->(kb)
-            WHERE folderRecord.mimeType IN $folder_mime_types
+            WHERE folderRecord.mimeType IN $folder_mime_types AND (folderRecord.isDeleted IS NULL OR folderRecord.isDeleted <> true)
 
             WITH kb,
                  COLLECT(DISTINCT CASE
@@ -16736,6 +17110,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL (kb) {{
                 MATCH (folderRecord:Record)-[:BELONGS_TO]->(kb)
                 WHERE folderRecord.mimeType IN $folder_mime_types AND folderRecord.id IS NOT NULL
+                  AND (folderRecord.isDeleted IS NULL OR folderRecord.isDeleted <> true)
                 WITH DISTINCT folderRecord
                 ORDER BY folderRecord.id
                 LIMIT $folders_fetch
@@ -17684,11 +18059,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         *,
         index: str,
         run: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+        warning: str | None = None,
         background: bool = False,
         **options: Any,  # noqa: ANN401 - passed through to execute_query, such as a timeout
     ) -> list[dict[str, Any]]:
         """Run *hinted*; if its hinted *index* is not ready, run *unhinted* and log that once per index. ``run``: what runs a statement
-        (the client's, or the knowledge hub's ``_kh_query``).
+        (the client's, or the knowledge hub's ``_kh_query``). ``warning``: the caller's description of the fallback; the log line
+        is the static event with the index, so it is not logged here.
 
         ``background``: a scan of a recovery job. It asks first whether the index is ONLINE and, if not (or if the server answers with the notification
         anyway), raises ``GraphIndexNotReady`` instead of running anything: the unhinted twin is the planner's own plan, a scan of the label, which a
@@ -19251,6 +19628,48 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return found[:limit]
 
     @override
+    async def stage_state_followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        write = "REMOVE n.followersDue, n.followersAfterKey" if clear_due else "SET n.followersAfterKey = $after_key"
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.attempt = $attempt AND n.followersDue = true
+              AND (($expected_after IS NULL AND n.followersAfterKey IS NULL) OR n.followersAfterKey = $expected_after)
+            {write}
+            RETURN n.id AS id
+            """,
+            {"key": key, "attempt": expected_attempt, "expected_after": expected_after_key, "after_key": after_key},
+        )
+        return bool(rows)
+
+    @override
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        label = collection_to_label(CollectionNames.STAGE_STATES.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label})
+            WHERE n.followersDue = true AND n.updatedAtMs < $before
+            RETURN properties(n) AS doc, n.updatedAtMs AS updated
+            ORDER BY updated ASC
+            LIMIT $limit
+            """,
+            {"before": updated_before_ms, "limit": limit},
+        )
+        return [dict(row["doc"]) for row in rows]
+
+    @override
     async def stage_states_delete_for_virtual_records(self, virtual_record_ids: list[str]) -> int:
         ids = sorted({vrid for vrid in virtual_record_ids if vrid})
         if not ids:
@@ -19483,6 +19902,137 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {"keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"), "now": get_epoch_timestamp_in_ms()},
         )
         return [row["id"] for row in rows if row.get("id")]
+
+    # ==================== Duplicate copies that owe enrichment ====================
+
+    @staticmethod
+    def _owed_fields(stage: str) -> tuple[str, str]:
+        try:
+            return OWED_FIELDS[stage]
+        except KeyError:
+            raise ValueError(f"unknown enrichment stage {stage!r}") from None
+
+    @override
+    async def owed_copies_for_revision(
+        self, org_id: str, virtual_record_id: str, rev: str, stage: str, after_key: str, limit: int
+    ) -> list[dict[str, Any]]:
+        marker, _due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{virtualRecordId: $vrid}})
+            WHERE n.orgId = $org AND n.contentRev = $rev AND n.{marker} = true AND n.id > $after
+            RETURN properties(n) AS doc
+            ORDER BY n.id
+            LIMIT $limit
+            """,
+            {"vrid": virtual_record_id, "org": org_id, "rev": rev, "after": after_key, "limit": limit},
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def get_extraction_waiting_page(self, org_id: str, kind: str, after_key: str | None, limit: int) -> list[dict[str, Any]]:
+        if kind not in EXTRACTION_WAITING_KINDS:
+            raise ValueError(f"get_extraction_waiting_page pages {EXTRACTION_WAITING_KINDS}, not {kind!r}")
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        index = "record_extraction_waiting" if kind == "queued" else "record_extraction_deferred_waiting"
+        rows = await self._execute_hinted(
+            extraction_waiting_page_query(kind, label),
+            extraction_waiting_page_query(kind, label, hinted=False),
+            {"org": org_id, "after": after_key or "", "limit": limit},
+            None,
+            index=index,
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def owed_copies_due(
+        self, org_id: str, stage: str, due_at_or_before_ms: int, after: tuple[int, str] | None, limit: int
+    ) -> list[dict[str, Any]]:
+        _marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        after_due, after_id = after if after is not None else (-1, "")
+        rows = await self._execute_hinted(
+            _owed_due_cypher(label, due),
+            _owed_due_cypher(label, due, hinted=False),
+            {"org": org_id, "due": due_at_or_before_ms, "after_due": after_due, "after_id": after_id, "limit": limit},
+            None,
+            index=f"record_{due.lower()}",
+        )
+        return [self._neo4j_to_arango_node(dict(row["doc"]), CollectionNames.RECORDS.value) for row in rows]
+
+    @override
+    async def settle_owed_copy(
+        self, record_id: str, rev: str, stage: str, fields: dict[str, Any], *, keep_marker: bool = False,
+        expected_due_ms: int | None = None, fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        removed = f"n.{due}" if keep_marker else f"n.{marker}, n.{due}"
+        other = ENTITIES_OWED_FIELD if marker == CLASSIFY_OWED_FIELD else CLASSIFY_OWED_FIELD      # the other of the two owed markers: two constants
+        # The lock comes first so the fence reads a write that committed while this waited.
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND n.indexingStatus = 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
+              AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n += $fields
+            REMOVE {removed}
+            SET n.{OWED_SINCE_FIELD} = CASE WHEN NOT $keep AND n.{other} IS NULL THEN null ELSE n.{OWED_SINCE_FIELD} END
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "fields": with_parked_flag(_owned(fields)), "expected_due": expected_due_ms,
+             "fence_due": fence_due, "keep": keep_marker},
+        )
+        return bool(rows)
+
+    @override
+    async def set_owed_due_time(
+        self, record_id: str, rev: str, stage: str, due_at_ms: int | None, *, expected_due_ms: int | None = None,
+        fence_due: bool = False,
+    ) -> bool:
+        marker, due = self._owed_fields(stage)
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND coalesce(n.contentRev, '') = $rev AND n.{marker} = true
+              AND (NOT $fence_due OR ($expected_due IS NULL AND n.{due} IS NULL) OR n.{due} = $expected_due)
+            SET n.{due} = $due
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev, "due": due_at_ms, "expected_due": expected_due_ms, "fence_due": fence_due},
+        )
+        return bool(rows)
+
+    @override
+    async def remove_orphan_owed_markers(self, record_id: str, rev: str) -> bool:
+        label = collection_to_label(CollectionNames.RECORDS.value)
+        names = [name for pair in OWED_FIELDS.values() for name in pair]
+        removed = ", ".join(f"n.{name}" for name in [*names, OWED_SINCE_FIELD])
+        has_any = " OR ".join(f"n.{name} IS NOT NULL" for name in names)
+        rows = await self._stage_cypher(
+            f"""
+            MATCH (n:{label} {{id: $key}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            WITH n
+            WHERE n.orgId = $org AND ({has_any})
+              AND n.indexingStatus <> 'COMPLETED' AND coalesce(n.contentRev, '') = $rev
+            REMOVE {removed}
+            RETURN n.id AS id
+            """,
+            {"key": record_id, "org": current_org_id(), "rev": rev},
+        )
+        return bool(rows)
 
     async def get_existing_keys(
         self,
@@ -20219,7 +20769,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             // Get counts for this folder (direct children only)
             OPTIONAL MATCH (folder_record)-[:NODE_RELATION {{relationshipType: "PARENT_CHILD"}}]->(child_record:Record)
             WITH folder_record, current_level,
-                 sum(CASE WHEN child_record.mimeType IN $folder_mime_types THEN 1 ELSE 0 END) AS direct_subfolders,
+                 sum(CASE WHEN (child_record.isDeleted IS NULL OR child_record.isDeleted <> true) AND child_record.mimeType IN $folder_mime_types THEN 1 ELSE 0 END) AS direct_subfolders,
                  sum(CASE WHEN child_record IS NOT NULL AND (child_record.isDeleted IS NULL OR child_record.isDeleted <> true) AND NOT child_record.mimeType IN $folder_mime_types THEN 1 ELSE 0 END) AS direct_records
             ORDER BY folder_record.recordName ASC, folder_record.id
             RETURN {{
@@ -20428,14 +20978,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             // Get direct subfolders via NODE_RELATION edges
             MATCH (folder_record)-[:NODE_RELATION {{relationshipType: "PARENT_CHILD"}}]->(subfolder_record:Record)
             MATCH (subfolder_record)-[:IS_OF_TYPE]->(subfolder_file:File)
-            WHERE subfolder_file.isFile = false
+            WHERE subfolder_file.isFile = false AND (subfolder_record.isDeleted IS NULL OR subfolder_record.isDeleted <> true)
             {folder_filter}
             WITH subfolder_record, subfolder_file, 1 AS current_level
             // Get counts for this subfolder
             OPTIONAL MATCH (subfolder_record)-[:NODE_RELATION {{relationshipType: "PARENT_CHILD"}}]->(child_record:Record)
             OPTIONAL MATCH (child_record)-[:IS_OF_TYPE]->(child_file:File)
             WITH subfolder_record, subfolder_file, current_level,
-                 sum(CASE WHEN child_file IS NOT NULL AND child_file.isFile = false THEN 1 ELSE 0 END) AS direct_subfolders,
+                 sum(CASE WHEN child_file IS NOT NULL AND child_file.isFile = false AND (child_record.isDeleted IS NULL OR child_record.isDeleted <> true) THEN 1 ELSE 0 END) AS direct_subfolders,
                  sum(CASE WHEN child_record IS NOT NULL AND (child_record.isDeleted IS NULL OR child_record.isDeleted <> true) AND (child_file IS NULL OR child_file.isFile <> false) THEN 1 ELSE 0 END) AS direct_records
             ORDER BY subfolder_record.recordName ASC, subfolder_record.id
             RETURN {{
@@ -22383,6 +22933,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         only_containers: bool = False,
         record_group_ids: list[str] | None = None,
         placeholders_prefiltered: bool = False,
+        author_ids: list[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Filter conditions and their bind parameters, as ``(conditions, params)``.
 
@@ -22474,6 +23025,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "(node.hasChildren = true "
                 "OR node.nodeType IN ['app', 'recordGroup', 'folder'])"
             )
+
+        if author_ids:
+            # `khAuthor` is read off the real node when the listing builds its row map (`_KH_AUTHOR_CYPHER`); a map
+            # that does not build it (an App's) has none, so only a record can match.
+            params["kh_author_ids"] = list(author_ids)
+            params["kh_author_edges"] = kh_author_edges()
+            conditions.append("(node.nodeType = 'record' AND node.khAuthor = true)")
 
         return conditions, params
 
@@ -22580,6 +23138,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         include_ids: bool = False,
         transaction: str | None = None,
         names_only: bool = False,
+        author_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         """The root listing (Apps), in the v2 partitioned shape.
 
@@ -22601,7 +23160,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         conditions, params = self._kh_v2_filters_cypher(
             search_query, node_types, record_types, indexing_status,
             created_at, updated_at, size, origins, connector_ids,
-            only_containers=only_containers,
+            only_containers=only_containers, author_ids=author_ids,
         )
         # An App stores none of origin/connector/webUrl/sharingStatus: each is
         # computed here.
@@ -22986,6 +23545,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             """
         )
         return {row["type"]: row["n"] for row in rows or []}
+
+    async def count_records_by_indexing_status(self, *, timeout: float | None = None) -> dict[str, int]:
+        # Both reads leave the store files alone: the statuses come from record_indexing_status, the total from the count store.
+        rows = await self.client.execute_query(
+            """
+            CALL () { MATCH (r:Record) RETURN count(r) AS total }
+            CALL () {
+                MATCH (r:Record) WHERE r.indexingStatus IS NOT NULL
+                WITH r.indexingStatus AS status, count(*) AS n
+                RETURN collect([status, n]) AS statuses
+            }
+            RETURN total, statuses
+            """,
+            timeout=timeout,
+        )
+        row = rows[0]
+        counts = {str(status): n for status, n in row["statuses"]}
+        counts["unknown"] = counts.get("unknown", 0) + max(0, row["total"] - sum(counts.values()))
+        return counts
 
     @staticmethod
     def _kh_v3_connector_grants_cypher() -> str:
@@ -23780,7 +24358,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHEN {self._kh_v3_hidden_above(v, "ku", from_depth=0)} THEN [] ELSE COLLECT {{
             MATCH ({v})-[kh_ur:NODE_RELATION]->(kh_u:Record|RecordGroup)
             WHERE kh_ur.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND kh_u.orgId = $org_id AND kh_u.connectorId = $app_id
-              AND NOT coalesce(kh_u.accessOnly, false) AND kh_u.id IS NOT NULL AND NOT coalesce(kh_u.isDeleted, false) AND NOT coalesce(kh_u.isPlaceholder, false)
+              AND NOT coalesce(kh_u.accessOnly, false) AND NOT coalesce(kh_u.isDeletedAtSource, false) AND kh_u.id IS NOT NULL AND NOT coalesce(kh_u.isDeleted, false) AND NOT coalesce(kh_u.isPlaceholder, false)
               {f"AND NOT coalesce(({decided}), false)" if decided else ""} AND NOT {self._kh_v3_in_hidden_group("kh_u", "kv")}
               // a child a browse of it would refuse takes no place under the cap
               AND {self._kh_v3_opens_below_hidden("kh_u", v)}
@@ -23983,7 +24561,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WITH c.id AS id,
                  [(p)-[r:NODE_RELATION]->(c)
                     WHERE r.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']
-                      AND (p:Record OR p:RecordGroup OR p:App) AND NOT coalesce(p.accessOnly, false)
+                      AND (p:Record OR p:RecordGroup OR p:App) AND NOT coalesce(p.accessOnly, false) AND NOT coalesce(p.isDeletedAtSource, false)
                     | p.id] AS parents,
                  [g IN {self._kh_v3_chain_top_owns("c")}
                   | {{id: g.id, deleted: coalesce(g.isDeleted, false)}}] AS ownGroups
@@ -24401,7 +24979,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         }}
         WITH t
         WHERE t.orgId = $org_id
-          AND NOT coalesce(t.isDeleted, false)
+          AND NOT coalesce(t.isDeleted, false) AND NOT coalesce(t.isDeletedAtSource, false)
           // A stub asked by id is a parent the hub lists, so navigate can open
           // it. One found only by virtual record id is not in $kh_ids, and a
           // search citation must not land on a stub.
@@ -24448,7 +25026,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             by_parent = f"""
             UNWIND $kh_ids AS kh_key
             {_cypher_by_id("t", "Record|RecordGroup", "kh_key")}
-            WITH t WHERE t.orgId = $org_id AND NOT coalesce(t.isDeleted, false) AND t.connectorId IN $gatedAppIds
+            WITH t WHERE t.orgId = $org_id AND NOT coalesce(t.isDeleted, false) AND NOT coalesce(t.isDeletedAtSource, false) AND t.connectorId IN $gatedAppIds
             MATCH (app:App {{id: t.connectorId}})
             MATCH (kh_q)-[kh_e:NODE_RELATION]->(t)
             WHERE kh_e.relationshipType {hierarchy}
@@ -24692,7 +25270,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL (kh_p) {{ {read} RETURN kh_r, kh_c }}
             WITH *
             WHERE kh_r.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND kh_c.orgId = $org_id AND kh_c.connectorId = $app_id
-              AND NOT coalesce(kh_c.accessOnly, false) AND NOT coalesce(kh_c.isDeleted, false) AND kh_c.id IS NOT NULL AND kh_c <> kh_p{stubs}
+              AND NOT coalesce(kh_c.accessOnly, false) AND NOT coalesce(kh_c.isDeletedAtSource, false) AND NOT coalesce(kh_c.isDeleted, false) AND kh_c.id IS NOT NULL AND kh_c <> kh_p{stubs}
             WITH DISTINCT kh_c ORDER BY kh_c.id LIMIT $per_parent
             RETURN kh_c
         }}
@@ -24979,7 +25557,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         CALL (start) {{ MATCH (start)-[kh_ur:NODE_RELATION]->(kh_u:Record|RecordGroup) RETURN kh_ur, kh_u }}
         WITH *
         WHERE kh_ur.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND kh_u.orgId = $org_id AND kh_u.connectorId = $app_id
-          AND NOT coalesce(kh_u.accessOnly, false) AND NOT coalesce(kh_u.isDeleted, false) AND NOT coalesce(kh_u.isPlaceholder, false)
+          AND NOT coalesce(kh_u.accessOnly, false) AND NOT coalesce(kh_u.isDeletedAtSource, false) AND NOT coalesce(kh_u.isDeleted, false) AND NOT coalesce(kh_u.isPlaceholder, false)
           AND kh_u.id IS NOT NULL AND kh_u <> start AND NOT kh_u.id IN $kh_listed
         WITH DISTINCT kh_u AS node, app {order} LIMIT $kh_uread
         WITH collect({{id: node.id, sortKey: sortKey, nullRank: nullRank}}) AS kh_win
@@ -25019,7 +25597,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         WHERE kh_ur.khFrom = $start_id AND kh_ur.khOrd >= $kh_lo AND kh_ur.khOrd < '2' AND kh_ur.khChild IS NOT NULL
           AND [kh_ur.khOrd, kh_ur.khChild] > [$kh_lo, $kh_lo_id]
           AND kh_ur.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND kh_u.orgId = $org_id AND kh_u.connectorId = $app_id
-          AND NOT coalesce(kh_u.accessOnly, false) AND NOT coalesce(kh_u.isDeleted, false) AND kh_u.id IS NOT NULL AND kh_u.id <> $start_id
+          AND NOT coalesce(kh_u.accessOnly, false) AND NOT coalesce(kh_u.isDeletedAtSource, false) AND NOT coalesce(kh_u.isDeleted, false) AND kh_u.id IS NOT NULL AND kh_u.id <> $start_id
           AND NOT kh_u.id IN $kh_listed AND startNode(kh_ur).id = $start_id
         // Two hierarchy edges between the start and one child are one child, made one before the limit: a window counted in edges would
         // hold fewer children than it asked for, and a short window reads as the start's last. Both edges sit side by side in the index's
@@ -25266,6 +25844,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             filters.get("connector_ids"),
             only_containers=bool(filters.get("only_containers")),
             record_group_ids=filters.get("record_group_ids"),
+            author_ids=filters.get("author_ids"),
             # Both listings below decide placeholders on the node itself, before
             # the sort map is built; repeating it on the map re-reads the flag.
             placeholders_prefiltered=True,
@@ -25783,6 +26362,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # filter on it, so they skip the expand.
             # The sidebar keeps a row its rules list nothing under where the check admits a child of its frontier (`khProbe`, read before this map).
             "hasChildren": "node.id IN $kh_arrows" if split and sidebar else "(khHas OR node.id IN $kh_kept OR khProbe)" if sidebar else "false",
+            # Read only when the Author filter asks for it (`needed`): the edge is probed from the node, before the map replaces it.
+            "khAuthor": f"({_KH_AUTHOR_CYPHER})",
         }
         needed = {"id"}
         # nodeType costs two string reads per node and only the per-type counts
@@ -26643,7 +27224,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL (a) {{
                 MATCH (a)-[e1:NODE_RELATION]->(g:RecordGroup)-[e2:NODE_RELATION]->(r:Record)
                 WHERE e1.relationshipType = 'PARENT_CHILD' AND e2.relationshipType = 'PARENT_CHILD'
-                  AND NOT coalesce(g.isDeleted, false) AND NOT coalesce(g.accessOnly, false)
+                  AND NOT coalesce(g.isDeleted, false) AND NOT coalesce(g.accessOnly, false) AND NOT coalesce(g.isDeletedAtSource, false)
                   AND NOT coalesce(r.isDeleted, false) AND NOT coalesce(r.isPlaceholder, false)
                   AND NOT ({hidden})
                 WITH g, r ORDER BY g.id, r.id LIMIT $places
@@ -26958,15 +27539,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND allKeys AS k
             WITH k WHERE k IS NOT NULL
             RETURN collect(DISTINCT k) AS allKeys
+            UNION
+            UNWIND $record_ids AS rid
+            MATCH (start:Record {{id: rid, orgId: $org_id}})
+            WHERE start.connectorId IS NOT NULL
+            RETURN collect(DISTINCT start.connectorId) AS allKeys
             """
             closure_rows = await self.client.execute_query(
                 closure_query,
                 {"record_ids": list(record_ids), "org_id": org_id},
                 txn_id=transaction, plain=True,
             )
-            all_keys: list[str] = []
-            if closure_rows:
-                all_keys = [str(k) for k in (closure_rows[0].get("allKeys") or []) if k]
+            # The second branch adds each record's own app, so a trail can start at it whatever lies between.
+            all_keys: list[str] = list(dict.fromkeys(
+                str(k) for row in closure_rows or [] for k in (row.get("allKeys") or []) if k
+            ))
             for rid in record_ids:
                 if rid not in all_keys:
                     all_keys.append(rid)
@@ -26999,6 +27586,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         WHEN rg IS NOT NULL
                         THEN coalesce(rg.groupName, rg.name, rg.id)
                         ELSE coalesce(app.name, app.appName, app.id) END AS name,
+                   CASE WHEN rec IS NULL AND rg IS NOT NULL THEN rg.groupType END AS groupType,
+                   CASE WHEN rec IS NOT NULL THEN rec.connectorId END AS connectorId,
                    collect(DISTINCT CASE WHEN pRec IS NOT NULL
                      THEN {parent_id: pRec.id, parent_type: 'record', via: 'nodeRelations'}
                      ELSE null END) AS rrParents,
@@ -27025,6 +27614,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "id": row_id,
                     "type": row.get("type") or "record",
                     "name": row.get("name") or row_id,
+                    **({"groupType": row["groupType"]} if row.get("groupType") else {}),
+                    **({"connectorId": str(row["connectorId"])} if row.get("connectorId") else {}),
                 }
                 parents[row_id] = [
                     edge
@@ -27124,7 +27715,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     _LINKED_ENTITY_TYPES = frozenset({
         KnowledgeGraphEntityType.PERSON.value, KnowledgeGraphEntityType.ORGANIZATION.value,
     })
-    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | _LINKED_ENTITY_TYPES
+    _MEMBERSHIP_ENTITY_TYPES = TAXONOMY_ENTITY_TYPES | _LINKED_ENTITY_TYPES | {KnowledgeGraphEntityType.NAMED_ENTITY.value}
 
     async def _get_taxonomy_entities_for_record_via_edge(
         self,
@@ -27316,6 +27907,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 AND {cypher_searchable_record("rec", "completed")}
                 AND rec.connectorId IN ref.connectorIds
                 AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
+    # ``listed``: the records the Knowledge listing shows, indexed or not (`_KH_AUTHOR_CYPHER`).
+    _ENTITY_LISTED_RECORD_FILTER = """rec.orgId = $org_id
+                AND coalesce(rec.isDeleted, false) = false
+                AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)
+                AND rec.connectorId IN ref.connectorIds
+                AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
     # The turn's limit, as ``check_access`` rows are admitted by a selection:
     # app selected whole, record selected (or under a selected folder), or a
     # direct BELONGS_TO to a selected group. Narrowing before the scan cap
@@ -27445,8 +28042,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 RETURN collect({{pos: pos, row: {projection}}}) AS hits
               }}"""
 
-    def _permitted_entity_records_cypher(self, entity_type: str, *, role_test: bool = True) -> str:
+    def _permitted_entity_records_cypher(
+        self, entity_type: str, *, role_test: bool = True, any_order: bool = False, by_key: bool = False,
+        listed: bool = False,
+    ) -> str:
         walk = self._permitted_entity_walk_cypher(role_test=role_test)
+        record_filter = self._ENTITY_LISTED_RECORD_FILTER if listed else self._ENTITY_CANDIDATE_RECORD_FILTER
         if entity_type == KnowledgeGraphEntityType.RECORD.value:
             return f"""
             MATCH (u:User {{id: $user_key}})
@@ -27463,6 +28064,48 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN ref.id AS id, hits, window_size, capped
             """
 
+        if by_key:
+            # Record id order after the ref's cursor: a top-k sort, so only $window candidates are held however many
+            # the person has, and the next window resumes after the last id.
+            return f"""
+            MATCH (u:User {{id: $user_key}})
+            UNWIND $refs AS ref
+            CALL {{
+              WITH ref, u
+              {self._entity_candidate_match(entity_type)}
+              WHERE {record_filter}
+                AND {self._ENTITY_WITHIN_FILTER}
+                AND (ref.after IS NULL OR rec.id > ref.after)
+              WITH DISTINCT rec, u
+              ORDER BY rec.id
+              LIMIT $window
+              WITH collect(rec) AS win, u
+              {walk}
+              RETURN hits, size(win) AS window_size, false AS capped
+            }}
+            RETURN ref.id AS id, hits, window_size, capped
+            """
+
+        if any_order and entity_type != KnowledgeGraphEntityType.RECORD.value:
+            # No sort and no collect before the limit, so the expand stops after $window
+            # candidates however many records the entity is linked to.
+            return f"""
+            MATCH (u:User {{id: $user_key}})
+            UNWIND $refs AS ref
+            CALL {{
+              WITH ref, u
+              {self._entity_candidate_match(entity_type)}
+              WHERE {record_filter}
+                AND {self._ENTITY_WITHIN_FILTER}
+              WITH DISTINCT rec, u
+              LIMIT $window
+              WITH collect(rec) AS win, u
+              {walk}
+              RETURN hits, size(win) AS window_size, false AS capped
+            }}
+            RETURN ref.id AS id, hits, window_size, capped
+            """
+
         # Sorting the capped scan is cheap; the permission walk is the cost,
         # and it stops at $limit permitted rows or the end of the window.
         return f"""
@@ -27471,7 +28114,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             CALL {{
               WITH ref, u
               {self._entity_candidate_match(entity_type)}
-              WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+              WHERE {record_filter}
                 AND {self._ENTITY_WITHIN_FILTER}
               WITH DISTINCT rec, u
               LIMIT $scan_cap
@@ -27519,6 +28162,38 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             record_id, org_id, KnowledgeGraphEntityType.PERSON.value,
             "e.fullName AS name, e.email AS email",
         )
+
+    async def get_records_people_summary(
+        self, record_ids: Sequence[str], org_id: str, *,
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
+    ) -> dict[str, dict[str, dict[str, Any] | None]]:
+        """See :meth:`IGraphDBProvider.get_records_people_summary`."""
+        ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
+        if not ids or not edges:
+            return {}
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        user = collection_to_label(CollectionNames.USERS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        # Seek the unique id index: with the org tested beside the id, the planner may choose the (orgId, id) index, which a browse's plan gate refuses.
+        # The unhinted twin runs where that index is not ready.
+        def statement(hint: str) -> str:
+            return f"""MATCH (rec:Record) {hint} WHERE rec.id IN $ids AND rec.orgId = $org_id
+            MATCH (rec)-[e:{relation}]->(p)
+            WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
+            RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
+                   CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
+                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName, p.email AS email,
+                   e.sourceTimestamp AS sourceTimestamp"""
+
+        rows = await self._execute_hinted(
+            statement(_RECORD_ID_SEEK_HINT), statement(""),
+            {"ids": ids, "org_id": org_id, "edges": edges, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
+            None, index=_RECORD_ID_INDEX,
+        )
+        return pick_people_summary(
+            (dict(r) for r in rows or []), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
@@ -27608,8 +28283,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         window: int = 200,
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
+        any_order: bool = False,
+        by_key: bool = False,
+        listed: bool = False,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         """See :meth:`IGraphDBProvider.get_permitted_entity_records`."""
+        check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
         if not refs or not org_id or not user_key:
             return {}
         if not self.client:
@@ -27624,7 +28303,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # every one of those is app-level the role test cannot drop a row.
             role_test = any(not app_level.issuperset(ref["connectorIds"]) for ref in typed_refs)
             return await self.client.execute_query(
-                self._permitted_entity_records_cypher(entity_type, role_test=role_test),
+                self._permitted_entity_records_cypher(
+                    entity_type, role_test=role_test, any_order=any_order, by_key=by_key, listed=listed,
+                ),
                 parameters={
                     "refs": typed_refs,
                     "org_id": org_id,
@@ -27750,6 +28431,46 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [dict(row) for row in rows or [] if row.get("id")]
 
+    async def find_named_nodes(
+        self, org_id: str, fragment: str, *, limit: int, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_named_nodes`."""
+        wanted = (fragment or "").lower()
+        if not org_id or not wanted:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        match = """n.orgId = $org_id AND (toLower(coalesce(n.fullName, '')) CONTAINS $f
+                    OR toLower(coalesce(n.firstName, '') + ' ' + coalesce(n.lastName, '')) CONTAINS $f
+                    OR toLower(coalesce(n.email, '')) CONTAINS $f)"""
+
+        def keyset(coll: str) -> str:
+            return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
+
+        rows = await self.client.execute_query(
+            f"""
+            CALL {{
+                MATCH (n:User) WHERE {match} AND {keyset("users")}
+                WITH n ORDER BY n.id LIMIT $limit
+                RETURN n, $users AS collection
+                UNION
+                MATCH (n:{person}) WHERE {match} AND {keyset("people")}
+                WITH n ORDER BY n.id LIMIT $limit
+                RETURN n, $people AS collection
+            }}
+            RETURN n.id AS id, collection, n.fullName AS fullName, n.firstName AS firstName,
+                   n.lastName AS lastName, n.email AS email
+            ORDER BY collection, id LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "f": wanted, "limit": max(1, limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row.get("id")]
+
     async def get_person_nodes(self, org_id: str, ids: list[str], *, limit: int = 200) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_person_nodes`."""
         wanted = list(dict.fromkeys(str(i) for i in ids or [] if i))
@@ -27794,6 +28515,247 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [dict(row) for row in rows or [] if row.get("id")]
 
+    async def find_nodes_by_emails(
+        self, org_id: str, emails: Sequence[str], *, limit: int | None = None, after: tuple[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_nodes_by_emails`."""
+        wanted = sorted({e for e in emails or () if e})
+        if not org_id or not wanted:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        match = "n.orgId = $org_id AND toLower(trim(coalesce(n.email, ''))) IN $emails"
+
+        def keyset(coll: str) -> str:
+            return f"($ac IS NULL OR $ac < ${coll} OR ($ac = ${coll} AND n.id > $aid))"
+
+        rows = await self.client.execute_query(
+            f"""
+            CALL {{
+                MATCH (n:User) WHERE {match} AND {keyset("users")}
+                WITH n ORDER BY n.id LIMIT $limit
+                RETURN n, $users AS collection
+                UNION
+                MATCH (n:{person}) WHERE {match} AND {keyset("people")}
+                WITH n ORDER BY n.id LIMIT $limit
+                RETURN n, $people AS collection
+            }}
+            RETURN n.id AS id, collection, n.fullName AS fullName, n.firstName AS firstName,
+                   n.lastName AS lastName, n.email AS email
+            ORDER BY collection, id LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "emails": wanted, "limit": max(1, EMAIL_NODES_MAX if limit is None else limit),
+                "ac": after[0] if after else None, "aid": after[1] if after else None,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row.get("id")]
+
+    async def find_people_linked_to_records(
+        self,
+        org_id: str,
+        fragment: str,
+        *,
+        record_ids: Sequence[str],
+        edge_types: Sequence[str],
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.find_people_linked_to_records`."""
+        args = linked_people_args(org_id, fragment, record_ids, edge_types)
+        if args is None:
+            return []
+        ids, out_types, in_types, fragment = args
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $record_ids AS rid
+            MATCH (rec:Record {{id: rid}})
+            WHERE rec.orgId = $org_id
+            CALL {{
+                WITH rec
+                MATCH (rec)-[r:{relation}]->(p)
+                WHERE r.edgeType IN $out_types AND (p:User OR p:{person})
+                RETURN p
+                UNION
+                WITH rec
+                MATCH (p)-[r:{relation}]->(rec)
+                WHERE r.edgeType IN $in_types AND (p:User OR p:{person})
+                RETURN p
+            }}
+            WITH DISTINCT p
+            WHERE p.orgId = $org_id AND ($f = ''
+                OR toLower(coalesce(p.fullName, '')) CONTAINS $f
+                OR toLower(coalesce(p.firstName, '') + ' ' + coalesce(p.lastName, '')) CONTAINS $f
+                OR toLower(coalesce(p.email, '')) CONTAINS $f)
+            WITH p, CASE WHEN p:User THEN $users ELSE $people END AS collection
+            RETURN p.id AS id, collection, p.fullName AS fullName, p.firstName AS firstName,
+                   p.lastName AS lastName, p.email AS email
+            ORDER BY collection, id
+            """,
+            parameters={
+                "org_id": org_id, "record_ids": ids, "out_types": out_types, "in_types": in_types, "f": fragment,
+                "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value,
+            },
+        )
+        return [dict(row) for row in rows or [] if row.get("id")]
+
+    # ==================== Record filters (people) ====================
+
+    _RF_RECORD = f"""r.orgId = $org_id AND {cypher_live_record("r")} AND {cypher_searchable_record("r")}
+              AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL"""
+
+    async def record_filter_indexes_ready(self) -> bool:
+        # The people pages expand the person node, which needs no index of its own (``common.record_filter_indexes``).
+        return True
+
+    @staticmethod
+    def _rf_branches(spec: PeopleSpec) -> list[tuple[str, str, str, list[str]]]:
+        """One index range per node and direction: (key, label, node id, edge types), out (record -> person) first."""
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        nodes = [("User", i) for i in spec.user_ids] + [(person, i) for i in spec.person_ids]
+        out: list[tuple[str, str, str, list[str]]] = []
+        for direction, types in (("out", spec.out_types), ("in", spec.in_types)):
+            if types:
+                out.extend((f"{direction}:{label}:{nid}", label, nid, list(types)) for label, nid in nodes)
+        return out
+
+    def _rf_branch_cypher(self, key: str, label: str, tail: str) -> str:
+        # Closed text (query vocabulary): `label` comes from `_rf_branches`, "User" or the people label; the node id is a parameter.
+        relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        arrow = f"(p)<-[e:{relation}]-(r:Record)" if key.startswith("out:") else f"(p)-[e:{relation}]->(r:Record)"
+        # The expansion is a subquery so the record tests stay outside it: with them in reach the planner sought every
+        # record of the connector by index and joined each to the person (O(org) per call, not O(the person's edges)),
+        # and a plain WITH between them is folded away.
+        return f"""
+            MATCH (p:{label} {{id: $node_id}}) WHERE p.orgId = $org_id
+            CALL {{
+                WITH p
+                MATCH {arrow}
+                WHERE e.edgeType IN $edge_types
+                RETURN r
+            }}
+            WITH r WHERE {self._RF_RECORD}
+              AND r.connectorId IN $connector_ids
+            {tail}"""
+
+    async def record_filter_estimate(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], ceiling: int,
+    ) -> int:
+        """See :meth:`IGraphDBProvider.record_filter_estimate`: edges counted per node and direction, each up to the
+        ceiling (a record held twice counts twice: the estimate only picks the driver)."""
+        total = 0
+        for key, label, nid, types in self._rf_branches(spec):
+            rows = await self.client.execute_query(
+                self._rf_branch_cypher(key, label, "WITH r LIMIT $ceiling RETURN count(r) AS n"),
+                parameters={"node_id": nid, "org_id": org_id, "edge_types": types, "connector_ids": list(connector_ids),
+                            "ceiling": max(1, ceiling), "completedStatus": ProgressStatus.COMPLETED.value},
+            )
+            total += int((rows or [{}])[0].get("n") or 0)
+            if total >= ceiling:
+                return ceiling
+        return total
+
+    async def record_filter_page(
+        self, org_id: str, spec: PeopleSpec, *, connector_ids: Sequence[str], after: object, limit: int,
+    ) -> tuple[list[tuple[str, str]], object]:
+        """See :meth:`IGraphDBProvider.record_filter_page`. Each node and direction is a window of its edges in record id
+        order (``RECORD_FILTER_NEO4J_WINDOW``, at least ``limit``): there is no index keyed by an edge's type and its
+        person, so each window expands the person's edges again. The cursor is the last record id of each range."""
+        cursor: dict[str, str | None] = dict(after) if isinstance(after, dict) else {}
+        try:
+            window = max(limit, int(os.getenv("RECORD_FILTER_NEO4J_WINDOW", "") or 20_000))
+        except ValueError:
+            window = max(limit, 20_000)
+        rows: list[tuple[str, str]] = []
+        for key, label, nid, types in self._rf_branches(spec):
+            if key in cursor and cursor[key] is None:
+                continue
+            found = await self.client.execute_query(
+                self._rf_branch_cypher(key, label, """AND r.id > $after
+            WITH DISTINCT r ORDER BY r.id LIMIT $limit
+            RETURN r.id AS id, r.virtualRecordId AS vrid"""),
+                parameters={"node_id": nid, "org_id": org_id, "edge_types": types, "connector_ids": list(connector_ids),
+                            "after": cursor.get(key) or "", "limit": window,
+                            "completedStatus": ProgressStatus.COMPLETED.value},
+            )
+            found = found or []
+            rows.extend((str(f["id"]), str(f["vrid"])) for f in found)
+            cursor[key] = str(found[-1]["id"]) if len(found) >= window else None
+        done = all(v is None for v in cursor.values())
+        return rows, (None if done else cursor)
+
+    async def record_filter_access(self, user_key: str, org_id: str, connector_id: str) -> dict[str, Any] | None:
+        # The one-connector probe a single record's check uses: grants are tested from each node, so nothing the
+        # check binds grows with the user's direct grants.
+        return await self._ref_access_hint(user_key, org_id, {connector_id})
+
+    async def record_filter_matching(self, org_id: str, spec: PeopleSpec, record_ids: Sequence[str]) -> set[str]:
+        """See :meth:`IGraphDBProvider.record_filter_matching`: each record's own edges to the clause's people."""
+        ids = sorted({i for i in record_ids if i})
+        if not ids:
+            return set()
+        relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        node = f"p.orgId = $org_id AND ((p:User AND p.id IN $users) OR (p:{person} AND p.id IN $persons))"
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $ids AS rid
+            MATCH (r:Record {{id: rid}}) WHERE r.orgId = $org_id
+              AND (EXISTS {{ MATCH (r)-[e:{relation}]->(p) WHERE e.edgeType IN $out_types AND {node} }}
+                   OR EXISTS {{ MATCH (p)-[e:{relation}]->(r) WHERE e.edgeType IN $in_types AND {node} }})
+            RETURN r.id AS id
+            """,
+            parameters={"ids": ids, "org_id": org_id, "users": list(spec.user_ids), "persons": list(spec.person_ids),
+                        "out_types": list(spec.out_types), "in_types": list(spec.in_types)},
+        )
+        return {str(r["id"]) for r in rows or []}
+
+    async def get_vrid_copies(
+        self,
+        org_id: str,
+        vrids: Sequence[str],
+        *,
+        metadata_filters: Mapping[str, list[str]] | None,
+        time_range: Mapping[str, Any] | None,
+        after: tuple[str, str] | None,
+        limit: int,
+    ) -> list[tuple[str, str, str, str]]:
+        """See :meth:`IGraphDBProvider.get_vrid_copies`. Reads by the virtual record id index."""
+        after_v, after_id = after or ("", "")
+        # The cursor cuts the list here: a range test on ``v`` in the statement let the planner scan the whole
+        # virtual record id index once per vrid (10M index rows for 1,000 vrids at 10k records) instead of seeking.
+        wanted = sorted({v for v in vrids if v and v >= after_v})
+        if not wanted:
+            return []
+        # Closed text (query vocabulary): `_metadata_filter` and `_build_time_range_conditions` write fixed text per key with the
+        # values as parameters, and `hint` is `_VRID_COPIES_HINT` or "".
+        metadata_clause, parameters = self._metadata_filter(dict(metadata_filters or {}))
+        parameters = dict(parameters)
+        dates = self._build_time_range_conditions(dict(time_range) if time_range else None, parameters)
+        parameters.update({"vrids": wanted, "org_id": org_id, "completedStatus": ProgressStatus.COMPLETED.value,
+                           "after_v": after_v, "after_id": after_id, "limit": max(1, int(limit))})
+        def query(hint: str) -> str:
+            return f"""
+            UNWIND $vrids AS v
+            MATCH (r:Record {{virtualRecordId: v}})
+            {hint}
+            WHERE {self._RF_RECORD} AND coalesce(r.isPlaceholder, false) = false
+              AND coalesce(r.isInternal, false) = false{metadata_clause}
+              {dates}
+              AND (v <> $after_v OR r.id > $after_id)
+            WITH r ORDER BY r.virtualRecordId, r.id LIMIT $limit
+            RETURN r.id AS id, r.virtualRecordId AS vrid, r.connectorId AS connectorId, r.origin AS origin
+            """
+
+        rows = await self._execute_hinted(
+            query(_VRID_COPIES_HINT), query(""), parameters, None, index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
+        )
+        return [(str(r["id"]), str(r["vrid"]), str(r.get("connectorId") or ""), str(r.get("origin") or "")) for r in rows or []]
+
     async def get_entity_candidate_records(
         self,
         refs: list[dict[str, Any]],
@@ -27836,6 +28798,44 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         capped=bool(row.get("capped")),
                     )
         return results
+
+    # A record a title may name: live, neither a placeholder nor internal.
+    _PLAIN_TITLE_RECORD = """coalesce(rec.isDeleted, false) = false
+              AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)"""
+
+    @staticmethod
+    def _people_probe_cypher() -> str:
+        """Every clause of ``$people`` holds on ``rec``: an entityRelations edge of the clause's types, in the type's
+        direction, to one of its user or person nodes of the org. Probed from the record."""
+        relation = edge_collection_to_relationship(CollectionNames.ENTITY_RELATIONS.value)
+        person = collection_to_label(CollectionNames.PEOPLE.value)
+        node_test = f"p.orgId = $org_id AND ((p:User AND p.id IN ref.userIds) OR (p:{person} AND p.id IN ref.personIds))"
+        return f"""all(ref IN $people WHERE
+                EXISTS {{ MATCH (rec)-[e:{relation}]->(p) WHERE e.edgeType IN ref.outTypes AND {node_test} }}
+                OR EXISTS {{ MATCH (p)-[e:{relation}]->(rec) WHERE e.edgeType IN ref.inTypes AND {node_test} }})"""
+
+    async def get_record_ids_matching(
+        self,
+        record_ids: Sequence[str],
+        org_id: str,
+        *,
+        people: Sequence[dict[str, Any]] | None = None,
+    ) -> frozenset[str]:
+        """See :meth:`IGraphDBProvider.get_record_ids_matching`."""
+        ids = check_records_matching_ids(record_ids)
+        if not ids or not org_id:
+            return frozenset()
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        parameters: dict[str, Any] = {"ids": ids, "org_id": org_id, "people": people_param(people)}
+        rows = await self.client.execute_query(
+            f"""MATCH (rec:Record) WHERE rec.id IN $ids AND rec.orgId = $org_id
+              AND {self._PLAIN_TITLE_RECORD}
+              AND {self._people_probe_cypher()}
+            RETURN rec.id AS id""",
+            parameters=parameters,
+        )
+        return frozenset(str(r["id"]) for r in rows or [] if r.get("id"))
 
     # A connector node is written only when a pair is new: one lock per connector
     # taken on every edge batch would queue all of its sync transactions.
@@ -28296,6 +29296,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        # The records of the connectors are filtered, then sorted and cut by the keyset in one statement: a Top-N over
+        # the filtered records, so the page is exact however many the connectors hold.
+        rows = await self.client.execute_query(
+            f"""
+            WITH {{id: 'recent', connectorIds: $connector_ids}} AS ref
+            MATCH (rec:Record) WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}
+            WITH rec, {self._entity_candidate_newest} AS sort_ts
+            WHERE $after_ts IS NULL OR sort_ts < $after_ts OR (sort_ts = $after_ts AND rec.id > $after_id)
+            RETURN rec.id AS id, sort_ts
+            ORDER BY sort_ts DESC, rec.id ASC
+            LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "record_types": None, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
 
     # One level of a walk: the children of the frontier it may enter, and on
     # the first level the records a root links to as their member. Only the
@@ -32286,7 +33323,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if user_ids:
                 user_keys = []
                 for uid in user_ids:
-                    user = await self.get_user_by_user_id(uid)
+                    user = await self.get_user_by_user_id(uid, org_id=org_id)
                     if user:
                         user_keys.append(user.get("id") or user.get("_key"))
 
@@ -32724,6 +33761,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_agent_template")
             return False
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``cypher_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.client.execute_query(
+            f"MATCH (app:App {{id: $connector_id}}) RETURN {cypher_app_org('app')} AS org LIMIT 1",
+            parameters={"connector_id": connector_id}, txn_id=transaction,
+        )
+        org = rows[0].get("org") if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         """
         Get the creator user for an app by connectorId.
@@ -32735,9 +33782,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             created_by = app.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``cypher_app_org``). An app of no single organisation has no creator here.
+            org_id = app.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             return User.from_arango_user(user_doc)

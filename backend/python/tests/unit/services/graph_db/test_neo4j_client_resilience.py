@@ -28,6 +28,7 @@ from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
 )
+from tests.support.eventually import until
 from tests.support.raised import raised_from
 
 if TYPE_CHECKING:
@@ -768,3 +769,200 @@ class TestAServerThatStaysDownIsATypedOutage:
     def test_it_is_logged_as_unavailable_with_its_text(self) -> None:
         assert describe_neo4j_error(Neo4jUnavailableError("Neo4j driver not connected")) == (None, "unavailable", {}, False)
         assert describe_neo4j_error(RuntimeError("Neo4j something else"))[1] == "internal"
+
+
+class TestAQueryInFlightDuringAFailedRebuild:
+    """A rebuild that cannot reach the server leaves its loop with no driver. A query that was already past the
+    client's "is there a driver" check then read ``self.driver.session`` on None: ``AttributeError``, which the
+    indexer dead-letters as the file's fault on the first attempt. It must use a driver that can be had (the server
+    is back) or fail as the outage it is (``Neo4jUnavailableError``, retried)."""
+
+    @staticmethod
+    def _factory(built: list, *, server_back: bool):  # noqa: ANN205
+        def factory(*a, **kw) -> MagicMock:
+            # The first driver connects; the rebuild's cannot; a later one reaches the server only if it came back.
+            reachable = not built or (len(built) >= 2 and server_back)
+            built.append(_driver([], reachable=reachable))
+            return built[-1]
+        return factory
+
+    @staticmethod
+    def _failing_sessions(driver: MagicMock, before) -> None:
+        """Every statement on *driver* awaits ``before(query)``, then fails as a dropped connection."""
+        class _Dropped(_Session):
+            async def run(self, query, parameters=None) -> MagicMock:
+                await before(query)
+                raise ServiceUnavailable("connection reset")
+        driver.session = MagicMock(side_effect=lambda **kw: _Dropped([]))
+
+    @staticmethod
+    async def _failed_rebuild(client: Neo4jClient) -> None:
+        with pytest.raises(Neo4jUnavailableError, match="Neo4j reconnection failed"):
+            await client.execute_query("A")
+        assert client.driver is None, "the failed rebuild leaves this loop without a driver: the window under test"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server_back", [False, True])
+    async def test_its_retry_after_a_dropped_connection(self, ensure_db, server_back: bool) -> None:
+        built: list = []
+        in_flight, rebuild_failed = asyncio.Event(), asyncio.Event()
+
+        async def before(query: str) -> None:
+            if query == "B" and not in_flight.is_set():   # B's first attempt is mid-query while A's rebuild fails
+                in_flight.set()
+                await rebuild_failed.wait()
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=self._factory(built, server_back=server_back)):
+            client = _client()
+            await client.connect()
+            self._failing_sessions(built[0], before)
+            built[0].verify_connectivity = AsyncMock(side_effect=ServiceUnavailable("gone"))
+
+            b = asyncio.create_task(client.execute_query("B"))
+            await in_flight.wait()
+            await self._failed_rebuild(client)
+            rebuild_failed.set()
+            outcome = (await asyncio.gather(b, return_exceptions=True))[0]
+
+        self._assert_waited_or_outage(outcome, server_back)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server_back", [False, True])
+    async def test_its_own_rebuild_that_finds_the_driver_gone(self, ensure_db, server_back: bool) -> None:
+        built: list = []
+        verifying, rebuild_failed = asyncio.Event(), asyncio.Event()
+
+        async def verify() -> None:
+            if not verifying.is_set():   # B checks the driver while A's rebuild is about to fail
+                verifying.set()
+                await rebuild_failed.wait()
+            raise ServiceUnavailable("gone")
+
+        async def nothing(query: str) -> None:
+            return None
+
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=self._factory(built, server_back=server_back)):
+            client = _client()
+            await client.connect()
+            self._failing_sessions(built[0], nothing)
+            built[0].verify_connectivity = AsyncMock(side_effect=verify)
+
+            b = asyncio.create_task(client.execute_query("B"))
+            await verifying.wait()
+            await self._failed_rebuild(client)
+            rebuild_failed.set()
+            outcome = (await asyncio.gather(b, return_exceptions=True))[0]
+
+        self._assert_waited_or_outage(outcome, server_back)
+
+    @pytest.mark.asyncio
+    async def test_a_transaction_begun_while_the_driver_is_dropped(self, ensure_db) -> None:
+        built: list = []
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: built.append(_driver([])) or built[-1]):
+            client = _client(max_connection_pool_size=2)
+            await client.connect()
+            await client.begin_transaction([], [])
+            await client.begin_transaction([], [])
+
+            async def reap_while_a_rebuild_fails() -> int:
+                client._drivers.clear()   # what a concurrent failed rebuild does to this loop
+                return 0
+
+            with patch.object(client, "_reap_stale_sessions", side_effect=reap_while_a_rebuild_fails):
+                outcome = (await asyncio.gather(client.begin_transaction([], []), return_exceptions=True))[0]
+
+        assert not isinstance(outcome, AttributeError), f"a transaction opened on no driver: {outcome!r}"
+        assert outcome in client._active_sessions
+        assert len(built) == 2, "the begin connects a driver of its own"
+
+    @staticmethod
+    async def _rebuild_parked_in_close(client: Neo4jClient, release: asyncio.Event) -> asyncio.Task:
+        """A query whose rebuild is closing the first driver, held there until *release* is set."""
+        old = client.driver
+        closing = asyncio.Event()
+
+        async def close() -> None:
+            closing.set()
+            await release.wait()
+
+        async def nothing(query: str) -> None:
+            return None
+
+        TestAQueryInFlightDuringAFailedRebuild._failing_sessions(old, nothing)
+        old.verify_connectivity = AsyncMock(side_effect=ServiceUnavailable("gone"))
+        old.close = AsyncMock(side_effect=close)
+        rebuilding = asyncio.create_task(client.execute_query("A"))
+        await closing.wait()
+        return rebuilding
+
+    @staticmethod
+    def _count_connects(client: Neo4jClient) -> list[int]:
+        entered = [0]
+        real_connect = client.connect
+
+        async def connect() -> bool:
+            entered[0] += 1
+            return await real_connect()
+
+        client.connect = connect
+        return entered
+
+    @pytest.mark.asyncio
+    async def test_a_reader_during_the_old_drivers_close_waits_for_the_new_one(self, ensure_db) -> None:
+        built: list = []
+        release = asyncio.Event()
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=lambda *a, **kw: built.append(_driver([])) or built[-1]):
+            client = _client()
+            await client.connect()
+            rebuilding = await self._rebuild_parked_in_close(client, release)
+            opened_on_old = built[0].session.call_count
+            connects = self._count_connects(client)
+
+            reader = asyncio.create_task(client.execute_query("C"))
+            assert await until(lambda: connects[0] == 1 or built[0].session.call_count > opened_on_old)
+            release.set()
+            a, c = await asyncio.gather(rebuilding, reader, return_exceptions=True)
+
+        assert built[0].session.call_count == opened_on_old, "a session was opened on the driver being closed"
+        assert c == [{"ok": True}] and a == [{"ok": True}]
+        assert len(built) == 2 and len(built[1].sessions) == 2, "both queries ran on the rebuilt driver"
+
+    @pytest.mark.asyncio
+    async def test_one_failed_connect_answers_every_caller_that_waited_for_it(self, ensure_db) -> None:
+        waiters = 5
+        built: list = []
+        release = asyncio.Event()
+        with patch("app.services.graph_db.neo4j.neo4j_client.AsyncGraphDatabase.driver",
+                   side_effect=self._factory(built, server_back=True)):
+            client = _client()
+            await client.connect()
+            rebuilding = await self._rebuild_parked_in_close(client, release)
+            connects = self._count_connects(client)
+
+            waiting = [asyncio.create_task(client.execute_query(f"W{i}")) for i in range(waiters)]
+            assert await until(lambda: connects[0] == waiters)
+            release.set()
+            outcomes = await asyncio.gather(rebuilding, *waiting, return_exceptions=True)
+            assert len(built) == 2, "the callers that waited on the failed rebuild must not each try to connect"
+
+            late = await client.execute_query("late")
+
+        assert isinstance(outcomes[0], Neo4jUnavailableError)
+        for outcome in outcomes[1:]:
+            assert isinstance(outcome, Neo4jUnavailableError), outcome
+            assert TestAServerThatStaysDownIsATypedOutage._retried(outcome)
+        assert late == [{"ok": True}], "a caller after the failed wave tries again, and the server is back"
+        assert len(built) == 3
+
+    @staticmethod
+    def _assert_waited_or_outage(outcome: object, server_back: bool) -> None:
+        assert not isinstance(outcome, AttributeError), f"the query ran on no driver: {outcome!r}"
+        if server_back:
+            assert outcome == [{"ok": True}], f"the server is back: the query should run on a new driver, got {outcome!r}"
+        else:
+            assert isinstance(outcome, Neo4jUnavailableError), outcome
+            assert TestAServerThatStaysDownIsATypedOutage._retried(outcome)

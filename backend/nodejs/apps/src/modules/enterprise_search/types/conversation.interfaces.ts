@@ -97,11 +97,16 @@ export interface IReferenceDataItem {
   metadata?: Record<string, string>;
 }
 
+/**
+ * One node of a turn's stored scope. The display fields are set when the web app sent the
+ * selection; a scope an API caller gave only as ids is stored with the id alone, and the web app
+ * looks the names up when it shows it. Either shape is accepted back on a later turn.
+ */
 export interface IAppliedFilterNode {
   id: string;
-  name: string;
-  nodeType: string;
-  connector: string;
+  name?: string;
+  nodeType?: string;
+  connector?: string;
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
@@ -114,6 +119,8 @@ export interface IAppliedFilters {
   recordGroups?: IAppliedFilterNode[];
   records?: IAppliedFilterNode[];
   recordsExact?: IAppliedFilterNode[];
+  /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
+  people?: { roles: string[]; ids: string[]; labels: string[] }[];
 }
 
 export interface IChatAttachmentRef {
@@ -356,6 +363,8 @@ export interface IMessage {
    * lift carries its own code, so a reader of the stored row knows trying again cannot help.
    */
   errorCode?: string;
+  /** With errorCode: the provider's own reason, which the web app shows beside its words for the code. */
+  errorDetail?: string;
   /** `user_query`; absent on legacy rows (author = session owner). */
   authorUserId?: Types.ObjectId | string;
   /** `bot_response` / `error` / `tool_call`: the user whose turn produced the row. */
@@ -680,6 +689,8 @@ export interface IAIResponse {
   parts?: IMessagePart[];
   /** Set by Python `classify_error` on a graceful failure answer (`auth_error`, …). */
   errorCode?: string;
+  /** With `errorCode`: the provider's own reason (`Incorrect API key provided`), cleaned by Python's `error_detail`. */
+  errorDetail?: string;
   /** Set when a limit cut the run's work short and it answered from what it had gathered (BUDGETEND). */
   truncatedBy?: string;
   /** With `truncatedBy` `budget`: which shared budget ran out (C9.06, WP-51), opaque here. */
