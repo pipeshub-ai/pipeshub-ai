@@ -3353,6 +3353,9 @@ class DataSourceEntitiesProcessor:
         rewrite (``on_updated_record_permissions``) would drop those. Principals resolve as in every grant write.
         Raises on failure, so the caller can try again. The access cache is dropped even when the write fails after
         a grant (see ``_drop_access_after``): the next run finds that grant stored and adds nothing."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
         if not permissions or await self.skips_permission_writes(record.connector_id):
             return
         widened_connectors: set[str] = set()
@@ -3378,6 +3381,9 @@ class DataSourceEntitiesProcessor:
         group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
         stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
         and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
         if not principals or await self.skips_permission_writes(record.connector_id):
             return
         named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}

@@ -215,3 +215,21 @@ async def test_a_deadlock_runs_the_removal_again_and_the_cache_is_dropped(events
     assert tx.batch_delete_edges.await_count == 2
     assert notify.await_count == 2, "dropped after the failed attempt, which may have committed, and after the retry"
     assert events[-1] == ("drop", CONNECTOR, ORG)
+
+
+@pytest.mark.parametrize("method", ["add_record_permissions", "remove_record_permissions"])
+async def test_a_record_without_a_connector_id_is_refused(events, notify, method: str) -> None:
+    tx = _tx_with_delete({"orgId": ORG, "connectorId": CONNECTOR})
+    proc = _processor(tx, events)
+    _licensed(proc)
+    record = _record()
+    record.connector_id = ""
+    arg = [GRANT] if method == "add_record_permissions" else ["users/u-bob"]
+
+    with patch.object(proc, "_handle_record_permissions", new=AsyncMock()) as write, pytest.raises(ValueError):
+        await getattr(proc, method)(record, arg)
+
+    write.assert_not_awaited()
+    tx.batch_delete_edges.assert_not_awaited()
+    tx.get_record_by_key.assert_not_awaited()
+    notify.assert_not_awaited()
