@@ -77,10 +77,7 @@ import { getUserRepository } from '../../../../libs/repositories/user';
 import type { UserDto } from '../../../../libs/repositories/user/types';
 import { orgLifecycle } from '../../../../libs/org-lifecycle';
 import { IamService } from '../../../../modules/auth/services/iam.service';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../../libs/platform-events';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { EncryptionService } from '../../../../libs/encryptor/encryptor';
 import { loadConfigurationManagerConfig } from '../../../../modules/configuration_manager/config/config';
@@ -595,13 +592,12 @@ export function createSamlRouter(container: Container): Router {
           throw error;
         });
         const isFirstLogin = !user.hasLoggedIn;
-        recordEvent('login', {
+        emitPlatformEvent('user.signed_in', {
           orgId,
           userId: user._id,
           email: user.email,
-          domain: domainFromEmail(user.email),
-          first_login: isFirstLogin,
-          auth_method: AuthMethodType.SAML_SSO,
+          firstSignIn: isFirstLogin,
+          authMethod: AuthMethodType.SAML_SSO,
         });
         if (isFirstLogin) {
           await container

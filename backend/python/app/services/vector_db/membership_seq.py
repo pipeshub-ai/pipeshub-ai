@@ -31,8 +31,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
-from app.telemetry.backend import METRICS_BACKEND
 from app.utils import error_class
 from app.utils.logging_fields import log_event
 
@@ -78,37 +78,35 @@ MARK_RESULTS = frozenset({"written", "failed"})
 
 
 class _Counted:
-    """A counter on the telemetry backend that also keeps its own totals, which the operators' exporter reads (``metrics_snapshot``): the
-    backend's registry is pushed to the collector only, and the shipped Prometheus scrapes the exporter."""
+    """A count announced as a platform event (``announce``) that also keeps its own totals, which the operators' exporter reads
+    (``metrics_snapshot``)."""
 
-    def __init__(self, name: str, help_text: str, labels: Sequence[str], initial: Sequence[tuple[str, ...]] = ((),)) -> None:
-        self._counter = METRICS_BACKEND.counter(name, help_text, labels)
+    def __init__(self, announce: Callable[..., None], initial: Sequence[tuple[str, ...]] = ((),)) -> None:
+        self._announce = announce
         # Every series the counter can have starts at 0, so the exporter serves a baseline before the first event: an ``increase()`` over a
         # series that first appears at 1 and stays there is 0, and the alert on it would never fire.
         self.totals: dict[tuple[str, ...], float] = dict.fromkeys(initial, 0.0)
 
     def inc(self, *labels: str, value: float = 1.0) -> None:
-        self._counter.inc(*labels, value=value)
+        self._announce(*labels, value=value)
         self.totals[labels] = self.totals.get(labels, 0.0) + value
 
 
-membership_resync = _Counted(
-    "pipeshub_membership_resync_total",
-    "Post-write membership resyncs of first-index records, by outcome",
-    ["outcome"],
-    sorted((o,) for o in RESYNC_OUTCOMES),
-)
-bump_failed = _Counted(
-    "pipeshub_membership_seq_bump_failed_total",
-    "Membership token bumps the coordination store did not take (the refused mark is written)",
-    [],
-)
-refused_mark_writes = _Counted(
-    "pipeshub_membership_refused_mark_total",
-    "Writes of the refused mark after a refused bump, by result",
-    ["result"],
-    sorted((r,) for r in MARK_RESULTS),
-)
+def _resync_finished(outcome: str, *, value: float) -> None:
+    platform_events.emit("vector.membership.resync_finished", outcome=outcome, count=value)
+
+
+def _bump_failed(*, value: float) -> None:
+    platform_events.emit("vector.membership.bump_failed", count=value)
+
+
+def _refused_mark_written(result: str, *, value: float) -> None:
+    platform_events.emit("vector.membership.refused_mark_written", result=result, count=value)
+
+
+membership_resync = _Counted(_resync_finished, sorted((o,) for o in RESYNC_OUTCOMES))
+bump_failed = _Counted(_bump_failed)
+refused_mark_writes = _Counted(_refused_mark_written, sorted((r,) for r in MARK_RESULTS))
 
 
 def metrics_snapshot() -> dict[str, list[list[object]]]:

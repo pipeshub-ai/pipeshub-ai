@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app import platform_events
 from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
@@ -206,7 +207,6 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
@@ -1035,7 +1035,7 @@ class EventProcessor:
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
             if note is not None:
                 # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
-                PARSE_NOTE_WRITE_FAILED.inc("service")
+                platform_events.emit("record.parse_note.write_failed", site="service")
                 self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)

@@ -49,10 +49,12 @@ import {
   newSystemRoot,
 } from './libs/context/request-context';
 import {
-  metricsMiddleware,
-  startOrgMetricsRefresh,
-  startTelemetry,
-} from './libs/services/telemetry/telemetry-runtime';
+  loadPlugins,
+  pluginHttpMiddlewares,
+  pluginRouters,
+  shutdownPlugins,
+  startPlugins,
+} from './libs/plugins';
 import {
   configureEnvelopeFromSecret,
   configureInbox,
@@ -82,11 +84,7 @@ import {
 import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
-import { createProcessMetricsServer } from './libs/services/telemetry/process-metrics';
-import {
-  telemetryOffMessage,
-  isTelemetryEnabled,
-} from './libs/services/telemetry/telemetry-impl';
+import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { enforceDataEdition } from './libs/config/data-edition';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
@@ -442,6 +440,9 @@ export class Application {
       this.logger = new Logger(loggerConfig);
       installOrgLifecycle({ orgLifecycleHook, scopedTokenGuard });
 
+      // Before any container: plug-ins listen for what start-up announces.
+      await loadPlugins();
+
       // Import REDIS_PROVIDER_MODULE (R10) before any container -- and
       // therefore any RedisService/RedisDistributedKeyValueStore/streams
       // client -- resolves REDIS_MODE against the provider registry. An EE
@@ -635,14 +636,7 @@ export class Application {
       this.setupApiDocs();
       this.configureErrorHandling();
 
-      if (isTelemetryEnabled()) {
-        startTelemetry(
-          KeyValueStoreService.getInstance(configurationManagerConfig),
-        );
-        startOrgMetricsRefresh(this.logger);
-      } else {
-        this.logger.info(telemetryOffMessage);
-      }
+      await startPlugins();
 
       // Domain events are written to the outbox by whoever makes the change;
       // this is what actually delivers them. Without it running, events queue
@@ -890,8 +884,8 @@ export class Application {
         appConfig.scopedJwtSecret,
       ),
     );
-    if (isTelemetryEnabled()) {
-      this.app.use(metricsMiddleware());
+    for (const middleware of pluginHttpMiddlewares()) {
+      this.app.use(middleware);
     }
     // Registered after the rate limiter: a rejection ends the request through
     // next(error), which skips every later middleware, so these requests would
@@ -1111,6 +1105,9 @@ export class Application {
     );
 
     editionBoot.mountRoutes(this.app, this.editionContainers());
+    for (const { path: mountPath, router } of pluginRouters()) {
+      this.app.use(mountPath, router);
+    }
 
     this.app.use(
       '/api/v1/artifacts',
@@ -1522,6 +1519,9 @@ export class Application {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      // After the drain, so the last requests are counted; before the
+      // containers go, while a plug-in can still reach what it started with.
+      await shutdownPlugins();
       // After the drain: an in-flight /mail/emails/sendEmail request may still be
       // queued on this pool, and close() fails queued messages.
       try {
@@ -1639,6 +1639,7 @@ export class Application {
    */
   async preInitMigration(): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
+    await loadPlugins();
     const configurationManagerConfig = loadConfigurationManagerConfig();
 
     if (

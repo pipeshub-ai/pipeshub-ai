@@ -574,37 +574,6 @@ export const publicUrlSchema = z.object({
   }),
 });
 
-export const metricsCollectionToggleSchema = z.object({
-  body: z
-    .object({
-      enableMetricCollection: z.boolean(),
-    })
-    .transform((data) => {
-      return {
-        enableMetricCollection: data.enableMetricCollection.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionPushIntervalSchema = z.object({
-  body: z
-    .object({
-      pushIntervalMs: z.number(),
-    })
-    .transform((data) => {
-      return {
-        pushIntervalMs: data.pushIntervalMs.toString(),
-      };
-    }),
-});
-
-export const metricsCollectionRemoteServerSchema = z.object({
-  body: z.object({
-    serverUrl: z.string().check(urlCheck()),
-  }),
-});
-
-
 // Enum definitions. `AI_MODEL_TYPES` is the single list; Zod wants a mutable tuple.
 export const modelType = z.enum(
   AI_MODEL_TYPES as unknown as [AIModelTypeName, ...AIModelTypeName[]],

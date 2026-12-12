@@ -37,6 +37,7 @@ from helper.admin_route_table import (
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
+    SWITCHED_OFF,
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY,
     PYTHON_LIVE_ACCESS_ONLY,
     NODE_REFUSAL_MESSAGE,
@@ -139,9 +140,15 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     path must have one.
     """
     discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
+    unserved = [
+        row.id for row in NODE_ADMIN_ROUTES
+        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+    ]
+    assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
+        if row.admin == "invalid" and row.key in discovered
         and "ValidationMiddleware.validate" not in discovered[row.key].after_admin
     ]
     assert not unguarded, (
@@ -274,6 +281,41 @@ def test_a_router_mounted_outside_app_ts_is_found(tmp_path: Path) -> None:
         "createMainRouter": {"/api/v1/main"},
         "createFeatureRouter": {"/api/v1/feature"},
     }
+
+
+def test_a_factory_handed_to_serve_with_replaces_the_routes_module_s_own(tmp_path: Path) -> None:
+    (tmp_path / "settings").mkdir()
+    (tmp_path / "extra").mkdir()
+    _write(tmp_path, "settings/routes.ts", """
+        export const SETTINGS_MOUNT = '/api/v1/settings';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          return router;
+        }
+        let factory = createSettingsRouter;
+        export function serveSettingsWith(next) { factory = next; }
+    """)
+    _write(tmp_path, "settings/index.ts", """
+        import { SETTINGS_MOUNT } from './routes';
+        export function register(ctx) { ctx.useRouter(SETTINGS_MOUNT, router); }
+    """)
+    _write(tmp_path, "extra/routes.ts", """
+        export function createExtraSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, recordChange, handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "extra/index.ts", """
+        import { serveSettingsWith } from '../settings/routes';
+        import { createExtraSettingsRouter } from './routes';
+        export function register() { serveSettingsWith(createExtraSettingsRouter); }
+    """)
+    routes = discover_admin_routes(tmp_path)
+    assert [(r.method, r.path, r.source.endswith("extra/routes.ts"), r.after_admin) for r in routes] == [
+        ("PUT", "/api/v1/settings/value", True, ("recordChange",)),
+    ]
 
 
 def test_a_router_handed_through_a_switch_is_found_at_its_prefix(tmp_path: Path) -> None:

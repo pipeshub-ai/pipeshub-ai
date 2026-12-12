@@ -109,7 +109,9 @@ RUN npm run build && \
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
-RUN mkdir -p /app/templates && cd src && find . -name '*.hbs' -exec cp --parents {} /app/templates/ \;
+# The same goes for the API reference a plug-in brings (openapi-overlay.yaml in
+# its directory).
+RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
 
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)

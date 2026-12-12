@@ -110,6 +110,8 @@ are used:
 - `backend/nodejs/apps/docker/pm2/` for the standalone Node image's pm2;
 - `.github/tools/spectral/` for CI's Spectral.
 
+CI's Node licence scanner (license-scan.yml) is locked the same way, in `.github/tools/license-checker/`.
+
 `frontend/package-lock.json` had 580 entries with neither `resolved` nor `integrity`. npm drops them, and
 `main` has the same gap. Each entry was filled from the registry's metadata for that exact name and version, so no
 version changed.

@@ -21,10 +21,11 @@ from app.utils import user_errors
 APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
-# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one build only.
+# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry, the platform
+# events' field descriptions) or that exist in one build only.
 NOT_RECORDS = (
-    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
+    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "plugins/telemetry/",
+    "platform_events/catalog.py", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
     "ee/",  # a separately licensed tree: its writers sit outside this shared inventory

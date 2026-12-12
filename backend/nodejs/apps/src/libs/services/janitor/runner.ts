@@ -7,7 +7,7 @@ import {
   taskSwitches,
   upperSnake,
 } from '../../janitor/data-retention';
-import { janitorMetrics } from '../telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../platform-events';
 import { JanitorLease, LeaseFactory, nullLease } from './lease';
 import { readRetention } from './settings';
 import { AttemptLedger, TaskState, loadState, saveState } from './state';
@@ -199,7 +199,10 @@ export class JanitorRunner {
           task: task.name,
           error: error instanceof Error ? error.message : String(error),
         });
-        janitorMetrics.run(task.name, Outcome.FAILED);
+        emitPlatformEvent('janitor.task.ran', {
+          task: task.name,
+          outcome: Outcome.FAILED,
+        });
       }
     }
   }
@@ -222,7 +225,10 @@ export class JanitorRunner {
     const lease = this.leaseFor(task);
     if (!(await lease.tryAcquire())) {
       this.opts.logger.debug('Janitor task: not leader', { task: task.name });
-      janitorMetrics.run(task.name, Outcome.NOT_LEADER);
+      emitPlatformEvent('janitor.task.ran', {
+        task: task.name,
+        outcome: Outcome.NOT_LEADER,
+      });
       return Outcome.NOT_LEADER;
     }
     let outcome: Outcome;
@@ -233,7 +239,10 @@ export class JanitorRunner {
     } finally {
       if (task.leased) await lease.release();
     }
-    janitorMetrics.run(task.name, outcome);
+    emitPlatformEvent('janitor.task.ran', {
+      task: task.name,
+      outcome: outcome,
+    });
     return outcome;
   }
 
@@ -324,10 +333,10 @@ export class JanitorRunner {
       } catch (error) {
         return this.failed(task, state, counts, intervalMs, error);
       }
-      janitorMetrics.batch(
-        task.name,
-        Math.max(0, this.clock() - started) / 1000,
-      );
+      emitPlatformEvent('janitor.batch.finished', {
+        task: task.name,
+        durationSeconds: Math.max(0, this.clock() - started) / 1000,
+      });
       batches += 1;
       this.apply(task, state, counts, result, switches);
       let outcome: Outcome | null = null;
@@ -368,11 +377,19 @@ export class JanitorRunner {
       counts[k] = (counts[k] ?? 0) + Math.max(0, Math.trunc(result[k] || 0));
     state.lastCounts = { ...counts };
     for (const k of ['deleted', 'skipped', 'failed'] as const)
-      janitorMetrics.items(task.name, k, result[k] || 0, switches.dryRun);
+      emitPlatformEvent('janitor.items.processed', {
+        task: task.name,
+        result: k,
+        count: result[k] || 0,
+        dryRun: switches.dryRun,
+      });
     if (result.cursor !== undefined) state.cursor = result.cursor;
     if (result.backlog !== undefined) {
       state.backlog = result.backlog;
-      janitorMetrics.backlog(task.name, result.backlog);
+      emitPlatformEvent('janitor.backlog.measured', {
+        task: task.name,
+        pending: result.backlog,
+      });
     }
     if (switches.dryRun && result.deleted > 0)
       this.opts.logger.info(

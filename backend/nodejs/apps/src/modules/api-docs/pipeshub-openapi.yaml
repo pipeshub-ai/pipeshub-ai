@@ -421,26 +421,10 @@ tags:
     description: Manage web search providers (DuckDuckGo, Serper, Tavily, Exa) and settings for internet search.
   - name: Metrics Collection
     description: |
-      Configure telemetry and metrics collection for application monitoring and analytics.
+      The Data Collection setting: whether this deployment collects usage data.
 
-      PipesHub collects anonymized usage metrics to help improve the product. Metrics are pushed
-      to a configurable remote server at regular intervals.
-
-      **Collected Metrics:**
-      - API request counts and response times
-      - User activity patterns (anonymized)
-      - Feature usage statistics
-      - Error rates and types
-
-      **Configuration Options:**
-      - Enable/disable metrics collection entirely
-      - Configure push interval (minimum 1 second, default 60 seconds)
-      - Set custom metrics server URL for self-hosted analytics
-
-      **Privacy:**
-      - All metrics are anonymized before collection
-      - No personally identifiable information (PII) is collected
-      - Organization can disable collection at any time
+      A build without usage data collection serves only the read, which answers that nothing is
+      collected. A build with it also serves the switch, the push interval and the collector address.
   - name: MCP
     description: |
       Model Context Protocol (MCP) endpoints for AI tool integration.
@@ -24604,54 +24588,20 @@ components:
           type: string
           description: Human-readable status (empty list vs populated providers)
 
-    # Metrics Collection Schemas
-    MetricsCollectionConfig:
+    # Data Collection Schemas
+    DataCollectionStatus:
       type: object
       description: |
-        Configuration for application telemetry and metrics collection.
-        Metrics are collected anonymously and pushed to a remote server for analytics.
+        The Data Collection setting as a build without usage data collection answers it: nothing is
+        collected.
+      required: [enableMetricCollection]
       properties:
         enableMetricCollection:
           type: string
-          description: |
-            Master switch for metrics collection. When disabled, no metrics are collected or pushed.
-            Default: "true"
-          example: "true"
-        pushIntervalMs:
-          type: string
-          description: |
-            Interval in milliseconds between metrics pushes to the remote server.
-            Minimum: 1000ms (1 second), Default: 60000ms (1 minute)
-          example: "60000"
-        serverUrl:
-          type: string
-          format: uri
-          description: |
-            URL of the metrics collection server. For self-hosted analytics, point this
-            to your own Prometheus-compatible endpoint.
-          example: "https://metrics-collector.example.com/collect-metrics"
-        apiKey:
-          type: string
-          description: |
-            API key for authenticating with the metrics server. Auto-generated if not provided.
-          example: "54523f794e23d96e"
-        installId:
-          type: string
-          format: uuid
-          description: |
-            Random identifier of this installation, generated once on first start and sent
-            with every metrics push.
-          example: "ad9f6060-622e-4b62-b00c-fdfb760f3bae"
-        appVersion:
-          type: string
-          description: Current application version for metrics tagging.
-          example: "1.0.0"
+          enum: ["false"]
+          description: Always `"false"`.
       example:
-        enableMetricCollection: "true"
-        pushIntervalMs: "60000"
-        serverUrl: "https://metrics-collector.example.com/collect-metrics"
-        apiKey: "54523f794e23d96e"
-        appVersion: "1.0.0"
+        enableMetricCollection: "false"
 
     # Feature Flags Schema
     FeatureFlag:
@@ -44471,7 +44421,7 @@ paths:
                     example: true
                   telemetry:
                     type: boolean
-                    description: Whether this deployment records telemetry, so the sign-up page shows what creating a workspace shares with PipesHub
+                    description: Whether this deployment records usage data, so the sign-up page shows what creating a workspace shares with PipesHub
                     example: true
         '400':
           $ref: '#/components/responses/XssRejected'
@@ -45566,7 +45516,7 @@ paths:
                   type: boolean
                   description: |
                     True when the admin ticked "Don't email me" in the sign-up notice. Recorded on the
-                    workspace-created telemetry event so PipesHub does not email them; any other value is ignored.
+                    workspace-created usage event so PipesHub does not email them; any other value is ignored.
                 sendEmail:
                   type: boolean
                   description: When true, an account-creation mail is sent to `contactEmail` after the org is created.
@@ -89323,17 +89273,15 @@ paths:
     get:
       tags:
         - Metrics Collection
-      summary: Get metrics collection configuration
+      summary: Get whether usage data is collected
       description: |
-        Retrieve the current metrics collection configuration including:
-        - Whether collection is enabled
-        - Push interval settings
-        - Server URL configuration
-        - Instance identification
+        Whether this deployment collects usage data, as the Data Collection section of the settings page reads it.
 
-        The stored object is returned decrypted and as it is: every value is a string (the
-        write routes store the switch and the interval in their string form), and `{}` is
-        returned when nothing has been stored. The query string is not read.
+        A build without usage data collection always answers `"enableMetricCollection": "false"`
+        (`DataCollectionStatus`), whatever was stored, and none of the other Data Collection routes
+        exist there (they answer `404`). A build with it
+        answers the stored setting instead, and its API reference describes that answer. The query
+        string is not read.
 
         **Admin Access Required:** This endpoint requires administrator privileges.
       operationId: getMetricsCollection
@@ -89342,17 +89290,11 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: Metrics configuration retrieved successfully
+          description: The Data Collection setting
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MetricsCollectionConfig'
-              example:
-                enableMetricCollection: "true"
-                pushIntervalMs: "60000"
-                serverUrl: "https://metrics-collector.example.com/collect-metrics"
-                apiKey: "54523f794e23d96e"
-                appVersion: "1.0.0"
+                $ref: '#/components/schemas/DataCollectionStatus'
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -89366,102 +89308,6 @@ paths:
             Forbidden - Admin access required
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/toggle:
-    put:
-      tags:
-        - Metrics Collection
-      summary: Enable or disable metrics collection
-      description: |
-        Toggle the master switch for metrics collection.
-
-        **When Enabled:**
-        - Application metrics are collected in the background
-        - Metrics are pushed to the configured server at regular intervals
-        - Activity counters track API usage patterns
-
-        **When Disabled:**
-        - No metrics are collected or stored
-        - No data is sent to the metrics server
-        - Existing scheduled push jobs are stopped
-
-        The value is stored as the string `"true"` or `"false"`; the other stored keys are
-        kept. Body fields other than `enableMetricCollection` are dropped by the validator.
-
-        **Admin Access Required:** This endpoint requires administrator privileges.
-      operationId: toggleMetricsCollection
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - enableMetricCollection
-              properties:
-                enableMetricCollection:
-                  type: boolean
-                  description: |
-                    Set to true to enable metrics collection, false to disable. A JSON boolean
-                    only: the string form the store holds (`"true"`) and `null` are refused.
-                  example: true
-            examples:
-              enable:
-                summary: Enable metrics collection
-                value:
-                  enableMetricCollection: true
-              disable:
-                summary: Disable metrics collection
-                value:
-                  enableMetricCollection: false
-      responses:
-        '200':
-          description: Metrics collection toggled successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: "Metrics collection toggled successfully"
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `enableMetricCollection` is missing or is not a boolean.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized - Valid authentication required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -90151,167 +89997,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No Slack bot config has this id, including one already deleted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/pushInterval:
-    patch:
-      tags:
-        - Configuration Manager
-      summary: Set metrics push interval
-      description: |
-        Configure the interval, in milliseconds, for pushing metrics to the collection
-        server. The number is stored in its string form (`300000.5` is stored as
-        `"300000.5"`); there is no lower or upper bound and fractions are accepted. The other
-        stored keys are kept. Body fields other than `pushIntervalMs` are dropped by the
-        validator.
-      operationId: setMetricsCollectionPushInterval
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [pushIntervalMs]
-              properties:
-                pushIntervalMs:
-                  type: number
-                  description: Push interval in milliseconds. A JSON number; a numeric string or `null` is refused.
-                  example: 300000
-      responses:
-        '200':
-          description: Push interval updated
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: Metrics collection push interval set successfully
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `pushIntervalMs` is missing or is not a number.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/serverUrl:
-    patch:
-      tags:
-        - Configuration Manager
-      summary: Set metrics remote server URL
-      description: |
-        Configure the remote server URL for metrics collection. The value is stored as sent
-        (after the request-wide trim); the other stored keys are kept. Body fields other than
-        `serverUrl` are dropped by the validator.
-      operationId: setMetricsCollectionRemoteServer
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [serverUrl]
-              properties:
-                serverUrl:
-                  type: string
-                  format: uri
-                  pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
-                  description: |
-                    An absolute URL: anything the WHATWG `URL` parser accepts, so it must start
-                    with a scheme. Any scheme is accepted, not only `http(s)`.
-                  example: "https://metrics-collector.example.com/collect-metrics"
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [serverUrl]
-              properties:
-                serverUrl:
-                  type: string
-                  format: uri
-                  pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
-                  description: |
-                    An absolute URL: anything the WHATWG `URL` parser accepts, so it must start
-                    with a scheme. Any scheme is accepted, not only `http(s)`.
-                  example: "https://metrics-collector.example.com/collect-metrics"
-      responses:
-        '200':
-          description: Server URL updated
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: Metrics collection remote server set successfully
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `serverUrl` is missing, is not a string, or is not an absolute URL.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
           content:
             application/json:
               schema:

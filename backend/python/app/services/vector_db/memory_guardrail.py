@@ -22,6 +22,7 @@ import math
 import os
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.periodic import run_periodic
 from app.services.vector_db.qdrant.memory_sizing import (
     MIN_INDEX_BYTES_TO_WARN,
@@ -29,15 +30,6 @@ from app.services.vector_db.qdrant.memory_sizing import (
     STATUS_INSUFFICIENT,
     STATUS_OK,
     STATUS_UNKNOWN,
-)
-from app.telemetry.modules.vector_memory_metrics import (
-    VECTOR_DB_MEMORY_AVAILABLE,
-    VECTOR_DB_MEMORY_INDEX,
-    VECTOR_DB_MEMORY_INSUFFICIENT,
-    VECTOR_DB_MEMORY_NEEDED,
-    VECTOR_DB_MEMORY_POINTS,
-    VECTOR_DB_MEMORY_WRITE_INSUFFICIENT,
-    VECTOR_DB_MEMORY_WRITE_NEEDED,
 )
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
@@ -214,25 +206,18 @@ class MemoryGuardrail:
         self._failing = True
 
     def _export(self, report: VectorDBMemoryReport) -> None:
-        VECTOR_DB_MEMORY_NEEDED.set(self._store, value=float(report.needed_bytes))
-        VECTOR_DB_MEMORY_INDEX.set(self._store, value=float(report.index_bytes))
-        VECTOR_DB_MEMORY_POINTS.set(self._store, value=float(report.points))
-        VECTOR_DB_MEMORY_INSUFFICIENT.set(
-            self._store, value=1.0 if report.status == STATUS_INSUFFICIENT else 0.0
+        platform_events.emit(
+            "vector_db.memory.reported",
+            store=self._store,
+            needed_bytes=report.needed_bytes,
+            index_bytes=report.index_bytes,
+            points=report.points,
+            insufficient=report.status == STATUS_INSUFFICIENT,
+            available_bytes=report.available_bytes,
+            available_source=report.available_source,
+            write_needed_bytes=report.write_needed_bytes,
+            write_insufficient=report.write_status == STATUS_INSUFFICIENT,
         )
-        if report.write_needed_bytes is not None:
-            VECTOR_DB_MEMORY_WRITE_NEEDED.set(self._store, value=float(report.write_needed_bytes))
-        VECTOR_DB_MEMORY_WRITE_INSUFFICIENT.set(
-            self._store, value=1.0 if report.write_status == STATUS_INSUFFICIENT else 0.0
-        )
-        # The source can change between reports (a limit set, a telemetry read
-        # failing), so drop the old series rather than leave two.
-        VECTOR_DB_MEMORY_AVAILABLE.clear()
-        if report.available_bytes is not None:
-            VECTOR_DB_MEMORY_AVAILABLE.set(
-                self._store, report.available_source or "unknown", value=float(report.available_bytes)
-            )
-
 
 async def check_once(
     guard: MemoryGuardrail,

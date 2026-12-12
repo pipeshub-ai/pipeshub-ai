@@ -1,8 +1,8 @@
 """Edition constants that must stay import-free.
 
-This is the only edition switch that ``app.telemetry`` may import: the metrics
-backend is chosen at import time, and ``app.edition_config`` pulls in routers
-that import telemetry, so importing it from there would cycle.
+Read by file path from ``backend/db``, and at import time by plug-ins that pick
+their behaviour before anything else loads; ``app.edition_config`` pulls in
+routers, so neither can import that.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -11,16 +11,25 @@ if TYPE_CHECKING:  # annotations only: nothing is imported at run time
     from app.config.configuration_service import ConfigurationService
     from app.config.providers.postgres_store import PostgresKeyValueStore
 
-# Used when TELEMETRY_COLLECTION_FLAG is unset.
-TELEMETRY_DEFAULT_ENABLED = True
+# Whether usage data collection is on when the deployment's flag is unset.
+USAGE_DATA_DEFAULT_ENABLED = True
 
 # The admin's Data Collection switch before an admin has set it.
 METRICS_CONSENT_DEFAULT = True
 
-# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: telemetry records
+# Whether recording waits for the admin's Data Collection switch as well as the flag.
+COLLECTION_NEEDS_CONSENT = False
+
+# Where usage data is pushed when the stored settings name no other place.
+DEFAULT_METRICS_PUSH_URL = "https://metrics-collector.intellysense.com/collect-metrics"
+
+# The admin's Data Collection switch before an admin has set it.
+METRICS_CONSENT_DEFAULT = True
+
+# Whether recording waits for the admin's Data Collection switch as well as the flag. Off here: recording happens
 # whenever the flag allows it, and the switch only decides whether the pusher sends. When on, it covers everything
 # recorded through ``METRICS_BACKEND`` and the event buffer, operational counters such as
-# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (``app.telemetry.ops_exporter``)
+# ``pipeshub_org_context_violations_total`` included; the operators' ``/metrics`` (the plug-in's ``ops_exporter``)
 # keeps its own registry and is not affected.
 COLLECTION_NEEDS_CONSENT = False
 

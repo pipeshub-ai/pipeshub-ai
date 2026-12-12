@@ -445,7 +445,7 @@ async def test_the_factory_logs_no_emoji(caplog, factory_logger, store) -> None:
     with patch.dict(os.environ, {"DATA_STORE": store}), \
          patch("app.edition_services.ArangoHTTPProvider", return_value=provider), \
          patch("app.edition_services.Neo4jProvider", return_value=provider), \
-         patch("app.services.graph_db.graph_db_provider_factory.instrument_store", side_effect=lambda p, _: p):
+         patch("app.services.graph_db.graph_db_provider_factory.announce_store_calls", side_effect=lambda p, _: p):
         assert await GraphDBProviderFactory.create_provider(factory_logger, MagicMock()) is provider
 
     lines = [r.getMessage() for r in caplog.records if r.name == FACTORY_LOGGER]

@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from app import platform_events
 from app.config.constants.arangodb import AppStatus, CollectionNames, PermissionModel
 from app.connectors.core.base.connector.connector_service import (
     ConnectorSyncSkippedError,
@@ -44,6 +45,7 @@ from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSy
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.run_context import (
     GraphTimeoutBudget,
+    RecordOutcome,
     SyncRunStats,
     bind_run_stats,
     bind_timeout_budget,
@@ -65,9 +67,9 @@ from app.core.org_jobs import for_each_org
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.permissions.structure_generation import note_structure_change
 from app.services.rate_budget import RatePriority, budget_scope
-from app.telemetry.modules.activity_metrics import record_service_activity
 from app.utils import error_class
 from app.utils.logging_fields import bind_log_fields, log_event, reset_log_fields
+from app.utils.request_context import current_request_id
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -1073,6 +1075,31 @@ def _stop_cause(lease: SyncLease | None, coordinator: SyncCoordinator | None, *,
 _START_STATUS_TRIES = 3
 
 
+def _announce_sync_end(
+    connector: "BaseConnector", connector_id: str, sync_type: str, outcome: SyncRunOutcome, *,
+    cut_short: bool, seconds: float, stats: SyncRunStats, error: BaseException | None,
+) -> None:
+    """Announce how a sync run ended; a run the connector declined to start is not one."""
+    if outcome is SyncRunOutcome.SKIPPED or not platform_events.has_listeners("connector.sync.completed"):
+        return
+    failed = outcome in (SyncRunOutcome.FAILED, SyncRunOutcome.STOPPED)
+    name = getattr(getattr(connector, "connector_name", None), "value", None)
+    platform_events.emit(
+        "connector.sync.completed",
+        org_id=getattr(getattr(connector, "data_entities_processor", None), "org_id", None),
+        connector=name if isinstance(name, str) else "unknown",
+        connector_id=connector_id,
+        sync_kind=sync_type,
+        outcome="failure" if failed else "partial" if cut_short else "success",
+        duration_seconds=seconds,
+        records_created=stats.records[RecordOutcome.NEW],
+        records_updated=stats.records[RecordOutcome.UPDATED],
+        records_deleted=stats.records[RecordOutcome.DELETED],
+        error_class=(error_class.classify_error(error) if error is not None else "cancelled") if failed else None,
+        request_id=current_request_id(),
+    )
+
+
 async def run_sync_task(
     connector: "BaseConnector",
     connector_id: str,
@@ -1161,7 +1188,7 @@ async def run_sync_task(
                 hint="every write to this connector's app document fails: re-run the schema migration or fix the document",
             )
             name = getattr(getattr(connector, "connector_name", None), "value", None)
-            record_service_activity("connector_service", "sync_start_not_recorded", connector=name if isinstance(name, str) else "unknown", status="failed")
+            platform_events.emit("connector.sync.start_not_recorded", connector=name if isinstance(name, str) else "unknown")
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
@@ -1284,6 +1311,10 @@ async def run_sync_task(
             "full_sync_cut_short": full_sync_cut_short or None,
             **run_stats.end_fields(),
         }
+        _announce_sync_end(
+            connector, connector_id, sync_type, outcome, cut_short=full_sync_cut_short,
+            seconds=time.monotonic() - start, stats=run_stats, error=error,
+        )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         if error is not None:
             error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)

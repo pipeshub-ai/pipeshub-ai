@@ -1,0 +1,8 @@
+{
+  "name": "pxh-ci-license-checker",
+  "private": true,
+  "description": "CI's Node licence scanner (license-scan.yml), installed with npm ci from this lock.",
+  "dependencies": {
+    "license-checker-rseidelsohn": "4.4.2"
+  }
+}

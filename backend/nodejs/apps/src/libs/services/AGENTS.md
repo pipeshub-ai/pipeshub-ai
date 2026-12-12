@@ -1,6 +1,6 @@
 # Node logger and log redaction — agent guide
 
-This guide covers only the Node logger (`logger.service.ts`) and the redaction it applies (`../utils/log-redaction.utils.ts`). Read it before you change either file, add a typed log field, or change what is redacted. The other services in this folder (Kafka, Redis, Mongo, telemetry, …) are not covered here.
+This guide covers only the Node logger (`logger.service.ts`) and the redaction it applies (`../utils/log-redaction.utils.ts`). Read it before you change either file, add a typed log field, or change what is redacted. The other services in this folder (Kafka, Redis, Mongo, …) are not covered here.
 
 Repo-wide rules are in the root [AGENTS.md](../../../../../../AGENTS.md); read its "Logging and errors" section first. The parent guide [libs/AGENTS.md](../AGENTS.md) covers errors and calls to other services, and [middlewares/AGENTS.md](../middlewares/AGENTS.md) the access line and the error line. The logging contract is [docs/logging.md](../../../../../../docs/logging.md): ["Line shape"](../../../../../../docs/logging.md#line-shape), ["Field values in text"](../../../../../../docs/logging.md#field-values-in-text), ["Redaction"](../../../../../../docs/logging.md#redaction), ["Personal data"](../../../../../../docs/logging.md#personal-data) and ["Conventions"](../../../../../../docs/logging.md#conventions).
 
