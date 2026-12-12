@@ -1,0 +1,40 @@
+
+<--- Last few GCs --->
+
+[34312:0xc7740c000]       16 ms: Mark-Compact 15.7 (24.7) -> 15.6 (32.5) MB, pooled: 0 MB, 3.83 / 0.00 ms  (+ 0.2 ms in 5 steps since start of marking, biggest step 0.1 ms, walltime since start of marking 5 ms) (average mu = 0.701, current mu = 0.701) all[34312:0xc7740c000]       19 ms: Mark-Compact 19.4 (36.3) -> 19.4 (36.3) MB, pooled: 0 MB, 1.83 / 0.00 ms  (average mu = 0.646, current mu = 0.405) allocation failure; scavenge might not succeed
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x100d09aec node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 2: 0x100f5c314 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 3: 0x1011bb700 v8::internal::Heap::stack() [/usr/local/bin/node]
+ 4: 0x1011b95e8 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/usr/local/bin/node]
+ 5: 0x1011ae110 v8::internal::HeapAllocator::AllocateRawWithRetryOrFailSlowPath(int, v8::internal::AllocationType, v8::internal::AllocationOrigin, v8::internal::AllocationAlignment) [/usr/local/bin/node]
+ 6: 0x101179778 v8::internal::FactoryBase<v8::internal::Factory>::NewFixedArray(int, v8::internal::AllocationType) [/usr/local/bin/node]
+ 7: 0x10137056c v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleySmiElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)1>>::ConvertElementsWithCapacity(v8::internal::DirectHandle<v8::internal::JSObject>, v8::internal::DirectHandle<v8::internal::FixedArrayBase>, v8::internal::ElementsKind, unsigned int, unsigned int, unsigned int) [/usr/local/bin/node]
+ 8: 0x1013703c0 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleySmiElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)1>>::GrowCapacityAndConvertImpl(v8::internal::DirectHandle<v8::internal::JSObject>, unsigned int) [/usr/local/bin/node]
+ 9: 0x101370120 v8::internal::(anonymous namespace)::ElementsAccessorBase<v8::internal::(anonymous namespace)::FastHoleySmiElementsAccessor, v8::internal::(anonymous namespace)::ElementsKindTraits<(v8::internal::ElementsKind)1>>::SetLengthImpl(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int, v8::internal::DirectHandle<v8::internal::FixedArrayBase>) [/usr/local/bin/node]
+10: 0x1014f5290 v8::internal::JSArray::SetLength(v8::internal::DirectHandle<v8::internal::JSArray>, unsigned int) [/usr/local/bin/node]
+11: 0x10134fa88 v8::internal::ArrayConstructInitializeElements(v8::internal::DirectHandle<v8::internal::JSArray>, v8::internal::Arguments<(v8::internal::ArgumentsType)1>*) [/usr/local/bin/node]
+12: 0x101611144 v8::internal::Runtime_NewArray(int, unsigned long*, v8::internal::Isolate*) [/usr/local/bin/node]
+13: 0x101c76234 Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit [/usr/local/bin/node]
+14: 0x101d695a8 Builtins_ConstructHandler [/usr/local/bin/node]
+15: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+16: 0x101bd68cc Builtins_JSEntryTrampoline [/usr/local/bin/node]
+17: 0x101bd6570 Builtins_JSEntry [/usr/local/bin/node]
+18: 0x1010ff8f0 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+19: 0x1010ffeb4 v8::internal::Execution::CallScript(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::JSFunction>, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>) [/usr/local/bin/node]
+20: 0x100f62714 v8::Script::Run(v8::Local<v8::Context>, v8::Local<v8::Data>) [/usr/local/bin/node]
+21: 0x100cf2870 node::contextify::ContextifyScript::EvalMachine(v8::Local<v8::Context>, node::Environment*, long long, bool, bool, bool, v8::MicrotaskQueue*, v8::FunctionCallbackInfo<v8::Value> const&) [/usr/local/bin/node]
+22: 0x100cf2214 node::contextify::ContextifyScript::RunInContext(v8::FunctionCallbackInfo<v8::Value> const&) [/usr/local/bin/node]
+23: 0x101bda818 Builtins_CallApiCallbackGeneric [/usr/local/bin/node]
+24: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+25: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+26: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+27: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+28: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+29: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+30: 0x101bd8bec Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+31: 0x101bd68cc Builtins_JSEntryTrampoline [/usr/local/bin/node]
+32: 0x101bd6570 Builtins_JSEntry [/usr/local/bin/node]
