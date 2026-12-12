@@ -100,6 +100,46 @@ async def test_a_plain_tree_past_the_work_bound_is_complete(store: PgStore, monk
     await drivers.check_narrow_searches_by_access_path(store, sizes=(450,))
 
 
+async def test_the_walk_marks_a_child_with_a_second_hierarchy_parent_as_shared(store: PgStore) -> None:
+    """``CHILDREN_OPEN_SHARED`` (what the bounded walk charges by): only the child that another node also holds under it is ``shared``; the others of the same parent are not."""
+    import os
+
+    import asyncpg
+
+    from app.services.graph_db.postgres import access
+    from tests.integration.graph_db import restricted_page_support as rp
+    from tests.integration.graph_db.record_filter_driver_support import _path_world
+
+    if not os.environ.get("PG_ADMIN_URL"):
+        pytest.skip("PG_ADMIN_URL is not set: the test writes a second parent edge as the administrator")
+    w = _path_world("space", 4, set(), 0)
+    await store.load(w)
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        org = store.org(rp.ORG)
+        space = await con.fetchval("SELECT from_id FROM graph.edges WHERE org_id = $1 AND coll = 'nodeRelations' AND from_coll = 'recordGroups' LIMIT 1", org)
+        first = await con.fetchval("SELECT min(to_id) FROM graph.edges WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2", org, space)
+        await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT org_id, coll, from_coll, 'zz-other-group', to_coll, to_id, 'zz-' || ekey, doc FROM graph.edges
+            WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, first)
+        # another in-edge of a child is not a second hierarchy parent when it is of another relationship type, or of another collection
+        others = sorted(r["to_id"] for r in await con.fetch("SELECT to_id FROM graph.edges WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2", org, space))[1:3]
+        await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT org_id, coll, from_coll, 'zz-other-group', to_coll, to_id, 'zz-type-' || ekey, jsonb_set(doc, '{relationshipType}', '"LINKED_TO"') FROM graph.edges
+            WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, others[0])
+        await con.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT org_id, 'recordLinks', from_coll, 'zz-other-group', to_coll, to_id, 'zz-coll-' || ekey, doc FROM graph.edges
+            WHERE org_id = $1 AND coll = 'nodeRelations' AND from_id = $2 AND to_id = $3""", org, space, others[1])
+        with store.scope(rp.ORG):
+            rows = await store.provider._q(lambda tx: tx.fetch(access.CHILDREN_OPEN_SHARED, org, ["recordGroups"], [space], access._HIER_TYPES, 100), None)
+        assert {r["to_id"]: r["shared"] for r in rows if r["to_coll"] == "records"} == {rid: rid == first for rid in {r["to_id"] for r in rows if r["to_coll"] == "records"}}
+        assert len(rows) == 4 and sum(r["shared"] for r in rows) == 1
+    finally:
+        await con.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_id = 'zz-other-group'", store.org(rp.ORG))
+        await con.close()
+        await store.clear(w)
+
+
 async def test_a_reach_wider_than_the_answer_is_complete(store: PgStore) -> None:
     await drivers.check_a_reach_wider_than_the_answer_is_complete(store)
 
