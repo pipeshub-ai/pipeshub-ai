@@ -2058,6 +2058,55 @@ describe('OrgController - additional coverage', () => {
       ).to.include('entity')
     })
 
+    for (const [label, svg] of [
+      ['one inside a comment, bound before the real one', '<!DOCTYPE svg [<!-- <!ENTITY js "safe"> --><!ENTITY js "javascript">]><svg><a href="&js;:x"/></svg>'],
+      ['a value too long to read', `<!DOCTYPE svg [<!ENTITY js "javascript${' '.repeat(10001)}">]><svg><a href="&js;:x"/></svg>`],
+      ['a parameter entity that declares another', `<!DOCTYPE svg [<!ENTITY % p "<!ENTITY js 'javascript'>"> %p;]><svg><a href="&js;:x"/></svg>`],
+      ['a value that expands to markup', '<!DOCTYPE svg [<!ENTITY s "&#x3C;script&#x3E;alert(1)&#x3C;/script&#x3E;">]><svg>&s;</svg>'],
+    ] as const) {
+      it(`refuses an entity declaration with ${label}`, () => {
+        expect(refusal(svg)).to.match(/entity|javascript:/)
+      })
+    }
+
+    it('refuses an SVG in UTF-16, whose bytes would read as text with NULs', () => {
+      const svgBuffer = Buffer.from('﻿<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 'utf16le')
+      try {
+        ;(controller as any).validateSVG(svgBuffer)
+        expect.fail('accepted a UTF-16 SVG')
+      } catch (error: any) {
+        expect(error).to.be.instanceOf(BadRequestError)
+        expect(error.message).to.include('UTF-8')
+      }
+    })
+
+    it('refuses an SVG that declares an encoding other than UTF-8', () => {
+      expect(refusal('<?xml version="1.0" encoding="ISO-2022-JP"?><svg/>')).to.include('UTF-8')
+    })
+
+    for (const [label, svg] of [
+      ['an svg: prefix', '<svg xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>'],
+      ['another prefix bound to SVG', '<svg xmlns:foo="http://www.w3.org/2000/svg"><foo:script>alert(1)</foo:script></svg>'],
+      ['an XHTML prefix inside foreignObject', '<svg><foreignObject><xhtml:script xmlns:xhtml="http://www.w3.org/1999/xhtml">alert(1)</xhtml:script></foreignObject></svg>'],
+    ] as const) {
+      it(`refuses a script element with ${label}`, () => {
+        expect(refusal(svg)).to.match(/script|foreignObject/)
+      })
+    }
+
+    it('refuses a prefixed iframe and any foreignObject', () => {
+      expect(refusal('<svg><h:iframe xmlns:h="http://www.w3.org/1999/xhtml" src="https://example.com"/></svg>')).to.include('iframe')
+      expect(refusal('<svg><foreignObject><p xmlns="http://www.w3.org/1999/xhtml">hi</p></foreignObject></svg>')).to.include('foreignObject')
+    })
+
+    it('accepts a UTF-8 BOM, a UTF-8 declaration and an editor DOCTYPE with a comment', () => {
+      const svg =
+        '﻿<?xml version="1.0" encoding="UTF-8"?>' +
+        '<!DOCTYPE svg [<!-- exported --><!ENTITY ns_svg "http://www.w3.org/2000/svg">]>' +
+        '<svg xmlns="&ns_svg;"><desc>No script; onload is just a word</desc></svg>'
+      ;(controller as any).validateSVG(Buffer.from(svg, 'utf8'))
+    })
+
     it('accepts CSS in CDATA and text that looks like markup or a CSS url()', () => {
       const svg =
         '<svg><style><![CDATA[rect{fill:url(#g)} /* url(data:x) */]]></style>' +

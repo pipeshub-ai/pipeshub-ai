@@ -46010,7 +46010,10 @@ paths:
               in an attribute, CSS url() or @import other than PNG, JPEG, GIF or WebP images, entities that expand past
               2,000,000 characters, entity declarations built from other entities, iframe/object/embed tags).
               CSS is read from style elements and attributes with comments and escapes resolved. An SVG over
-              1,000,000 characters, or with a tag whose attribute values are not quoted, is refused.
+              1,000,000 characters, or with a tag whose attribute values are not quoted, is refused. Script
+              elements are refused in any namespace (svg:script, xhtml:script), as are foreignObject, files
+              not encoded as UTF-8, and entity declarations that are parameter entities, hold markup, are over
+              10,000 characters or sit outside the DOCTYPE.
 
             The upload is checked before the admin check, so a non-admin also gets this 400 for a bad upload.
 

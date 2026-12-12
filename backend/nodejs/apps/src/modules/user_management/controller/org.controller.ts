@@ -136,6 +136,23 @@ const SVG_ENTITY_DECLARATION =
 const SVG_REFERENCE =
   /&(#x0*[0-9a-f]{1,6}|#0*[0-9]{1,7}|[a-z_][\w.:-]{0,199});?/gi;
 const SVG_REFERENCE_START = /&(?:#|[a-z_:])/i;
+const SVG_COMMENT = /<!--[\s\S]*?-->/g;
+const SVG_DTD_SUBSET = /<!DOCTYPE[^[>]*\[([\s\S]*?)\]\s*>/i;
+const SVG_ENTITY_KEYWORD = /<!ENTITY/gi;
+// Any namespace prefix: <svg:script> and <xhtml:script> run like <script>.
+const SVG_PREFIX = String.raw`(?:[^\s<>:/!?=]+:)?`;
+const SVG_SCRIPT_ELEMENT = new RegExp(
+  String.raw`<\/?\s*${SVG_PREFIX}(?:script|handler)[\s/>]`,
+  'i',
+);
+const SVG_EMBEDDING_ELEMENT = new RegExp(
+  String.raw`<\s*${SVG_PREFIX}(?:iframe|object|embed)[\s/>]`,
+  'i',
+);
+const SVG_FOREIGN_OBJECT = new RegExp(
+  String.raw`<\s*${SVG_PREFIX}foreignObject[\s/>]`,
+  'i',
+);
 const XML_PREDEFINED_ENTITIES = new Map([
   ['amp', '&'],
   ['lt', '<'],
@@ -158,7 +175,10 @@ const SVG_MAX_EXPANDED_CHARACTERS = 2_000_000;
 const SVG_INERT_MARKUP =
   /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE[^[>]*(?:\[[\s\S]*?\])?\s*>/gi;
 const SVG_CDATA = /<!\[CDATA\[([\s\S]*?)\]\]>/g;
-const SVG_STYLE_ELEMENT = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+const SVG_STYLE_ELEMENT = new RegExp(
+  String.raw`<${SVG_PREFIX}style\b[^>]*>([\s\S]*?)<\/${SVG_PREFIX}style\s*>`,
+  'gi',
+);
 const SVG_TAG_START = /<[a-z_]/gi;
 const SVG_TAG =
   /<[a-z_][\w:.-]*(?:\s+[^\s=>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*\/?>/gi;
@@ -182,6 +202,39 @@ function svgCharacter(ref: string): string | undefined {
   return code <= 0x10ffff ? String.fromCodePoint(code) : '';
 }
 
+const SVG_ENCODING_DECLARATION =
+  /^\uFEFF?<\?xml[^>]{0,200}?\bencoding\s*=\s*["']([^"']{0,40})["']/i;
+
+/**
+ * The file as UTF-8 text. A browser decodes a UTF-16 or other non-UTF-8 file
+ * by its BOM or declaration, where the UTF-8 reading the checks use would
+ * hide markup between NULs, so any other encoding is refused.
+ */
+function svgUtf8Text(buffer: Buffer): string {
+  const utf16Or32 =
+    (buffer[0] === 0xfe && buffer[1] === 0xff) ||
+    (buffer[0] === 0xff && buffer[1] === 0xfe) ||
+    (buffer[0] === 0x00 && buffer[1] === 0x00);
+  let text: string | undefined;
+  if (!utf16Or32 && !buffer.includes(0)) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    } catch {
+      text = undefined;
+    }
+  }
+  const declared = text
+    ? SVG_ENCODING_DECLARATION.exec(text)?.[1]?.toLowerCase()
+    : undefined;
+  if (
+    text === undefined ||
+    (declared !== undefined && declared !== 'utf-8' && declared !== 'us-ascii')
+  ) {
+    throw new BadRequestError('SVG file must be UTF-8 encoded');
+  }
+  return text;
+}
+
 // The ASCII whitespace and control characters a browser skips inside a scheme.
 const withoutSkippedCharacters = (text: string): string =>
   // eslint-disable-next-line no-control-regex
@@ -201,9 +254,21 @@ class SvgUrlReader {
   private expanded = 0;
 
   constructor(svg: string) {
-    for (const [, parameter, name, double, single] of svg.matchAll(
-      SVG_ENTITY_DECLARATION,
-    )) {
+    // Declarations count only inside the DTD, read after comments are gone;
+    // one this pattern cannot read whole is refused, never skipped.
+    const uncommented = svg.replace(SVG_COMMENT, '');
+    const subset = SVG_DTD_SUBSET.exec(uncommented)?.[1] ?? '';
+    const declarations = Array.from(subset.matchAll(SVG_ENTITY_DECLARATION));
+    if (
+      declarations.length !==
+        (uncommented.match(SVG_ENTITY_KEYWORD) ?? []).length ||
+      declarations.some(([, parameter]) => parameter)
+    ) {
+      throw new BadRequestError(
+        'SVG file contains an entity declaration that cannot be checked (a parameter entity, a value over 10,000 characters or one outside the DOCTYPE), which is not allowed for security reasons',
+      );
+    }
+    for (const [, , name, double, single] of declarations) {
       // Character references in a value are expanded when it is declared;
       // any reference left after that would nest.
       const value = (double ?? single ?? '').replace(
@@ -216,13 +281,20 @@ class SvgUrlReader {
           'SVG file contains an entity declaration built from other entities, which is not allowed for security reasons',
         );
       }
+      // Expanded in content, a value holding markup would add elements
+      // (a <script>) that the checks on the file text never see.
+      if (value.includes('<')) {
+        throw new BadRequestError(
+          'SVG file contains an entity declaration whose value holds markup, which is not allowed for security reasons',
+        );
+      }
       // XML binds the first declaration of a name; later ones are ignored.
-      if (!parameter && name && !this.entities.has(name)) {
+      if (name && !this.entities.has(name)) {
         this.entities.set(name, value);
       }
     }
 
-    const markup = svg.replace(SVG_INERT_MARKUP, '');
+    const markup = uncommented.replace(SVG_INERT_MARKUP, '');
     const styles = Array.from(markup.matchAll(SVG_STYLE_ELEMENT), ([, css]) =>
       (css ?? '').replace(SVG_CDATA, '$1'),
     );
@@ -338,7 +410,7 @@ export class OrgController {
         throw new BadRequestError('SVG file is too large (max 10MB)');
       }
 
-      const svgString = svgBuffer.toString('utf-8');
+      const svgString = svgUtf8Text(svgBuffer);
 
       // Checking only a prefix would store whatever follows it unchecked, so a
       // longer file is refused; the cap keeps the bounded patterns cheap.
@@ -353,13 +425,8 @@ export class OrgController {
       // Use limited quantifiers [^>]{0,10000} to prevent ReDoS attacks
       // Check for dangerous patterns - throw error if found
 
-      // Check for script tags (opening, closing, or incomplete)
-      const scriptTagPattern = /<[\s]*script[^>]{0,10000}>/gi;
-      const scriptClosingPattern = /<\/[\s]*script[^>]{0,10000}>/gi;
-      if (
-        scriptTagPattern.test(checkString) ||
-        scriptClosingPattern.test(checkString)
-      ) {
+      // Script elements, opening or closing, in any namespace.
+      if (SVG_SCRIPT_ELEMENT.test(checkString)) {
         throw new BadRequestError(
           'SVG file contains script tags which are not allowed for security reasons',
         );
@@ -404,17 +471,15 @@ export class OrgController {
         );
       }
 
-      // Check for iframe, object, embed tags
-      const iframePattern = /<[\s]*iframe[^>]{0,10000}>/gi;
-      const objectPattern = /<[\s]*object[^>]{0,10000}>/gi;
-      const embedPattern = /<[\s]*embed[^>]{0,10000}>/gi;
-      if (
-        iframePattern.test(checkString) ||
-        objectPattern.test(checkString) ||
-        embedPattern.test(checkString)
-      ) {
+      if (SVG_EMBEDDING_ELEMENT.test(checkString)) {
         throw new BadRequestError(
           'SVG file contains iframe, object, or embed tags which are not allowed for security reasons',
+        );
+      }
+      // HTML inside a logo has no use and many ways to run script.
+      if (SVG_FOREIGN_OBJECT.test(checkString)) {
+        throw new BadRequestError(
+          'SVG file contains a foreignObject element (embedded HTML), which is not allowed for security reasons',
         );
       }
 
