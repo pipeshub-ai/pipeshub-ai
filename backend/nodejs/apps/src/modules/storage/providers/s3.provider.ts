@@ -7,6 +7,7 @@ import {
   createS3Service as buildS3Service,
   type S3Service,
   type S3ServiceConfig,
+  resolveStorageS3Endpoint,
 } from './s3-client';
 import { StorageServiceInterface } from '../services/storage.service';
 import {
@@ -826,7 +827,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    * purge take their safe re-list path. See `probeConditionalSupport`.
    */
   async conditionalCapabilities(): Promise<ConditionalCapabilities> {
-    const memoKey = `${process.env.AWS_ENDPOINT_URL_S3 ?? ''}|${this.bucketName}`;
+    const memoKey = `${resolveStorageS3Endpoint() ?? ''}|${this.bucketName}`;
     // Never an error and never a wait without end: a probe that is denied or cannot tell answers "not supported" for a
     // while (the sweep and the purge then take their safe re-list path, as before conditional deletes existed) and is
     // asked again afterwards. Callers arriving meanwhile share the attempt in flight.

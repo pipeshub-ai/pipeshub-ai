@@ -55,8 +55,8 @@ export async function storageSettings(storageType: string, name: string): Promis
     const secretAccessKey = required('S3_SECRET');
     const endpoint = required('S3_ENDPOINT');
     if (process.env.STORAGE_IT_S3_VHOST !== '1') {
-      process.env.AWS_ENDPOINT_URL_S3 = endpoint;
-      process.env.AWS_S3_FORCE_PATH_STYLE = 'true';
+      process.env.PIPESHUB_STORAGE_S3_ENDPOINT = endpoint;
+      process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true';
     }
     await new S3Client({
       region: 'us-east-1', endpoint, forcePathStyle: true, credentials: { accessKeyId, secretAccessKey },
