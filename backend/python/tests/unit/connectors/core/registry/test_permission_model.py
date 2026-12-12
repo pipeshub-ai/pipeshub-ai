@@ -45,6 +45,7 @@ APP_LEVEL_CONNECTORS = [
     "app.connectors.sources.microsoft.outlook_individual.connector",
     "app.connectors.sources.nextcloud.connector",
     "app.connectors.sources.notion_personal.connector",
+    "app.connectors.sources.taskade.connector",
     "app.connectors.sources.slack.individual.connector",
     "app.connectors.sources.rss.connector",
 ]

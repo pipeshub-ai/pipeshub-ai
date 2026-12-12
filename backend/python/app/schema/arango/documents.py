@@ -621,7 +621,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 17
+RECORD_SCHEMA_GENERATION = 18
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 
@@ -1297,7 +1297,7 @@ record_group_schema = {
 
 # Raised by one with every change to ``record_group_schema``'s rule; applied as ``APP_SCHEMA_GENERATION`` is, so an older start cannot put a
 # narrower schema back for good (the newer process's poll widens it again). tests/unit/schema/test_record_schema_generation.py pins its hash.
-RECORD_GROUP_SCHEMA_GENERATION = 1
+RECORD_GROUP_SCHEMA_GENERATION = 2
 record_group_schema["rule"]["$comment"] = f"pipeshub-record-group-schema gen={RECORD_GROUP_SCHEMA_GENERATION}"
 
 named_entity_schema = {

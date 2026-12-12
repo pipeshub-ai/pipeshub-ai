@@ -10556,6 +10556,7 @@ components:
         - "AZURE BLOB"
         - "AZURE FILES"
         - "LINEAR"
+        - "TASKADE"
         - "ZAMMAD"
         - "ZENDESK"
         - "ZOOM"

@@ -31,6 +31,7 @@ A cell is covered when a scenario carries the tag `cell:<group>/<kind>`. Gaps ar
 | `gitlab_personal` | container | container | the whole app | `app/connectors/sources/gitlab_personal/connector.py::GitLabPersonalConnector` | writer read |
 | `notion` | container | container | workspace and team groups | `app/connectors/sources/notion/connector.py::NotionConnector._add_users_to_workspace_permissions` | writer read |
 | `notion_personal` | container | container | the whole app | `app/connectors/sources/notion_personal/connector.py::NotionPersonalConnector` | writer read |
+| `taskade` | container | container | the whole app | `app/connectors/sources/taskade/connector.py::TaskadeConnector` | writer read |
 | `localKB` | container | container | the whole app | `app/connectors/sources/localKB/connector.py::KnowledgeBaseConnector` | writer read |
 | `local_fs` | container | container | the whole app | `app/connectors/sources/local_fs/connector.py::LocalFsConnector` | writer read |
 | `local_repo` | container | container | the whole app | `app/connectors/sources/local_repo/connector.py::LocalRepoConnector` | writer read |
@@ -91,6 +92,7 @@ A cell is covered when a scenario carries the tag `cell:<group>/<kind>`. Gaps ar
 | `gitlab_personal` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
 | `notion` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
 | `notion_personal` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
+| `taskade` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
 | `localKB` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
 | `local_fs` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |
 | `local_repo` | gap | 6 | - | - | - | 3 | - | - | 3 | - | - |

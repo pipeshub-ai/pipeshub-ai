@@ -103,6 +103,7 @@ from app.connectors.sources.zoom.connector import ZoomConnector
 from app.connectors.sources.snowflake.connector import SnowflakeConnector
 from app.connectors.sources.postgres.connector import PostgreSQLConnector
 from app.connectors.sources.smb.connector import SmbConnector
+from app.connectors.sources.taskade.connector import TaskadeConnector
 
 
 if TYPE_CHECKING:
@@ -158,6 +159,7 @@ class ConnectorFactory:
         "azurefiles": AzureFilesConnector,
         "postgresql": PostgreSQLConnector,
         "linear": LinearConnector,
+        "taskade": TaskadeConnector,
         "notion": NotionConnector,
         "notionpersonal": NotionPersonalConnector,
         "zammad": ZammadConnector,
