@@ -678,6 +678,15 @@ class PlanCoverageTest(unittest.TestCase):
             gate = re.fullmatch(r"\$\{\{ matrix\.shard == (\d+) \}\}", step.get("if", ""))
             self.assertTrue(gate and int(gate.group(1)) in on_17, f"{step['name']}: runs on no PostgreSQL 17 leg of a pull request")
 
+    def test_the_marker_expression_of_the_plan_is_the_one_the_graph_step_passes(self) -> None:
+        """``SELECT`` is what ``check --collect`` collects with; the graph step must select the same cases, or the plan covers cases the job does not run (or the reverse)."""
+        steps = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["python"]["steps"] if "--pg-shard" in s.get("run", "")]
+        self.assertEqual(len(steps), 1, [s.get("name") for s in steps])
+        found = re.findall(r"""args=\(.*?\s-m\s+(?:"([^"]*)"|'([^']*)'|(\S+))""", steps[0]["run"])
+        self.assertEqual(len(found), 1, steps[0]["run"])
+        marker = next(g for g in found[0] if g)
+        self.assertEqual(shards.SELECT, ["-m", marker])
+
 
 if __name__ == "__main__":
     unittest.main()

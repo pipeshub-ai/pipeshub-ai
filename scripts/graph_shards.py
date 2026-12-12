@@ -55,10 +55,8 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_kb_delete_real_backends.py",  # 0.6 / 0.9
         # The author-filter suites #7203 added (4d325ebe0d); in the last shard, which takes every file not named, they took it past the 45-min limit.
         "tests/integration/graph_db/test_people_candidates_real_backends.py",  # 217 s on Neo4j
-        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # 153 s on Neo4j
         "tests/integration/graph_db/test_records_matching_real_backends.py",  # 80 s on Neo4j
         "tests/integration/graph_db/test_kh_author_filter_real_backends.py",  # 75 s on Neo4j
-        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # 71 s on Neo4j
     ),
     3: (
         "tests/integration/test_tool_bounds_neo4j_e2e.py",  # 5.1 / 0
@@ -70,6 +68,8 @@ NAMED: dict[int, tuple[str, ...]] = {
         "tests/integration/graph_db/test_permitted_entity_records_differential.py",  # 0.1 / 1.9
         "tests/integration/graph_db/test_record_filter_oracle_real_backends.py",  # 103 s on Neo4j
         "tests/integration/graph_db/test_people_lookup_real_backends.py",  # 96 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_driver_real_backends.py",  # shard 3 since #7870's shard 2 ran 32 min (run 48864300831); 153 s on Neo4j
+        "tests/integration/graph_db/test_record_filter_hot_unreadable_real_backends.py",  # shard 3 since #7870's shard 2 ran 32 min (run 48864300831); 71 s on Neo4j
         "tests/integration/graph_db/test_people_filter_real_backends.py",  # 65 s on Neo4j
     ),
 }
