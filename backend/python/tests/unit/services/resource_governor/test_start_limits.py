@@ -222,7 +222,7 @@ class _Script:
 @pytest.mark.parametrize("seed", range(30))
 async def test_the_first_full_sample_decides_as_if_the_looks_had_not_happened(seed: int) -> None:
     """Whatever the looks read (hot, cool, in between), the first full sample decides from the limits the pools had before
-    them: its limits and its state equal those of a governor that took no look (QA-S3P-4: no pool grows from a lower base
+    them: its limits and its state equal those of a governor that took no look (no pool grows from a lower base
     than the policy has, and none is wider than today's loop leaves it)."""
     rng = random.Random(seed)
     cpus, limit_gib = rng.choice([4.0, 8.0, 16.0]), rng.choice([6.5, 32.0])
@@ -270,7 +270,7 @@ async def test_the_looks_do_not_drain_demand() -> None:
     assert all(isinstance(d, PoolDemand) for d in original().values())
 
 
-# --- a restart into a container that is already full (V1 run 5), on a virtual clock -------------------------------------
+# --- a restart into a container that is already full (a restart loop under memory kills), on a virtual clock -------------------------------------
 
 from tests.unit.services.resource_governor.v1_restart_sim import simulate  # noqa: E402
 
@@ -326,7 +326,7 @@ HOT_WORLDS = [(start, per, relief_at) for start in (0.72, 0.80) for per in (0.3,
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("start", "per_record", "relief_at"), COOL_WORLDS)
 async def test_a_cool_start_is_never_looser_than_today_in_any_world(monkeypatch, start: float, per_record: float, relief_at: float) -> None:
-    """Memory is freed just before or after a look or the first full sample, as QA's 36 worlds did: from a cool start the pools
+    """Memory is freed just before or after a look or the first full sample, as the 36 pinned worlds do: from a cool start the pools
     are the warm start's, a look only holds them down until the first full sample, and that sample decides as it always did, so
     the peak working set is no higher, nothing is admitted that today would not admit, and nothing is killed that today survives."""
     new = await simulate(start, per_record, relief_at=relief_at, relief=4.0, horizon=150.0)
@@ -369,10 +369,10 @@ async def test_p5_adds_no_kill_in_the_36_pinned_worlds(monkeypatch, start: float
 @pytest.mark.parametrize("seed", [55021, 101, 202, 303])
 async def test_p5_kills_far_fewer_in_aggregate_and_never_kills_earlier_in_random_worlds(monkeypatch, seed: int, relief_max: float) -> None:
     """Random worlds (2 to 16 CPUs, start 0.40 to 0.99, 0.05 to 0.8 GiB per record, 8 to 90 s landing delay, memory freed at a random
-    time, early or late). The claim is aggregate, not pointwise (QA-S3P-13): the governor grows on the memory reading, so a narrow start
-    that leaves headroom can in rare worlds be grown into a kill that today's wide start avoided (3 of 8,000 in QA's sweep, against about
+    time, early or late). The claim is aggregate, not pointwise: the governor grows on the memory reading, so a narrow start
+    that leaves headroom can in rare worlds be grown into a kill that today's wide start avoided (3 of 8,000 in an offline sweep, against about
     1,000 kills P5 prevents). What is asserted per seed: P5 is killed in no more worlds than today, and the worlds it saves
-    are at least the worlds it adds. Where both die, P5 may die earlier. The hold-at-the-floor rule (QA-S3P-11: a hold must not re-arm slow
+    are at least the worlds it adds. Where both die, P5 may die earlier. The hold-at-the-floor rule (a hold must not re-arm slow
     start) is covered by its own unit tests below."""
     rng = random.Random(seed)
     saved = added = killed_new = killed_old = 0

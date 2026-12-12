@@ -1,12 +1,12 @@
 """A restart into a container that is already full, replayed against the real ``ResourceGovernor`` on a virtual clock.
 
-A process restarts into a cgroup already at ``start`` of its 6.5 GiB limit (V1 run 5: 97 % idle, 2.4 GiB to 6.5 GiB inside
+A process restarts into a cgroup already at ``start`` of its 6.5 GiB limit (a restart loop seen in a soak: 97 % idle, 2.4 GiB to 6.5 GiB inside
 75 s of every restart). Heavy-index records wait without end (the 83-part backlog). Every admitted record lands its
 working set (``per_record`` GiB) linearly over ``landing`` seconds and holds it for the whole horizon (a part takes
 minutes). Admission follows the INDEX_HEAVY limit at once: a limit only bounds new admissions, admitted work is never
 recalled. The governor is driven through its own entry points: ``_startup_brake_once`` at 1/3 and 2/3 of the first
 interval, ``_sample_once`` every interval. Demand is reported as saturated every interval, so growth is limited only by
-the policy. At ``relief_at`` another tenant of the cgroup frees ``relief`` GiB. Deterministic.
+the policy. At ``relief_at`` another process of the cgroup frees ``relief`` GiB. Deterministic.
 """
 from __future__ import annotations
 
