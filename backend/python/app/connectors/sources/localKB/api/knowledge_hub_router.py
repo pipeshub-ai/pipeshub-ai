@@ -437,7 +437,7 @@ async def _handle_get_nodes(
         # cursors do; what it carries is checked below like any request.
         bounded: BoundedCursor | None = None
         outer_ext: str | None = None
-        # Below a parent a bounded cursor is read only when the edition installs a listing hook (without one the
+        # Below a parent a bounded cursor is read only when a listing hook is installed (without one the
         # service answers it as it always has).
         if is_bounded_cursor(cursor) and (parent_id is None or await _hook_installed(
             request, knowledge_hub_service, user_id, org_id, cursor,
@@ -653,7 +653,7 @@ async def _handle_get_nodes(
 async def _hook_installed(
     request: Request, service: KnowledgeHubService, user_id: str, org_id: str, cursor: str | None,
 ) -> bool:
-    """Whether the edition installs a listing hook, asked with the extension a bounded cursor carries. The cursor is only
+    """Whether a listing hook is installed, asked with the extension a bounded cursor carries. The cursor is only
     peeked at: nothing of it is trusted or kept, and a token that does not decode asks with no extension."""
     try:
         peeked = decode_bounded_cursor(cursor or "").params.get("listing_ext")

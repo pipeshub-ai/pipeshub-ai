@@ -106,8 +106,8 @@ check_data_explorer_access = check_user_is_admin
 
 
 def check_knowledge_hub_listing() -> None:
-    """Called where a process mounts the Knowledge Hub router, before it serves: raises to refuse to start when the
-    edition's listing extension is not installed as it must be. This build has no extension to check."""
+    """Called where a process mounts the Knowledge Hub router, before it serves: raises to refuse to start when a
+    required listing extension is not installed as it must be. This build has no extension to check."""
 
 # Routers served by one service each. They are read on attribute access, so a service
 # that never mounts one does not load its module (the connector service would otherwise
