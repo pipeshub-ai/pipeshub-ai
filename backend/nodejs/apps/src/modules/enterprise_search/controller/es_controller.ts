@@ -2672,8 +2672,13 @@ async function regenerateAnswersInternal(
     abort?: () => void;
     /** Finishes the run as the stream's end would, once its answer (or error) has arrived. */
     finalizeAnswered?: () => boolean;
-    /** Set once streaming: a shutdown stops waiting for the run, and its time limits stop counting. */
+    /** Set once streaming: the run's time limits stop counting. */
     stopWatching?: () => void;
+    /**
+     * Set once streaming: the run has ended, its last frame written (or, the browser gone, its save done). Until then a
+     * shutdown waits for it, so it never cuts an answer being saved.
+     */
+    ended?: () => void;
     /** Set once streaming: what a stopped answer is saved through. */
     answer?: TurnAnswerHooks;
     /** Set once the request is accepted: saves an edited question with the answer shown for it. */
@@ -2683,6 +2688,10 @@ async function regenerateAnswersInternal(
     /** Puts back the question an edit rewrote, when the answer for it could not be saved. */
     restoreOriginalQuestion?: () => Promise<void>;
   } = {};
+  const endResponse = (): void => {
+    res.end();
+    live.ended?.();
+  };
 
   /** The end line of a run stopped before its answer: what streamed is its stopped answer. */
   const stoppedEnding = (): StreamEnd => {
@@ -2699,7 +2708,7 @@ async function regenerateAnswersInternal(
     live.abort?.();
     await gate.settle('stopped');
     res.write(STOPPED_FRAME);
-    res.end();
+    endResponse();
   };
   let gate: TurnGate;
   try {
@@ -2748,7 +2757,7 @@ async function regenerateAnswersInternal(
   const upstreamAbort = attachUpstreamAbort(res, () => {
     if (live.finalizeAnswered?.()) return;
     if (!claim()) return;
-    void saveStopped();
+    void saveStopped().finally(() => live.ended?.());
   });
   live.abort = () => {
     upstreamAbort.abort();
@@ -2796,7 +2805,7 @@ async function regenerateAnswersInternal(
       await saveStopped(ending);
     }
     res.write(frame);
-    res.end();
+    endResponse();
   };
 
   // Helper function to validate and get conversation
@@ -3433,10 +3442,8 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => {
-      untrack();
-      watchdog.stop();
-    };
+    live.stopWatching = () => watchdog.stop();
+    live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
     stream.on('data', (chunk: Buffer) => {
@@ -3475,8 +3482,7 @@ async function regenerateAnswersInternal(
       }
     });
 
-    const finalizeRun = async (): Promise<void> => {
-      if (!claim()) return;
+    const writeAnswered = async (): Promise<void> => {
       let outcome: TurnOutcome = 'failed';
       let lastFrame = (): Promise<void> => Promise.resolve();
       try {
@@ -3662,7 +3668,12 @@ async function regenerateAnswersInternal(
       // Release before the last frame: a browser that sends again on seeing it must not meet our lease.
       await gate.settle(outcome);
       await lastFrame();
-      res.end();
+      endResponse();
+    };
+    const finalizeRun = async (): Promise<void> => {
+      if (!claim()) return;
+      // However it goes, the run ends here: a shutdown waiting on it is not held to its stop time.
+      await writeAnswered().finally(() => live.ended?.());
     };
     live.finalizeAnswered = () => {
       if (!completeData && !upstreamAiErrorEventForwarded) return false;
@@ -3721,7 +3732,7 @@ async function regenerateAnswersInternal(
         }
       }
       await gate.settle('failed');
-      res.end();
+      endResponse();
     });
   } catch (error: unknown) {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -3785,7 +3796,7 @@ async function regenerateAnswersInternal(
       }
     }
     await gate.settle(outcome);
-    res.end();
+    endResponse();
   }
 }
 

@@ -92,6 +92,9 @@ if TYPE_CHECKING:
 # `chosen_records`: a spec (a run's, or a durable child run's) carrying the records chosen for its conversation
 # (`x.pipeshub.chosenRecordIds`), which this worker exposes on the run's context as `chosen_record_ids`. Every worker
 # of this build reads it.
+# `pinned_history`: a spec pinning `x.pipeshub.history` `pinned` (a run whose host chose its earlier turns): the model
+# is given exactly the run input's `previousConversations` and the run's own turn, nothing else of the session's
+# journal. Every worker of this build.
 # `turn_filters`: a run whose input carries the chat turn's `filters.people` / `filters.types` or its date bounds, which
 # every knowledge search of this worker's runs holds to. Never guarded: run without them its searches would widen.
 # Every worker of this build.
@@ -125,6 +128,7 @@ PIPESHUB_FEATURES: tuple[WorkerFeature, ...] = (
     "mcp_first_use",
     "model_fallback",
     "output_locale",
+    "pinned_history",
     "region_aware",
     "release_pin",
     "resolved_config",

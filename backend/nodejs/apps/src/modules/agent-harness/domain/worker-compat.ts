@@ -33,6 +33,7 @@ import {
   MCP_FIRST_USE_FEATURE,
   KNOWLEDGE_SELECTION_FEATURE,
   MODEL_FALLBACK_FEATURE,
+  PINNED_HISTORY_FEATURE,
   pinnedKnowledge,
   pinsKnowledgeSelection,
   RELEASE_PIN_FEATURE,
@@ -94,6 +95,7 @@ export {
   MCP_FIRST_USE_FEATURE,
   MODEL_FALLBACK_FEATURE,
   KNOWN_WORKER_FEATURES,
+  PINNED_HISTORY_FEATURE,
   RELEASE_PIN_FEATURE,
   RESOLVED_CONFIG_FEATURE,
   RUN_SURFACE_FEATURE,
@@ -171,7 +173,7 @@ export const TRACE_CONTENT_FEATURE: WorkerFeature = 'trace_content';
  * shape this Node knows. Not `region_aware` or `trace_content` (worker facts). Not `vendor_signin`: no such run was pinned on a
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
- * Not `answers_only_history`: no such run pinned how its earlier turns are given. Not `chosen_records`: no such run carried a set of chosen records.
+ * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given. Not `chosen_records`: no such run carried a set of chosen records.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -184,6 +186,7 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== CHOSEN_RECORDS_FEATURE &&
       feature !== ANSWER_CHOICES_FEATURE &&
       feature !== CARD_ANSWERS_FEATURE &&
+      feature !== PINNED_HISTORY_FEATURE &&
       feature !== REGION_AWARE_FEATURE &&
       feature !== TRACE_CONTENT_FEATURE,
   );

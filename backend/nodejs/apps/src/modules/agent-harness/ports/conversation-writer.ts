@@ -21,6 +21,8 @@ export interface UserTurn {
   answers?: Array<{ questionUuid: string; optionIds: string[]; text?: string }>;
   /** Text typed after a card: whether it answers the card, decided at admission (`historyOpenCardReply`). */
   openCardReply?: boolean;
+  /** Fields the host of a pinned turn stores on its question (`TurnRowFields.question`); never the harness's own. */
+  hostFields?: Record<string, unknown>;
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';

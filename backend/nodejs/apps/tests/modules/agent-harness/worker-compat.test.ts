@@ -126,6 +126,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'chosen_records',
             'answer_choices',
             'card_answers',
+            'pinned_history',
             'region_aware',
             'trace_content',
           ].includes(feature),

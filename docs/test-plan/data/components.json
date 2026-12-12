@@ -699,7 +699,9 @@
         "backend/nodejs/apps/src/modules/agent-harness/application/pipeshub-prompt-commands.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/compact-requests.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/index.ts",
-        "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/pg.ts"
+        "backend/nodejs/apps/src/libs/repositories/agent-harness/session-fields/pg.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/pinned-history.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/transport/shared-run-watch.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/qa8-routing-vectors.test.ts",
@@ -757,7 +759,9 @@
         "backend/nodejs/apps/tests/modules/agent-harness/slash2-c34-prompt-commands.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/slash2-c2-compact.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-review-message.mongo.itest.ts",
-        "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/lc2fix-error-answer.mongo.itest.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/session-routes-chat-only-turns.test.ts"
       ]
     },
     {
@@ -824,7 +828,8 @@
         "backend/nodejs/apps/src/libs/repositories/agent-harness/actor-authority/index.ts",
         "backend/nodejs/apps/src/libs/repositories/agent-harness/actor-authority/pg.ts",
         "backend/nodejs/apps/src/modules/agent-harness/domain/release-keys.ts",
-        "backend/nodejs/apps/src/modules/agent-harness/application/release-key-revocations.ts"
+        "backend/nodejs/apps/src/modules/agent-harness/application/release-key-revocations.ts",
+        "backend/nodejs/apps/src/modules/agent-harness/application/host-answer-fields.ts"
       ],
       "tests": [
         "backend/nodejs/apps/tests/modules/agent-harness/run-admission-service.test.ts",
@@ -871,7 +876,9 @@
         "backend/python/tests/unit/harness/test_wp100_ga25_default.py",
         "backend/nodejs/apps/tests/modules/agent-harness/run-admission-faults.test.ts",
         "backend/python/tests/unit/agents/test_mcpnote_unlisted_reason.py",
-        "backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts"
+        "backend/nodejs/apps/tests/modules/agent-harness/release-keys.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/host-row-fields.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.mongo.itest.ts"
       ]
     },
     {

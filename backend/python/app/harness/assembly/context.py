@@ -236,6 +236,9 @@ class RunContext(_Frozen):
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
     # questions and answers' text, never their tool calls, results or reference data.
     history_answers_only: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+    # ``previous_conversations`` as Node shaped them, and nothing else of the session's journal.
+    history_pinned: bool = False
     memory: MemoryPinRef | None = None
     # The claim's attempt (sandboxes are labelled with it so the sweeper reaps what a dead attempt left).
     attempt_id: str | None = None
@@ -299,9 +302,14 @@ class RunContext(_Frozen):
 
     @property
     def workspace_id(self) -> str:
-        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's."""
+        """The workspace this run's principal owns in its session (OWD-16): a collaborator's run never the owner's.
+
+        A run whose host pinned its history (a group chat turn) works in its asker's own one, the owner's too: the
+        session's is its first owner's, and after the chat's owner changed it holds files fetched under the previous
+        owner's access, which today's loop (no session workspace) shows nobody. Node's ``principalWorkspaceId`` names
+        the same."""
         collaborator = self.audience is not None and self.audience.session_role == "collaborator"
-        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator)
+        return principal_workspace_id(self.session_id, self.actor_id, collaborator=collaborator or self.history_pinned)
 
     @property
     def deep(self) -> bool:
@@ -443,8 +451,13 @@ class RunContext(_Frozen):
             ),
             deep_research=bool(snapshot is not None and (snapshot.agent_capabilities or {}).get("deepSearch")),
             admitted_at=run.created_at if run is not None else None,
-            previous_conversations=history,
-            history_answers_only=ext.history is not None,
+            previous_conversations=(
+                tuple(snapshot.previous_conversations if snapshot is not None else ())
+                if _pins_history(ext)
+                else history
+            ),
+            history_answers_only=ext.history is not None and not _pins_history(ext),
+            history_pinned=_pins_history(ext),
             card_answers=checked_answers,
             open_card_reply=open_card_reply,
             answer_choice=_answer_choice(snapshot),
@@ -492,6 +505,12 @@ class RunContext(_Frozen):
                 else None
             ),
         )
+
+
+def _pins_history(ext: PipeshubRunSpecExtension) -> bool:
+    """The host pinned the run's earlier turns (``x.pipeshub.history`` ``pinned``): the run gives its model exactly
+    those, as Node shaped them, and nothing else of the session's journal."""
+    return ext.history is not None and ext.history.earlier_turns == "pinned"
 
 
 def _turn_time_range(snapshot: RunInputSnapshot | None) -> dict[str, int] | None:

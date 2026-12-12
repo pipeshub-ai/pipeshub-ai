@@ -1073,6 +1073,12 @@ export class RunAdmissionService {
       ...(request.regenerate !== undefined
         ? { regenerate: structuredClone(request.regenerate) }
         : {}),
+      ...(request.pinnedHistory !== undefined
+        ? { pinnedHistory: structuredClone([...request.pinnedHistory]) }
+        : {}),
+      ...(request.pinnedHistory !== undefined && request.turnRows !== undefined
+        ? { turnRows: structuredClone(request.turnRows) }
+        : {}),
       ...(request.trigger !== undefined
         ? { trigger: structuredClone(request.trigger) }
         : {}),

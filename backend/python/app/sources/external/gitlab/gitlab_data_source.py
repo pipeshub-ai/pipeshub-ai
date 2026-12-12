@@ -20,17 +20,102 @@ not guarantees.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from itertools import islice
+from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import quote
 
 import httpx
 from gitlab import Gitlab
+from gitlab.exceptions import GitlabError
 
 from app.sources.client.gitlab.gitlab import GitLabResponse
 from app.sources.client.http.address_guard import guarded_async_client
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
-    from datetime import datetime
+    from collections.abc import AsyncGenerator, Callable, Iterable
+
+
+logger = logging.getLogger(__name__)
+
+# Per merge request: the newest commits read, and the diff kept.
+MR_COMMITS_LIMIT = 250
+MR_DIFF_MAX_FILES = 300
+MR_DIFF_MAX_BYTES = 2 * 1024 * 1024
+MR_DIFF_MAX_NAMED = 5000
+# The paths of omitted files that are kept (for naming them and linking them as changed), in UTF-8 bytes. Git paths
+# can be 4 KB long, so a count alone does not bound them.
+MR_DIFF_MAX_NAME_BYTES = 1024 * 1024
+# Small pages: a page holds up to ``per_page`` full patches (response bytes plus parsed JSON) at once, so the
+# peak memory of one merge request is set by this, not by the merge request's size. Not on GitLab before 15.7: its
+# ``/changes`` answers every patch in one response, so there the caps bound what is kept, not the read.
+# The peak assumes GitLab's default 200 KB patch limit per file; a self-managed admin can raise it (to 500 KB), and the
+# peak grows with it. A page of patches with emoji or CJK in them is held at 4 or 2 bytes per character as Python str.
+MR_DIFF_PAGE_SIZE = 20
+
+
+def _cap_diffs(
+    entries: Iterable[dict[str, Any]], max_files: int, max_bytes: int, max_named: int, max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    """Keep the first files' patches within the caps; name the rest.
+
+    Streams ``entries`` so an omitted file's patch is dropped as soon as it is
+    seen. Once one file does not fit, every later file is named only, so the
+    kept files are always the first ones in GitLab's order. A named file keeps
+    its new path, its old path when it differs, and its new/deleted/renamed
+    flags when set (the merge request still links to it as changed), never its
+    patch.
+
+    ``omitted_exact`` is false when the count is only a lower bound: reading
+    stopped early and GitLab sent no total (it omits it above 10,000 files).
+
+    ``cancelled`` is checked before each entry, so once it is true no further
+    page is requested (the one in flight cannot be interrupted).
+    """
+    kept: list[dict[str, Any]] = []
+    used = 0
+    named: list[dict[str, Any]] = []
+    named_bytes = 0
+    omitted = 0
+    full = False
+    stopped_early = False
+    for entry in entries:
+        if cancelled is not None and cancelled():
+            raise RuntimeError("merge request diff read cancelled")
+        if not full:
+            size = len((entry.get("diff") or "").encode("utf-8"))
+            if len(kept) < max_files and used + size <= max_bytes:
+                kept.append(entry)
+                used += size
+                continue
+            full = True
+        omitted += 1
+        new_path, old_path = entry.get("new_path") or "", entry.get("old_path") or ""
+        name_size = len(new_path.encode("utf-8")) + len(old_path.encode("utf-8"))
+        if len(named) >= max_named or named_bytes + name_size > max_name_bytes:
+            # Enough names; the rest of the pages are not read, only counted from GitLab's total.
+            stopped_early = True
+            break
+        named_bytes += name_size
+        # Up to 5,000 of these are held while the pages are read: only the keys that carry something.
+        name = {"new_path": new_path, "omitted": True}
+        if old_path != new_path:
+            name["old_path"] = old_path
+        for flag in ("new_file", "deleted_file", "renamed_file"):
+            if entry.get(flag):
+                name[flag] = True
+        named.append(name)
+    exact = not stopped_early
+    total = getattr(entries, "total", None)
+    if isinstance(total, int):
+        omitted = max(omitted, total - len(kept))
+        exact = True
+    return {
+        "changes": kept + named, "truncated": omitted > 0, "omitted_count": omitted, "omitted_exact": exact,
+    }
 
 
 def _status_of(exc: BaseException) -> int | None:
@@ -45,6 +130,142 @@ def _status_of(exc: BaseException) -> int | None:
         return code
     status = getattr(getattr(exc, "response", None), "status_code", None)
     return status if isinstance(status, int) else None
+
+
+WorkItemKind = Literal["issues", "merge_requests"]
+
+# The GraphQL field of each kind. The query texts below are checked against GitLab's schema and
+# kept beside the simulator (tests/integration/gitlab_simulated/specs/work_item_*.graphql); a
+# change to one needs the same change there.
+_WORK_ITEM_FIELD: dict[str, str] = {"issues": "issues", "merge_requests": "mergeRequests"}
+_WORK_ITEM_NODE = "iid createdAt updatedAt userNotesCount author { state }"
+WORK_ITEM_BATCH_SIZE = 100
+_ROWS_TIMEOUT = 30.0
+_COUNT_TIMEOUT = 15.0
+_NOT_FOUND_TEXT = "404 Project Not Found"
+
+
+def work_item_rows_query(kind: WorkItemKind) -> str:
+    """The rows of the items with the given iids (``$iids``, at most 100), in any state."""
+    field = _WORK_ITEM_FIELD[kind]
+    return (
+        "query ($ids: [ID!], $iids: [String!]) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(iids: $iids, state: all, first: {WORK_ITEM_BATCH_SIZE}) {{\n"
+        f"        nodes {{ {_WORK_ITEM_NODE} }}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+PAGE_SIZES = (WORK_ITEM_BATCH_SIZE, 10, 1)
+# The fields of a minimal page: what the item's place in the scan and its bounds need, without the two fields (the
+# note count and the author's state) that GitLab may fail to render for one poison node.
+_WORK_ITEM_MINIMAL_NODE = "iid createdAt updatedAt"
+
+
+def work_item_page_query(kind: WorkItemKind, first: int = WORK_ITEM_BATCH_SIZE, *, minimal: bool = False) -> str:
+    """One keyset page of the items in created order, inside the given created and updated bounds.
+    ``first`` is written into the text (100, 10 or 1: each is a query the simulator validated); ``minimal`` asks for
+    ``iid createdAt updatedAt`` only."""
+    if first not in PAGE_SIZES:
+        raise ValueError(f"first must be one of {PAGE_SIZES}, not {first}")
+    field = _WORK_ITEM_FIELD[kind]
+    node = _WORK_ITEM_MINIMAL_NODE if minimal else _WORK_ITEM_NODE
+    return (
+        "query ($ids: [ID!], $after: String, $createdAfter: Time, $createdBefore: Time,"
+        " $updatedAfter: Time, $updatedBefore: Time) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(state: all, sort: CREATED_ASC, first: {first}, after: $after,"
+        " createdAfter: $createdAfter, createdBefore: $createdBefore,"
+        " updatedAfter: $updatedAfter, updatedBefore: $updatedBefore) {\n"
+        "        pageInfo { endCursor hasNextPage }\n"
+        f"        nodes {{ {node} }}\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+def work_item_count_query(kind: WorkItemKind) -> str:
+    """The exact number of items inside the given created bounds, in any state."""
+    field = _WORK_ITEM_FIELD[kind]
+    return (
+        "query ($ids: [ID!], $createdAfter: Time, $createdBefore: Time) {\n"
+        "  projects(ids: $ids) {\n"
+        "    nodes {\n"
+        f"      {field}(state: all, createdAfter: $createdAfter, createdBefore: $createdBefore) {{ count }}\n"
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+
+
+@dataclass(frozen=True)
+class WorkItemRow:
+    """What one GraphQL read says about an issue or merge request. Times are epoch milliseconds, but GitLab answers
+    them in whole seconds: a row can read up to 999 ms earlier than the REST time the item is stored under, so compare
+    with that margin (a second is the unit; the stored value is the finer one).
+
+    ``full`` is false for a row of a minimal page: it has no note count or author state (``notes_count`` is 0 and
+    ``author_state`` is ``None`` there, which says nothing about the item), so a consumer of those two fields skips it."""
+
+    iid: int
+    created_ms: int
+    updated_ms: int
+    notes_count: int
+    author_state: str | None
+    full: bool = True
+
+
+@dataclass(frozen=True)
+class WorkItemPage:
+    """``rows`` of a batch or a page. ``end_cursor`` and ``has_next`` are meaningful for a page.
+    ``remaining`` is GitLab's ``RateLimit-Remaining`` for the call, when it sent one."""
+
+    rows: list[WorkItemRow]
+    end_cursor: str | None
+    has_next: bool
+    remaining: int | None
+
+
+@dataclass(frozen=True)
+class WorkItemCount:
+    count: int
+    remaining: int | None
+
+
+def _epoch_ms(value: object) -> int:
+    dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def _time_variable(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    # Full precision: a bound cut to the second would drop the items created later in that second.
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _work_item_row(node: dict) -> WorkItemRow:
+    author = node.get("author") or {}
+    return WorkItemRow(
+        iid=int(node["iid"]),
+        created_ms=_epoch_ms(node["createdAt"]),
+        updated_ms=_epoch_ms(node["updatedAt"]),
+        notes_count=int(node.get("userNotesCount") or 0),
+        author_state=author.get("state") if isinstance(author, dict) else None,
+        full="userNotesCount" in node,
+    )
 
 
 class GitLabDataSource:
@@ -84,6 +305,8 @@ class GitLabDataSource:
         # and direct HTTP calls to avoid per-request TCP+TLS setup overhead.
         # Callers must use aclose() to tear it down.
         self._http_client: httpx.AsyncClient | None = None
+        # The old-GitLab fallback is logged once per data source (one per connector run), not once per merge request.
+        self._warned_no_diffs = False
 
     # ------------------------------------------------------------------
     # HTTP client lifecycle
@@ -393,9 +616,11 @@ class GitLabDataSource:
         page: int | None = None,
         *,
         iterator: bool | None = None,
+        iids: list[int] | None = None,
     ) -> GitLabResponse:
         """List project issues with optional filters.  ``data`` is a list of ``ProjectIssue``,
-        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total."""
+        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total.
+        ``iids`` returns only the issues with those project-internal ids (at most 100 per page)."""
         try:
             p = self._project(project_id)
             extra: dict[str, object] = {"iterator": iterator} if iterator is not None else {}
@@ -413,6 +638,7 @@ class GitLabDataSource:
                 sort=sort,
                 per_page=per_page,
                 page=page,
+                iids=iids,
             )
             return GitLabResponse(success=True, data=p.issues.list(get_all=get_all, **extra, **params))
         except Exception as e:
@@ -534,9 +760,11 @@ class GitLabDataSource:
         page: int | None = None,
         *,
         iterator: bool | None = None,
+        iids: list[int] | None = None,
     ) -> GitLabResponse:
         """List merge requests with optional filters.  ``data`` is a list of ``ProjectMergeRequest``,
-        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total."""
+        or with ``iterator=True`` a ``GitlabList`` whose ``total`` is GitLab's x-total.
+        ``iids`` returns only the merge requests with those project-internal ids (at most 100 per page)."""
         try:
             p = self._project(project_id)
             extra: dict[str, object] = {"iterator": iterator} if iterator is not None else {}
@@ -554,6 +782,7 @@ class GitLabDataSource:
                 created_before=created_before,
                 per_page=per_page,
                 page=page,
+                iids=iids,
             )
             return GitLabResponse(success=True, data=p.mergerequests.list(get_all=get_all, **extra, **params))
         except Exception as e:
@@ -588,7 +817,7 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
-    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks
+    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks (fallback for old GitLab)
     def list_merge_request_changes(
         self, project_id: int | str, mr_iid: int
     ) -> GitLabResponse:
@@ -602,6 +831,10 @@ class GitLabDataSource:
         Without it, GitLab collapses (empties) any patch of 10% of that limit
         or more on a merge request that changes more than one file, so a
         medium-sized edit would arrive with no diff.
+
+        This endpoint is deprecated and returns every patch in one response;
+        ``list_merge_request_diffs`` is the bounded read and uses this only on
+        GitLab versions that lack ``/diffs``.
         """
         try:
             p = self._sdk.projects.get(project_id, lazy=True)
@@ -611,15 +844,78 @@ class GitLabDataSource:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
     # Used by:
+    #   gitlab/comments.py - CommentsHelper._build_merge_request_comment_blocks
+    def list_merge_request_diffs(
+        self,
+        project_id: int | str,
+        mr_iid: int,
+        *,
+        max_files: int = MR_DIFF_MAX_FILES,
+        max_bytes: int = MR_DIFF_MAX_BYTES,
+        max_named: int = MR_DIFF_MAX_NAMED,
+        max_name_bytes: int = MR_DIFF_MAX_NAME_BYTES,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> GitLabResponse:
+        """Read a merge request's diff, bounded, entirely in the calling worker thread.
+
+        Pages ``GET .../merge_requests/:iid/diffs`` (20 per page; GitLab serves
+        it with the patches expanded, so medium patches are not emptied the way
+        a plain ``/changes`` does). Files keep their patch until ``max_files``
+        files or ``max_bytes`` of patch text; later files are returned by name
+        only (their paths, flags and ``"omitted": True``), up to ``max_named`` names
+        and ``max_name_bytes`` of paths, and the rest are counted.
+
+        ``data`` is ``{"changes": [...], "truncated": bool, "omitted_count": int, "omitted_exact": bool}``.
+        On GitLab before 15.7 (404 on ``/diffs``) the deprecated ``/changes`` is
+        read once and the same caps are applied after the fetch: they bound what
+        is kept, but that read holds the whole response.
+
+        ``cancelled`` stops the read before its next page once it returns true
+        (the caller gave up on the result).
+        """
+        try:
+            pid = quote(str(project_id), safe="") if not isinstance(project_id, int) else project_id
+            path = f"/projects/{pid}/merge_requests/{mr_iid}/diffs"
+            try:
+                # Fetches the first page only: a 404 here means no /diffs, a 404 on a later page is a failure.
+                entries: Iterable[dict[str, Any]] = self._sdk.http_list(path, iterator=True, per_page=MR_DIFF_PAGE_SIZE)
+            except GitlabError as e:
+                if getattr(e, "response_code", None) != 404:
+                    raise
+                legacy = self.list_merge_request_changes(project_id, mr_iid)
+                if not legacy.success:
+                    return legacy
+                if not self._warned_no_diffs:
+                    self._warned_no_diffs = True
+                    logger.warning("GitLab has no /diffs endpoint (404); reading the deprecated /changes")
+                entries = (legacy.data or {}).get("changes", [])
+            data = _cap_diffs(entries, max_files, max_bytes, max_named, max_name_bytes, cancelled)
+            return GitLabResponse(success=True, data=data)
+        except Exception as e:
+            return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
+
+    # Used by:
     #   gitlab/merge_requests.py - MergeRequestsSync._build_pull_request_blocks
     def list_merge_requests_commits(
-        self, project_id: int | str, mr_iid: int, get_all: bool | None = None
+        self, project_id: int | str, mr_iid: int, *, limit: int = MR_COMMITS_LIMIT
     ) -> GitLabResponse:
-        """List commits included in a merge request.  ``data`` is a list of ``ProjectCommit``."""
+        """Read the newest ``limit`` commits of a merge request, in the calling worker thread.
+
+        GitLab lists a merge request's commits newest first. python-gitlab
+        returns a lazy list whose later pages are fetched by whoever iterates
+        it, so it is drained here (at most ``ceil((limit + 1) / 100)`` requests,
+        100 per page) and never handed to the event loop.
+
+        ``data`` is ``{"commits": [ProjectCommit, ...], "more": bool}``;
+        ``more`` is true when the merge request has more than ``limit`` commits.
+        """
         try:
             p = self._sdk.projects.get(project_id, lazy=True)
             mr = p.mergerequests.get(id=mr_iid, lazy=True)
-            return GitLabResponse(success=True, data=mr.commits(get_all=get_all))
+            items = list(islice(mr.commits(per_page=100), limit + 1))
+            return GitLabResponse(
+                success=True, data={"commits": items[:limit], "more": len(items) > limit}
+            )
         except Exception as e:
             return GitLabResponse(success=False, error=str(e), status_code=_status_of(e))
 
@@ -912,6 +1208,146 @@ class GitLabDataSource:
             )
         except Exception as e:
             return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+
+    # ------------------------------------------------------------------
+    # Work items (GraphQL): the deleted-item check
+    # ------------------------------------------------------------------
+
+    async def _work_item_read(
+        self, query: str, variables: dict[str, object], field: str, timeout: float,
+    ) -> tuple[dict, int | None] | GitLabResponse:
+        """Run one read of ``projects(ids:){nodes{<field>}}``.
+
+        Returns the field's value and ``RateLimit-Remaining``, or the failure as a response. An answer that
+        names GraphQL errors, no project (``projects.nodes == []``: the project is gone or not readable) or
+        no such field is a failure, never an empty result: the caller removes nothing on a failure.
+        """
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"}
+        try:
+            resp = await self.http_client.post(
+                f"{self._base_url}/api/graphql",
+                headers=headers,
+                json={"query": query, "variables": variables},
+                timeout=timeout,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+        except httpx.HTTPStatusError as e:
+            retry_after = e.response.headers.get("Retry-After")
+            return GitLabResponse(
+                success=False, error=f"{type(e).__name__}: {e}", status_code=e.response.status_code,
+                retry_after=float(retry_after) if retry_after and retry_after.isdigit() else None,
+            )
+        except Exception as e:
+            return GitLabResponse(success=False, error=f"{type(e).__name__}: {e}", status_code=_status_of(e))
+        errors = body.get("errors") if isinstance(body, dict) else None
+        if errors:
+            messages = "; ".join(str(x.get("message") if isinstance(x, dict) else x) for x in errors)[:300]
+            return GitLabResponse(success=False, error=f"GraphQL errors: {messages}")
+        try:
+            nodes = body["data"]["projects"]["nodes"]
+        except (KeyError, TypeError):
+            return GitLabResponse(success=False, error="GraphQL answer without data.projects.nodes")
+        if not nodes:
+            return GitLabResponse(success=False, error=_NOT_FOUND_TEXT, status_code=404)
+        value = nodes[0].get(field) if isinstance(nodes[0], dict) else None
+        if not isinstance(value, dict):
+            return GitLabResponse(success=False, error=f"GraphQL answer without {field}")
+        remaining = resp.headers.get("RateLimit-Remaining")
+        return value, int(remaining) if remaining and remaining.isdigit() else None
+
+    @staticmethod
+    def _work_item_page_of(value: dict, remaining: int | None, *, paged: bool = False) -> GitLabResponse:
+        try:
+            # A null node is a failed read, not an absent item: an absent item would be deleted.
+            rows = [_work_item_row(n) for n in value["nodes"]]
+            info = value.get("pageInfo")
+            if paged:
+                # Without it a scan would stop early and miss the tail; the batch query does not ask for it.
+                if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+                    raise ValueError("no pageInfo")
+                if info["hasNextPage"] and not info.get("endCursor"):
+                    raise ValueError("hasNextPage without endCursor")
+            info = info if isinstance(info, dict) else {}
+            return GitLabResponse(success=True, data=WorkItemPage(
+                rows=rows, end_cursor=info.get("endCursor"), has_next=bool(info.get("hasNextPage")), remaining=remaining))
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
+            return GitLabResponse(success=False, error=f"GraphQL answer not understood: {type(e).__name__}: {e}")
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the stored-iid batch (one read for up to 100 iids)
+    async def work_item_rows(self, project_id: int, kind: WorkItemKind, iids: list[int]) -> GitLabResponse:
+        """The rows of those of ``iids`` that GitLab shows, in any state. An iid GitLab does not show is absent.
+        ``data`` is a ``WorkItemPage``. A project that is gone or unreadable answers ``404`` with ``Project Not Found``."""
+        if not iids or len(iids) > WORK_ITEM_BATCH_SIZE:
+            return GitLabResponse(success=False, error=f"expected 1 to {WORK_ITEM_BATCH_SIZE} iids, got {len(iids)}")
+        got = await self._work_item_read(
+            work_item_rows_query(kind),
+            {"ids": [f"gid://gitlab/Project/{int(project_id)}"], "iids": [str(int(i)) for i in iids]},
+            _WORK_ITEM_FIELD[kind], _ROWS_TIMEOUT,
+        )
+        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got)
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the keyset scan of visible items
+    async def work_item_page(
+        self,
+        project_id: int,
+        kind: WorkItemKind,
+        after: str | None = None,
+        *,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+        updated_after: datetime | None = None,
+        updated_before: datetime | None = None,
+        first: int = WORK_ITEM_BATCH_SIZE,
+        minimal: bool = False,
+    ) -> GitLabResponse:
+        """One page (``first``: 100, 10 or 1) of the items in created order, from the cursor ``after`` (``None``: the
+        first page). ``minimal`` reads ``iid createdAt updatedAt`` only (rows with ``full`` false). ``data`` is a
+        ``WorkItemPage``; its ``end_cursor`` is the ``after`` of the next page while ``has_next``."""
+        query = work_item_page_query(kind, first, minimal=minimal)       # raises ValueError for an unvalidated size, before any call
+        got = await self._work_item_read(
+            query,
+            {
+                "ids": [f"gid://gitlab/Project/{int(project_id)}"],
+                "after": after or None,
+                "createdAfter": _time_variable(created_after),
+                "createdBefore": _time_variable(created_before),
+                "updatedAfter": _time_variable(updated_after),
+                "updatedBefore": _time_variable(updated_before),
+            },
+            _WORK_ITEM_FIELD[kind], _ROWS_TIMEOUT,
+        )
+        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got, paged=True)
+
+    # Used by:
+    #   gitlab/deleted_work_items.py - the count that schedules the check when REST gives no x-total
+    async def count_work_items(
+        self,
+        project_id: int,
+        kind: WorkItemKind,
+        created_after: datetime | None = None,
+        created_before: datetime | None = None,
+    ) -> GitLabResponse:
+        """The exact number of items (any state) inside the created bounds. ``data`` is a ``WorkItemCount``.
+        15 s timeout: on large projects GitLab answers this slowly or with a 5xx."""
+        got = await self._work_item_read(
+            work_item_count_query(kind),
+            {
+                "ids": [f"gid://gitlab/Project/{int(project_id)}"],
+                "createdAfter": _time_variable(created_after),
+                "createdBefore": _time_variable(created_before),
+            },
+            _WORK_ITEM_FIELD[kind], _COUNT_TIMEOUT,
+        )
+        if isinstance(got, GitLabResponse):
+            return got
+        value, remaining = got
+        count = value.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return GitLabResponse(success=False, error="GraphQL answer without a count")
+        return GitLabResponse(success=True, data=WorkItemCount(count=count, remaining=remaining))
 
     # ------------------------------------------------------------------
     # Members

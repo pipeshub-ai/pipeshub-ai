@@ -308,6 +308,16 @@ jobs:
             exit 1
           }
 
+      # The candidate carries Docling's PDF models: every pinned file is present and read-only, and a PDF parses with no
+      # network at all. Before the smoke, so an image without them is never installed.
+      - name: Docling PDF models in the candidate image
+        env:
+          CANDIDATE_IMAGE: ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          docker pull "$CANDIDATE_IMAGE"
+          bash deployment/docker-compose/tests/docling_offline_first_parse.sh "$CANDIDATE_IMAGE" image_files offline
+
       - name: First-run smoke against the candidate image
         env:
           PIPESHUB_DEPLOY_TYPE: ${{ matrix.deploy }}

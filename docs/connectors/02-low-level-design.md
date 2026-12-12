@@ -253,7 +253,8 @@ The licence is read only for a gated connector, so a licence store outage never 
 - When the source rejects a cursor as expired or invalid (Gmail's 404 on an old history id, a Graph delta `410`), drop that container's checkpoint and re-list it in full, and notify the user. Never reset the cursor to "now", which skips the changes in between.
 - Store times as UTC epoch milliseconds and send date filters to the source in UTC (or in the time zone the API says it expects).
 - Pass `encrypt_fields=[...]` to `update_sync_point` for any secret kept in checkpoint data.
-- A full sync deletes all of the connector's sync points before `run_sync()` starts.
+- A full sync deletes all of the connector's sync points before `run_sync()` starts, except a point stored with `keepOnFullSync: true` (state a full sync must carry over, such as GitLab's deleted-item check).
+- `update_sync_point_if(key, expected, data)` is a compare-and-set, for a point two runs may write at once. It writes only if every `expected` field still holds its value (`None` matches a missing field), and returns `False` when one does not or the point does not exist yet: create it with `update_sync_point` first, and on `False` re-read, merge and try again. A `None` in `data` removes that field. It skips `update_sync_point`'s listing settlement, so do not use it for a point that holds a listing's judgement. GitLab's deleted-item check (`gitlab/deletion_state.py`) is the example.
 
 ## Filters
 

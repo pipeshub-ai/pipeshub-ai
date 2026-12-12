@@ -91,7 +91,7 @@ import { cannotRun, toolsBlockedDetails, type ChatStreamErrorInfo } from '../../
 import type { UnavailableTool } from '../../unavailable-tools';
 import { TurnJobs } from './job-card/turn-jobs';
 import { useIsJobPart } from './job-card/job-parts';
-import { AgentActivityTimeline, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
+import { AgentActivityTimeline, AskedPerson, CollapsibleActivitySection, getVisibleRootParts, hasMultiStepActivity, holdsLiveText, planFromParts, RunNotices, SteeringMessage } from './agent-activity';
 import { TRAIL_FOLD_EVENT } from './keep-on-screen';
 import { ExpandableUserQuery } from './expandable-user-query';
 import { answerQuestionCard } from '../../question-answer';
@@ -641,9 +641,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     askQuestionMatchesRow && pendingAskUserQuestion ? questionSendKey(pendingAskUserQuestion.assistantMessageId) : null;
   const questionSend = useCardSend(questionSendKeyOfRow);
   const questionRetrying = questionSend?.phase === 'retrying' && pendingAskUserQuestion?.status === 'submitted';
-  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6).
+  // A question the person moved past by sending a new message is skipped, not waiting (UXINT-5 D6). In a room only its
+  // asker's own next question does that (`askCardWaits`): the room's newest answer may be someone else's.
   const questionPending =
-    askQuestionMatchesRow && (pendingAskUserQuestion?.status === 'pending' || questionRetrying) && isLastMessage;
+    askQuestionMatchesRow &&
+    (pendingAskUserQuestion?.status === 'pending' || questionRetrying) &&
+    (ext.askCardWaits ?? isLastMessage);
   const interactionWaiting = useChatStore((s) =>
     rowSlotId ? s.slots[rowSlotId]?.interactionWaiting ?? null : null
   );
@@ -1352,38 +1355,40 @@ export const ChatResponse = React.memo(function ChatResponse({
             <RunNotices parts={effectiveParts} />
             {leadingInteractions.length > 0 ? <Box mb="3">{leadingInteractions}</Box> : null}
             {showTimeline && effectiveParts && (
-              <CollapsibleActivitySection
-                parts={effectiveParts}
-                isStreaming={isStreaming}
-                plan={messagePlan}
-                trailing={viewActivity}
-                startedAt={createdAt}
-                files={changedFiles}
-                waiting={waitingCount}
-                waitingLine={waitingLine}
-                waitingSince={waitingFrom}
-                paused={paused}
-                defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
-                cost={liveCost}
-              >
-                <AgentActivityTimeline
+              <AskedPerson.Provider value={ext.askedName ?? null}>
+                <CollapsibleActivitySection
                   parts={effectiveParts}
-                  liftJobs
                   isStreaming={isStreaming}
-                  // non-multiStep: null prevents duplicate status with StatusMessageComponent below
-                  currentStatus={multiStep && !paused ? streamingStatusToShow : null}
-                  citationMaps={effectiveCitationMaps}
-                  citationCallbacks={wrappedCallbacks}
                   plan={messagePlan}
-                  anchored={anchoredInteractions}
-                  waiting={waitingAnchors}
-                  unanchored={looseInteractions.length > 0 ? looseInteractions : null}
-                  repliedByOther={ext.repliedByOther}
-                />
-                <FilesChanged files={changedFiles} onOpen={openChangedFile} />
-                {!isStreaming ? <RunSummary run={messageRun} /> : null}
-                {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
-              </CollapsibleActivitySection>
+                  trailing={viewActivity}
+                  startedAt={createdAt}
+                  files={changedFiles}
+                  waiting={waitingCount}
+                  waitingLine={waitingLine}
+                  waitingSince={waitingFrom}
+                  paused={paused}
+                  defaultOpen={approvalGroups.some((group) => decidedRuns.has(group.items[0].runId ?? ''))}
+                  cost={liveCost}
+                >
+                  <AgentActivityTimeline
+                    parts={effectiveParts}
+                    liftJobs
+                    isStreaming={isStreaming}
+                    // non-multiStep: null prevents duplicate status with StatusMessageComponent below
+                    currentStatus={multiStep && !paused ? streamingStatusToShow : null}
+                    citationMaps={effectiveCitationMaps}
+                    citationCallbacks={wrappedCallbacks}
+                    plan={messagePlan}
+                    anchored={anchoredInteractions}
+                    waiting={waitingAnchors}
+                    unanchored={looseInteractions.length > 0 ? looseInteractions : null}
+                    repliedByOther={ext.repliedByOther}
+                  />
+                  <FilesChanged files={changedFiles} onOpen={openChangedFile} />
+                  {!isStreaming ? <RunSummary run={messageRun} /> : null}
+                  {!isStreaming ? <OutsideAccess run={messageRun} /> : null}
+                </CollapsibleActivitySection>
+              </AskedPerson.Provider>
             )}
             <TurnJobs
               jobs={jobParts}
