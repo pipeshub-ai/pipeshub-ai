@@ -435,6 +435,64 @@ describe('an engine step held by an ask in the reply', () => {
     expect(withHeldAsks(live, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
   });
 
+  it('folds a held call inside an engine helper, while it is the helper\'s last step and after the run ended', () => {
+    const inHelper = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          frame('helper', { callId: 'h', subSessionId: 's1', task: 'Look it up' }),
+          frame('tool', { callId: 'c1', subSessionId: 's1', step: { action: 'readPage', target: 'example.com' } }),
+          frame('approval', { callId: 'c1', subSessionId: 's1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
+    ];
+    const pending = [{ interactionId: ASK, status: 'pending' }];
+    for (const ended of [false, true]) {
+      const helper = withHeldAsks(withEngineSteps(inHelper(), ended), pending)[0]!;
+      expect(helper.type).toBe('sub_agent');
+      expect(helper.parts?.[0], `ended: ${ended}`).toMatchObject({ toolCallId: 'c1', status: 'awaiting_approval' });
+    }
+    const drawn = withHeldAsks(withEngineSteps(inHelper(), true), pending)[0]!.parts ?? [];
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: drawn, isNested: true })));
+    expect(document.body.textContent).toContain('Reading a page');
+    const returned = withEngineSteps(inHelper(frame('tool_result', { callId: 'c1', subSessionId: 's1', status: 'completed' })), true);
+    expect(withHeldAsks(returned, pending)[0]!.parts?.[0]).toMatchObject({ status: 'completed' });
+  });
+
+  it('keeps a held pull request a call waiting on its ask until the engine reports its end', () => {
+    const pr = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          { ...frame('tool', { callId: 'p1' }), text: 'github/open_pull_request' },
+          frame('approval', { callId: 'p1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
+    ];
+    const held = withHeldAsks(withEngineSteps(pr(), true), [{ interactionId: ASK, status: 'pending' }]);
+    expect(held[0]).toMatchObject({ type: 'tool_call', toolCallId: 'p1', status: 'awaiting_approval' });
+    const opened = withEngineSteps(pr(frame('tool_result', { callId: 'p1', status: 'completed', result: 'https://github.com/o/r/pull/7' })), true);
+    expect(withHeldAsks(opened, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ type: 'engine_repo' });
+  });
+
+  it('takes only its own run\'s asks: a sub-agent\'s ask with the same id never changes a root call', () => {
+    const settled = withEngineSteps(parts, true);
+    const child = { interactionId: ASK, childRunId: 'child_1' };
+    expect(withHeldAsks(settled, [{ ...child, status: 'pending' }])[0]).toMatchObject({ status: 'completed' });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'pending' }, { ...child, status: 'denied' }])[0]).toMatchObject({
+      status: 'awaiting_approval',
+    });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'denied' }, { ...child, status: 'pending' }])[0]).toMatchObject({
+      status: 'blocked',
+    });
+  });
+
   it('reads as the engine reported once the call ended, whatever its ask still says', () => {
     draw([{ interactionId: ASK, status: 'pending' }], false, withFrames(frame('tool_result', { callId: 'c1', status: 'completed' })));
     expect(document.body.textContent).toContain('Read a page');
