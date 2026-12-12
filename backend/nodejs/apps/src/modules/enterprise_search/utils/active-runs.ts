@@ -11,6 +11,8 @@ type RunStop = (reason: RunStopReason) => Promise<void>;
  */
 const stops = new Set<RunStop>();
 const stopsByRunId = new Map<string, RunStop>();
+/** Each run's end: resolves once its returned function is called, after its last frame or its save. */
+const ends = new Map<RunStop, Promise<void>>();
 let shuttingDown = false;
 // Set once `stopAllRuns` ran: a run that registers later (it passed the shutdown check just before) is stopped too.
 let stoppedAll = false;
@@ -32,12 +34,21 @@ export const refuseRunWhileShuttingDown = (): void => {
 /** Registers a running answer's stop, by its run id when it has one; call the returned function once the run has ended. */
 export const trackRun = (stop: RunStop, runId?: string): (() => void) => {
   stops.add(stop);
+  let ended: () => void = () => undefined;
+  ends.set(
+    stop,
+    new Promise<void>((resolve) => {
+      ended = resolve;
+    }),
+  );
   if (runId !== undefined) stopsByRunId.set(runId, stop);
   // Next tick: the caller finishes registering first, as `stopAllRuns` would have found it.
   if (stoppedAll) setImmediate(() => void stop('shutdown'));
   return () => {
     stops.delete(stop);
+    ends.delete(stop);
     if (runId !== undefined) stopsByRunId.delete(runId);
+    ended();
     if (stops.size === 0) drained?.();
   };
 };
@@ -73,13 +84,23 @@ export const drainRuns = async (ms: number): Promise<void> => {
   );
 };
 
-/** Stops every run still going and waits at most `ms` for their saves; returns how many there were. */
+/**
+ * Stops every run still going and waits at most `ms` for each to end; returns how many there were. A run
+ * already finishing (its answer arrived just before) ignores the stop, so its end is what is waited for:
+ * the stop resolving alone would let the shutdown cut its last frame.
+ */
 export const stopAllRuns = async (ms: number): Promise<number> => {
   stoppedAll = true;
   const running = [...stops];
   if (running.length > 0) {
     await atMost(
-      Promise.allSettled(running.map(async (stop) => stop('shutdown'))),
+      Promise.allSettled(
+        running.map(async (stop) => {
+          const end = ends.get(stop);
+          await stop('shutdown');
+          await end;
+        }),
+      ),
       ms,
     );
   }
@@ -90,6 +111,7 @@ export const stopAllRuns = async (ms: number): Promise<number> => {
 export const resetActiveRunsForTests = (): void => {
   stops.clear();
   stopsByRunId.clear();
+  ends.clear();
   shuttingDown = false;
   stoppedAll = false;
   drained = undefined;
