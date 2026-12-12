@@ -1257,13 +1257,21 @@ class GitLabDataSource:
         return value, int(remaining) if remaining and remaining.isdigit() else None
 
     @staticmethod
-    def _work_item_page_of(value: dict, remaining: int | None) -> GitLabResponse:
+    def _work_item_page_of(value: dict, remaining: int | None, *, paged: bool = False) -> GitLabResponse:
         try:
+            # A null node is a failed read, not an absent item: an absent item would be deleted.
             rows = [_work_item_row(n) for n in value["nodes"]]
-            info = value.get("pageInfo") or {}
+            info = value.get("pageInfo")
+            if paged:
+                # Without it a scan would stop early and miss the tail; the batch query does not ask for it.
+                if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool):
+                    raise ValueError("no pageInfo")
+                if info["hasNextPage"] and not info.get("endCursor"):
+                    raise ValueError("hasNextPage without endCursor")
+            info = info if isinstance(info, dict) else {}
             return GitLabResponse(success=True, data=WorkItemPage(
                 rows=rows, end_cursor=info.get("endCursor"), has_next=bool(info.get("hasNextPage")), remaining=remaining))
-        except (KeyError, TypeError, ValueError) as e:
+        except (KeyError, TypeError, ValueError, AttributeError) as e:
             return GitLabResponse(success=False, error=f"GraphQL answer not understood: {type(e).__name__}: {e}")
 
     # Used by:
@@ -1311,7 +1319,7 @@ class GitLabDataSource:
             },
             _WORK_ITEM_FIELD[kind], _ROWS_TIMEOUT,
         )
-        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got)
+        return got if isinstance(got, GitLabResponse) else self._work_item_page_of(*got, paged=True)
 
     # Used by:
     #   gitlab/deleted_work_items.py - the count that schedules the check when REST gives no x-total

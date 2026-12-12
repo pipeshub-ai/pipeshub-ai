@@ -155,6 +155,7 @@ async def test_no_project_in_the_answer_is_a_project_not_found_not_an_empty_batc
     {"data": {"projects": {"nodes": [{}]}}},
     {"data": {"projects": {"nodes": [{"issues": {"nodes": [{"iid": "x"}]}}]}}},   # a row that cannot be read
     {"data": {"projects": {"nodes": [{"issues": {"nodes": [{"iid": "1", "createdAt": "not a time", "updatedAt": "x"}]}}]}}},
+    {"data": {"projects": {"nodes": [{"issues": {"nodes": [None]}}]}}},     # a null row: failed, not absent (deleted)
 ])
 async def test_an_answer_that_is_not_the_expected_shape_is_a_failure(body: dict) -> None:
     resp = await _source(lambda request: httpx.Response(200, json=body)).work_item_rows(1, "issues", [1])
@@ -257,6 +258,14 @@ async def test_a_minimal_page_of_ten_sends_that_text_and_reads_rows_that_are_not
     assert "first: 10," in query and "nodes { iid createdAt updatedAt }" in query
     assert _body(seen[0])["variables"]["after"] == "after-1"
     # the default is the full first:100 page
-    seen2, ds2 = _answering("issues", {"pageInfo": {}, "nodes": [_node(1)]})
+    seen2, ds2 = _answering("issues", {"pageInfo": {"endCursor": None, "hasNextPage": False}, "nodes": [_node(1)]})
     assert (await ds2.work_item_page(42, "issues")).data.rows[0].full is True
     assert "first: 100," in _body(seen2[0])["query"]
+
+
+@pytest.mark.parametrize("info", [None, {}, {"hasNextPage": "yes"}, {"hasNextPage": True, "endCursor": None}])
+async def test_a_page_without_usable_paging_is_a_failure_not_the_last_page(info: object) -> None:
+    value = {"nodes": [_node(1)]} if info is None else {"pageInfo": info, "nodes": [_node(1)]}
+    _, ds = _answering("issues", value)
+    resp = await ds.work_item_page(1, "issues")
+    assert resp.success is False and resp.data is None
