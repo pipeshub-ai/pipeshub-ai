@@ -867,6 +867,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/support/run-history-redaction-contract.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/admitted-history-check.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/release-claim-hold.mongo-tx.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/in-memory-release-claim-hold.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/answers-only-history*.ts",
         "integration-tests/harness/fault/test_history_skew.py",
         "backend/nodejs/apps/tests/modules/agent-harness/assist1-assistant-agent.test.ts",

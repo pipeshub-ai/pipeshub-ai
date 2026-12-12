@@ -80,10 +80,12 @@ export class PgRunHistoryRedactionStore implements RunHistoryRedactionStore<Tx> 
           sessions.add(r.session_id);
         }
         // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+        // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
         for (const page of pages([...citing])) {
           const { rows: unknown } = await k.query<{ id: string }>(
             `/* pipeshub:harness.run_history_redaction_unknown */ SELECT m.id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.parts <> '[]'::jsonb
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[])
+              AND (m.parts <> '[]'::jsonb OR m.reference_data <> '[]'::jsonb OR coalesce(m.harness ? 'sourceRemoved', false))
               AND (m.harness IS NULL OR NOT m.harness ? 'sourcesRead')`,
             [orgId, page],
           );

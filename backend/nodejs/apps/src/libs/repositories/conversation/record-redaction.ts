@@ -281,7 +281,7 @@ const textHash = (content: unknown, parts: unknown): string =>
   );
 
 /** The markers an earlier pass removed the units of, while the row's text is still what it left; none otherwise. */
-function appliedMarkers(row: RedactableFields): ReadonlySet<number> {
+export function appliedMarkers(row: RedactableFields): ReadonlySet<number> {
   const s = row.sourceRemoved;
   if (
     !isObj(s) ||

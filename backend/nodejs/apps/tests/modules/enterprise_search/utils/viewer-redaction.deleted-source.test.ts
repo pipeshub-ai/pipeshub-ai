@@ -8,6 +8,7 @@ import {
   type ViewerMessage,
 } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation'
+import { labelContentHash } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 
 /**
  * A record that was deleted is no longer readable by anyone, but its redaction took its text out of the answer
@@ -28,9 +29,19 @@ const known = (lostKept = false): Readable => {
   if (!lostKept) k.ids.add('r-kept')
   return k
 }
+const MARKER: Record<string, number> = { 'r-gone': 1, 'r-kept': 2 }
 const cite = (recordId: string, recordDeleted = false) => ({
   citationId: `c-${recordId}`,
-  citationData: { _id: `c-${recordId}`, metadata: { recordId, ...(recordDeleted && { recordDeleted: true }) } },
+  citationData: {
+    _id: `c-${recordId}`,
+    chunkIndex: MARKER[recordId],
+    metadata: { recordId, ...(recordDeleted && { recordDeleted: true }) },
+  },
+})
+/** What a pass that removed `markers` from a row leaves on it: the markers, with the hash of the text it left. */
+const removedPart = (content: string, markers: number[]) => ({
+  content,
+  sourceRemoved: { scope: 'part', markers, text: labelContentHash(content, []) },
 })
 const question: ViewerMessage & Record<string, unknown> = {
   _id: 'q1', sessionId: ROOM, seq: 1, messageType: 'user_query', content: 'What does Carol earn?', authorUserId: DANA,
@@ -64,16 +75,14 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
   })
 
   it('part: the kept part is shown when the reader can open the source it came from', async () => {
-    const out = await view(
-      answer({ content: 'Kept [2].', citations: [cite('r-gone', true), cite('r-kept')], sourceRemoved: { scope: 'part' } }),
-    )
+    const out = await view(answer({ ...removedPart('[1]. Kept [2].', [1]), citations: [cite('r-gone', true), cite('r-kept')] }))
     expect(hiddenOf(out[1])).to.equal(undefined)
-    expect(out[1]).to.deep.include({ content: 'Kept [2].' })
+    expect(out[1]).to.deep.include({ content: '[1]. Kept [2].' })
   })
 
   it("part: the kept part is still hidden when the reader can't open the source it came from", async () => {
     const out = await view(
-      answer({ content: 'Kept [2].', citations: [cite('r-gone', true), cite('r-kept')], sourceRemoved: { scope: 'part' } }),
+      answer({ ...removedPart('[1]. Kept [2].', [1]), citations: [cite('r-gone', true), cite('r-kept')] }),
       DANA,
       known(true),
     )
@@ -91,6 +100,55 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
   it('pending: a redaction not yet finished still hides the answer', async () => {
     finished.resolves([])
     const out = await view(answer({ citations: [cite('r-gone', true)], sourceRemoved: { scope: 'whole' } }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('another row that still cites the record, unredacted, stays hidden though one row in the same read was redacted', async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: { scope: 'whole' } })
+    const later = { ...answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }), _id: 'a4', seq: 4 }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(DANA, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[1])).to.equal(undefined)
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it("a read record on a row without sourceRemoved is judged as before, though another row's citation qualified it", async () => {
+    const redacted = answer({ citations: [cite('r-gone', true)], sourceRemoved: { scope: 'whole' } })
+    const later = {
+      ...answer({ content: 'Carol earns 185k.', sourcesRead: { recordIds: ['r-gone'], complete: true } }),
+      _id: 'a4',
+      seq: 4,
+    }
+    const out = await redactMessagesFor(
+      appConfig,
+      viewerOf(CAROL, ORG),
+      [question, redacted, { ...question, _id: 'q3', seq: 3 }, later],
+      ownerOf,
+      { known: known() },
+    )
+    expect(hiddenOf(out[3])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it('a row read before its redaction rewrote it stays hidden though its citation already reads as deleted', async () => {
+    // The row as loaded still holds the record's sentence and no removal flag; its citation was resolved after.
+    const out = await view(answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone', true)] }))
+    expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  it("part: a citation whose marker the row's last pass did not remove stays a dependency", async () => {
+    // An earlier pass removed marker 3 (another record); this row's text still cites the deleted record as [1].
+    const out = await view(
+      answer({
+        content: 'Carol earns 185k [1]. Kept [2].',
+        citations: [cite('r-gone', true), cite('r-kept')],
+        sourceRemoved: { scope: 'part', markers: [3], text: 'stale' },
+      }),
+    )
     expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
   })
 

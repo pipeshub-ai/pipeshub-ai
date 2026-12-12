@@ -173,6 +173,32 @@ export function describeRunHistoryRedactionContract<Tx>(
       expect(await replayed(w, 'run-other')).to.include(KEPT_TEXT);
     });
 
+    it("clears an answer from before `sourcesRead` that kept only references, after the conversation pass emptied them", async () => {
+      const w = await world();
+      const LEGACY_TEXT = 'Erin earns 175k';
+      const [legacy] = await b.asOrg(w.org, () =>
+        b.conversations.appendMessages(w.rows.s1, w.org, [
+          {
+            messageType: 'bot_response',
+            content: LEGACY_TEXT,
+            referenceData: [{ name: 'salaries.xlsx', id: GONE }],
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          } as NewMessage,
+        ]),
+      );
+      const legacyTurn: HistoryTurnEntry = { ...answer(legacy!._id, LEGACY_TEXT), referenceData: [{ name: 'salaries.xlsx', id: GONE }] };
+      await b.seedRun(w.org, w.rows.s1, 'run-legacy', { query: 'q', previousConversations: [legacyTurn] });
+      // As the record delete runs them: the conversation pass first, which empties the row's references.
+      await b.asOrg(w.org, () => b.conversations.redactRecordText(w.org, [GONE]));
+
+      await b.asOrg(w.org, () => w.redaction.redact(w.org, [GONE]));
+
+      const text = await replayed(w, 'run-legacy');
+      expect(text).to.not.include(LEGACY_TEXT);
+      expect(text).to.not.include('salaries.xlsx');
+    });
+
     it('deletes the memories whose label names the record, that a run which read it proposed, or that came from its conversation with no complete label; none is recalled again', async () => {
       const w = await world();
 

@@ -82,6 +82,7 @@ export class MongoRunHistoryRedactionStore implements RunHistoryRedactionStore<
       sessions.add(String(r.sessionId));
     }
     // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+    // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
     for (const page of pages([...citing])) {
       for (const r of await ChatSessionMessage.find(
         {
@@ -90,7 +91,11 @@ export class MongoRunHistoryRedactionStore implements RunHistoryRedactionStore<
             $in: page.map((id) => new mongoose.Types.ObjectId(id)),
           },
           sourcesRead: { $exists: false },
-          'parts.0': { $exists: true },
+          $or: [
+            { 'parts.0': { $exists: true } },
+            { 'referenceData.0': { $exists: true } },
+            { sourceRemoved: { $exists: true } },
+          ],
         },
         { _id: 1 },
       ).lean()) {

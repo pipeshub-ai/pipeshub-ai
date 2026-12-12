@@ -347,6 +347,11 @@ export class InMemoryExecutionStore
   private readonly admitting = new Map<string, Promise<RunAdmissionResult>>();
 
   async releaseClaimHold(held: HarnessRun): Promise<boolean> {
+    // One writer with control: a cancel that passed its revision check cannot then write over a release.
+    return this.oneWriter(async () => this.releaseClaimHoldNow(held));
+  }
+
+  private releaseClaimHoldNow(held: HarnessRun): boolean {
     const now = this.clock.now();
     const run = this.runs.get(scope(held.orgId, held.runId));
     if (
