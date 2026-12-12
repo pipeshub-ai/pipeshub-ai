@@ -27,13 +27,17 @@ from gitlab_store_fakes import (
 )
 from gitlab_world import CONFIG_PATH, CONNECTOR_ID
 
+import app.connectors.sources.gitlab.leavers as leavers_module
 import app.connectors.sources.gitlab.repos as repos_module
+import app.connectors.sources.gitlab.users as users_module
+import app.ee.permission_sync.gitlab as permission_sync_module
 import app.sources.client.gitlab.gitlab as gitlab_client_module
 from app.connectors.core.base.token_service.startup_service import startup_service
 from app.connectors.sources.gitlab.connector import (
     GitLabConnector,
     GitLabSyncIncompleteError,
 )
+from app.services.notification.types import NotificationOutcome
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -53,9 +57,28 @@ class _RecordingAsyncio:
         return getattr(asyncio, name)
 
 
+class Clock:
+    """Epoch milliseconds for the member reads and their absence record. Each sync starts ten minutes after the last,
+    as scheduled runs do, so two runs' reads never overlap unless a test says so."""
+
+    RUN_GAP_MS = 10 * 60_000
+
+    def __init__(self) -> None:
+        self.now = int(time.time() * 1000)
+
+    def __call__(self) -> int:
+        self.now += 1
+        return self.now
+
+    def advance(self, ms: int) -> None:
+        self.now += ms
+
+
 class GitLabHarness:
-    def __init__(self, server: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore) -> None:
+    def __init__(self, server: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore,
+                 clock: Clock | None = None) -> None:
         self.server = server
+        self.clock = clock or Clock()
         self.db = db
         self.checkpoints = checkpoints
         self.config = FakeConfigService({CONFIG_PATH: {
@@ -95,6 +118,7 @@ class GitLabHarness:
 
     async def sync(self, connector: GitLabConnector | None = None) -> GitLabConnector:
         connector = connector or await self.connector()
+        self.clock.advance(Clock.RUN_GAP_MS)
         await connector.run_sync()
         task = connector._code_file_timestamp_backfill_task
         if task is not None:
@@ -104,6 +128,7 @@ class GitLabHarness:
     async def sync_incomplete(self, connector: GitLabConnector | None = None) -> GitLabConnector:
         """A sync that could not read part of GitLab: it does the rest, then reports failure."""
         connector = connector or await self.connector()
+        self.clock.advance(Clock.RUN_GAP_MS)
         with pytest.raises(GitLabSyncIncompleteError):
             await connector.run_sync()
         task = connector._code_file_timestamp_backfill_task
@@ -132,8 +157,34 @@ def checkpoints() -> FakeCheckpointStore:
 
 
 @pytest.fixture
-async def harness(gitlab: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore) -> AsyncIterator[GitLabHarness]:
-    h = GitLabHarness(gitlab, db, checkpoints)
+def notices(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """The owner's notices every connector of the test sent."""
+    sent: list[dict] = []
+
+    async def notify(self, **kwargs) -> None:
+        sent.append(kwargs)
+
+    async def notify_and_wait(self, **kwargs) -> NotificationOutcome:
+        sent.append(kwargs)
+        return NotificationOutcome.SENT
+
+    monkeypatch.setattr(GitLabConnector, "notify", notify)
+    monkeypatch.setattr(GitLabConnector, "notify_and_wait", notify_and_wait)
+    return sent
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    for module in (users_module, leavers_module, permission_sync_module):
+        monkeypatch.setattr(module, "get_epoch_timestamp_in_ms", clock)
+    return clock
+
+
+@pytest.fixture
+async def harness(gitlab: FakeGitLab, db: FakeRecordsDb, checkpoints: FakeCheckpointStore,
+                  clock: Clock) -> AsyncIterator[GitLabHarness]:
+    h = GitLabHarness(gitlab, db, checkpoints, clock)
     yield h
     await h.close()
 

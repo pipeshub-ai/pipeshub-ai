@@ -114,8 +114,19 @@ def make_mock_connector() -> MagicMock:
     c._token_account_email = None
     c._token_account_id = None
     c._token_account_read = False
+    c._token_account_known = False
     c._user_listing = None
     c._creator_token_view = False
+    c._remember_token_ids = AsyncMock()
+    c._remembered_token_ids = set()
+    c.current_token_ids = MagicMock(return_value=set())
+    # Every account the token signs in as is known unless a test says otherwise.
+    c.token_ids_known = MagicMock(return_value=True)
+    c.retired_token_ids = MagicMock(return_value=set())
+    c._remembered_token_addresses = {}
+    c.retired_token_addresses = MagicMock(return_value=set())
+    c._member_row_emails = {}
+    c._project_readers_unknown = set()
 
     return c
 
