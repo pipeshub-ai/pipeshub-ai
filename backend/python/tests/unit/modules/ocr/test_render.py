@@ -518,8 +518,24 @@ def _alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as stat:
             return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    # A process that exits between the open and the read makes the read fail with ESRCH.
+    except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def test_a_process_that_exits_while_its_stat_is_read_is_not_alive(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Gone:
+        def __enter__(self) -> "Gone":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> str:
+            raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr("builtins.open", lambda *_a, **_k: Gone())
+    assert _alive(12345) is False
 
 
 def test_no_ocr_module_touches_pdfium_outside_the_pdfium_process() -> None:
