@@ -104,6 +104,11 @@ from app.edition_services import get_data_entities_processor_cls
 # Who may use the data explorer (app/api/routes/data_explorer.py) once signed in with its scope: an admin of the request's org.
 check_data_explorer_access = check_user_is_admin
 
+
+def check_knowledge_hub_listing() -> None:
+    """Called where a process mounts the Knowledge Hub router, before it serves: raises to refuse to start when the
+    edition's listing extension is not installed as it must be. This build has no extension to check."""
+
 # Routers served by one service each. They are read on attribute access, so a service
 # that never mounts one does not load its module (the connector service would otherwise
 # load the whole chat and agent layer, and with it the parsers). Several also import this
