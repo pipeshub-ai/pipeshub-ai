@@ -407,8 +407,7 @@
     "inboxUnread": "इनबॉक्स, {{count}} अपठित",
     "inboxTooltip": "इनबॉक्स: क्या हुआ, और किसे आपकी ज़रूरत है",
     "home": "होम",
-    "needsYou": "आपकी ज़रूरत है",
-    "jobs": "जॉब",
+    "tasks": "टास्क",
     "jobsWorkingAria_one": "{{count}} जॉब चल रहा है",
     "jobsWorkingAria_other": "{{count}} जॉब चल रहे हैं"
   },

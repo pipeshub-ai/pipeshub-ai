@@ -424,8 +424,7 @@
     "inboxUnread": "收件箱，{{count}} 条未读",
     "inboxTooltip": "收件箱：发生了什么，以及需要你处理的事",
     "home": "首页",
-    "needsYou": "待你处理",
-    "jobs": "任务",
+    "tasks": "任务",
     "jobsWorkingAria_other": "{{count}} 项任务进行中"
   },
   "artifacts": {

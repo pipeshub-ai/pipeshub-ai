@@ -424,8 +424,7 @@
     "inboxUnread": "收件匣，{{count}} 則未讀",
     "inboxTooltip": "收件匣：發生了什麼，以及需要你處理的事",
     "home": "首頁",
-    "needsYou": "待你處理",
-    "jobs": "任務",
+    "tasks": "任務",
     "jobsWorkingAria_other": "{{count}} 項任務進行中"
   },
   "artifacts": {

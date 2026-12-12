@@ -407,8 +407,7 @@
     "inboxUnread": "Posteingang, {{count}} ungelesen",
     "inboxTooltip": "Posteingang: was passiert ist und was Ihre Aufmerksamkeit braucht",
     "home": "Startseite",
-    "needsYou": "Braucht dich",
-    "jobs": "Jobs",
+    "tasks": "Aufgaben",
     "jobsWorkingAria_one": "{{count}} Job läuft",
     "jobsWorkingAria_other": "{{count}} Jobs laufen"
   },
