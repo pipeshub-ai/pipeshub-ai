@@ -117,6 +117,44 @@ export function fitPathSegment(full: string): string {
   return `${truncateUtf8(full, MAX_FILE_NAME_BYTES - suffix.length)}${suffix}`;
 }
 
+/** The folder that holds local storage mounts, when set; the home directory is used otherwise. */
+export const LOCAL_STORAGE_DIR_ENV = 'PIPESHUB_LOCAL_STORAGE_DIR';
+/** The whitespace stripped from it: ASCII only. JavaScript's trim() also takes U+FEFF, Python's strip() U+0085 and U+001C-U+001F, so each would read another folder. */
+const FOLDER_BLANKS = /^[ \t\n\r\v\f]+|[ \t\n\r\v\f]+$/g;
+
+/**
+ * The folder a local storage mount keeps its files in. With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart sets it
+ * to a folder on the data volume, because HOME there is an emptyDir and its files would go with the pod) it is
+ * `<dir>/<mountName>`; unset or blank, it is under the home directory, by OS. The query service's storage search
+ * (`_resolve_mount_root` in storage_search.py) reads the same files and resolves the same path; both are pinned by
+ * tests/modules/storage/providers/local-mount-path.cases.json. A relative folder is refused: the services that read
+ * it run from different working directories.
+ */
+export function localMountPath(
+  mountName: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: () => string = () => os.homedir(),
+): string {
+  const dir = (env[LOCAL_STORAGE_DIR_ENV] ?? '').replace(FOLDER_BLANKS, '');
+  if (dir !== '') {
+    if (!path.isAbsolute(dir)) {
+      throw new StorageConfigurationError(
+        `${LOCAL_STORAGE_DIR_ENV} must be an absolute path`,
+      );
+    }
+    return path.join(dir, mountName);
+  }
+  switch (platform) {
+    case 'darwin':
+      return path.join(homeDir(), 'Library', mountName);
+    case 'win32':
+      return path.join(homeDir(), 'AppData', mountName);
+    default: // Linux and others
+      return path.join(homeDir(), '.local', mountName);
+  }
+}
+
 @injectable()
 class LocalStorageAdapter implements StorageServiceInterface {
   /** The deadline of one locked section of a key (tests shorten it). */
@@ -150,9 +188,7 @@ class LocalStorageAdapter implements StorageServiceInterface {
       this.mountName = mountName;
       this.baseUrl = baseUrl;
 
-      // Create a consistent mount path in the user's home directory
-      // This mirrors how sync services like Dropbox typically work
-      this.mountPath = this.createMountPath();
+      this.mountPath = localMountPath(this.mountName);
 
       if (process.env.NODE_ENV == 'development') {
         this.logger.info('Local storage adapter initialized', {
@@ -171,23 +207,6 @@ class LocalStorageAdapter implements StorageServiceInterface {
           ...vendorFailure(error),
         },
       );
-    }
-  }
-
-  /**
-   * Creates a consistent mount path based on the OS
-   */
-  private createMountPath(): string {
-    const homeDir = os.homedir();
-
-    // Handle different OS conventions
-    switch (process.platform) {
-      case 'darwin': // macOS
-        return path.join(homeDir, 'Library', this.mountName);
-      case 'win32': // Windows
-        return path.join(homeDir, 'AppData', this.mountName);
-      default: // Linux and others
-        return path.join(homeDir, '.local', this.mountName);
     }
   }
 

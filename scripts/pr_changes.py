@@ -85,6 +85,10 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
     "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
     "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+    # Where local storage keeps a mount's files: the Python storage search must resolve the same folder
+    # (test_storage_search_mount_root.py reads both tables).
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json",
+    "backend/nodejs/apps/tests/modules/storage/providers/local-mount-path.generated.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")

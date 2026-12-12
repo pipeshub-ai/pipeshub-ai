@@ -13,6 +13,7 @@ Commands run inside:
   Linux:  ~/.local/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   macOS:  ~/Library/{mountName}/{orgId}/PipesHub/records/{connectorId}/
   Windows: ~/AppData/{mountName}/{orgId}/PipesHub/records/{connectorId}/
+or, with PIPESHUB_LOCAL_STORAGE_DIR set, $PIPESHUB_LOCAL_STORAGE_DIR/{mountName}/{orgId}/PipesHub/records/{connectorId}/
 """
 
 from __future__ import annotations
@@ -515,16 +516,46 @@ def _truncate(text: str, max_len: int) -> str:
     return text[:max_len] + f"\n{_TRUNCATION_MARKER_PREFIX} ({len(text)} chars total)]"
 
 
+LOCAL_STORAGE_DIR_ENV = "PIPESHUB_LOCAL_STORAGE_DIR"
+# The whitespace stripped from the folder: ASCII only, as Node's localMountPath strips it. Python's own strip() also
+# takes U+0085 and U+001C-U+001F and JavaScript's trim() takes U+FEFF, so each would read another folder.
+_FOLDER_BLANKS = " \t\n\r\v\f"
+
+
+def _join_mount(base: str, mount_name: str) -> str:
+    """``path.join(base, mount_name)`` as Node does it: one normalised path, a leading ``/`` of the mount name is not
+    an absolute path (``os.path.join`` would drop ``base`` for it), a leading ``//`` is one ``/`` and a trailing ``/``
+    stays."""
+    tail = mount_name.lstrip("/")
+    joined = os.path.normpath(os.path.join(base, tail))
+    if joined.startswith("//"):
+        joined = "/" + joined.lstrip("/")
+    if (mount_name or base).endswith("/") and not joined.endswith("/"):
+        joined += "/"
+    return joined
+
+
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts."""
+    """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
+
+    With PIPESHUB_LOCAL_STORAGE_DIR set (the Helm chart points it at the data volume) the root is
+    ``<dir>/<mount_name>``; unset or blank (ASCII whitespace only), it is under the home directory, by OS. A relative
+    folder raises ValueError, as Node refuses it. The Node test cases in
+    nodejs/apps/tests/modules/storage/providers/local-mount-path.cases.json pin that both agree.
+    """
+    configured = os.environ.get(LOCAL_STORAGE_DIR_ENV, "").strip(_FOLDER_BLANKS)
+    if configured:
+        if not os.path.isabs(configured):
+            raise ValueError(f"{LOCAL_STORAGE_DIR_ENV} must be an absolute path")
+        return _join_mount(configured, mount_name)
     home = os.path.expanduser("~")
     system = platform.system()
     if system == "Darwin":
-        return os.path.join(home, "Library", mount_name)
+        return _join_mount(os.path.join(home, "Library"), mount_name)
     if system == "Windows":
-        return os.path.join(home, "AppData", mount_name)
+        return _join_mount(os.path.join(home, "AppData"), mount_name)
     # Linux and everything else
-    return os.path.join(home, ".local", mount_name)
+    return _join_mount(os.path.join(home, ".local"), mount_name)
 
 
 def is_local_storage(storage_cfg: dict | None) -> bool:
@@ -2300,7 +2331,11 @@ class StoragePatternMatch:
             )
 
         mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
-        records_dir = os.path.join(_resolve_mount_root(mount_name), org_id, "PipesHub", "records")
+        try:
+            mount_root = _resolve_mount_root(mount_name)
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+        records_dir = os.path.join(mount_root, org_id, "PipesHub", "records")
         return records_dir, os.path.realpath(records_dir)
 
     def _scope_connector_ids(self) -> frozenset[str] | None:

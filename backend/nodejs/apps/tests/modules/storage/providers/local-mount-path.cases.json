@@ -1,0 +1,253 @@
+{
+  "about": "Where local storage keeps a mount's files. Read by providers/local-mount-path.test.ts (localMountPath, Node) and by backend/python/tests/unit/agents/actions/test_storage_search_mount_root.py (_resolve_mount_root, the query service), so the two cannot drift. env null is unset; expected null is refused.",
+  "cases": [
+    {
+      "name": "unset on Linux: under the home folder",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/home/user/.local/PipesHub"
+    },
+    {
+      "name": "empty on Linux: as unset",
+      "env": "",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/home/user/.local/PipesHub"
+    },
+    {
+      "name": "blank on Linux: as unset",
+      "env": "   ",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/home/user/.local/PipesHub"
+    },
+    {
+      "name": "unset on macOS",
+      "env": null,
+      "platform": "darwin",
+      "home": "/Users/me",
+      "mountName": "PipesHub",
+      "expected": "/Users/me/Library/PipesHub"
+    },
+    {
+      "name": "unset on Windows",
+      "env": null,
+      "platform": "win32",
+      "home": "/Users/me",
+      "mountName": "PipesHub",
+      "expected": "/Users/me/AppData/PipesHub"
+    },
+    {
+      "name": "set on Linux: the folder holds the mount",
+      "env": "/data/pipeshub/local-storage",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/pipeshub/local-storage/PipesHub"
+    },
+    {
+      "name": "set with another mount name",
+      "env": "/data/pipeshub/local-storage",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "MyMount",
+      "expected": "/data/pipeshub/local-storage/MyMount"
+    },
+    {
+      "name": "set, written loosely: the same folder",
+      "env": " /data//pipeshub/./local-storage/ ",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/pipeshub/local-storage/PipesHub"
+    },
+    {
+      "name": "set on macOS: the folder wins over the home folder",
+      "env": "/data/pipeshub/local-storage",
+      "platform": "darwin",
+      "home": "/Users/me",
+      "mountName": "PipesHub",
+      "expected": "/data/pipeshub/local-storage/PipesHub"
+    },
+    {
+      "name": "relative: refused",
+      "env": "local-storage",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": null
+    },
+    {
+      "name": "set, with tabs and a newline around it: stripped",
+      "env": "\t/data/x\n",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/x/PipesHub"
+    },
+    {
+      "name": "only ASCII whitespace is stripped: U+0085 in front keeps it relative, so refused",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": null
+    },
+    {
+      "name": "only ASCII whitespace is stripped: U+001F in front keeps it relative, so refused",
+      "env": "\u001f/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": null
+    },
+    {
+      "name": "U+0085 alone is not blank: refused, not the home folder",
+      "env": "",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": null
+    },
+    {
+      "name": "U+FEFF behind is part of the folder name, not stripped",
+      "env": "/data/x﻿",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/x﻿/PipesHub"
+    },
+    {
+      "name": "U+3000 behind is part of the folder name, not stripped",
+      "env": "/data/x　",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/x　/PipesHub"
+    },
+    {
+      "name": "a leading // names one /",
+      "env": "//data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "PipesHub",
+      "expected": "/data/x/PipesHub"
+    },
+    {
+      "name": "a mount name that starts with / is a folder inside, not an absolute path",
+      "env": "/data/x",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/abs",
+      "expected": "/data/x/abs"
+    },
+    {
+      "name": "the same without the folder set, on Linux",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/abs",
+      "expected": "/home/user/.local/abs"
+    },
+    {
+      "name": "the same on macOS",
+      "env": null,
+      "platform": "darwin",
+      "home": "/Users/me",
+      "mountName": "/abs",
+      "expected": "/Users/me/Library/abs"
+    },
+    {
+      "name": "the same on Windows",
+      "env": null,
+      "platform": "win32",
+      "home": "/Users/me",
+      "mountName": "/abs",
+      "expected": "/Users/me/AppData/abs"
+    },
+    {
+      "name": "a home folder written with a trailing slash",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user/",
+      "mountName": "PipesHub",
+      "expected": "/home/user/.local/PipesHub"
+    },
+    {
+      "name": "a mount name of just / is the folder itself, with the trailing slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/",
+      "expected": "/data/"
+    },
+    {
+      "name": "the same without the folder set",
+      "env": null,
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "/",
+      "expected": "/home/user/.local/"
+    },
+    {
+      "name": "a mount name ending in / keeps the slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "x/",
+      "expected": "/data/x/"
+    },
+    {
+      "name": "a mount name of // is one trailing slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "//",
+      "expected": "/data/"
+    },
+    {
+      "name": "a mount name of ./ keeps the slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "./",
+      "expected": "/data/"
+    },
+    {
+      "name": "a mount name with a doubled slash inside is one slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "x//y",
+      "expected": "/data/x/y"
+    },
+    {
+      "name": "a mount name that climbs out and ends in / keeps the slash",
+      "env": "/data/a",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "../",
+      "expected": "/data/"
+    },
+    {
+      "name": "an empty mount name is the folder, slash only if the folder has one",
+      "env": "/data/",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "",
+      "expected": "/data/"
+    },
+    {
+      "name": "an empty mount name, folder without a slash",
+      "env": "/data",
+      "platform": "linux",
+      "home": "/home/user",
+      "mountName": "",
+      "expected": "/data"
+    }
+  ]
+}
