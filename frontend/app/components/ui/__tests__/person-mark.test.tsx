@@ -31,9 +31,9 @@ describe('PersonMark', () => {
     expect(initialsOf('  ')).toBe('');
   });
 
-  it('skips words that do not start with a letter, such as a stored "(Unlicensed)" suffix', () => {
-    expect(initialsOf('Nishchay Sharma (Unlicensed)')).toBe('NS');
-    expect(initialsOf('Kushagra (Unlicensed)')).toBe('K');
+  it('skips words that do not start with a letter, such as a "(Contractor)" suffix', () => {
+    expect(initialsOf('Asha Rao (Contractor)')).toBe('AR');
+    expect(initialsOf('Kai (Contractor)')).toBe('K');
     expect(initialsOf('Ana - Ops')).toBe('AO');
     expect(initialsOf('(bot)')).toBe('(');
   });
