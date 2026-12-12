@@ -255,4 +255,19 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     await feed.feed(ANA, { view: 'inbox', filter: 'all', limit: 30 });
     expect(asked).to.deep.equal([false, false, true]);
   });
+
+  it('IBX-F-BAD: one notice that cannot be read is left out; the rest of the Inbox still lists, and it is logged once without its content', async () => {
+    const repo = new FakeNotifications();
+    const warned: Array<[string, Record<string, unknown> | undefined]> = [];
+    const notices = new RepositoryInboxNotices(() => repo, { warn: (message, meta) => warned.push([message, meta]) });
+    repo.seed(ANA, { createdAt: new Date(NOW - 1_000), type: 'chatShared', title: 'Good one', redirectLink: null as never });
+    const bad = repo.seed(ANA, { createdAt: new Date(NOW - 500), type: 'chatShared', title: 42 as never, message: 'Private words' });
+    repo.seed(ANA, { createdAt: new Date(NOW - 100), type: 'chatShared', title: 'Newest' });
+    const page = await notices.page(ANA, { view: 'inbox', filter: 'all', limit: 30, muted: new Set() } as never);
+    expect(page.items.map((item) => item.title)).to.deep.equal(['Newest', 'Good one']);
+    expect(page.items[1]!.link).to.equal('/');
+    expect(warned).to.have.length(1);
+    expect(warned[0]![1]).to.deep.equal({ notice_id: bad._id, error_type: 'TypeError' });
+    expect(JSON.stringify(warned)).to.not.include('Private words');
+  });
 });

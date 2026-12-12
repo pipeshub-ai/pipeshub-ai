@@ -3194,6 +3194,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "undefined",
      "repository": "function"
     },
     "preferences": {
@@ -5560,6 +5561,14 @@
       ]
      },
      "sessions": "fake:sessions"
+    },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
     },
     "inputs": {
      "class": "RunInputSeal",
@@ -12957,6 +12966,7 @@
     "isOrgAdmin": "function",
     "notices": {
      "class": "RepositoryInboxNotices",
+     "logger": "fake:logger",
      "repository": "function"
     },
     "preferences": {
@@ -16744,6 +16754,14 @@
       ]
      },
      "sessions": "fake:sessions"
+    },
+    "erasures": {
+     "class": "MongoErasureJobStore",
+     "time": {
+      "class": "Object",
+      "expr": "function",
+      "read": "function"
+     }
     },
     "inputs": {
      "class": "RunInputSeal",

@@ -33,10 +33,13 @@ export function usePersonJobs(): PersonJobs {
   const [older, setOlder] = useState<PersonRun[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  // Set by the first Load more, even one that found no rows (a page past deleted chats' jobs), so a refresh of the
+  // first page does not move the cursor back.
+  const [paged, setPaged] = useState(false);
 
   useEffect(() => {
-    if (data && older.length === 0) setCursor(data.nextCursor);
-  }, [data, older.length]);
+    if (data && !paged) setCursor(data.nextCursor);
+  }, [data, paged]);
 
   const runs = useMemo(() => {
     const first = data?.runs ?? [];
@@ -51,6 +54,7 @@ export function usePersonJobs(): PersonJobs {
       .then((page) => {
         setOlder((rows) => [...rows, ...page.runs]);
         setCursor(page.nextCursor);
+        setPaged(true);
       })
       .catch(() => {
         // The rows already shown stay; Load more stays offered.
