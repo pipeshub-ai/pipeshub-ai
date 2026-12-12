@@ -2130,7 +2130,8 @@ class RecordEventHandler(BaseEventService):
             # store is the same on the next attempt.
             raise IndexingError("Vector store is not configured; cannot drop the records collection")
 
-        await vector_store.get_embedding_model_instance()
+        # The rebuild targets the configured width, not the one the collections about to be dropped have.
+        await vector_store.rebuild_embedding_model_instance()
         embedding_size = vector_store.embedding_size
         if not embedding_size:
             raise IndexingError(

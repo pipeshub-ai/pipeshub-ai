@@ -863,6 +863,7 @@ class RetrievalService:
         # provider changes, but reuse the built instance when config is stable.
         self._cached_dense_embeddings: Embeddings | None = None
         self._cached_embedding_config_hash: str | None = None
+        self._cached_embedding_dimensions: Any = None
         self._embedding_model_lock = asyncio.Lock()
         self._query_embeddings = QueryEmbeddingCache()
 
@@ -986,6 +987,22 @@ class RetrievalService:
             self.logger.error(f"Error getting LLM: {str(e)}")
             return None
 
+    async def _cached_ollama_width_changed(self, selected_config: dict[str, Any] | None) -> bool:
+        """Whether the cached Ollama client no longer matches the width of the records collections.
+
+        An explicit rebuild (possibly in the indexing process) changes the width without changing the
+        saved settings, so the settings hash cannot tell. The registry memoises the resolution for a
+        short time; a failed read keeps the client.
+        """
+        if not selected_config or selected_config.get("provider") != "ollama":
+            return False
+        try:
+            resolved = await self.collection_registry.resolve_embedding_config(selected_config)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Could not re-check the Ollama embedding width: %s", type(exc).__name__)
+            return False
+        return (resolved.get("configuration") or {}).get("dimensions") != self._cached_embedding_dimensions
+
     async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
         """Return the dense embedding model, cached across calls while config is stable.
 
@@ -1016,6 +1033,7 @@ class RetrievalService:
             if (
                 self._cached_dense_embeddings is not None
                 and self._cached_embedding_config_hash == config_hash
+                and not await self._cached_ollama_width_changed(selected_config)
                 # Rebuilt only when a limit flips the local classification, or when the install secret was bound after
                 # the client was built (its bucket key was made without it).
                 and self._cached_embedding_limited == limited
@@ -1029,6 +1047,7 @@ class RetrievalService:
                 if (
                     self._cached_dense_embeddings is not None
                     and self._cached_embedding_config_hash == config_hash
+                    and not await self._cached_ollama_width_changed(selected_config)
                     and self._cached_embedding_limited == limited
                     and self._cached_rate_secret_bound == install_secret_bound()
                 ):
@@ -1041,6 +1060,8 @@ class RetrievalService:
                     is_local = True
                 else:
                     provider = selected_config["provider"]
+                    if provider == "ollama":
+                        selected_config = await self.collection_registry.resolve_embedding_config(selected_config)
                     self.logger.info(f"Using embedding provider: {provider}")
                     # A client with a limit does not repeat a throttled request inside its SDK: the retry loop
                     # that resends it reports each 429, so the pause reaches indexing.
@@ -1060,6 +1081,10 @@ class RetrievalService:
 
                 self._cached_dense_embeddings = dense_embeddings
                 self._cached_embedding_config_hash = config_hash
+                self._cached_embedding_dimensions = (
+                    ((selected_config or {}).get("configuration") or {}).get("dimensions")
+                    if (selected_config or {}).get("provider") == "ollama" else None
+                )
                 self._cached_embedding_is_local = is_local
                 self._cached_embedding_limited = limited
                 self._cached_rate_secret_bound = secret_bound

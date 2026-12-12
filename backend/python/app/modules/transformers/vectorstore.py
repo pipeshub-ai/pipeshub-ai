@@ -1883,6 +1883,8 @@ class VectorStore(Transformer):
 
         self.dense_embeddings = None
         self._embedding_config_hash: str | None = None
+        # Output width the Ollama client was built with (None when not requested).
+        self._embedding_built_dimensions: Any = None
         # Set by the configuration service's change event for the AI-model settings; cleared before each look at them.
         self._embedding_settings_dirty = True
         self._embedding_read_seq = 0
@@ -3066,6 +3068,8 @@ class VectorStore(Transformer):
             self.dense_embeddings is not None
             and not self._embedding_settings_dirty
             and time.monotonic() - self._embedding_checked_at < EMBED_CONFIG_MAX_AGE_SECONDS
+            # A rebuild (maybe in another process) changes the collections' width without a settings change event.
+            and not await self._ollama_width_changed([self._embedding_entry] if self._embedding_entry else None)
         ):
             await require_embeddings_placement(self.config_service, self._embedding_entry)
             return self.is_multimodal_embedding
@@ -3112,7 +3116,12 @@ class VectorStore(Transformer):
         # the next record. Rebuilding the client is not free: it opens a fresh
         # HTTP connection pool that the previous one never gets to reuse, and
         # the dimension probe costs an extra embed round trip per record.
-        if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
+        if (
+            self.dense_embeddings is not None
+            and self._embedding_config_hash == config_hash
+            and not await self._ollama_width_changed(embedding_configs)
+            and self._embedding_is_local == is_local
+        ):
             # A pin saved after the client was built binds it from the next record on (MG-15).
             await require_embeddings_placement(self.config_service, entry)
             self._publish_embedding_check(entry, seq, events_seen)
@@ -3121,7 +3130,12 @@ class VectorStore(Transformer):
         async with self._embedding_model_lock:
             if seq < self._embedding_published_seq and self.dense_embeddings is not None:
                 return self.is_multimodal_embedding  # a newer read published while this one waited for the lock
-            if self.dense_embeddings is not None and self._embedding_config_hash == config_hash and self._embedding_is_local == is_local:
+            if (
+                self.dense_embeddings is not None
+                and self._embedding_config_hash == config_hash
+                and not await self._ollama_width_changed(embedding_configs)
+                and self._embedding_is_local == is_local
+            ):
                 multimodal = self.is_multimodal_embedding
             else:
                 multimodal = await self._build_embedding_model(embedding_configs, config_hash)
@@ -3136,8 +3150,41 @@ class VectorStore(Transformer):
         self._embedding_entry = entry
         self._embedding_checked_at = time.monotonic()
 
+    async def rebuild_embedding_model_instance(self) -> bool:
+        """Build the dense client at the width the settings ask for, ignoring the existing collections.
+
+        For the explicit rebuild only: it is about to drop the records collections, so the
+        configured Ollama width is the target. Any other path keeps resolving against the
+        collections that exist (``_ollama_width_changed`` rebuilds the client once they change).
+        """
+        ai_models = await load_ai_models(self.config_service)
+        embedding_configs: list[dict[str, Any]] = ai_models.get("embedding") or []
+        async with self._embedding_model_lock:
+            return await self._build_embedding_model(
+                embedding_configs, embedding_client_key(embedding_configs), rebuild=True
+            )
+
+    async def _ollama_width_changed(self, embedding_configs: List[dict] | None) -> bool:
+        """Whether the cached Ollama client no longer matches the collections' width.
+
+        A rebuild changes the width without changing the saved settings, and it may have run in
+        another process, so the settings hash alone cannot tell. Reuses the registry's short-lived
+        resolution; a failed read keeps the client (the dimension guard still protects the writes).
+        """
+        if self.embedding_provider != "ollama" or not embedding_configs:
+            return False
+        config = next((c for c in embedding_configs if c.get("isDefault")), embedding_configs[0])
+        if config.get("provider") != "ollama":
+            return False
+        try:
+            resolved = await self.collection_registry.resolve_embedding_config(config)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("Could not re-check the Ollama embedding width: %s", type(exc).__name__)
+            return False
+        return (resolved.get("configuration") or {}).get("dimensions") != self._embedding_built_dimensions
+
     async def _build_embedding_model(
-        self, embedding_configs: List[dict] | None, config_hash: str
+        self, embedding_configs: List[dict] | None, config_hash: str, *, rebuild: bool = False
     ) -> bool:
         """Construct the dense embedding client and publish it on ``self``."""
         is_multimodal = False
@@ -3165,6 +3212,8 @@ class VectorStore(Transformer):
                 (c for c in embedding_configs if c.get("isDefault")), embedding_configs[0]
             )
             provider = config["provider"]
+            if provider == "ollama":
+                config = await self.collection_registry.resolve_embedding_config(config, rebuild=rebuild)
             configuration = config["configuration"]
             locality = config.get("locality")
             dense_embeddings = await build_embeddings(self.config_service, config, sdk_retries=INDEXING_SDK_RETRIES)
@@ -3224,6 +3273,9 @@ class VectorStore(Transformer):
         )
         self.is_multimodal_embedding = bool(is_multimodal)
         self._embedding_config_hash = config_hash
+        self._embedding_built_dimensions = (
+            (configuration or {}).get("dimensions") if provider == "ollama" else None
+        )
         self._embedding_is_local = embed_admission.is_local_entry(config if embedding_configs else None)
         return self.is_multimodal_embedding
 
