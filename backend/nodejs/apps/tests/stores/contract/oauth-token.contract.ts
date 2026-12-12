@@ -810,14 +810,24 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
     });
 
-    it('a denial leaves an approved request approved', async () => {
+    it('a denial leaves an approved request approved, and is refused with ConflictError', async () => {
       const user = fx.newId();
       const d = device();
       await tokens.createDevice(d);
       const row = (await tokens.findDeviceByUserCode(d.userCode))!;
       await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
-      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      const refused = await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED }).then(() => undefined, (e: unknown) => e);
+      expect(refused).to.be.instanceOf(ConflictError);
       expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user });
+    });
+
+    it('a denial of a pending request, and a repeated denial, both stand', async () => {
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect((await tokens.findDeviceByUserCode(d.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
     });
   });
 }

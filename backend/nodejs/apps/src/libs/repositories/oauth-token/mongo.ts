@@ -522,8 +522,8 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         },
   ): Promise<void> {
     if (decision.status !== OAuthDeviceCodeStatus.APPROVED) {
-      // A denial leaves an approved request as it is, as on PostgreSQL.
-      await OAuthDeviceCode.updateOne(
+      // A denial leaves an approved request as it is, as on PostgreSQL, and says so rather than report a denial that never happened.
+      const denied = await OAuthDeviceCode.updateOne(
         {
           _id: oid(id),
           status: {
@@ -532,6 +532,10 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         },
         { $set: { status: decision.status } },
       );
+      if (denied.matchedCount !== 1)
+        throw new ConflictError(
+          'This device authorization can no longer be denied.',
+        );
       return;
     }
     const approver = {
