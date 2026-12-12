@@ -45957,7 +45957,8 @@ paths:
         - SVG files are read as XML, in UTF-8 only, and rejected when they contain a script element (in any namespace),
           an event handler, a javascript: link (also when spelled with character or entity references or with whitespace
           inside the scheme), a data: URL in a URL attribute or in CSS other than a PNG, JPEG, GIF or WebP image, an
-          iframe, object, embed or foreignObject element, an xml-stylesheet instruction, or a DTD that could change them
+          iframe, object, embed or foreignObject element, a processing instruction other than the XML declaration (such
+          as xml-stylesheet), or a DTD that could change them
 
       operationId: uploadOrganizationLogo
       security:
@@ -46008,7 +46009,8 @@ paths:
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
             - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
               only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
-              handler attribute, an iframe, object, embed or foreignObject element, or an xml-stylesheet instruction.
+              handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
+              than the XML declaration (such as xml-stylesheet).
               It is also refused for a javascript: link or a data: URL other than a PNG, JPEG, GIF or WebP image. These
               are found however they are encoded, in any attribute except text ones (id, class, title, alt, lang, role,
               aria-*), and in CSS strings and url() of style elements and attributes, with comments, escapes and line

@@ -2146,6 +2146,17 @@ describe('OrgController - additional coverage', () => {
       })
     }
 
+    for (const svg of [
+      '<?xml-stylesheet type="text/xsl" href="data:text/xml,x"?><svg/>',
+      '<?XML-STYLESHEET type="text/xsl" href="data:text/xml,x"?><svg/>',
+      '<?xml version="1.0"?><?other instruction?><svg/>',
+      '<!DOCTYPE svg [<?xml-stylesheet href="x"?>]><svg/>',
+    ]) {
+      it(`refuses a processing instruction other than the XML declaration: ${svg.slice(0, 40)}`, () => {
+        expect(refusal(svg)).to.include('processing instruction')
+      })
+    }
+
     it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
       const svg =
         '<svg><style>text{content:"url(data:example)"}</style>' +

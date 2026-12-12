@@ -30,8 +30,8 @@ const REFUSED = {
     'SVG file contains iframe, object, or embed tags which are not allowed for security reasons',
   foreignObject:
     'SVG file contains a foreignObject element (embedded HTML), which is not allowed for security reasons',
-  stylesheet:
-    'SVG file contains an xml-stylesheet instruction, which is not allowed for security reasons',
+  instruction:
+    'SVG file contains a processing instruction other than the XML declaration (such as xml-stylesheet), which is not allowed for security reasons',
   attlist:
     'SVG file contains an ATTLIST declaration, which is not allowed for security reasons',
   nestedEntity:
@@ -215,14 +215,15 @@ class SvgScanner {
     this.style?.push(text);
   }
 
+  // Only the XML declaration is read; any other instruction is refused,
+  // since a browser applies xml-stylesheet (XSLT included) to a logo opened
+  // as a data: URL.
   private instruction(body: string): void {
-    const target = body.split(/[ \t\r\n]/, 1)[0]?.toLowerCase();
-    if (target === 'xml-stylesheet') refuse(REFUSED.stylesheet);
-    if (target === 'xml') {
-      const encoding = ENCODING.exec(body)?.[1]?.toLowerCase();
-      if (encoding && encoding !== 'utf-8' && encoding !== 'us-ascii') {
-        refuse(REFUSED.encoding);
-      }
+    const target = body.split(/[ \t\r\n]/, 1)[0];
+    if (target !== 'xml') refuse(REFUSED.instruction);
+    const encoding = ENCODING.exec(body)?.[1]?.toLowerCase();
+    if (encoding && encoding !== 'utf-8' && encoding !== 'us-ascii') {
+      refuse(REFUSED.encoding);
     }
   }
 
@@ -315,7 +316,7 @@ class SvgScanner {
       if (s.startsWith('<!--', i)) {
         i = this.after('-->', i + 4, 'a comment');
       } else if (s.startsWith('<?', i)) {
-        i = this.after('?>', i + 2, 'a processing instruction');
+        refuse(REFUSED.instruction);
       } else if (s.startsWith('<!ENTITY', i)) {
         i = this.entity(i + 8);
       } else if (s.startsWith('<!ATTLIST', i)) {
