@@ -166,6 +166,10 @@ from app.services.opik_traces import erase_conversation_traces, opik_trace_store
 from app.services.org_erasure import ORG_ERASE_PAGE, erase_org_page
 from app.services.parsing.interface import ParseError
 from app.services.resource_governor.kinds import ParseKind
+from app.services.vector_db.symbol_unit_kind import (
+    NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
+)
+from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
 from app.telemetry.event_buffer import record_event
 from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
@@ -2821,6 +2825,14 @@ async def _stream_chat_via_agent_loop(
     org_id = user.get("orgId")
     user_id = user.get("userId")
     protocol = resolve_protocol(query_info.protocol, request)
+
+    # `codeVectorScope: summary` before the indexed code files are marked for it is refused, as /search is: a clear coded error frame
+    # (the non-streaming route turns it into a 422), not a search that goes on without the scope.
+    if query_info.codeVectorScope == "summary" and not await symbol_units_marked(config_service):
+        log_turn_end(logger_, "error", error_class="bad_request", code="code_vector_scope_not_ready", run_id=query_info.runId)
+        evt = frame(AGUIEventType.RUN_ERROR, message=SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
+        yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'])}\n\n"
+        return
 
     chat_extension = get_chat_extension()
     preflight = await chat_extension.preflight(

@@ -1466,6 +1466,28 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if loop_lag_monitor is not None:
         loop_lag_monitor.start()
 
+    # Clear what a crash left in the Local Repository store (half-built generations, staged objects no row names) and restart builds that were cut
+    # off. In the background, off the loop, a slice of the store at a time (it resumes where the last slice stopped), once at start and then again
+    # sooner when repositories were left over and later when the whole store was visited. It never delays the service.
+    async def _local_repo_janitor() -> None:
+        from app.connectors.sources.local_repo import store as local_repo_store
+
+        first = True
+        while True:
+            try:
+                done = await asyncio.to_thread(local_repo_store.janitor_all, None, None, revalidate=first)
+                first = bool(done.get("unvalidated"))  # a start-up revalidation that could not run is asked for again
+                logger.info("Local Repository janitor: %s", done)
+                pause = 60 if done.get("stopped") else 900
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                error_class.log_failure(logger, "local_repo.janitor_failed", exc, include_error_text=False, level=logging.WARNING)
+                pause = 900
+            await asyncio.sleep(pause)
+
+    app.state.local_repo_janitor = spawn_detached(_local_repo_janitor(), name="local-repo-janitor")
+
     # A knowledge hub page decodes and drops thousands of rows: young collections at every 10,000 allocations instead of 700, as the query
     # service, so fewer of them promote a page's rows to the older generations.
     gc.set_threshold(10_000, 10, 10)
@@ -1476,6 +1498,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Also on cancellation: the monitor's task is detached and its watchdog is a thread.
         if loop_lag_monitor is not None:
             loop_lag_monitor.stop()
+        app.state.local_repo_janitor.cancel()
 
     # Ensure background startup work has settled before tearing things down.
     if not post_startup_task.done():

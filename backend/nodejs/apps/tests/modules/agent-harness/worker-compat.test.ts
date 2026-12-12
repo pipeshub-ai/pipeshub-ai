@@ -123,6 +123,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'mcp_carried_pins',
             // No run admitted before it pinned how its earlier turns are given.
             'answers_only_history',
+            'pinned_history',
             'region_aware',
             'trace_content',
           ].includes(feature),

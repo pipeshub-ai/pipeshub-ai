@@ -19,6 +19,7 @@ import {
   AGENT_HARNESS_RUN_TIMELINES,
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from './tokens';
+import { maySharedWatch } from '../transport/shared-run-watch';
 
 /**
  * UI-B1 (ADR-UI-01, ADR-GRANT-01 D8): the reads the background-agents interface needs: a person's runs and jobs
@@ -47,6 +48,7 @@ export const bindRunLists: HarnessBinder = ({
             seen: dependencies.seenMarks ?? conversationSeenMarks(),
             access: sessionRuns(),
             inputs: journal.runInput,
+            mayWatch: maySharedWatch,
             ...(names !== undefined
               ? { names: { chats: names.chats, agents: names.agents ?? null } }
               : {}),

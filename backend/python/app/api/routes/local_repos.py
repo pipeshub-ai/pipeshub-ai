@@ -8,13 +8,20 @@ code indexing, symbols, edges and permissions are the connector framework's. See
 from __future__ import annotations  # noqa: I001
 
 import asyncio
+import contextlib
+import errno
 import hashlib
 import json
 import logging
+import os
+import sqlite3
+import threading
+import time
 import unicodedata
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -40,14 +47,18 @@ from app.connectors.sources.local_repo.connector import (
     REPO_KEY,
 )
 from app.core.org_context import MissingOrgContext, SystemContextNotAllowed, current_org_id
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import read_or_503
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 logger = logging.getLogger(__name__)
 
 # The same ceiling as the Node API's JSON body limit. Enforced on the bytes that actually arrive, before FastAPI buffers or parses the body
 # (a dependency runs after that), so a client that talks to this service directly cannot make it hold more than this per request.
-MAX_BODY_BYTES = 10 * 1024 * 1024
+MAX_BODY_BYTES = store.MAX_BODY_BYTES
 
 
 class BodyLimit:
@@ -63,6 +74,7 @@ class BodyLimit:
         if scope["type"] != "http" or not scope["path"].startswith("/api/v1/local-repos") or scope["method"] not in ("POST", "PUT"):
             await self.app(scope, receive, send)
             return
+        scope.setdefault("state", {})["received_at"] = time.monotonic()  # a call's time budget runs from here, not from when its handler got a thread
         declared = dict(scope["headers"]).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > MAX_BODY_BYTES):
             await self._refuse(send)
@@ -93,12 +105,68 @@ class BodyLimit:
 
     @staticmethod
     async def _refuse(send: Any) -> None:  # noqa: ANN401
-        body = json.dumps({"detail": f"A request body is at most {MAX_BODY_BYTES} bytes"}).encode()
+        body = json.dumps({"detail": {"reasonCode": "body_too_large", "message": f"A request body is at most {MAX_BODY_BYTES} bytes", "maxBodyBytes": MAX_BODY_BYTES}}).encode()
         await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
 
 
-router = APIRouter(prefix="/api/v1/local-repos", tags=["Local repositories"])
+# How long a commit call waits for its build before it answers 202 (a quarter of the call budget below).
+COMMIT_WAIT_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_COMMIT_WAIT_SECONDS") or 15)
+# How long a resumable manifest page may work before it returns what it has judged: half the gateway's 120 s timeout (local_repos.controller.ts).
+CALL_BUDGET_SECONDS = float(os.environ.get("PIPESHUB_LOCAL_REPO_CALL_BUDGET_SECONDS") or 60)
+
+UNREADABLE = {
+    "reasonCode": "state_unreadable",
+    "message": "This repository's stored state is damaged, so it was not read or changed. Delete it and push it again.",
+}
+NEWER_RELEASE = {
+    "reasonCode": "state_newer_release",
+    "message": "This repository was written by a newer release of the server (a rolling upgrade is probably under way), so it was not read or changed. Try again shortly.",
+}
+
+
+def _graph_unavailable() -> HTTPException:
+    """The one refusal for a graph read (the repository's connector, its failed files) that could not be answered just now: the same shape as the
+    other refusals (``detail.reasonCode``), with ``Retry-After``, because a retry helps."""
+    return HTTPException(status_code=503, headers={"Retry-After": "5"}, detail={
+        "reasonCode": "graph_unavailable",
+        "message": "The repository's connector or its failed files could not be read just now; try again in a moment"})
+
+
+def _refusal(exc: store.StoreError) -> JSONResponse | None:
+    """The answer for a repository whose stored state cannot be used, or None for any other store error."""
+    if exc.reason == "state_unreadable":
+        return JSONResponse(status_code=409, content={"detail": UNREADABLE, "error": {"reasonCode": UNREADABLE["reasonCode"], "message": UNREADABLE["message"]}})
+    if exc.reason == "state_newer_release":
+        return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={"detail": NEWER_RELEASE, "error": {"reasonCode": NEWER_RELEASE["reasonCode"], "message": NEWER_RELEASE["message"]}})
+    return None
+
+
+class _Refusing(APIRoute):
+    """Every route of this router answers a repository whose stored state cannot be read with one refusal (409 ``state_unreadable``), whichever call
+    found it, not a 500."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        handler = super().get_route_handler()
+
+        async def guarded(request: Request) -> Any:  # noqa: ANN401
+            try:
+                return await handler(request)
+            except store.StoreError as exc:
+                answer = _refusal(exc)
+                if answer is None:
+                    raise
+                return answer
+            except sqlite3.DatabaseError as exc:  # a file that is not a database reached a read the store did not map: the same refusal, not a 500
+                if type(exc) is not sqlite3.DatabaseError:  # IntegrityError, ProgrammingError, OperationalError: a defect or a busy store, not a damaged file
+                    raise
+                log_failure(logger, "local_repo.database_unreadable", exc, include_error_text=False, method=request.method, error_class="state_unreadable")
+                return _refusal(store.StoreError("state_unreadable"))
+
+        return guarded
+
+
+router = APIRouter(prefix="/api/v1/local-repos", tags=["Local repositories"], route_class=_Refusing)
 WRITE = Depends(require_scopes(OAuthScopes.CODE_WRITE))
 READ = Depends(require_scopes(OAuthScopes.CODE_READ, OAuthScopes.CODE_WRITE))
 
@@ -140,7 +208,10 @@ class ManifestFile(_Body):
 class ManifestBody(_Body):
     files: list[ManifestFile] = Field(default_factory=list)
     complete: bool = False
-    deleted: list[str] = Field(default_factory=list, max_length=100_000)  # the exact cap is the repository's maxManifestEntries, checked in the route
+    # A client that sends only part of what it has, and can send the rest again (see ``processed`` in the reply), lets the server stop at its time
+    # budget instead of working past the gateway's timeout. Without it a page is always judged whole, as before.
+    resumable: bool = False
+    deleted: list[str] = Field(default_factory=list, max_length=store.MAX_BODY_BYTES // store.ENTRY_BYTES)  # the exact cap is the repository's maxManifestEntries, checked in the route
 
 
 class CommitBody(_Body):
@@ -209,7 +280,7 @@ async def _instance(request: Request, connector_id: str | None) -> dict[str, Any
     if not connector_id:
         return None
     org_id, user_id = _caller(request)
-    unavailable = HTTPException(status_code=503, detail="The connector of this repository could not be read; try again in a moment")
+    unavailable = _graph_unavailable()
     try:
         found = await request.app.state.connector_registry.get_connector_instance(
             connector_id=connector_id, user_id=user_id, org_id=org_id, is_admin=False)
@@ -217,7 +288,7 @@ async def _instance(request: Request, connector_id: str | None) -> dict[str, Any
             return found
         stored = await request.app.state.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
     except Exception as exc:
-        logger.warning("local repo: could not read connector %s", connector_id, exc_info=True)
+        log_failure(logger, "local_repo.connector_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         raise unavailable from exc
     if stored is None:
         return None
@@ -225,26 +296,94 @@ async def _instance(request: Request, connector_id: str | None) -> dict[str, Any
     raise unavailable
 
 
+async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    """Run a store call in a thread; a repository that another process holds is a 503 the client retries, not a 500."""
+    try:
+        return await asyncio.to_thread(fn, *args, **kwargs)
+    except store.StoreError as exc:
+        if exc.reason == "repository_busy":
+            raise HTTPException(status_code=503, headers={"Retry-After": "5"}, detail={
+                "reasonCode": "repository_busy", "message": "This repository is busy (another request is changing it); try again in a moment"}) from exc
+        raise
+    except FileNotFoundError as exc:  # the repository was removed while the call ran
+        raise HTTPException(status_code=404, detail="Repository not found") from exc
+    except OSError as exc:
+        if exc.errno == errno.ENOSPC:  # the volume filled: a refusal the client can show, not a 500
+            raise HTTPException(status_code=507, detail={"reasonCode": "disk_full", "message": "The server's disk is full; the repository was not changed"}) from exc
+        raise
+    except sqlite3.OperationalError as exc:
+        if "full" in str(exc).lower():
+            raise HTTPException(status_code=507, detail={"reasonCode": "disk_full", "message": "The server's disk is full; the repository was not changed"}) from exc
+        raise
+
+
 async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
-    org_id, _ = _caller(request)
+    await _kick_org(_caller(request)[0], repo, connector_id)
+
+
+async def _kick_org(org_id: str, repo: store.Repo, connector_id: str) -> None:
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
-    await asyncio.to_thread(repo.save_meta, kickedAt=get_epoch_timestamp_in_ms())
+    await asyncio.to_thread(repo.update_meta, kickedAt=get_epoch_timestamp_in_ms())  # not save_meta: a repository deleted meanwhile stays deleted
+
+
+class _Kick:
+    """One sync start for one commit request: whichever of the request (the build was done in time) and the build's thread (it was not) gets there
+    first starts it, so the connector is not asked twice."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._claimed = False
+
+    def claim(self) -> bool:
+        with self._lock:
+            taken, self._claimed = self._claimed, True
+            return not taken
+
+
+def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick) -> Callable[[], None]:
+    """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
+    repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
+    def kick() -> None:
+        connector_id = repo.meta().get("connectorId")
+        if not connector_id or loop.is_closed() or not once.claim():
+            return
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id), loop).result(timeout=60)
+
+    return kick
 
 
 async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
+    """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
+    legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
+    # The build's progress is read first: a build that publishes while the sync's state is being computed leaves the commit still pending here,
+    # so the answer is never "ready" for the generation before the one just published.
+    commit = await _guarded(repo.commit_status)
+    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
+    out["commit"] = commit
+    if commit["epoch"] > commit["committedEpoch"]:
+        if commit["state"] == "failed":
+            out["state"], out["error"] = "failed", f"publishing the pushed files failed ({commit['reason']}); commit again"
+        else:
+            out["state"] = "syncing"
+            out.pop("error", None)
+    return out
+
+
+async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
     org_id, user_id = _caller(request)
-    meta = await asyncio.to_thread(repo.meta)
-    manifest = await asyncio.to_thread(repo.manifest)
+    meta = await _guarded(repo.meta)
+    file_count = await _guarded(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
     out: dict[str, Any] = {
         "repoKey": repo.key, "name": meta.get("name"), "connectorId": meta.get("connectorId"), "generation": generation,
-        "files": len(manifest), "lastCommitAt": committed_at or None,
+        "files": file_count, "lastCommitAt": committed_at or None,
     }
     if with_limits:
-        out["limits"] = repo.limits
+        out["limits"] = {**repo.limits, **await asyncio.to_thread(repo.transport_limits, CALL_BUDGET_SECONDS)}
+        out["budget"] = (await asyncio.to_thread(repo.budget)).to_json()
     instance = await _instance(request, meta.get("connectorId"))
     if instance is None:
         out.update(state="empty" if generation == 0 else "syncing", syncedGeneration=0)
@@ -274,7 +413,7 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     else:
         # Files the sync left out on purpose (a generator's header, say) never get a record: they are not "pushed and not yet visible".
         left_out = meta.get("excludedFiles") or {}
-        awaiting = sum(1 for path in manifest if scan.safe_name(path) not in left_out)
+        awaiting = await asyncio.to_thread(lambda: sum(1 for path in repo.iter_paths() if scan.safe_name(path) not in left_out))
         out.update(await _indexing(request, org_id, user_id, meta["connectorId"], int(meta.get("codeChangedAt", 0)), awaiting,
                                    failed_files=failed_files))
         excluded: dict[str, int] = dict(meta.get("clientExcluded") or {})
@@ -322,11 +461,16 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         # Only on the one repo's GET: the read is not served by an index on every store, so the list and the PUT answers,
         # which clients poll, do not pay for it. raise_on_error and read_or_503: an unreadable graph is a 503, never "no
         # failed files". ``reason`` is the record's stored reason, which some stages fill with the error's own text.
-        rows = await read_or_503(graph.get_documents_paginated(
-            CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
-            filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
-            conditions=[Cond("isDeleted", NOT_TRUE)],  # as indexing.failed: a soft-deleted failure is not counted, so not listed
-            return_fields=["externalRecordId", "reason"]))
+        try:
+            rows = await read_or_503(graph.get_documents_paginated(
+                CollectionNames.RECORDS.value, limit=FAILED_FILES_SHOWN, sort_field="externalRecordId", raise_on_error=True,
+                filters={"orgId": org_id, "connectorId": connector_id, "indexingStatus": ProgressStatus.FAILED.value},
+                conditions=[Cond("isDeleted", NOT_TRUE)],  # as indexing.failed: a soft-deleted failure is not counted, so not listed
+                return_fields=["externalRecordId", "reason"]))
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            raise _graph_unavailable() from exc  # the shared helper's string detail becomes this API's one refusal shape
         out["failedFiles"] = [{"path": _repo_path(r.get("externalRecordId")), "reason": r.get("reason")} for r in rows]
     out["state"] = state
     return out
@@ -356,8 +500,8 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
             return "no_code", None  # no readable code file: nothing for a graph to be built from
         state = await BuildStateStore(graph).read(org_id, repos[0].group_id)
         return graph_status(state).value, (state.last_build if state else None)
-    except Exception:
-        logger.warning("local repo: code graph status unreadable for %s", connector_id, exc_info=True)
+    except Exception as exc:
+        log_failure(logger, "local_repo.graph_status_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return "unknown", None
 
 
@@ -371,13 +515,16 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
     async with _user_register_locks.setdefault((org_id, user_id), asyncio.Lock()), _register_locks.setdefault(str(repo.dir), asyncio.Lock()):
         meta = await asyncio.to_thread(repo.meta)
+        if repo.exists():
+            await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
         instance = await _instance(request, meta.get("connectorId"))
         if instance is not None and instance.get("status") == "DELETING":
-            raise HTTPException(status_code=409, detail="This repository is being deleted")
+            raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         created = instance is None
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
-            raise HTTPException(status_code=409, detail=f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first.")
+            raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
+                                                         "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
         if created:
             await asyncio.to_thread(repo.save_meta, name=name, connectorId=None)
             made = await create_connector_instance(_as_json_request(request, {
@@ -385,13 +532,17 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
                 K.CONFIG: {"auth": {}, "sync": {"selectedStrategy": "SCHEDULED", "customValues": {REPO_KEY: repo_key}}},
             }), graph)
             connector_id = made["connector"]["connectorId"]
-            await asyncio.to_thread(repo.save_meta, connectorId=connector_id)
+            if not await asyncio.to_thread(repo.update_meta, connectorId=connector_id):
+                with contextlib.suppress(Exception):  # deleted while it was being registered: the connector just made has no repository, so it goes too
+                    await delete_connector_instance(connector_id, request, graph)
+                raise HTTPException(status_code=404, detail="Repository not found")
             await toggle_connector_instance(connector_id, _as_json_request(request, {"type": "sync"}), graph)
         elif not instance.get("isActive"):  # an earlier register created it but could not turn it on
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
-            await asyncio.to_thread(repo.save_meta, name=name)
+            if not await asyncio.to_thread(repo.update_meta, name=name):
+                raise HTTPException(status_code=404, detail="Repository not found")
     return JSONResponse(status_code=201 if created else 200, content={**await _status(request, repo, with_limits=True), "created": created})
 
 
@@ -399,20 +550,28 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
 async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[str, Any]:
     repo = _existing(request, repo_key)
     if len(body.files) > repo.limits["maxManifestEntries"]:
-        raise HTTPException(status_code=413, detail=f"At most {repo.limits['maxManifestEntries']} manifest entries per call")
+        raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
+                                                     "message": f"At most {repo.limits['maxManifestEntries']} manifest entries per call"})
     if len(body.deleted) > repo.limits["maxManifestEntries"]:
-        raise HTTPException(status_code=413, detail=f"At most {repo.limits['maxManifestEntries']} deleted paths per call")
-    diff = await asyncio.to_thread(repo.diff, [f.model_dump() for f in body.files], body.complete, body.deleted)
-    return {"upload": diff.upload, "deleted": diff.deleted, "unchanged": diff.unchanged, "rejected": diff.rejected}
+        raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
+                                                     "message": f"At most {repo.limits['maxManifestEntries']} deleted paths per call"})
+    started = getattr(request.state, "received_at", None) or time.monotonic()  # when the request arrived: the body read and any queueing count
+    deadline = started + CALL_BUDGET_SECONDS if body.resumable and not body.complete else None
+    diff = await _guarded(repo.diff, [f.model_dump() for f in body.files], body.complete, body.deleted, deadline=deadline)
+    return {"upload": diff.upload, "deleted": diff.deleted, "unchanged": diff.unchanged, "rejected": diff.rejected,
+            "processed": diff.processed, "deletedProcessed": diff.deleted_processed}
 
 
 @router.put("/{repo_key}/files", dependencies=[WRITE])
 async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str, Any]:
     repo = _existing(request, repo_key)
     lim = repo.limits
-    if len(body.files) > lim["maxBatchFiles"] or sum(len(f.content.encode("utf-8", "replace")) for f in body.files) > lim["maxBatchBytes"]:
-        raise HTTPException(status_code=413, detail=f"At most {lim['maxBatchFiles']} files and {lim['maxBatchBytes']} bytes per call")
-    stored, rejected = await asyncio.to_thread(repo.store, [f.model_dump() for f in body.files])
+    size = sum(len(f.content.encode("utf-8", "replace")) for f in body.files)
+    # One file may be as large as the body allows (a data file that no parser limits); a batch of several is held to the batching advice.
+    if len(body.files) > lim["maxBatchFiles"] or (len(body.files) > 1 and size > lim["maxBatchBytes"]):
+        raise HTTPException(status_code=413, detail={"reasonCode": "batch_too_large", "maxBatchFiles": lim["maxBatchFiles"], "maxBatchBytes": lim["maxBatchBytes"],
+                                                     "message": f"At most {lim['maxBatchFiles']} files and {lim['maxBatchBytes']} bytes per call (one file may be larger)"})
+    stored, rejected = await _guarded(repo.store, [f.model_dump() for f in body.files])
     if any(r["reason"] == "user_quota" for r in rejected):
         # What was within the quota is stored; the rest is refused with a code the client can show.
         return JSONResponse(status_code=413, content={
@@ -424,11 +583,21 @@ async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str,
 @router.post("/{repo_key}/commit", dependencies=[WRITE])
 async def commit(request: Request, repo_key: str, body: CommitBody | None = None) -> JSONResponse:
     repo = _existing(request, repo_key)
-    meta = await asyncio.to_thread(repo.commit)
+    org_id, _ = _caller(request)
+    once = _Kick()
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once))
+    # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
+    # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
+    try:
+        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS)  # this call's own epoch, not a later one another commit queued
+    except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
+        logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
-    meta = await asyncio.to_thread(repo.save_meta, clientExcluded=reasons)
-    if meta.get("connectorId"):
-        await _kick(request, repo, meta["connectorId"])
+    if not await asyncio.to_thread(repo.update_meta, clientExcluded=reasons):  # not save_meta: a repository deleted while the commit waited stays deleted
+        raise HTTPException(status_code=404, detail="Repository not found")
+    meta = await asyncio.to_thread(repo.meta)
+    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["requestedEpoch"] and once.claim():
+        await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
     return JSONResponse(status_code=202, content=await _status(request, repo))
 
 
@@ -444,7 +613,8 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
 async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bool:
     """Whether a limit hides the repository. Its status counts its whole connector, so only a limit that names that
     connector whole shows it."""
-    return visible is not None and (await asyncio.to_thread(repo.meta)).get("connectorId") not in visible
+    # the connector is named by repo.json: no database is opened, so a damaged manifest cannot hide a repository from the limit's list
+    return visible is not None and (await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")).get("connectorId") not in visible
 
 
 @router.get("/{repo_key}", dependencies=[READ])
@@ -459,21 +629,62 @@ async def status(request: Request, repo_key: str) -> dict[str, Any]:
 async def list_repos(request: Request) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     root = store.store_base() / store._segment(org_id) / store._segment(user_id)
+
+    def key_of(d: Any) -> str | None:  # noqa: ANN401
+        try:
+            return json.loads((d / "repo.json").read_text("utf-8")).get("repoKey") if (d / "repo.json").is_file() else None
+        except (OSError, ValueError, AttributeError) as exc:
+            log_failure(logger, "local_repo.repo_json_unreadable", exc, include_error_text=False, level=logging.WARNING)  # a folder not listed here: DELETE by key removes it; its path names the org and the user, so it is not logged
+            return None
+
     keys = []
     if root.is_dir():
         for d in sorted(root.iterdir()):
-            key = (await asyncio.to_thread(lambda d=d: json.loads((d / "repo.json").read_text("utf-8")) if (d / "repo.json").is_file() else {})).get("repoKey")
+            key = await asyncio.to_thread(key_of, d)
             if key:
                 keys.append(key)
     visible = await _connectors_in_limit(request)
     keys = [k for k in keys if not await _outside_limit(store.Repo(org_id, user_id, k), visible)]
-    return {"repos": [await _status(request, store.Repo(org_id, user_id, k)) for k in keys]}
+    repos = []
+    for k in keys:
+        try:
+            repos.append(await _status(request, store.Repo(org_id, user_id, k)))
+        except store.StoreError as exc:  # one repository that cannot be read does not hide the others
+            if exc.reason == "state_unreadable":
+                repos.append({"repoKey": k, "state": "unreadable", "error": UNREADABLE["message"], "reasonCode": UNREADABLE["reasonCode"]})
+            elif exc.reason == "state_newer_release":
+                repos.append({"repoKey": k, "state": "unreadable", "error": NEWER_RELEASE["message"], "reasonCode": NEWER_RELEASE["reasonCode"]})
+            else:
+                raise
+        except HTTPException as exc:
+            if exc.status_code == 503:  # busy (or the graph unreadable): this repository is marked with the code the single read would have given, the others are listed
+                code = exc.detail.get("reasonCode", "repository_busy") if isinstance(exc.detail, dict) else "repository_busy"
+                message = exc.detail.get("message") if isinstance(exc.detail, dict) else None
+                repos.append({"repoKey": k, "state": "unavailable", "reasonCode": code,
+                              "error": message or "This repository is busy (another request is changing it); try again in a moment"})
+            elif exc.status_code != 404:  # removed while the list was read: gone from the list
+                raise
+    return {"repos": repos}
 
 
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
-    repo = _existing(request, repo_key)
-    meta = await asyncio.to_thread(repo.meta)
+    repo = _repo(request, repo_key)
+    if not repo.exists():
+        if not await asyncio.to_thread(repo.dir.exists):
+            raise HTTPException(status_code=404, detail="Repository not found")
+        # a leftover with no repo.json (a removal or a creation that was cut off): there is nothing to name a connector, and the folder goes
+        await asyncio.to_thread(repo.destroy)
+        return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})
+    try:
+        meta = await asyncio.to_thread(repo.meta)
+    except store.StoreError as exc:
+        if exc.reason not in ("state_unreadable", "state_newer_release"):
+            raise
+        try:  # a damaged repository can still be deleted: its connector from repo.json, no database read
+            meta = await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")
+        except store.StoreError:
+            meta = {}  # repo.json itself cannot be read: the directory goes, and no connector can be named
     if meta.get("connectorId") and await _instance(request, meta["connectorId"]) is not None:
         await delete_connector_instance(meta["connectorId"], request, await get_graph_provider(request))
     try:

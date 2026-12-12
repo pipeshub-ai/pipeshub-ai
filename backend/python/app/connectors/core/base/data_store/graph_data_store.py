@@ -1722,6 +1722,11 @@ class GraphTransactionStore(TransactionStore):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         return await self.graph_provider.upsert_sync_point(sync_point_key, sync_point_data, collection=CollectionNames.SYNC_POINTS.value, transaction=self.txn)
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        return await self.graph_provider.update_sync_point_if(
+            sync_point_key, expected, sync_point_data, collection=CollectionNames.SYNC_POINTS.value
+        )
+
     async def batch_upsert_record_group_permissions(
         self, record_group_id: str, permissions: list[Permission], connector_id: str, org_id: str
     ) -> None:
@@ -2474,7 +2479,7 @@ _HARMLESS_WRITERS = frozenset({
     "create_user_group_membership", "batch_create_user_app_edges", "batch_upsert_user_groups",
     "batch_upsert_app_roles", "batch_upsert_app_users", "ensure_team_app_edge", "upsert_authenticated_as", "remove_authenticated_as", "set_directory_link",
     "batch_upsert_orgs", "commit", "rollback", "publish_with_commit", "create_user_groups", "create_users", "create_orgs", "create_sync_point",
-    "delete_sync_point", "update_sync_point", "batch_create_entity_relations",
+    "delete_sync_point", "update_sync_point", "update_sync_point_if", "batch_create_entity_relations",
     "remove_nodes_by_field", "create_taxonomy_node_if_absent", "add_taxonomy_aliases", "take_back_kept_record_group",
     "batch_upsert_records", "batch_upsert_record_groups", "delete_records_recursive", "soft_delete_records", "restore_records",
     "delete_record_by_external_id", "compare_and_set_indexing_status",
