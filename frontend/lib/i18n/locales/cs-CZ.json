@@ -501,7 +501,11 @@
     "clearFilters": "Vymazat filtry",
     "gridView": "Zobrazení v mřížce",
     "listView": "Zobrazení v seznamu",
-    "closeSearch": "Zavřít hledání"
+    "closeSearch": "Zavřít hledání",
+    "sourceRemoved": {
+      "label": "Zdroj smazán",
+      "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
+    }
   },
   "notifications": {
     "title": "Oznámení",
@@ -2327,6 +2331,10 @@
       "sources_many": "Přečetl {{count}} zdroje."
     },
     "responseTabs": "Zobrazení odpovědi",
+    "sourceRemoved": {
+      "part": "Část této odpovědi pocházela ze zdroje, který byl smazán, a proto byla odstraněna.",
+      "whole": "Tato odpověď pocházela jen ze smazaných zdrojů, a proto byla odstraněna."
+    },
     "notFound": {
       "title": "Ve vašich znalostech jsem o „{{subject}}“ nic nenašel.",
       "nothing": "Tato odpověď nevychází z žádného vašeho dokumentu, který by se toho týkal.",

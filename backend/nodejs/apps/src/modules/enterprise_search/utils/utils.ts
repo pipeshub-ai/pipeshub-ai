@@ -1199,6 +1199,16 @@ const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
     ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
     : {};
 
+/** A completion replayed from a journal whose answer a record redaction cut (`sourceRemoved`), kept for the notice. */
+const sourceRemovedOf = (
+  data: Record<string, unknown>,
+): { sourceRemoved?: { scope: 'part' | 'whole' } } => {
+  const scope = (data.sourceRemoved as { scope?: unknown } | undefined)?.scope;
+  return scope === 'part' || scope === 'whole'
+    ? { sourceRemoved: { scope } }
+    : {};
+};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   // Saved citation documents, or the repository's (the harness's writers): each answer row names them by id as given.
@@ -1244,6 +1254,7 @@ export const buildAIResponseMessage = (
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
     ...notFoundOf(data as unknown as Record<string, unknown>),
     ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
         question: q.question,
@@ -2449,7 +2460,10 @@ export const sortMessages = (
     if (sortOptions.field === 'createdAt') {
       return (a.createdAt?.getTime() || 0) - (b.createdAt?.getTime() || 0);
     }
-    return String(a[sortOptions.field]) > String(b[sortOptions.field]) ? 1 : -1;
+    // A field may hold an object (e.g. `sourceRemoved`): compare its JSON, not "[object Object]".
+    const text = (v: unknown): string =>
+      typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v);
+    return text(a[sortOptions.field]) > text(b[sortOptions.field]) ? 1 : -1;
   });
 };
 

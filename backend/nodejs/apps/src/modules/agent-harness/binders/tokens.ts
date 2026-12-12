@@ -147,6 +147,8 @@ export const CONTROL_PLANE_DEPLOYMENT_REVISION =
   'ControlPlaneDeploymentRevision';
 /** WP-8: the one execution store every run reader shares. */
 export const AGENT_HARNESS_EXECUTION_STORE = 'AgentHarnessExecutionStore';
+/** The admission store as composed (the admitted-history check around it); the sweeper releases held runs through it. */
+export const AGENT_HARNESS_ADMISSION_STORE = 'AgentHarnessAdmissionStore';
 /** QA-15F: how a run's idempotency key is stored; admission, child runs, erasure and cancel share it. */
 export const AGENT_HARNESS_RUN_KEYS = 'AgentHarnessRunKeys';
 /** CPD-7: the agent authority as admission asks it, with the control plane's shadow (and, `on`, its visibility rule). */
@@ -196,3 +198,6 @@ export const AGENT_HARNESS_RUN_WATCHERS = 'AgentHarnessRunWatchers';
 export const AGENT_HARNESS_ORG_ADMIN_CHECK = 'AgentHarnessOrgAdminCheck';
 /** The query service's org-wide erase, where the user module composes it for an org's delete. */
 export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
+/** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
+export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
+  'AgentHarnessAdmittedHistoryCheck';

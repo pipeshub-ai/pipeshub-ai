@@ -33,6 +33,7 @@ import { VerificationPanel } from './run-gate-cards';
 import { FilesChanged } from './files-changed';
 import { RunSummary } from './run-summary';
 import { NotFoundNotice } from './not-found-notice';
+import { SourceRemovedNotice, sourceRemovedOf } from './source-removed-notice';
 import { CouldNotDoNotice } from './could-not-do-notice';
 import { cardWords, type CardWords } from './grounding-card';
 import { notFoundOf, withoutNotFoundLine } from '../../subject-not-found';
@@ -285,6 +286,8 @@ export interface ChatResponseProps {
   budgetScope?: BudgetScope;
   /** ANSWER-CONTRACT-FU-2: the saved message's not-found fact, read when its final part is a live one. */
   notFound?: unknown;
+  /** A deleted record's text left the saved answer: `SourceRemovedNotice` says what went. */
+  sourceRemoved?: unknown;
   /** R32REPO-FU-1: the saved message's "could not do" fact, read the same way. */
   limits?: unknown;
   /** The server's error code and details when this reply is a failed run. */
@@ -378,6 +381,7 @@ export const ChatResponse = React.memo(function ChatResponse({
   truncatedBy,
   budgetScope,
   notFound: savedNotFound,
+  sourceRemoved,
   limits: savedLimits,
   streamError,
   unavailableTools,
@@ -395,6 +399,8 @@ export const ChatResponse = React.memo(function ChatResponse({
   debugLog.tick('[chat] [ChatResponse]');
   const { t } = useTranslation();
   const blockedTools = isStreaming ? null : toolsBlockedDetails(streamError);
+  // A saved answer a deleted record's redaction reached; a live one never carries it.
+  const removedScope = isStreaming ? null : sourceRemovedOf(sourceRemoved);
   // The reply failed (the provider was rate limiting, overloaded, ...): its text says why, shown as an error so it
   // doesn't read like an answer. A run stopped on tools it could not use shows their card instead.
   const answerFailed = !isStreaming && !blockedTools && (failed || !!streamError);
@@ -1455,6 +1461,8 @@ export const ChatResponse = React.memo(function ChatResponse({
                 <ToolApprovalReceipts items={approvalReceipts} />
               </Box>
             )}
+
+            {removedScope !== null && <SourceRemovedNotice scope={removedScope} />}
 
             {notFound !== null && !questionPending && !blockedTools && (
               <Box mt={persistedAskUserQuestion || askQuestionMatchesRow ? '4' : undefined}>

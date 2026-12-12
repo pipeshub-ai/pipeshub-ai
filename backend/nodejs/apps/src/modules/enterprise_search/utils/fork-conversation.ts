@@ -1039,6 +1039,9 @@ export async function redactMarkedCitationRows(
   sessionId: string,
   orgId: string,
   repo: ConversationRepository = getConversationRepository(),
+  // Every step of a record delete for a caller that has them (an admitted run's history check); else the rows'.
+  redact: (orgId: string, recordIds: string[]) => Promise<unknown> = (o, ids) =>
+    repo.redactRecordText(o, ids),
 ): Promise<void> {
   const named = new Set<string>();
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
@@ -1075,7 +1078,7 @@ export async function redactMarkedCitationRows(
   }
   if (named.size === 0) return;
   const requested = await repo.listRedactedRecordIds(orgId, [...named]);
-  if (requested.length > 0) await repo.redactRecordText(orgId, requested);
+  if (requested.length > 0) await redact(orgId, requested);
 }
 
 /**

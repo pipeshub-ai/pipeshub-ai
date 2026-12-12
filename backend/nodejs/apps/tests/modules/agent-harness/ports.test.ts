@@ -28,6 +28,8 @@ const RUNTIME_EXPORTS: Record<string, readonly string[]> = {
   'engine-signins': ['ENGINE_SIGNIN_ERASER', 'everyOrgAllowsSignIns'],
   inbox: ['INBOX_ERASER'],
   'model-accounts': ['MODEL_ACCOUNT_ERASER'],
+  // The run input fields that keep a run's history (inline, sealed, or sealed by reference), which a record redaction rewrites.
+  'run-history-redaction': ['HISTORY_FIELDS'],
   'personal-instances': ['PERSONAL_INSTANCE_ERASER'],
   'rated-answers': ['noRatedAnswerSink'],
   'record-access': ['RecordAccessUnavailableError'],

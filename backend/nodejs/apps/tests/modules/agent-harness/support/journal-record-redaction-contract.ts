@@ -15,9 +15,11 @@ import {
 } from '../../../../src/modules/agent-harness/application/journal-record-redaction';
 import { RecordingJournalStore } from '../../../../src/modules/agent-harness/application/recording-journal-store';
 import { SealedJournalStore } from '../../../../src/modules/agent-harness/application/sealed-journal-store';
-import { sealRunContent } from '../../../../src/modules/agent-harness/application/run-content-service';
+import { openRunContent, sealRunContent } from '../../../../src/modules/agent-harness/application/run-content-service';
+import { SessionImportContent } from '../../../../src/modules/agent-harness/application/session-import-content';
+import { historyLabelledEvent, sessionImportedEvent } from '../../../../src/modules/agent-harness/domain/session-import';
 import { contentSealContext, parseContentRef } from '../../../../src/modules/agent-harness/domain/run-content';
-import { REDACTED_RESULT_TEXT } from '../../../../src/modules/agent-harness/domain/journal-record-redaction';
+import { REDACTED_OBJECT_ID, REDACTED_RESULT_TEXT } from '../../../../src/modules/agent-harness/domain/journal-record-redaction';
 import {
   JournalEvent,
   JournalEventInput,
@@ -84,18 +86,30 @@ export function describeJournalRecordRedactionContract<Tx>(
     let cipher: EnvelopeCipher;
     let orgId: string;
     let redaction: JournalRecordRedaction<Tx>;
+    /** The object store an engine's state, its sandbox snapshots and a run's output files live in; and its purge route. */
+    let stored: Map<string, Buffer>;
+    let purger: { purge(orgId: string, objectId: string): Promise<void> };
 
     beforeEach(async () => {
       backend = createBackend();
       await backend.reset?.();
       cipher = testCipher();
       orgId = randomBytes(12).toString('hex');
+      stored = new Map();
+      purger = {
+        // One already gone counts as deleted, as the storage service's purge route answers.
+        purge: (_orgId, objectId) => {
+          stored.delete(objectId);
+          return Promise.resolve();
+        },
+      };
       redaction = new JournalRecordRedaction<Tx>({
         index: backend.index,
         journal: backend.journal,
         cipher,
         payloads: backend.payloads,
         transaction: (work) => backend.transact(work, orgId),
+        objects: { purge: (o, id) => purger.purge(o, id) },
       });
     });
 
@@ -194,7 +208,7 @@ export function describeJournalRecordRedactionContract<Tx>(
       }
       const contexts = [
         ...events.map((e) => ({ purpose: 'journal.payload' as const, context: journalPayloadSealContext(e, e.type) })),
-        ...['run-1', 'run-2'].map((runId) => ({ purpose: 'content' as const, context: contentSealContext('session-1', runId) })),
+        ...[...new Set(events.map((e) => e.runId ?? ''))].map((runId) => ({ purpose: 'content' as const, context: contentSealContext('session-1', runId) })),
       ];
       let unopened = 0;
       for (const blob of await backend.storedPayloads(orgId)) {
@@ -242,7 +256,7 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect((await asOrg(() => backend.index.find(orgId, [KEPT]))).length).to.be.greaterThan(0);
     });
 
-    it('reads back as unavailable, sealed and hashed as before, with the answer text kept', async () => {
+    it('reads back as unavailable, sealed and hashed as before, the answer without the units that cite the record', async () => {
       await seed();
       const sealedBlob = (await read()).find((e) => e.type === 'tool.outcome' && e.runId === 'run-1')?.data?.resultRef as { ref: string };
       await asOrg(() => redaction.redact(orgId, [GONE]));
@@ -271,11 +285,409 @@ export function describeJournalRecordRedactionContract<Tx>(
       expect((await raw()).filter((e) => e.runId === 'run-2').every((e) => e.rev === undefined)).to.equal(true);
 
       const answer = events.find((e) => e.type === 'x.pipeshub.answer.finalized')?.data as Record<string, any>;
-      expect(answer.answer).to.equal('The answer [1] [2]');
+      // The unit that cites the deleted record goes, though it cites the kept one too; its marker stays.
+      expect(answer.answer).to.equal('[1].');
+      expect(answer.partTexts).to.deep.equal(['[1].']);
+      expect(answer.sourceRemoved).to.deep.equal({ scope: 'part' });
       expect(answer.citations[0]).to.include({ content: '', chunkIndex: 1 });
       expect(answer.citations[0].metadata).to.include({ recordId: GONE, recordName: '', recordDeleted: true });
       expect(answer.citations[0].metadata).to.not.have.property('blockText');
       expect(answer.citations[1].content).to.equal(KEPT_TEXT);
+    });
+
+    /** Content sealed in the run's store as a worker stores it: a message, a summary, a state. */
+    const sealedText = async (runId: string, text: string) => {
+      const plain = Buffer.from(text, 'utf8');
+      const stored = await asOrg(() =>
+        sealRunContent(cipher, backend.payloads, { orgId, sessionId: 'session-1', runId }, plain),
+      );
+      return { ref: stored.ref, hash: sha256(plain), size: plain.length };
+    };
+    const DIGEST = `sha256:${'d'.repeat(64)}`;
+    /** An object stored with `text` in it (an engine's state, a snapshot, an output file), as the event names it. */
+    const object = (id: string, text = '') => {
+      stored.set(id, Buffer.from(text, 'utf8'));
+      return { objectId: id, contentHash: 'h', sizeBytes: 10 };
+    };
+
+    /** Each event of a run's own text or state, holding `text`; and what it must read as once the run is redacted. */
+    const runText: Array<{
+      type: string;
+      event: (runId: string, text: string) => Promise<JournalEventInput>;
+      redacted: (data: Record<string, any>) => void;
+    }> = [
+      {
+        type: 'message.completed',
+        event: async (runId, text) => workerEvent('message.completed', { role: 'assistant', textRef: await sealedText(runId, text), isFinal: true }),
+        redacted: (data) => expect(data.textRef.size).to.equal(0),
+      },
+      {
+        type: 'reasoning.completed',
+        event: async (runId, text) => workerEvent('reasoning.completed', { textRef: await sealedText(runId, text), redacted: false }),
+        redacted: (data) => expect(data).to.deep.equal({ redacted: true }),
+      },
+      {
+        type: 'model.response',
+        event: async (runId, text) =>
+          workerEvent('model.response', {
+            messageRef: await sealedText(runId, JSON.stringify({ text, toolCalls: [{ id: 'call-1', name: 'search', args: { q: text } }] })),
+            rawRef: await sealedText(runId, text),
+            toolCalls: [{ callId: 'call-1', modelName: 'search', argsDigest: DIGEST }],
+            usage: { inputTokens: 1, outputTokens: 1 },
+            provider: 'p',
+            transport: 't',
+          }),
+        redacted: (data) => {
+          expect(data).to.not.have.property('rawRef');
+          const bytes = Buffer.from((data.messageRef.ref as string).replace(/^inline:/, ''), 'base64url');
+          // Still a message a fold decodes (`decode_assistant`): no text, the calls kept without their arguments.
+          expect(JSON.parse(bytes.toString('utf8'))).to.deep.equal({ text: '', toolCalls: [{ id: 'call-1', name: 'search', args: {} }] });
+          expect(sha256(bytes)).to.equal(data.messageRef.hash);
+        },
+      },
+      {
+        type: 'context.compacted',
+        event: async (runId, text) => workerEvent('context.compacted', { range: { fromSeq: 1, toSeq: 2 }, summaryRef: await sealedText(runId, text) }),
+        redacted: (data) => expect(data.summaryRef.size).to.equal(0),
+      },
+      {
+        type: 'x.pipeshub.message.presented',
+        event: async (_runId, text) => workerEvent('x.pipeshub.message.presented', { text, reasoning: `thought about ${text}` }),
+        redacted: (data) => expect(data).to.deep.equal({ text: '' }),
+      },
+      {
+        type: 'x.pipeshub.tool.call_presented',
+        event: async (_runId, text) =>
+          workerEvent('x.pipeshub.tool.call_presented', {
+            callId: 'call-2',
+            toolName: 'send_email',
+            argsJson: JSON.stringify({ body: text }),
+            args: JSON.stringify({ body: text }),
+            argsSummary: `mail ${text}`,
+            step: { action: 'webSearch', target: text },
+          }),
+        redacted: (data) => expect(data).to.deep.equal({ callId: 'call-2', toolName: 'send_email', argsJson: '{}' }),
+      },
+      {
+        type: 'x.pipeshub.engine.progress',
+        event: async (_runId, text) =>
+          workerEvent('x.pipeshub.engine.progress', { tool: 'code_task', taskId: 'task-1', kind: 'output', text, data: { output: text }, turnId: 'turn-1', seq: 1 }),
+        redacted: (data) => expect(data).to.include({ text: '' }).and.to.have.property('data').that.deep.equals({}),
+      },
+      {
+        type: 'x.pipeshub.native.unknown',
+        event: async (runId, text) =>
+          workerEvent('x.pipeshub.native.unknown', { turnId: 'turn-1', kind: 'agent/message', sizeBytes: 40, truncated: false, content: await sealedText(runId, JSON.stringify({ text })) }),
+        redacted: (data) => expect(data).to.include({ sizeBytes: 0, truncated: false }).and.to.have.nested.property('content.size', 0),
+      },
+      {
+        type: 'task.created',
+        event: async (_runId, text) => workerEvent('task.created', { taskId: 'step-1', title: `Check ${text}`, status: 'pending', deps: [] }),
+        redacted: (data) => expect(data.title).to.equal('-'),
+      },
+      {
+        type: 'x.pipeshub.artifact.publish_intent',
+        event: async (runId, text) => {
+          const { objectId } = object(`artifact-${runId}`, text);
+          const plain = Buffer.from(text, 'utf8');
+          return workerEvent('x.pipeshub.artifact.publish_intent', {
+            intentId: `intent-${runId}`,
+            artifactId: `artifact-${runId}`,
+            ownerScope: 'session',
+            contentRef: { ref: objectId, hash: sha256(plain), size: plain.length },
+          });
+        },
+        redacted: (data) => expect(data.contentRef).to.include({ ref: REDACTED_OBJECT_ID, size: 0 }),
+      },
+      {
+        type: 'engine.checkpointed',
+        event: async (runId, text) =>
+          workerEvent('engine.checkpointed', {
+            blob: object(`state-${runId}`, text),
+            engine: { kind: 'opencode', version: '1.18.34', binaryDigest: DIGEST },
+            schemaVersion: 1,
+            turnId: 'turn-1',
+          }),
+        redacted: (data) => expect(data.blob.objectId).to.equal(REDACTED_OBJECT_ID),
+      },
+      {
+        type: 'engine.snapshotted',
+        event: async (runId, text) => workerEvent('engine.snapshotted', { snapshot: object(`snap-${runId}`, text), turnId: 'turn-1', reason: 'turn_end' }),
+        redacted: (data) => expect(data.snapshot.objectId).to.equal(REDACTED_OBJECT_ID),
+      },
+    ];
+
+    for (const kind of runText) {
+      it(`a run that read the record keeps none of its own text: ${kind.type}; another run keeps its own, and a second call changes nothing`, async () => {
+        await seed(true, false);
+        await append('run-1', [await kind.event('run-1', `model wrote ${GONE_TEXT}`)]);
+        await append('run-2', [await kind.event('run-2', `model wrote ${KEPT_TEXT}`)]);
+        const before = (await read()).find((e) => e.type === kind.type && e.runId === 'run-2')?.data;
+        await end('run-1');
+        await end('run-2');
+
+        await asOrg(() => redaction.redact(orgId, [GONE]));
+
+        const events = await read();
+        kind.redacted(events.find((e) => e.type === kind.type && e.runId === 'run-1')?.data as Record<string, any>);
+        expect(events.find((e) => e.type === kind.type && e.runId === 'run-2')?.data).to.deep.equal(before);
+        const after = await plaintexts();
+        expect(after.unopened).to.equal(0);
+        expect(after.texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+        // The object store keeps nothing of the run that read the record: its stored objects are deleted.
+        expect([...stored.values()].filter((b) => b.toString('utf8').includes(GONE_TEXT))).to.deep.equal([]);
+        expect([...stored.values()].filter((b) => b.toString('utf8').includes(KEPT_TEXT)).length).to.equal(stored.size);
+        const first = await raw();
+        expect(await asOrg(() => redaction.redact(orgId, [GONE]))).to.deep.equal({ events: 0 });
+        expect(await raw()).to.deep.equal(first);
+      });
+    }
+
+    for (const [type, objectOf, objectId] of [
+      ['engine.checkpointed', (d: Record<string, any>) => d.blob.objectId, 'state-run-1'],
+      ['x.pipeshub.artifact.publish_intent', (d: Record<string, any>) => d.contentRef.ref, 'artifact-run-1'],
+    ] as const) {
+      it(`deletes a run's stored object (${type}) before it stops naming it: a failed delete leaves the event for the retry; no store fails closed`, async () => {
+        await seed(true, false);
+        const kind = runText.find((k) => k.type === type)!;
+        await append('run-1', [await kind.event('run-1', `state of ${GONE_TEXT}`)]);
+        await end('run-1');
+        await end('run-2');
+        const naming = async () => objectOf((await read()).find((e) => e.type === type)?.data as Record<string, any>);
+
+        const working = purger;
+        purger = { purge: () => Promise.reject(new Error('storage down')) };
+        let failed: unknown;
+        try {
+          await asOrg(() => redaction.redact(orgId, [GONE]));
+        } catch (error) {
+          failed = error;
+        }
+        expect((failed as Error).message).to.equal('storage down');
+        expect(await naming()).to.equal(objectId);
+        expect(stored.has(objectId)).to.equal(true);
+
+        const unwired = new JournalRecordRedaction<Tx>({
+          index: backend.index,
+          journal: backend.journal,
+          cipher,
+          payloads: backend.payloads,
+          transaction: (work) => backend.transact(work, orgId),
+        });
+        let refused: unknown;
+        try {
+          await asOrg(() => unwired.redact(orgId, [GONE]));
+        } catch (error) {
+          refused = error;
+        }
+        expect(refused).to.be.instanceOf(Error);
+        expect(await naming()).to.equal(objectId);
+
+        purger = working;
+        await asOrg(() => redaction.redact(orgId, [GONE]));
+        expect(await naming()).to.equal(REDACTED_OBJECT_ID);
+        expect(stored.has(objectId)).to.equal(false);
+        expect(await asOrg(() => redaction.redact(orgId, [GONE]))).to.deep.equal({ events: 0 });
+      });
+    }
+
+    it("keeps the person's own message in a run that read the record", async () => {
+      await seed(true, false);
+      const user = workerEvent('message.completed', { role: 'user', textRef: await sealedText('run-1', 'what does the report say?'), isFinal: false });
+      await append('run-1', [user]);
+      await end('run-1');
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      const kept = (await read()).find((e) => e.type === 'message.completed' && e.runId === 'run-1')?.data as Record<string, any>;
+      expect(kept.textRef.size).to.equal(Buffer.byteLength('what does the report say?'));
+    });
+
+    it('empties an answer whose every source was deleted, and its reasoning', async () => {
+      await append('run-4', [
+        citationsRecorded('c5', [GONE]),
+        workerEvent('x.pipeshub.answer.finalized', {
+          outcome: 'answered',
+          answer: `Plainly: ${GONE_TEXT}. More [1].`,
+          partTexts: [`Plainly: ${GONE_TEXT}. More [1].`],
+          citations: [{ content: GONE_TEXT, chunkIndex: 1, citationType: 'vectordb|document', metadata: { recordId: GONE, orgId } }],
+          reasoning: [{ turnIndex: 0, content: `thinking about ${GONE_TEXT}` }],
+        }),
+      ]);
+      await end('run-4');
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      const answer = (await read()).find((e) => e.type === 'x.pipeshub.answer.finalized' && e.runId === 'run-4')?.data as Record<string, any>;
+      expect(answer).to.deep.include({ answer: '', partTexts: [''], reasoning: [], sourceRemoved: { scope: 'whole' } });
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    /** A run admitted with the session's earlier history (`session.imported` and its label), inline or sealed. */
+    const imported = async (runId: string, sealed: boolean) => {
+      const turns = [
+        { role: 'user_query', content: 'what does the report say?', _ref: 'row-q' },
+        { role: 'bot_response', content: `It says ${GONE_TEXT}`, _ref: 'row-gone', referenceData: [{ name: GONE_NAME }] },
+        { role: 'bot_response', content: `It says ${KEPT_TEXT}`, _ref: 'row-kept' },
+      ];
+      const content = new SessionImportContent(cipher, backend.payloads, sealed ? 1 : 1_000_000);
+      const { ref } = await asOrg(() => content.store({ orgId, sessionId: 'session-1', runId }, { upToMessageSeq: 3, turns } as never));
+      await append(
+        runId,
+        [sessionImportedEvent({ upToMessageSeq: 3, turns } as never, ref), historyLabelledEvent(ref, { complete: true, sources: [] } as never)],
+        true,
+        'session-1',
+        'node',
+      );
+      return ref;
+    };
+
+    /** The import as the journal keeps it now: its event's data, the transcript it names, and its label's digest. */
+    const importOf = async (runId: string) => {
+      const events = (await read()).filter((e) => e.runId === runId);
+      const data = events.find((e) => e.type === 'session.imported')?.data as Record<string, any>;
+      const ref = data.transcriptRef.ref as string;
+      const sealedRef = parseContentRef(ref);
+      const bytes = sealedRef === null
+        ? Buffer.from(ref.replace(/^inline:/, ''), 'base64url')
+        : await asOrg(() => openRunContent(cipher, backend.payloads, { orgId, sessionId: 'session-1', runId: sealedRef.writerRunId }, sealedRef.storeRef));
+      const label = events.find((e) => e.type === 'x.pipeshub.history.labelled')?.data as Record<string, any>;
+      return { data, turns: JSON.parse((bytes as Buffer).toString('utf8')), label };
+    };
+
+    for (const sealed of [false, true]) {
+      it(`clears what the record's rows gave a run's imported history (${sealed ? 'sealed' : 'inline'}), its label following the new digest`, async () => {
+        const withImports = new JournalRecordRedaction<Tx>({
+          index: backend.index,
+          journal: backend.journal,
+          cipher,
+          payloads: backend.payloads,
+          transaction: (work) => backend.transact(work, orgId),
+          importedHistory: { namingRows: async () => ({ rowIds: ['row-gone'], sessionIds: ['session-1'] }) },
+        });
+        const before = await imported('run-5', sealed);
+        await end('run-5');
+
+        await asOrg(() => withImports.redact(orgId, [GONE]));
+
+        const now = await importOf('run-5');
+        expect(now.turns).to.deep.equal([
+          { role: 'user_query', content: 'what does the report say?', _ref: 'row-q' },
+          { role: 'bot_response', content: '', _ref: 'row-gone' },
+          { role: 'bot_response', content: `It says ${KEPT_TEXT}`, _ref: 'row-kept' },
+        ]);
+        const plain = canonicalJsonBytes(now.turns);
+        expect(now.data.transcriptDigest).to.equal(sha256(plain)).and.to.equal(now.data.transcriptRef.hash);
+        expect(now.data.transcriptRef.size).to.equal(plain.length);
+        expect(now.label.transcriptDigest).to.equal(now.data.transcriptDigest);
+        if (sealed) {
+          const old = parseContentRef(before.ref)?.storeRef as string;
+          expect(await asOrg(() => backend.payloads.get(orgId, old)), 'the old seal is deleted').to.equal(null);
+        }
+        const after = await plaintexts();
+        expect(after.unopened).to.equal(0);
+        expect(after.texts.filter((t) => t.includes(GONE_TEXT) || t.includes(GONE_NAME))).to.deep.equal([]);
+        expect(after.texts.some((t) => t.includes(KEPT_TEXT))).to.equal(true);
+
+        const first = await raw();
+        expect(await asOrg(() => withImports.redact(orgId, [GONE]))).to.deep.equal({ events: 0 });
+        expect(await raw()).to.deep.equal(first);
+      });
+    }
+
+    /** The redaction with the conversation rows that name the record in `session-1` (`namingRows`). */
+    const withNaming = (index: JournalRecordIndex<Tx> = backend.index) =>
+      new JournalRecordRedaction<Tx>({
+        index,
+        journal: backend.journal,
+        cipher,
+        payloads: backend.payloads,
+        transaction: (work) => backend.transact(work, orgId),
+        objects: { purge: (o, id) => purger.purge(o, id) },
+        importedHistory: { namingRows: async () => ({ rowIds: ['row-gone'], sessionIds: ['session-1'] }) },
+      });
+
+    it('finds again an ended run whose refs an older redaction dropped, by the sessions whose rows name the record', async () => {
+      await seed();
+      // An older release rewrote less of the run and dropped its refs once the run had ended.
+      for (const ref of await asOrg(() => backend.index.find(orgId, [GONE])))
+        await asOrg(() => backend.index.forget(orgId, ref.streamId, [ref], Number.MAX_SAFE_INTEGER));
+      expect(await asOrg(() => backend.index.find(orgId, [GONE]))).to.deep.equal([]);
+
+      await asOrg(() => withNaming().redact(orgId, [GONE]));
+
+      expect((await plaintexts()).texts.filter((t) => t.includes(GONE_TEXT))).to.deep.equal([]);
+    });
+
+    for (const [failing, other] of [['session-1', 'session-2'], ['session-2', 'session-1']] as const) {
+      it(`tries every stream when one stream's stored object cannot be deleted (${failing}), then fails with its refs kept`, async () => {
+        const engine = runText.find((k) => k.type === 'engine.checkpointed')!;
+        for (const [sessionId, runId] of [['session-1', 'run-8'], ['session-2', 'run-9']] as const) {
+          await append(runId, [citationsRecorded(`c-${runId}`, [GONE]), await engine.event(runId, `state of ${GONE_TEXT}`)], true, sessionId);
+          await append(runId, [workerEvent('run.completed', { outcome: 'answered' })], true, sessionId, 'node');
+        }
+        const failingObject = failing === 'session-1' ? 'state-run-8' : 'state-run-9';
+        const working = purger;
+        purger = { purge: (o, id) => (id === failingObject ? Promise.reject(new Error('storage down')) : working.purge(o, id)) };
+        let failed: unknown;
+        try {
+          await asOrg(() => redaction.redact(orgId, [GONE]));
+        } catch (error) {
+          failed = error;
+        }
+        purger = working;
+        expect((failed as Error).message).to.equal('storage down');
+        // The other session's stream was redacted all the same; the failed one keeps its refs for the retry.
+        const otherEvents = await new JournalService(backend.payloads, cipher).resolve(
+          await new SealedJournalStore(backend.journal, cipher).readStream(orgId, other, 0, 1000),
+        );
+        expect(JSON.stringify(otherEvents.map((e) => e.data))).to.not.include(GONE_TEXT);
+        const refs = await asOrg(() => backend.index.find(orgId, [GONE]));
+        expect(refs.map((r) => r.streamId)).to.include(failing);
+      });
+    }
+
+    it('stamps an imported history rewrite in its own transaction, so a stamp that failed is done again with it', async () => {
+      await imported('run-5', true);
+      await end('run-5');
+      let failing = true;
+      const flaky = Object.assign(Object.create(backend.index) as JournalRecordIndex<Tx>, {
+        markRewritten: (o: string, s: string, r: string, tx?: Tx) => {
+          if (failing) {
+            failing = false;
+            return Promise.reject(new Error('stamp down'));
+          }
+          return backend.index.markRewritten(o, s, r, tx);
+        },
+      });
+      try {
+        await asOrg(() => withNaming(flaky).redact(orgId, [GONE]));
+      } catch {
+        // retried below
+      }
+      await asOrg(() => withNaming(flaky).redact(orgId, [GONE]));
+      expect((await importOf('run-5')).turns[1]).to.deep.equal({ role: 'bot_response', content: '', _ref: 'row-gone' });
+      expect((await raw()).filter((e) => e.runId === 'run-5').some((e) => (e.rev ?? 0) >= 1), 'its readers are told').to.equal(true);
+    });
+
+    it('empties an answer once its last source goes, though an earlier call deleted the others', async () => {
+      await append('run-6', [
+        citationsRecorded('c6', [GONE, KEPT]),
+        workerEvent('x.pipeshub.answer.finalized', {
+          outcome: 'answered',
+          answer: 'A summary of both. The gone part [1]. The kept part [2].',
+          partTexts: ['A summary of both. The gone part [1]. The kept part [2].'],
+          citations: [
+            { content: GONE_TEXT, chunkIndex: 1, citationType: 'vectordb|document', metadata: { recordId: GONE, orgId } },
+            { content: KEPT_TEXT, chunkIndex: 2, citationType: 'vectordb|document', metadata: { recordId: KEPT, orgId } },
+          ],
+        }),
+      ]);
+      await end('run-6');
+      const answerOf = async () =>
+        (await read()).find((e) => e.type === 'x.pipeshub.answer.finalized' && e.runId === 'run-6')?.data as Record<string, any>;
+      await asOrg(() => redaction.redact(orgId, [GONE]));
+      expect((await answerOf()).sourceRemoved).to.deep.equal({ scope: 'part' });
+
+      await asOrg(() => redaction.redact(orgId, [KEPT], { redacted: async (ids) => ids.filter((id) => id === GONE) }));
+
+      expect(await answerOf()).to.deep.include({ answer: '', partTexts: [''], sourceRemoved: { scope: 'whole' } });
     });
 
     it('changes nothing the second time', async () => {

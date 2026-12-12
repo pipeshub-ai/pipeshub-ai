@@ -480,7 +480,11 @@
     "clearFilters": "필터 지우기",
     "gridView": "그리드 보기",
     "listView": "목록 보기",
-    "closeSearch": "검색 닫기"
+    "closeSearch": "검색 닫기",
+    "sourceRemoved": {
+      "label": "출처 삭제됨",
+      "hint": "이 파일을 만든 출처가 삭제되어 내용이 제거되었습니다. 다시 만들려면 채팅을 다시 실행하세요."
+    }
   },
   "notifications": {
     "title": "알림",
@@ -2245,6 +2249,10 @@
       "retry": "다시 시도"
     },
     "responseTabs": "답변 보기",
+    "sourceRemoved": {
+      "part": "이 답변의 일부는 삭제된 출처에서 나온 것이어서 제거되었습니다.",
+      "whole": "이 답변은 삭제된 출처에서만 나온 것이어서 제거되었습니다."
+    },
     "notFound": {
       "title": "지식 베이스에서 “{{subject}}”에 관한 내용을 찾지 못했습니다.",
       "nothing": "이 답변은 이 주제에 관한 문서를 바탕으로 하지 않았습니다.",

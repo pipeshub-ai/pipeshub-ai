@@ -481,7 +481,11 @@
     "clearFilters": "Clear filters",
     "gridView": "Grid view",
     "listView": "List view",
-    "closeSearch": "Close search"
+    "closeSearch": "Close search",
+    "sourceRemoved": {
+      "label": "Source deleted",
+      "hint": "Its content was removed because a source it came from was deleted. Run the chat again to make it again."
+    }
   },
   "notifications": {
     "title": "Notifications",
@@ -2257,6 +2261,10 @@
       "retry": "Try again"
     },
     "responseTabs": "Answer views",
+    "sourceRemoved": {
+      "part": "Part of this answer came from a source that was deleted, so that part was removed.",
+      "whole": "This answer came only from sources that were deleted, so it was removed."
+    },
     "notFound": {
       "title": "I couldn't find anything about “{{subject}}” in your knowledge.",
       "nothing": "This answer is not based on any of your documents about it.",

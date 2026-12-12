@@ -346,6 +346,33 @@ export class InMemoryExecutionStore
   /** Admissions in flight, by receipt key. */
   private readonly admitting = new Map<string, Promise<RunAdmissionResult>>();
 
+  async releaseClaimHold(held: HarnessRun): Promise<boolean> {
+    const now = this.clock.now();
+    const run = this.runs.get(scope(held.orgId, held.runId));
+    if (
+      run?.orgId !== held.orgId ||
+      run.status !== 'queued' ||
+      run.revision !== held.revision ||
+      (run.notBefore ?? 0) <= now
+    )
+      return false;
+    run.notBefore = now;
+    // Past the admission revision: a cancel of an unchecked run at that revision no longer matches a released one.
+    run.revision += 1;
+    if (run.profile === 'dispatched') {
+      this.insertOutbox(
+        run.orgId,
+        {
+          commandId: `${run.runId}:claim-hold-released`,
+          runId: run.runId,
+          kind: 'run_ready',
+        },
+        now,
+      );
+    }
+    return true;
+  }
+
   async findAdmission(
     command: AdmissionIdentity & Pick<AdmitRunCommand, 'payloadHash'>,
   ): Promise<RunAdmissionResult | null> {
@@ -747,7 +774,8 @@ export class InMemoryExecutionStore
       sessionId: active.sessionId,
       actorId: command.actorId,
       runId: command.runId,
-      command: copy(command),
+      // A next turn is held, if at all, when its own admission runs.
+      command: copy({ ...command, claimHoldMs: undefined }),
       behindRunId: active.runId,
       createdAt: now,
       status: 'pending',
@@ -1349,6 +1377,26 @@ export class InMemoryExecutionStore
       .filter((run) => approvalWaitExpired(run, now))
       .sort((left, right) => left.absoluteDeadlineAt - right.absoluteDeadlineAt)
       .slice(0, Math.max(limit, 0))
+      .map(copy);
+  }
+
+  async heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const cutoff = this.clock.now() - ageMs;
+    return [...this.runs.values()]
+      .filter(
+        (run) =>
+          run.status === 'queued' &&
+          run.attempts === 0 &&
+          (run.notBefore ?? 0) >= run.createdAt + minHoldMs &&
+          run.createdAt <= cutoff,
+      )
+      .sort((left, right) => left.createdAt - right.createdAt)
+      .slice(0, limit)
       .map(copy);
   }
 

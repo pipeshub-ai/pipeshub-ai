@@ -7,13 +7,26 @@
  *   the worker's own size bound writes (`trimmed`, ids and labels only, `app/harness/citations.py`), which a restore
  *   reads as a record the run knows and cannot cite; its name in `knownRecordNames` is emptied.
  * - `x.pipeshub.answer.finalized`: a citation of a deleted record keeps its place and ids, as a stored citation does
- *   (`redactedCitationMetadata`); the answer, its parts and its reasoning are left as they are.
+ *   (`redactedCitationMetadata`); its answer and part texts lose each unit that carries the citation's marker, or all
+ *   their text when every source the run used was deleted, as a stored answer does (`proseWithoutCitations`); a run
+ *   that read the record loses its reasoning too; `sourceRemoved` says what went.
  * - The tool results of a run that names a deleted record, all of them: a result cannot be split by record. A result
  *   ref becomes an inline placeholder that still decodes as a result, so a fold, a replay or a later turn reads
  *   "unavailable" instead of failing; previews, views, an engine transcript and the retrieval measurement go.
+ * - The rest of such a run's model-made text, which no citation structures (`RUN_TEXT_EVENTS`): an assistant
+ *   message, a reasoning block, a model response's text and its calls' arguments (raw provider state included) and a
+ *   compaction summary become empty inline content that still decodes; an engine checkpoint and a sandbox snapshot
+ *   name an object that is not there, which a restore reads as state gone and a carry skips, and the object they
+ *   named is deleted (`droppedObjects`). What the run presented
+ *   goes too: its streamed text and reasoning, its calls' arguments (what an approval card shows), an engine's
+ *   progress lines and unknown native messages, its plan's step titles, and the output file it published (an artifact
+ *   intent's workspace object, deleted as an engine's state is). `model.request` and `tool.intent` hold
+ *   digests only and `loop.state_saved` ids, so they stay; no writer journals `session.snapshot`. The person's own
+ *   words (their messages, inputs and answers) stay.
  */
 import {
   namesGraphRecord,
+  proseWithoutCitations,
   redactedCitationMetadata,
 } from '../../../libs/repositories/conversation/record-redaction';
 import { canonicalJsonBytes } from '../contracts/canonical-json';
@@ -31,6 +44,21 @@ const CHILD_COMPLETED = 'child.completed';
 const RESULT_PRESENTED = 'x.pipeshub.tool.result_presented';
 const NATIVE_TRANSCRIPT = 'x.pipeshub.native.transcript';
 const TELEMETRY_RECORDED = 'x.pipeshub.telemetry.recorded';
+const MESSAGE_COMPLETED = 'message.completed';
+const REASONING_COMPLETED = 'reasoning.completed';
+const MODEL_RESPONSE = 'model.response';
+const CONTEXT_COMPACTED = 'context.compacted';
+const ENGINE_CHECKPOINTED = 'engine.checkpointed';
+const ENGINE_SNAPSHOTTED = 'engine.snapshotted';
+const MESSAGE_PRESENTED = 'x.pipeshub.message.presented';
+const CALL_PRESENTED = 'x.pipeshub.tool.call_presented';
+const ENGINE_PROGRESS = 'x.pipeshub.engine.progress';
+const NATIVE_UNKNOWN = 'x.pipeshub.native.unknown';
+const TASK_CREATED = 'task.created';
+const TASK_UPDATED = 'task.updated';
+const ARTIFACT_PUBLISH_INTENT = 'x.pipeshub.artifact.publish_intent';
+/** A step's title once redacted: the contract wants one, and no word of the model's is left. */
+const REDACTED_TITLE = '-';
 
 /** The events whose data names records by the text it holds of them. */
 export const RECORD_NAMING_EVENTS: ReadonlySet<string> = new Set([
@@ -46,6 +74,26 @@ export const TOOL_RESULT_EVENTS: ReadonlySet<string> = new Set([
   NATIVE_TRANSCRIPT,
   TELEMETRY_RECORDED,
 ]);
+
+/** The events that hold the model's own text or state of a run: rewritten in a run that names a deleted record. */
+export const RUN_TEXT_EVENTS: ReadonlySet<string> = new Set([
+  MESSAGE_COMPLETED,
+  REASONING_COMPLETED,
+  MODEL_RESPONSE,
+  CONTEXT_COMPACTED,
+  ENGINE_CHECKPOINTED,
+  ENGINE_SNAPSHOTTED,
+  MESSAGE_PRESENTED,
+  CALL_PRESENTED,
+  ENGINE_PROGRESS,
+  NATIVE_UNKNOWN,
+  TASK_CREATED,
+  TASK_UPDATED,
+  ARTIFACT_PUBLISH_INTENT,
+]);
+
+/** The object an engine checkpoint or a sandbox snapshot names once redacted: none is stored under it. */
+export const REDACTED_OBJECT_ID = 'redacted';
 
 /** What a reader of a redacted result sees. */
 export const REDACTED_RESULT_TEXT =
@@ -208,6 +256,26 @@ function redactCitationState(
   return changed ? out : null;
 }
 
+/**
+ * The markers of an answer's citations whose sentences an earlier pass already removed (`proseRedacted`, written in the
+ * same rewrite as the text): a rerun skips them, since what that pass left (`[N].`) reads as a marker closing the
+ * sentence before it. A citation emptied without that flag (an earlier release's redactor) still has its sentence.
+ */
+function appliedMarkersOf(data: Json): ReadonlySet<number> {
+  const out = new Set<number>();
+  for (const c of Array.isArray(data.citations)
+    ? (data.citations as unknown[])
+    : [])
+    if (
+      isObject(c) &&
+      isObject(c.metadata) &&
+      c.metadata.proseRedacted === true &&
+      typeof c.chunkIndex === 'number'
+    )
+      out.add(c.chunkIndex);
+  return out;
+}
+
 function redactAnswerCitations(
   data: Json,
   deleted: ReadonlySet<string>,
@@ -219,17 +287,79 @@ function redactAnswerCitations(
     if (id === undefined || !deleted.has(id) || !isObject(citation))
       return citation;
     const metadata = citation.metadata as Json;
-    if (metadata.recordDeleted === true && citation.content === '')
+    if (
+      metadata.recordDeleted === true &&
+      metadata.proseRedacted === true &&
+      citation.content === ''
+    )
       return citation;
+    // The text pass that follows removes this citation's sentences in the same rewrite.
     return {
       ...citation,
       content: '',
-      metadata: redactedCitationMetadata(metadata),
+      metadata: { ...redactedCitationMetadata(metadata), proseRedacted: true },
     };
   });
   return citations.some((c, i) => c !== before[i])
     ? { ...data, citations }
     : null;
+}
+
+const strings = (list: unknown): string[] =>
+  Array.isArray(list)
+    ? list.filter((x): x is string => typeof x === 'string')
+    : [];
+
+/**
+ * The answer's text without a deleted record's, as a stored answer loses it (`rowWithoutRecords`): each unit that
+ * carries a marker of a deleted record's citation, or all of it when every source the run used was deleted. `reads`:
+ * the records the run read (its citation state); `inScope`: the run named a deleted record.
+ */
+function redactAnswerText(
+  data: Json,
+  deleted: ReadonlySet<string>,
+  inScope: boolean,
+  reads: ReadonlySet<string>,
+  applied: ReadonlySet<number>,
+): Json | null {
+  const markers = new Set<number>();
+  let keptLink = false;
+  for (const citation of Array.isArray(data.citations)
+    ? (data.citations as unknown[])
+    : []) {
+    const id = citationRecordId(citation);
+    const n = isObject(citation) ? citation.chunkIndex : undefined;
+    if (id !== undefined && deleted.has(id)) {
+      if (typeof n === 'number' && !applied.has(n)) markers.add(n);
+    } else keptLink = true;
+  }
+  const whole =
+    (markers.size > 0 || inScope) &&
+    !keptLink &&
+    [...reads].every((r) => deleted.has(r));
+  const text = (t: unknown): string | null =>
+    whole
+      ? typeof t === 'string' && t !== ''
+        ? ''
+        : null
+      : proseWithoutCitations(t, markers, applied);
+  const out: Json = {};
+  const answer = text(data.answer);
+  if (answer !== null) out.answer = answer;
+  const before = strings(data.partTexts);
+  const parts = before.map((t) => text(t) ?? t);
+  if (parts.some((t, i) => t !== before[i])) out.partTexts = parts;
+  if (inScope && Array.isArray(data.reasoning) && data.reasoning.length > 0)
+    out.reasoning = [];
+  const was = isObject(data.sourceRemoved) ? data.sourceRemoved.scope : null;
+  const scope =
+    whole || was === 'whole'
+      ? 'whole'
+      : inScope || markers.size > 0
+        ? 'part'
+        : null;
+  if (scope !== null && scope !== was) out.sourceRemoved = { scope };
+  return Object.keys(out).length > 0 ? { ...data, ...out } : null;
 }
 
 type InlineRef = { ref: string; hash: string; size: number };
@@ -244,6 +374,124 @@ const toolResult = (isError: boolean): InlineRef =>
 const childResult = (success: boolean): InlineRef =>
   inline({ output: REDACTED_RESULT_TEXT, success });
 const EMPTY_TRANSCRIPT = inlineContentRef(Buffer.alloc(0));
+/** A message, a reasoning block, a summary or a state with nothing in it. */
+const EMPTY_CONTENT = EMPTY_TRANSCRIPT;
+/** A content ref that names no stored object: an empty content's hash and size. */
+const noContentRef = (ref: string): InlineRef => ({
+  ref,
+  hash: EMPTY_TRANSCRIPT.hash,
+  size: 0,
+});
+const REDACTED_OBJECT = {
+  objectId: REDACTED_OBJECT_ID,
+  contentHash: REDACTED_OBJECT_ID,
+  sizeBytes: 0,
+};
+
+/** A model response's message (`encode_assistant`) without its text and its calls' arguments, the calls kept. */
+function emptyResponse(data: Json): InlineRef {
+  const calls = Array.isArray(data.toolCalls) ? data.toolCalls : [];
+  return inline({
+    text: '',
+    toolCalls: calls.map((call: unknown) => {
+      const c = isObject(call) ? call : {};
+      return { id: c.callId ?? '', name: c.modelName ?? '', args: {} };
+    }),
+  });
+}
+
+/** The run's own text or state of an event in `RUN_TEXT_EVENTS` replaced; null when it already is. */
+function redactRunText(
+  type: string,
+  data: Json,
+  dropped: string[],
+  objects: string[],
+): Json | null {
+  const drop = (value: unknown): void => {
+    const ref = refOf(value);
+    const sealed = ref === undefined ? null : parseContentRef(ref);
+    if (sealed !== null) dropped.push(sealed.storeRef);
+  };
+  switch (type) {
+    case MESSAGE_COMPLETED:
+      // The person's own words stay; what the model wrote goes.
+      return data.role === 'assistant'
+        ? replaceRef(data, 'textRef', EMPTY_CONTENT, dropped)
+        : null;
+    case REASONING_COMPLETED: {
+      if (data.textRef === undefined && data.redacted === true) return null;
+      drop(data.textRef);
+      const { textRef: _text, ...kept } = data;
+      return { ...kept, redacted: true };
+    }
+    case MODEL_RESPONSE: {
+      const empty = emptyResponse(data);
+      if (refOf(data.messageRef) === empty.ref && data.rawRef === undefined)
+        return null;
+      if (refOf(data.messageRef) !== empty.ref) drop(data.messageRef);
+      drop(data.rawRef);
+      const { rawRef: _raw, ...kept } = data;
+      return { ...kept, messageRef: empty };
+    }
+    case CONTEXT_COMPACTED:
+      return replaceRef(data, 'summaryRef', EMPTY_CONTENT, dropped);
+    case ENGINE_CHECKPOINTED:
+    case ENGINE_SNAPSHOTTED: {
+      const field = type === ENGINE_CHECKPOINTED ? 'blob' : 'snapshot';
+      const object = data[field];
+      if (isObject(object) && object.objectId === REDACTED_OBJECT_ID)
+        return null;
+      if (
+        isObject(object) &&
+        typeof object.objectId === 'string' &&
+        object.objectId !== ''
+      )
+        objects.push(object.objectId);
+      return { ...data, [field]: REDACTED_OBJECT };
+    }
+    case MESSAGE_PRESENTED: {
+      if (data.text === '' && data.reasoning === undefined) return null;
+      const { reasoning: _reasoning, ...kept } = data;
+      return { ...kept, text: '' };
+    }
+    case CALL_PRESENTED: {
+      // A call's arguments, as streamed, saved and summed up: an approval card shows them too.
+      const { args, savedArgs, argsSummary, step, ...kept } = data;
+      if (
+        data.argsJson === '{}' &&
+        [args, savedArgs, argsSummary, step].every((v) => v === undefined)
+      )
+        return null;
+      return { ...kept, argsJson: '{}' };
+    }
+    case ENGINE_PROGRESS:
+      if (
+        data.text === '' &&
+        isObject(data.data) &&
+        Object.keys(data.data).length === 0
+      )
+        return null;
+      return { ...data, text: '', data: {} };
+    case NATIVE_UNKNOWN: {
+      const out = replaceRef(data, 'content', EMPTY_CONTENT, dropped);
+      return out === null ? null : { ...out, sizeBytes: 0, truncated: false };
+    }
+    case ARTIFACT_PUBLISH_INTENT: {
+      // The output file the run published, in the session's workspace store: it may hold what the run read.
+      const ref = isObject(data.contentRef) ? data.contentRef.ref : undefined;
+      if (typeof ref !== 'string' || ref === REDACTED_OBJECT_ID) return null;
+      if (ref !== '') objects.push(ref);
+      return { ...data, contentRef: noContentRef(REDACTED_OBJECT_ID) };
+    }
+    case TASK_CREATED:
+    case TASK_UPDATED:
+      return data.title === REDACTED_TITLE
+        ? null
+        : { ...data, title: REDACTED_TITLE };
+    default:
+      return null;
+  }
+}
 const PLACEHOLDER_REFS: ReadonlySet<string> = new Set(
   [
     toolResult(false),
@@ -325,24 +573,42 @@ export interface RedactedEventData {
   data: Record<string, unknown>;
   /** Payload store refs of the sealed results the event no longer names. */
   droppedRefs: string[];
+  /** Stored objects (an engine's state, a sandbox snapshot) the event no longer names: deleted before it is rewritten. */
+  droppedObjects?: string[];
 }
 
 /**
  * `data` without the deleted records' text; null when nothing changes (a second call, or nothing of them here).
- * `inScope`: the event's run names a deleted record, so its tool results go too.
+ * `inScope`: the event's run names a deleted record, so its tool results and its own text go too. `reads`: the
+ * records the run read, which decide whether its answer had a source left.
  */
 export function redactEventData(
   type: string,
   data: Record<string, unknown>,
   deleted: ReadonlySet<string>,
   inScope: boolean,
+  reads: ReadonlySet<string> = new Set(),
 ): RedactedEventData | null {
   const droppedRefs: string[] = [];
+  const droppedObjects: string[] = [];
   let next: Json | null = null;
   if (type === CITATIONS_RECORDED) next = redactCitationState(data, deleted);
-  else if (type === ANSWER_FINALIZED)
-    next = redactAnswerCitations(data, deleted);
-  else if (inScope && TOOL_RESULT_EVENTS.has(type))
+  else if (type === ANSWER_FINALIZED) {
+    const cited = redactAnswerCitations(data, deleted);
+    next =
+      redactAnswerText(
+        cited ?? data,
+        deleted,
+        inScope,
+        reads,
+        appliedMarkersOf(data),
+      ) ?? cited;
+  } else if (inScope && TOOL_RESULT_EVENTS.has(type))
     next = redactToolResult(type, data, droppedRefs);
-  return next === null ? null : { data: next, droppedRefs };
+  else if (inScope && RUN_TEXT_EVENTS.has(type))
+    next = redactRunText(type, data, droppedRefs, droppedObjects);
+  if (next === null) return null;
+  return droppedObjects.length > 0
+    ? { data: next, droppedRefs, droppedObjects }
+    : { data: next, droppedRefs };
 }

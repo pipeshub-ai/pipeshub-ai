@@ -474,7 +474,11 @@
     "clearFilters": "Borrar filtros",
     "gridView": "Vista de cuadrícula",
     "listView": "Vista de lista",
-    "closeSearch": "Cerrar búsqueda"
+    "closeSearch": "Cerrar búsqueda",
+    "sourceRemoved": {
+      "label": "Fuente eliminada",
+      "hint": "Su contenido se eliminó porque se eliminó una fuente de la que procedía. Vuelve a ejecutar el chat para crearlo de nuevo."
+    }
   },
   "notifications": {
     "title": "Notificaciones",
@@ -2270,6 +2274,10 @@
       "sources_many": "Leyó {{count}} fuentes."
     },
     "responseTabs": "Vistas de la respuesta",
+    "sourceRemoved": {
+      "part": "Parte de esta respuesta procedía de una fuente eliminada, por lo que se ha quitado.",
+      "whole": "Esta respuesta procedía solo de fuentes eliminadas, por lo que se ha quitado."
+    },
     "notFound": {
       "title": "No encontré nada sobre «{{subject}}» en tu conocimiento.",
       "nothing": "Esta respuesta no se basa en ninguno de tus documentos sobre el tema.",

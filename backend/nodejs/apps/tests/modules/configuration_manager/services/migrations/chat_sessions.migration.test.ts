@@ -9,6 +9,7 @@ import { AgentConversation } from '../../../../../src/modules/enterprise_search/
 import { ChatSession } from '../../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../../../src/modules/enterprise_search/schema/citation.schema';
+import { RedactedRecord } from '../../../../../src/modules/enterprise_search/schema/redacted.record.schema';
 
 const makeLogger = () => ({
   info: sinon.stub(),
@@ -305,7 +306,7 @@ describe('ChatSessionsMigration', () => {
       sinon.stub(Citation, 'exists').resolves(citationMarked ? ({ _id: citationId } as never) : null);
       // What the legacy chat holds when it is read again, after the copy was written.
       const reread = sinon.stub(Conversation.collection, 'findOne');
-      return { kv, withTool, legacyDoc, reread };
+      return { kv, withTool, legacyDoc, reread, citationId };
     };
     const storedRow = (id: unknown, parts: unknown[]) =>
       sinon.stub(ChatSessionMessage, 'find').returns({ lean: sinon.stub().resolves([{ _id: id, parts }]) } as never);
@@ -326,14 +327,77 @@ describe('ChatSessionsMigration', () => {
       expect(update.$set.parts).to.deep.equal(stripped);
     });
 
+    it("a copy whose chat a requested record's redaction cleared also loses the units of its text that cite the record", async () => {
+      const { kv, withTool, legacyDoc, reread, citationId } = setup([tool, { type: 'text', content: 'a' }]);
+      reread.resolves({ _id: legacyDoc._id, messages: [{ _id: withTool._id, parts: stripped }] } as never);
+      stubChatSessionMessage({ perDocCount: () => 1 });
+      const keptId = new mongoose.Types.ObjectId();
+      sinon.stub(ChatSessionMessage, 'find').returns({
+        lean: sinon.stub().resolves([{
+          _id: withTool._id, messageType: 'bot_response', content: 'Carol earns 185k [1]. Q3 grew [2].',
+          citations: [{ citationId }, { citationId: keptId }],
+          parts: [tool, { type: 'text', content: 'Carol earns 185k [1]. Q3 grew [2].' }],
+        }]),
+      } as never);
+      sinon.stub(Citation, 'find').returns({
+        lean: sinon.stub().resolves([
+          { _id: citationId, chunkIndex: 1, metadata: { recordId: 'gone' } },
+          { _id: keptId, chunkIndex: 2, metadata: { recordId: 'kept' } },
+        ]),
+      } as never);
+      sinon.stub(RedactedRecord, 'find').returns({ lean: sinon.stub().resolves([{ recordId: 'gone' }]) } as never);
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne').resolves({ modifiedCount: 1 } as never);
+
+      await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
+
+      expect(cleared.calledOnce).to.equal(true);
+      const { $set } = cleared.firstCall.args[1] as any;
+      expect($set.content).to.equal('[1]. Q3 grew [2].');
+      expect($set.parts).to.deep.equal([{ type: 'tool_call', toolName: 'search' }, { type: 'text', content: '[1]. Q3 grew [2].' }]);
+    });
+
+    it('a copy of a chat with no tool results whose record a running redaction was requested for still loses its text', async () => {
+      // The redaction is past its row passes and has not marked the citation yet: only its request says it runs.
+      const { kv, withTool, citationId } = setup([{ type: 'text', content: 'Carol earns 185k [1]. Q3 grew [2].' }]);
+      stubChatSessionMessage({ perDocCount: () => 1 });
+      const keptId = new mongoose.Types.ObjectId();
+      sinon.stub(ChatSessionMessage, 'find').returns({
+        lean: sinon.stub().resolves([{
+          _id: withTool._id, messageType: 'bot_response', content: 'Carol earns 185k [1]. Q3 grew [2].',
+          citations: [{ citationId }, { citationId: keptId }],
+          parts: [{ type: 'text', content: 'Carol earns 185k [1]. Q3 grew [2].' }],
+        }]),
+      } as never);
+      sinon.stub(Citation, 'find').returns({
+        lean: sinon.stub().resolves([
+          { _id: citationId, chunkIndex: 1, metadata: { recordId: 'gone' } },
+          { _id: keptId, chunkIndex: 2, metadata: { recordId: 'kept' } },
+        ]),
+      } as never);
+      sinon.stub(RedactedRecord, 'exists').resolves({ _id: 'requested' } as never);
+      sinon.stub(RedactedRecord, 'find').returns({ lean: sinon.stub().resolves([{ recordId: 'gone' }]) } as never);
+      const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne').resolves({ modifiedCount: 1 } as never);
+
+      await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
+
+      expect(cleared.calledOnce).to.equal(true);
+      expect((cleared.firstCall.args[1] as { $set: { content: string } }).$set.content).to.equal('[1]. Q3 grew [2].');
+    });
+
     it('a copy whose chat the redaction did not reach keeps its tool results', async () => {
-      const { kv, withTool, legacyDoc, reread } = setup([tool, { type: 'text', content: 'a' }]);
+      const { kv, withTool, legacyDoc, reread, citationId } = setup([tool, { type: 'text', content: 'a' }]);
       reread.resolves({ _id: legacyDoc._id, messages: [{ _id: withTool._id, parts: withTool.parts }] } as never);
       stubChatSessionMessage({ perDocCount: () => 1 });
+      // The citation's record, for which no redaction was requested.
+      sinon.stub(Citation, 'find').returns({
+        lean: sinon.stub().resolves([{ _id: citationId, metadata: { recordId: 'kept' } }]),
+      } as never);
+      const requested = sinon.stub(RedactedRecord, 'exists').resolves(null);
       const cleared = sinon.stub(ChatSessionMessage.collection, 'updateOne');
 
       await new ChatSessionsMigration(makeLogger() as any, kv as any).run();
 
+      expect(requested.calledOnce).to.equal(true);
       expect(cleared.called).to.equal(false);
     });
 

@@ -18,7 +18,8 @@ interface ArtifactThumbnailProps {
  * fifty cards does not fire fifty downloads up front.
  */
 export function ArtifactThumbnail({ item, iconSize = 40 }: ArtifactThumbnailProps) {
-  const isImage = !!item.mimeType?.startsWith('image/');
+  // A tombstone (its source was deleted) has no image to fetch.
+  const isImage = !item.sourceRemoved && !!item.mimeType?.startsWith('image/');
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [src, setSrc] = useState<string | null>(null);

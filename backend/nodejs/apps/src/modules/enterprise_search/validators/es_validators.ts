@@ -2043,6 +2043,19 @@ export const redactRecordsSchema = z.object({
     .strict(),
 });
 
+/** `/internal/records/finish`: the records a redaction request (`finish` in the redact answer) left for its caller. */
+export const finishRecordsSchema = z.object({
+  body: z
+    .object({
+      recordIds: z
+        .array(z.string().min(1).max(128))
+        .min(1)
+        .max(REDACT_RECORDS_MAX),
+      request: z.string().min(1).max(64),
+    })
+    .strict(),
+});
+
 /** Citations read in one page of the deleted-record sweep. */
 export const CITED_RECORDS_MAX = 5000;
 
@@ -2055,6 +2068,19 @@ export const citedRecordsSchema = z.object({
       after: z.string().min(1).nullable().optional(),
       limit: z.number().int().min(1).max(CITED_RECORDS_MAX).optional(),
       source: z.enum(['citations', 'journal', 'journalIndex']).optional(),
+    })
+    .strict(),
+});
+
+/** Requested records read in one page of the deleted-record sweep's pass over the unfinished redactions. */
+export const UNFINISHED_RECORDS_MAX = 1000;
+
+/** `/internal/records/unfinished`: a page of the records whose redaction is unfinished, after `after` (a record id). */
+export const unfinishedRecordsSchema = z.object({
+  body: z
+    .object({
+      after: z.string().min(1).max(128).nullable().optional(),
+      limit: z.number().int().min(1).max(UNFINISHED_RECORDS_MAX).optional(),
     })
     .strict(),
 });

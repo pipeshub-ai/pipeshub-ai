@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -965,6 +966,19 @@ class TestAnsweringTheCard:
         assert "expired" in _result_of(answered.sent[0]).content
         (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
         assert started["approval_answer"] == "expired"
+
+    async def test_a_card_a_record_redaction_expired_runs_nothing_and_shows_none_of_its_arguments(self) -> None:
+        store, mcp = _Store(), _Server()
+        approval_id = await _ask(store, mcp)
+        await approvals.expire_claims(store, [approval_id])  # type: ignore[arg-type]
+
+        answered = await _answer(store, mcp, approval_id, "allow")
+
+        assert mcp.calls == []
+        (started,) = answered.events.of(EventType.TOOL_CALL_START, "c1")
+        assert started["approval_answer"] == "expired"
+        assert started["args"] == {} and "args_summary" not in started
+        assert "Login is broken" not in json.dumps(started, default=str)
 
     async def test_someone_else_answering_runs_nothing(self) -> None:
         store, mcp = _Store(), _Server()

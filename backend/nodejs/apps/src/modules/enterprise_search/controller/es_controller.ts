@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
+import { outsideUnit } from '../../../libs/db/uow';
 import {
   CITED_RECORDS_MAX,
+  UNFINISHED_RECORDS_MAX,
   READ_RECORD_ROWS_MAX,
   withServedAssistantMode,
 } from '../validators/es_validators';
@@ -200,6 +203,10 @@ import {
   INDEX_STREAMS_MAX,
   type JournalRecordRedaction,
 } from '../../agent-harness/application/journal-record-redaction';
+import type {
+  RecordApprovalExpiry,
+  RunHistoryRecordRedaction,
+} from '../../agent-harness/application/run-history-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -6586,11 +6593,136 @@ export type JournalRecords = Pick<
   'redact' | 'recordIds' | 'indexOlderStreams'
 >;
 
+/** The run histories and memories side of a record delete (`RunHistoryRecordRedaction`); absent where no harness is composed. */
+export type RunHistoryRecords = Pick<
+  RunHistoryRecordRedaction<unknown>,
+  'redact'
+>;
+
+/** The pending approvals side of a record delete (`RecordApprovalExpiry`); absent where no harness is composed. */
+export type RecordApprovals = Pick<RecordApprovalExpiry, 'expire'>;
+
+/** The artifacts side of a record delete (the query service's artifacts a run that read the record published). */
+export interface RecordArtifacts {
+  redactRecords(
+    orgId: string,
+    recordIds: readonly string[],
+    runIds: readonly string[],
+  ): Promise<{ artifacts: number }>;
+}
+
+/** The steps of a record delete beside the conversations' own; the harness's are absent where none is composed. */
+export interface RecordDeleteSteps {
+  journal?: JournalRecords;
+  runHistory?: RunHistoryRecords;
+  approvals?: RecordApprovals;
+  artifacts?: RecordArtifacts;
+}
+
+/**
+ * Every step of a record delete, for the redact route and for a run admitted while one was unfinished: the records'
+ * text leaves the journal, the saved searches, the conversations, the run histories and memories, and the pending
+ * approvals of the runs that read them. Marked finished (`finishRedaction`) only once every step ran: a failure raises
+ * and leaves the records unfinished, so the deleted-record sweep runs them again. What changed.
+ */
+export async function redactRecordsEverywhere(
+  orgId: string,
+  recordIds: string[],
+  steps: RecordDeleteSteps,
+): Promise<Record<string, unknown>> {
+  const { journal, runHistory, approvals, artifacts } = steps;
+  // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+  // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
+  // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
+  // among the citations about to be marked, which the sweep then no longer lists.
+  // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
+  const request = randomUUID();
+  // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
+  // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
+  await convRepo().requestRedaction(orgId, recordIds, request);
+  // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
+  // them, so a retry finds those runs again. An answer whose other sources an earlier redaction removed loses all of it.
+  const journalChanged: { events: number; forget?: () => Promise<void> } =
+    journal
+      ? await journal.redact(orgId, recordIds, {
+          keepRefs: true,
+          redacted: (ids) => convRepo().listRedactedRecordIds(orgId, ids),
+        })
+      : { events: 0 };
+  let searchesChanged = await searches().dropRecords(orgId, recordIds);
+  const changed = await convRepo().redactRecordText(orgId, recordIds, {
+    request,
+    beforeMarking: async () => {
+      // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
+      // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
+      // (PostgreSQL): these steps run their own transactions, which cannot start inside it, and are idempotent.
+      const runIds = runHistory
+        ? (await outsideUnit(() => runHistory.redact(orgId, recordIds))).runIds
+        : [];
+      // A pending approval of such a run may quote the record: nobody can decide it any more.
+      if (approvals) await outsideUnit(() => approvals.expire(orgId, runIds));
+      // The artifacts such a run published, or whose label names the record: their content goes, a tombstone stays.
+      if (artifacts) await artifacts.redactRecords(orgId, recordIds, runIds);
+      searchesChanged += await searches().dropRecords(orgId, recordIds);
+    },
+  });
+  await journalChanged.forget?.();
+  // A saved call of a card this redaction expired is settled by the caller (it keeps those calls), which then finishes
+  // the records (`/internal/records/finish`): until then they stay unfinished, so the sweep runs them again.
+  const claims = (changed.approvals ?? []).some(
+    (a) => typeof a.approvalId === 'string',
+  );
+  if (!claims) await convRepo().finishRedaction(orgId, recordIds, request);
+  return {
+    ...changed,
+    searches: searchesChanged,
+    journalEvents: journalChanged.events,
+    ...(claims ? { finish: request } : {}),
+  };
+}
+
+/** Clock skew between this process and the stores' stamps a run's admission start is compared with. */
+const ADMISSION_CLOCK_MARGIN_MS = 60_000;
+
+/**
+ * The check of a newly admitted run (`AdmittedHistoryCheck`): when a redaction of the org is unfinished, or finished
+ * since the admission started, the records the conversation's rows name that a redaction was requested for are
+ * redacted again everywhere (`redactRecordsEverywhere`), which rewrites the history the run was just given. Any other
+ * time it reads one flag. Raises when a store cannot answer; the harness then cancels the run.
+ */
+export const admittedHistoryCheck =
+  (steps: RecordDeleteSteps) =>
+  async (admitted: {
+    orgId: string;
+    sessionId: string;
+    runId: string;
+    sinceMs: number;
+  }): Promise<void> => {
+    if (
+      !(await convRepo().redactionsSince(
+        admitted.orgId,
+        admitted.sinceMs - ADMISSION_CLOCK_MARGIN_MS,
+      ))
+    )
+      return;
+    await redactMarkedCitationRows(
+      admitted.sessionId,
+      admitted.orgId,
+      convRepo(),
+      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+    );
+  };
+
 /**
  * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
  */
 export const redactRecordsInternal =
-  (journal?: JournalRecords) =>
+  (
+    journal?: JournalRecords,
+    runHistory?: RunHistoryRecords,
+    approvals?: RecordApprovals,
+    artifacts?: RecordArtifacts,
+  ) =>
   async (
     req: AuthenticatedServiceRequest,
     res: Response,
@@ -6600,28 +6732,71 @@ export const redactRecordsInternal =
       const orgId = req.tokenPayload?.orgId as string | undefined;
       if (!orgId) throw new BadRequestError('Organization ID is required');
       const { recordIds } = req.body as { recordIds: string[] };
-      // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
-      // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
-      // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
-      // among the citations about to be marked, which the sweep then no longer lists.
-      const journalChanged = journal
-        ? await journal.redact(orgId, recordIds)
-        : { events: 0 };
-      let searchesChanged = await searches().dropRecords(orgId, recordIds);
-      const changed = await convRepo().redactRecordText(orgId, recordIds, {
-        beforeMarking: async () => {
-          searchesChanged += await searches().dropRecords(orgId, recordIds);
-        },
-      });
-      res.status(HTTP_STATUS.OK).json({
-        ...changed,
-        searches: searchesChanged,
-        journalEvents: journalChanged.events,
-      });
+      res.status(HTTP_STATUS.OK).json(
+        await redactRecordsEverywhere(orgId, recordIds, {
+          journal,
+          runHistory,
+          approvals,
+          artifacts,
+        }),
+      );
     } catch (error) {
       next(error);
     }
   };
+
+/**
+ * A record delete whose redaction expired approval cards (`finish` in its answer): once the caller settled their saved
+ * calls, the records are marked finished for that request, in the token's org.
+ */
+export const finishRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds, request } = req.body as {
+      recordIds: string[];
+      request: string;
+    };
+    await convRepo().finishRedaction(orgId, recordIds, request);
+    res.status(HTTP_STATUS.OK).json({ finished: recordIds.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ */
+export const unfinishedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listUnfinishedRedactions(
+          orgId,
+          after ?? null,
+          limit ?? UNFINISHED_RECORDS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
 
 /**
  * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked

@@ -201,6 +201,22 @@
               "maxLength": 4000
             }
           }
+        },
+        "sourceRemoved": {
+          "description": "Set when a deleted record's redaction removed some of the answer (part: the units that cited it, and the run's own steps when it read it) or all of it (whole: every source the run used was deleted). The web chat words it in the reader's language. Absent on an answer no redaction changed.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scope"
+          ],
+          "properties": {
+            "scope": {
+              "enum": [
+                "part",
+                "whole"
+              ]
+            }
+          }
         }
       }
     },

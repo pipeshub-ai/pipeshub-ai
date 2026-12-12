@@ -23,6 +23,7 @@ import type {
   IToolCallItem,
 } from '../../../modules/enterprise_search/types/conversation.interfaces';
 import type { Tx } from '../uow';
+import type { SettledApproval } from './record-redaction';
 
 /** Plain chats and agent chats share one collection; an agent scope may name the agent. */
 export type SessionScope =
@@ -170,6 +171,7 @@ export interface MessageDto {
   runOutcome?: IMessage['runOutcome'];
   notFound?: IMessage['notFound'];
   limits?: IMessage['limits'];
+  sourceRemoved?: IMessage['sourceRemoved'];
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
@@ -699,6 +701,11 @@ export interface ErasureRequestDto {
 export interface RecordRedactionDto {
   citations: number;
   messages: number;
+  /**
+   * The approvals still asking that this call settled as expired in the rows (present when any was). The caller refuses
+   * each in its own store too: a saved card is only what the person sees.
+   */
+  approvals?: SettledApproval[];
 }
 
 export interface SessionDeletionDto {
@@ -1593,6 +1600,13 @@ export interface ConversationRepository {
     opts?: {
       /** Runs after the rows are cleared and before the citations are marked (the caller's other stores of the text). */
       beforeMarking?: () => Promise<void>;
+      /**
+       * The request the caller recorded first (`requestRedaction`), stored only with a record nobody requested yet, so a
+       * later caller's request that reached the record meanwhile stays the one `finishRedaction` matches. When absent,
+       * one is made and recorded as a new request. `finishRedaction` with it marks the records finished only while no
+       * later request replaced it.
+       */
+      request?: string;
     },
   ): Promise<RecordRedactionDto>;
   /**
@@ -1622,6 +1636,37 @@ export interface ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<string[]>;
+  /**
+   * Records the redaction request of the records (committed on its own): from here they are requested and unfinished
+   * for `request`. A record delete records it before any step reads a store, so a concurrent delete and a run admitted
+   * meanwhile see the records as requested. `redactRecordText` given that `request` does not record it again.
+   */
+  requestRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request: string,
+  ): Promise<void>;
+  /**
+   * Marks the records' redaction finished at `CURRENT_REDACTION_VERSION`: every step of the record delete ran (the
+   * caller's, around `redactRecordText`). A new request of the record makes it unfinished again: with `request` (the one
+   * `redactRecordText` was given), a record a later request reached stays unfinished for that request's caller.
+   */
+  finishRedaction(
+    orgId: string,
+    recordIds: readonly string[],
+    request?: string,
+  ): Promise<void>;
+  /**
+   * A page of the org's requested records whose redaction is unfinished: requested and not yet finished, or finished at
+   * an older `CURRENT_REDACTION_VERSION`. In record id order after `after`; `next` is the cursor of the following page.
+   */
+  listUnfinishedRedactions(
+    orgId: string,
+    after: string | null,
+    limit: number,
+  ): Promise<{ recordIds: string[]; next: string | null }>;
+  /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
+  redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
   /** For each record id some message of the org attaches, one session whose message does. */
   findAttachmentCarriers(
     orgId: string,

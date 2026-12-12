@@ -68,6 +68,39 @@ describe('what a deleted record leaves in a journal event', () => {
     expect(journalRecordIds('x.pipeshub.citations.recorded', null)).to.deep.equal([]);
   });
 
+  it("keeps the sentences around what an answer's redaction left when it runs again", () => {
+    const text = 'Intro [2]. Gone [1]. Tail [2].';
+    const answer = {
+      answer: text,
+      partTexts: [text],
+      citations: [
+        { chunkIndex: 1, content: 'gone text', citationType: 'vectordb|document', metadata: { recordId: 'r1' } },
+        { chunkIndex: 2, content: 'kept text', citationType: 'vectordb|document', metadata: { recordId: 'r2' } },
+      ],
+    };
+    const once = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), false)!.data as Record<string, unknown>;
+    expect(once.answer).to.equal('Intro [2]. [1]. Tail [2].');
+    expect(once.partTexts).to.deep.equal(['Intro [2]. [1]. Tail [2].']);
+    expect(redactEventData('x.pipeshub.answer.finalized', once, new Set(['r1']), false)).to.equal(null);
+  });
+
+  it('removes the sentence of a citation an earlier release emptied but left the answer of, when the sweep runs it again', () => {
+    const text = 'Intro [2]. Gone [1]. Tail [2].';
+    const answer = {
+      answer: text,
+      partTexts: [text],
+      citations: [
+        // as the earlier redactor left it: the citation emptied, the answer's text as it was
+        { chunkIndex: 1, content: '', citationType: 'vectordb|document', metadata: { recordId: 'r1', recordDeleted: true } },
+        { chunkIndex: 2, content: 'kept text', citationType: 'vectordb|document', metadata: { recordId: 'r2' } },
+      ],
+    };
+    const again = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), false)!.data as Record<string, unknown>;
+    expect(again.answer).to.equal('Intro [2]. [1]. Tail [2].');
+    expect(again.partTexts).to.deep.equal(['Intro [2]. [1]. Tail [2].']);
+    expect(redactEventData('x.pipeshub.answer.finalized', again, new Set(['r1']), false)).to.equal(null);
+  });
+
   it('leaves an event that holds nothing of the record, and a tool result of a run that never read it, unchanged', () => {
     expect(
       redactEventData('x.pipeshub.citations.recorded', { records: { v: { recordId: 'r2', content: 'x' } } }, gone, true),
@@ -76,7 +109,16 @@ describe('what a deleted record leaves in a journal event', () => {
       redactEventData('tool.outcome', { invocationId: 'c', status: 'ok', resultRef: { ref: 'inline:e30=', hash: 'h', size: 2 } }, gone, false),
     ).to.equal(null);
     expect(redactEventData('turn.started', { turn: 1 }, gone, true)).to.equal(null);
-    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, true)).to.equal(null);
+    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, false)).to.equal(null);
+    // A run that read the record, whose answer cites nothing else and read nothing else: nothing of it is left.
+    expect(redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, true)?.data).to.deep.equal({
+      answer: '',
+      sourceRemoved: { scope: 'whole' },
+    });
+    expect(
+      redactEventData('x.pipeshub.answer.finalized', { answer: 'a' }, gone, true, new Set(['r2']))?.data,
+      'a record it read is kept: the uncited prose stays',
+    ).to.deep.equal({ answer: 'a', sourceRemoved: { scope: 'part' } });
   });
 
   it("replaces every tool result of the record's run with one that still decodes, and drops the sealed blob it named", () => {

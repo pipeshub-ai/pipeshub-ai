@@ -85,3 +85,39 @@ export function parseRunHistoryRef(stored: unknown): RunHistoryRef | null {
   }
   return { parts, hash, size, turns };
 }
+
+/**
+ * The history without what the rows `rows` name gave the model (a deleted record's redaction): an entry those rows
+ * sealed (`_ref`), an answer or its part before a steering message, keeps its place and seal but loses its words,
+ * references and tool results. The history keeps no citations to tell which of its words cited the record, so the
+ * entry's words all go. Null when no entry changed.
+ */
+export function historyWithoutRows(
+  turns: readonly HistoryTurnEntry[],
+  rows: ReadonlySet<string>,
+): HistoryTurnEntry[] | null {
+  const out: HistoryTurnEntry[] = [];
+  let changed = 0;
+  for (const turn of turns) {
+    const ref = turn['_ref'];
+    const content = turn['content'];
+    const clearsText = typeof content === 'string' && content !== '';
+    if (
+      typeof ref !== 'string' ||
+      !rows.has(ref) ||
+      turn['role'] === 'user_query' ||
+      (!clearsText && !('referenceData' in turn) && !('tool_results' in turn))
+    ) {
+      out.push(turn);
+      continue;
+    }
+    const {
+      referenceData: _references,
+      tool_results: _results,
+      ...kept
+    } = turn;
+    out.push(clearsText ? { ...kept, content: '' } : kept);
+    changed += 1;
+  }
+  return changed > 0 ? out : null;
+}

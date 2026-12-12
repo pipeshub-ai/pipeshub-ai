@@ -1845,6 +1845,8 @@ export interface ConversationMessage {
   runOutcome?: unknown;
   /** ANSWER-CONTRACT-FU-2: the subject was not found; read by `notFoundOf`. */
   notFound?: unknown;
+  /** A deleted record's text left this answer: `{ scope: 'part' | 'whole' }`; read by `sourceRemovedOf`. */
+  sourceRemoved?: unknown;
   /** R32REPO-FU-1: what the run tried and could not do; read by `couldNotDoOf`. */
   limits?: unknown;
   /**

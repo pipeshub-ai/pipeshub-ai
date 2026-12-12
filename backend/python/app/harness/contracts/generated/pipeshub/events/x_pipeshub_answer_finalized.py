@@ -114,6 +114,14 @@ class Limits(BaseModel):
     ]
 
 
+class SourceRemoved(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    scope: Literal['part', 'whole']
+
+
 class AnswerErrorCode(
     RootModel[Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient', 'model_timeout', 'model_timeout_cpu', 'answer_cut_off', 'answer_cut_off_cpu', 'model_busy', 'model_busy_cpu', 'model_unreachable']]
 ):
@@ -198,6 +206,13 @@ class PipeshubAnswerFinalizedData(BaseModel):
         Limits | None,
         Field(
             description="R32REPO-FU-1 (ADR-RUN-03 D5): what the run, or a job it handed work to, tried and could not do, read from the journal (a clone declined, refused, not allowed or failed). The web chat words the items above the answer in the reader's language; line is the presenter's English the answer starts with (after the notFound line, when there is one), kept for a surface with no UI, which the web chat leaves out. Absent when nothing was met, or the worker is older than R33-WORDS."
+        ),
+    ] = None
+    source_removed: Annotated[
+        SourceRemoved | None,
+        Field(
+            alias='sourceRemoved',
+            description="Set when a deleted record's redaction removed some of the answer (part: the units that cited it, and the run's own steps when it read it) or all of it (whole: every source the run used was deleted). The web chat words it in the reader's language. Absent on an answer no redaction changed.",
         ),
     ] = None
 
