@@ -1,6 +1,7 @@
 import 'reflect-metadata'
 import { expect } from 'chai'
 import http from 'http'
+import sinon from 'sinon'
 import type { AddressInfo } from 'net'
 import {
   newReadable,
@@ -29,13 +30,17 @@ const busyFor = (ms: number): void => {
 
 interface QueryService {
   appConfig: any
-  asked: () => number
+  /** Resolves once a request asking about `id` has reached the service. */
+  received: (id: string) => Promise<void>
+  /** Every record id the service was asked about. */
+  askedIds: () => string[]
   close: () => Promise<void>
 }
 
 /** A query service on a local port that answers each access check, every id readable, after `delayMs`. */
 const queryService = async (delayMs: number): Promise<QueryService> => {
-  let asked = 0
+  const ids: string[] = []
+  const waiting = new Map<string, () => void>()
   const held = new Set<NodeJS.Timeout>()
   const server = http.createServer((req, res) => {
     let body = ''
@@ -43,8 +48,11 @@ const queryService = async (delayMs: number): Promise<QueryService> => {
       body += String(chunk)
     })
     req.on('end', () => {
-      asked += 1
       const { recordIds = [] } = JSON.parse(body || '{}') as { recordIds?: string[] }
+      for (const id of recordIds) {
+        ids.push(id)
+        waiting.get(id)?.()
+      }
       const timer = setTimeout(() => {
         held.delete(timer)
         res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -62,7 +70,9 @@ const queryService = async (delayMs: number): Promise<QueryService> => {
       jwtSecret: 'test-jwt-secret',
       scopedJwtSecret: 'test-scoped-secret',
     },
-    asked: () => asked,
+    received: (id) =>
+      ids.includes(id) ? Promise.resolve() : new Promise<void>((resolve) => waiting.set(id, resolve)),
+    askedIds: () => [...ids],
     close: () =>
       new Promise<void>((resolve) => {
         for (const timer of held) clearTimeout(timer)
@@ -78,6 +88,7 @@ describe('the access check breaker, a slow service and a busy process', () => {
 
   beforeEach(() => accessCheckBreaker.reset())
   afterEach(async () => {
+    sinon.restore()
     await service?.close()
     service = undefined
     accessCheckBreaker.reset()
@@ -85,17 +96,25 @@ describe('the access check breaker, a slow service and a busy process', () => {
 
   it('opens for a slow service: five reads that had time, on a free event loop, then the next asks nothing', async () => {
     service = await queryService(2_000)
+    // The clock the breaker reads moves only when the test moves it, so each deadline timer fires on time: a free
+    // event loop by construction. On the wall clock, a runner busy with other work could fire one 100 ms late,
+    // and the breaker rightly took that read for a busy process and stayed shut.
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     for (let i = 0; i < 5; i++) {
-      const read = await readableRecordIds(service.appConfig, VIEWER, [`r${i}`], [], undefined, DEADLINE_MS)
+      const reading = readableRecordIds(service.appConfig, VIEWER, [`r${i}`], [], undefined, DEADLINE_MS)
+      // The service holds the request; the read's own abort (wall clock) settles it if it never gets there.
+      await Promise.race([service.received(`r${i}`), reading])
+      await clock.tickAsync(DEADLINE_MS)
+      const read = await reading
       expect(read.failed, 'each read fails closed').to.equal(true)
       expect(read.ids.size).to.equal(0)
     }
-    const asked = service.asked()
+    expect(accessCheckBreaker.isClosed(), 'five timeouts in a row open it').to.equal(false)
 
     const next = await readableRecordIds(service.appConfig, VIEWER, ['r9'], [], undefined, DEADLINE_MS)
 
     expect(next.failed).to.equal(true)
-    expect(service.asked(), 'an open breaker asks nothing').to.equal(asked)
+    expect(service.askedIds(), 'an open breaker asks nothing').to.not.include('r9')
   })
 
   it('stays shut when a busy event loop, not a healthy service, kept a burst of reads past their deadline', async () => {

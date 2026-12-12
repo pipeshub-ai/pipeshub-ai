@@ -138,6 +138,7 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memory_asks import memory_asks
@@ -254,7 +255,7 @@ if TYPE_CHECKING:
     from harness_core.engines.outcome.loop import LoopSettled
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
-    from harness_core.journal.types import JournalEvent
+    from harness_core.journal.types import JournalEvent, NewEvent
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
@@ -445,15 +446,28 @@ def _provenance_events(ledger: object, run_id: str) -> Sequence[JournalEvent]:
     return provenance.events_of(run_id) if provenance is not None else ()
 
 
+def outcome_feed(fed: object, run_id: str, *, pinned: bool) -> object:
+    """The provenance a run's outcome lists what it gathered from. A run whose host pinned its history never received
+    the session's imported history: its outcome is replayed from its own events without imports
+    (``PipeshubReplay(imports_shown=False)``, as its own-work label is). The session's policy ledger ``fed`` stays as it
+    is, conservative, for the flow rules and classification."""
+    if not pinned:
+        return fed
+    own = ProvenanceLedger(PipeshubReplay(imports_shown=False))
+    own.apply(_provenance_events(fed, run_id))
+    return ProvenanceFeed(own)
+
+
 def cut_short_settle(
-    fed: object, run_id: str, deliverable: Deliverable
+    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False
 ) -> Callable[[RunEnding], LoopSettled | None]:
     """A loop run's settle step (WP-100): its cut-short answer's outcome, from what the session's provenance ledger
     ``fed`` saw it gather and the files it showed the person (R36COVER-FU-5, R50JFIX-1)."""
 
     def settle(ending: RunEnding) -> LoopSettled | None:
+        feed = outcome_feed(fed, run_id, pinned=pinned)
         return loop_settled(
-            ending, run_id, with_sources(_provenance_events(fed, run_id), run_id, fed), deliverable,
+            ending, run_id, with_sources(_provenance_events(feed, run_id), run_id, feed), deliverable,
             saved=presented_names(ending.events, run_id),
         )
 
@@ -724,6 +738,7 @@ class PipesHubRuntimeAssembler:
             finally:
                 await usage.end()
 
+        from app.harness.not_approvable import not_approvable_asks
         from app.harness.tool_rules import ToolRulesPolicy
 
         # A runtime build() does not return is one the driver can never close: from here to the return, a failure
@@ -733,7 +748,9 @@ class PipesHubRuntimeAssembler:
 
             # The kernel feeds the ledger the session's stream only when the flow rule or a classification reads it.
             sessions = SessionSourceLedger(
-                inherited=inherited_label(claim.spec), inherited_fields=inherited_fields(claim.spec)
+                inherited=inherited_label(claim.spec),
+                inherited_fields=inherited_fields(claim.spec),
+                pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             )
             ledger = (
                 GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
@@ -756,10 +773,16 @@ class PipesHubRuntimeAssembler:
                 else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
             )
             if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
+                pinned = run.history_pinned
+
+                def outcome() -> list[NewEvent]:
+                    feed = outcome_feed(fed, run.run_id, pinned=pinned)
+                    return loop_outcome_events(_provenance_events(feed, run.run_id), run.run_id, feed)
+
                 built.presenter.use_outcome(
-                    lambda: loop_outcome_events(_provenance_events(fed, run.run_id), run.run_id, fed),
+                    outcome,
                     # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
-                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query))
+                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned)
                     if claim.journal_accepts(OUTCOME_WORDS)
                     else None,
                 )
@@ -810,14 +833,20 @@ class PipesHubRuntimeAssembler:
                 tools=built.port,
                 content=content,
                 bindings=durable,
-                # An outside policy outermost, asked after every rule under it.
-                approval=external_policy_gate().guard(
-                    rules,
-                    external_policy,
-                    org_id=run.org_id,
-                    run_id=run.run_id,
+                # An outside policy outermost among the rules, asked after every rule under it; around it, what the
+                # card says of a call the host's own checks refuse however it is answered (8f).
+                approval=not_approvable_asks(
+                    external_policy_gate().guard(
+                        rules,
+                        external_policy,
+                        org_id=run.org_id,
+                        run_id=run.run_id,
+                        log=log,
+                        dry_run=dry_run(claim.spec),
+                    ),
+                    context=env.context,
+                    registry=tools.registry,
                     log=log,
-                    dry_run=dry_run(claim.spec),
                 ),
                 ledger=fed,
                 connect=built.catalog.connect_gate(),
@@ -863,6 +892,8 @@ class PipesHubRuntimeAssembler:
                 audience=run.history_audience,
                 # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
                 answers_only_history=run.history_answers_only,
+                # The host pinned the earlier turns (``x.pipeshub.history`` ``pinned``): those alone, then the run's own.
+                pinned_history=run.previous_conversations if run.history_pinned else None,
                 delegation=None
                 if command
                 else with_code_task(
@@ -1464,6 +1495,7 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        history_pinned=run.history_pinned,
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(

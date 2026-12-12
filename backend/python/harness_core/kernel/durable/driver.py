@@ -159,6 +159,7 @@ from harness_core.journal.types import (
     APPROVAL_ARGS_DIGEST,
     APPROVAL_EDIT_ORDER,
     APPROVAL_EDITS,
+    APPROVAL_NOT_APPROVABLE,
     APPROVAL_REASONS,
     APPROVAL_RULE_GRANTS,
     APPROVAL_RULE_LAYERS,
@@ -648,6 +649,9 @@ class DurableKernel:
     # Others read the conversation (the host pinned it): earlier runs reach the model as their question and final
     # answer's text, never their tool calls or results, and no compaction an earlier run wrote is used.
     answers_only_history: bool = False
+    # The host pinned the earlier turns the run's model is given (``x.pipeshub.history`` ``pinned``): exactly those
+    # and the run's own entries, nothing else of the session's journal. Unset: the journal as it is.
+    pinned_history: tuple[Mapping[str, object], ...] | None = None
     # Child runs (P6.1): Node's admission, and which tool calls delegate to it.
     children: ChildRunPort | None = None
     delegation: DelegationTools | None = None
@@ -787,6 +791,7 @@ class _ClaimedRun:
             kernel.audience,
             claim.run_id,
             answers_only=kernel.answers_only_history,
+            pinned=kernel.pinned_history,
         )
         self.log = HarnessLog.for_claim("harness_core.kernel.durable", claim)
         # G-04: the spec's plan gate, read from this run's journal whenever it decides.
@@ -3939,6 +3944,7 @@ class _ClaimedRun:
                 external_policy=self.claim.journal_accepts(EXTERNAL_POLICY_ASKS),
                 edit_order=self.claim.journal_accepts(APPROVAL_EDIT_ORDER),
                 args_digest=self.claim.journal_accepts(APPROVAL_ARGS_DIGEST),
+                not_approvable=self.claim.journal_accepts(APPROVAL_NOT_APPROVABLE),
             )
         else:
             reason = None

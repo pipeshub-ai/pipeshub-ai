@@ -189,6 +189,7 @@ class SeenRequest:
     headers: dict[str, str]
     body: bytes
     host: str = ""
+    thread: str = ""        # name of the thread that made the request ("gitlab-*" = the connector's worker pool)
 
     @property
     def token(self) -> str | None:
@@ -226,6 +227,12 @@ class FakeGitLab:
         self.current_user_by_token: dict[str, int] = {}
         self.max_per_page = 100
         self.graphql_page_size = 100
+        # GitLab leaves X-Total (and X-Total-Pages) out of a listing of more items than this.
+        self.x_total_cap = 10000
+        # GraphQL work-item pages that fail, by iid: "node" fails any page holding the node (even first:1 on it);
+        # "field" fails it only when the page asks for the note count or the author state (a minimal page succeeds).
+        # Rows queries (iids: ...) are never affected.
+        self.poison_nodes: dict[int, str] = {}
         self.requests: list[SeenRequest] = []
         self._faults: list[Fault] = []
         self._holds: list[tuple[str, re.Pattern[str], Callable[[], bool]]] = []
@@ -363,10 +370,14 @@ class FakeGitLab:
                 while not until() and time.monotonic() < deadline:
                     time.sleep(0.005)
         with self._lock:
-            params = {k: v[-1] for k, v in parse_qs(query, keep_blank_values=True).items()}
+            parsed = parse_qs(query, keep_blank_values=True)
+            params = {k: v[-1] for k, v in parsed.items()}
+            if "iids[]" in parsed:
+                params["iids"] = ",".join(parsed["iids[]"])  # an array parameter arrives repeated; handlers read the joined list
             segs = [unquote(s) for s in raw_path.split("/") if s]
             path = "/" + "/".join(segs)
-            seen = SeenRequest(method.upper(), path, params, {k.lower(): v for k, v in headers.items()}, body or b"", host)
+            seen = SeenRequest(method.upper(), path, params, {k.lower(): v for k, v in headers.items()}, body or b"", host,
+                               threading.current_thread().name)
             self.requests.append(seen)
             for fault in self._faults:
                 if fault.method != seen.method or not fault.pattern.search(path):
@@ -421,8 +432,9 @@ class FakeGitLab:
         page = max(1, int(req.params.get("page") or 1))
         total_pages = max(1, math.ceil(len(items) / per_page))
         chunk = items[(page - 1) * per_page: page * per_page]
-        headers = {"X-Page": str(page), "X-Per-Page": str(per_page), "X-Total": str(len(items)),
-                   "X-Total-Pages": str(total_pages)}
+        headers = {"X-Page": str(page), "X-Per-Page": str(per_page)}
+        if len(items) <= self.x_total_cap:
+            headers.update({"X-Total": str(len(items)), "X-Total-Pages": str(total_pages)})
         if page < total_pages:
             headers["X-Next-Page"] = str(page + 1)
             nxt = {**req.params, "page": str(page + 1), "per_page": str(per_page)}
@@ -574,6 +586,21 @@ class FakeGitLab:
             return Reply(200, self.uploads[key], {"Content-Type": "application/octet-stream"})
         return _not_found()
 
+    def _readable_items(self, viewer: GLUser | None, project: GLProject, kind: str) -> list[dict[str, Any]]:
+        items = project.issues if kind == "issues" else project.merge_requests
+        if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
+            items = [i for i in items if not i["confidential"]]
+        return list(items)
+
+    def remove_work_item(self, project_id: int, kind: str, iid: int) -> None:
+        """Delete an issue (``kind="issues"``) or a merge request (``"merge_requests"``): GitLab no longer mentions it."""
+        project = self.projects[project_id]
+        if kind == "issues":
+            project.issues = [i for i in project.issues if i["iid"] != iid]
+        else:
+            project.merge_requests = [m for m in project.merge_requests if m["iid"] != iid]
+        project.notes.pop((kind, iid), None)
+
     def _work_items(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
         kind = tail[0]
         level = project.issues_access_level if kind == "issues" else project.merge_requests_access_level
@@ -582,12 +609,12 @@ class FakeGitLab:
                 # gitlab.com: an empty list (with X-Total: 0) for the project's issues, 404 for one issue.
                 return self._offset_page([], req, raw_path) if len(tail) == 1 else _not_found("Issue")
             return _json({"message": "403 Forbidden"}, status=403)
-        items = project.issues if kind == "issues" else project.merge_requests
-        viewer = self._viewer(req)
-        if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
-            items = [i for i in items if not i["confidential"]]
+        items = self._readable_items(self._viewer(req), project, kind)
         if len(tail) == 1:
             selected = list(items)
+            if "iids" in req.params:
+                wanted = {int(x) for x in req.params["iids"].split(",") if x.strip().isdigit()}
+                selected = [i for i in selected if i["iid"] in wanted]
             for key, cmp in (("updated_after", "ge"), ("updated_before", "le"),
                              ("created_after", "ge"), ("created_before", "le")):
                 if key in req.params:
@@ -608,6 +635,8 @@ class FakeGitLab:
             return self._offset_page(project.notes.get((kind, iid), []), req, raw_path)
         if tail[2] == "changes":
             return _json({**_public(item), "changes": item["_changes"]})
+        if tail[2] == "diffs":
+            return self._offset_page(item["_changes"], req, raw_path)
         if tail[2] == "commits":
             return self._offset_page(item["_commits"], req, raw_path)
         return _not_found()
@@ -666,6 +695,8 @@ class FakeGitLab:
     def _graphql(self, req: SeenRequest) -> Reply:
         payload = json.loads(req.body or b"{}")
         variables = payload.get("variables") or {}
+        if "ids" in variables:
+            return self._graphql_work_items(req, payload.get("query") or "", variables)
         try:
             project = self.project(variables.get("fullPath", ""))
         except KeyError:
@@ -683,6 +714,61 @@ class FakeGitLab:
                            "blobs": {"nodes": [e for e in page if e["type"] == "blob"]}}],
                 "pageInfo": {"endCursor": str(end), "hasNextPage": end < len(entries)},
             }}}}})
+
+
+    def _graphql_work_items(self, req: SeenRequest, query: str, variables: dict[str, Any]) -> Reply:
+        """``projects(ids:){nodes{issues|mergeRequests(...)}}``: rows of given iids, a keyset page, or a count."""
+        kind = "merge_requests" if "mergeRequests(" in query else "issues"
+        field_name = "mergeRequests" if kind == "merge_requests" else "issues"
+        viewer = self._viewer(req)
+        nodes: list[dict[str, Any]] = []
+        for gid in variables.get("ids") or []:
+            match = re.fullmatch(r"gid://gitlab/Project/(\d+)", str(gid))
+            project = self.projects.get(int(match.group(1))) if match else None
+            if project is None or not (self._level_for(viewer, project) or project.visibility != "private"
+                                       or (viewer and (viewer.is_admin or viewer.is_auditor))):
+                continue
+            items = self._readable_items(viewer, project, kind)
+            for var, attr, ge in (("createdAfter", "created_at", True), ("createdBefore", "created_at", False),
+                                  ("updatedAfter", "updated_at", True), ("updatedBefore", "updated_at", False)):
+                if variables.get(var):
+                    bound = parse_time(variables[var])
+                    items = [i for i in items if (parse_time(i[attr]) >= bound if ge else parse_time(i[attr]) <= bound)]
+            if "iids: $iids" in query:
+                wanted = {str(x) for x in variables.get("iids") or []}
+                rows = sorted((i for i in items if str(i["iid"]) in wanted), key=lambda i: i["iid"])[:100]
+                nodes.append({field_name: {"nodes": [self._work_item_node(project, kind, i) for i in rows]}})
+            elif "sort: CREATED_ASC" in query:
+                ordered = sorted(items, key=lambda i: (parse_time(i["created_at"]), i["id"]))
+                if variables.get("after"):
+                    # An opaque keyset cursor, as GitLab's: the (created, id) of the last node, so a deletion cannot shift it.
+                    last = json.loads(base64.urlsafe_b64decode(str(variables["after"]).encode()).decode())
+                    ordered = [i for i in ordered if (parse_time(i["created_at"]), i["id"]) > (parse_time(last[0]), last[1])]
+                size = int(re.search(r"first: (\d+)", query).group(1))
+                minimal = "nodes { iid createdAt updatedAt }" in query
+                chunk = ordered[:size]
+                poisoned = {self.poison_nodes[i["iid"]] for i in chunk if i["iid"] in self.poison_nodes}
+                if "node" in poisoned or ("field" in poisoned and not minimal):
+                    return _json({"errors": [{"message": "Internal server error"}], "data": {"projects": {"nodes": [{field_name: None}]}}})
+                cursor = base64.urlsafe_b64encode(json.dumps([chunk[-1]["created_at"], chunk[-1]["id"]]).encode()).decode() if chunk else None
+                nodes.append({field_name: {"pageInfo": {"endCursor": cursor, "hasNextPage": len(ordered) > size},
+                                           "nodes": [self._work_item_node(project, kind, i, minimal) for i in chunk]}})
+            else:
+                nodes.append({field_name: {"count": len(items)}})
+        return _json({"data": {"projects": {"nodes": nodes}}})
+
+    def _work_item_node(self, project: GLProject, kind: str, item: dict[str, Any], minimal: bool = False) -> dict[str, Any]:
+        # GitLab's GraphQL Time carries whole seconds (REST carries milliseconds).
+        def whole_seconds(value: str) -> str:
+            return parse_time(value).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        node = {"iid": str(item["iid"]), "createdAt": whole_seconds(item["created_at"]), "updatedAt": whole_seconds(item["updated_at"])}
+        if minimal:
+            return node
+        author = (item.get("author") or {}).get("id")
+        notes = project.notes.get((kind, item["iid"]), [])
+        return {**node, "userNotesCount": sum(1 for n in notes if not n.get("system")),
+                "author": {"state": self.users[author].state if author in self.users else "active"}}
 
 
 def _flag(params: dict[str, str], key: str) -> bool:

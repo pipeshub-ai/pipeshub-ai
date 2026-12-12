@@ -17,6 +17,8 @@ export interface UserTurn {
   senderId?: string;
   /** The /command `query` was expanded from (SLASH1); a regenerate asks the same text again. */
   command?: RunCommand;
+  /** Fields the host of a pinned turn stores on its question (`TurnRowFields.question`); never the harness's own. */
+  hostFields?: Record<string, unknown>;
 }
 
 export type ConversationStatus = 'Complete' | 'Failed';

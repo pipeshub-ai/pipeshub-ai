@@ -1,0 +1,7 @@
+query ($ids: [ID!], $createdAfter: Time, $createdBefore: Time) {
+  projects(ids: $ids) {
+    nodes {
+      issues(state: all, createdAfter: $createdAfter, createdBefore: $createdBefore) { count }
+    }
+  }
+}

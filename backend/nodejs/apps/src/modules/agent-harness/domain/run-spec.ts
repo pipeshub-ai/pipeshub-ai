@@ -375,6 +375,13 @@ export const RUN_SURFACE_FEATURE = 'run_surface' as const;
 export const ANSWERS_ONLY_HISTORY_FEATURE = 'answers_only_history' as const;
 
 /**
+ * A run whose host chose its earlier turns and pinned them on its input (`previousConversations`): the worker gives
+ * its model exactly those, then the run's own turn, and nothing else of the session's journal (`x.pipeshub.history`
+ * `pinned`). Decided per run; supersedes `answers_only_history`.
+ */
+export const PINNED_HISTORY_FEATURE = 'pinned_history' as const;
+
+/**
  * C2.07: a spec pinning what the run was admitted under (`x.pipeshub.release`)
  * and an engine run's image digest (`pins.sandboxImage`); an older worker's
  * strict model refuses the first and would ignore the second.
@@ -969,9 +976,11 @@ export function resolveRunSpec(
       ? { audience: structuredClone(subject.audience) }
       : {}),
     // Only a worker that reads it claims a run that carries it.
-    ...((run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
-      ? { history: { earlierTurns: 'answers' as const } }
-      : {}),
+    ...((run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+      ? { history: { earlierTurns: 'pinned' as const } }
+      : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
+        ? { history: { earlierTurns: 'answers' as const } }
+        : {}),
     ...(subject.memory !== undefined && subject.memory !== null
       ? { memory: structuredClone(subject.memory) }
       : {}),

@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import time
 import types
 import uuid
 from dataclasses import dataclass, field
@@ -34,6 +35,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
@@ -227,6 +229,7 @@ class World:
         self.soft_delete = False  # the trash this world starts with (World.create sets it)
         self.connector: GitLabConnector | None = None
         self.sleeps: list[float] = []
+        self.check_offset_ms = 0           # the deletion check's wall clock runs this far ahead (sync_confirmed)
         self.scope: int | None = None  # the selected project id
         self.branch: str | None = None  # the branch filter; None = the project's default branch
         self.synced_once = False
@@ -276,6 +279,7 @@ class World:
         aio = types.SimpleNamespace(**{n: getattr(asyncio, n) for n in dir(asyncio) if not n.startswith("__")})
         aio.sleep = _asleep
         monkeypatch.setattr(repos_module, "asyncio", aio)
+        monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + world.check_offset_ms)
 
         original = gitlab.base.RESTObject.__getattr__
 
@@ -437,6 +441,13 @@ class World:
         if error is not None:
             raise error
         return None
+
+    async def sync_confirmed(self, **kw: Any) -> BaseException | None:  # noqa: ANN401
+        """Two syncs, the second 15 minutes later on the deletion check's clock: an item GitLab answers 404 for is
+        removed only by a second 404 at least 15 minutes after the first."""
+        await self.sync(**kw)
+        self.check_offset_ms += deletions.DELETION_LAG_S * 1000
+        return await self.sync(**kw)
 
     async def _drain(self) -> None:
         assert self.connector is not None

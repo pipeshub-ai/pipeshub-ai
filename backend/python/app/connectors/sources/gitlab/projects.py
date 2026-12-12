@@ -113,6 +113,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                 # that is never linked, and it is not indexed again until it changes.
                 ("code", lambda: self.features.sync_code(project, project_path)),
                 ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
+                # After every listing of the project: a slow check never sits between two of them.
+                ("deletion check", lambda pid=project_id: self.c.deletion_checks.run(pid)),
             ]
             skipped = {"issues": ISSUES, "code": REPOSITORY, "merge_requests": MERGE_REQUESTS}
             for step_name, step in steps:

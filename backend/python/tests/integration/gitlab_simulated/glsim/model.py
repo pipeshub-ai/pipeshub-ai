@@ -294,6 +294,7 @@ class Call:
     status: int
     token: str | None
     resource: str
+    operation: str = ""    # GraphQL only: "work_items" (the deletion check's reads) or "tree" (the repository walk)
 
 
 class World:

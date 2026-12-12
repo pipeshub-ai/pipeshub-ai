@@ -1,3 +1,4 @@
+import { earlierRunLabel } from '../../../../modules/agent-harness/domain/admission';
 import { eq, idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -2363,7 +2364,7 @@ export class MongoExecutionStore
       createdAt: { $lte: createdAt },
     })
       .sort({ createdAt: -1, _id: -1 })
-      .select('runId label')
+      .select('runId label requires')
       .lean();
     const visible =
       seen === null || seen.visible.length === 0
@@ -2373,10 +2374,13 @@ export class MongoExecutionStore
             sessionId: run.sessionId,
             runId: { $in: seen.visible },
           })
-            .select('runId label')
+            .select('runId label requires')
             .lean();
     const labelOf = (document: unknown): TurnLabel | null =>
-      parseTurnLabel((document as { label?: unknown }).label);
+      earlierRunLabel(
+        document as { requires?: unknown },
+        parseTurnLabel((document as { label?: unknown }).label),
+      );
     return [
       ...(latest === null ? [] : [labelOf(latest)]),
       ...(seen?.visible ?? []).map((runId) => {
