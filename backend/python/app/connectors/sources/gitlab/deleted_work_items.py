@@ -19,6 +19,9 @@ a slice at a time, and a run never has to finish a pass:
 Cursors live in a small state document with compare-and-set (``deletion_state.py``). Every step can be repeated,
 so a run that is stopped, rate limited, refused or cut off just continues where it was. No failure path removes:
 only a confirmed 404 does, never a 5xx, a refusal, a timeout, an error answer or a stop.
+
+Apart from deletions, stored items outside the sync's Created filter are removed too (the filter means "only these"),
+by their stored creation time and without asking GitLab, once the same range was seen on two runs in a row.
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from .constants import (
     DELETION_BOOST_DAY,
     DELETION_BOOST_RUN,
     DELETION_BOOST_SECONDS,
+    DELETION_CALL_TIMEOUT_S,
     DELETION_CALLS_RUN,
     DELETION_CONFIRM_MAX,
     DELETION_COUNT_BREAKER,
@@ -372,9 +376,10 @@ class DeletedWorkItems:
             self._check_stop(run, None)
             if _own_pacing(c):
                 await self._pace()
+                self._check_stop(run, None)          # the pace slot may fall past the deadline
             run.calls += 1
             runner = c.runtime.ds_call_async if inspect.iscoroutinefunction(method) else c.runtime.ds_call
-            res = await runner(method, *args, _flag_rate_limit=False, **kwargs)
+            res = await runner(method, *args, _flag_rate_limit=False, **{"_gitlab_timeout": DELETION_CALL_TIMEOUT_S, **kwargs})
             reason = _rate_stop(c, res)
             if reason:
                 raise CheckStopped(reason)
@@ -447,7 +452,8 @@ class DeletedWorkItems:
         async with c.data_store_provider.transaction() as tx_store:
             node = await tx_store.get_record_by_key(key, raise_on_error=True)
         if not node or node.get("isDeleted"):
-            run.index.mark(iid, TRASHED_BY_USER if node else TRASHED_BY_CONNECTOR)
+            by_user = node and node.get("deleteSource") != "CONNECTOR"     # as _stored_rows reads it
+            run.index.mark(iid, TRASHED_BY_USER if by_user else TRASHED_BY_CONNECTOR)
             return False
         try:
             same = parse_item_id_from_url(node.get("webUrl") or "") == iid
@@ -548,7 +554,8 @@ class DeletedWorkItems:
                 f"GitLab lists no {self.kind.label}s for project {run.project_id} while PipesHub holds {held_n}; "
                 f"none are removed until this has lasted 24 hours, unless GitLab lists them again")
             return
-        if run.zero_released and last < s["z0"] + DELETION_ZERO_HOLD_S * 1000:   # the first run past 24 hours
+        if run.zero_released and s["zrep"] != s["z0"]:   # once per clock, also when the first run past 24 h was cut short
+            s["zrep"] = s["z0"]
             run.problems.append(
                 f"GitLab has listed no {self.kind.label}s for project {run.project_id} for 24 hours while PipesHub "
                 f"holds {held_n}; they are now removed, each after two 'not found' answers at least 15 minutes apart")
@@ -599,7 +606,7 @@ class DeletedWorkItems:
             s["bused"] += max(0, run.calls - run.base_calls - run.spent_unboosted)
         self._watchdog(run)
         if run.gql_ok == 0 and run.gql_failed > 0 and run.rest_ok > 0:
-            s["gqf"] += 1       # GraphQL answered nothing while REST did: after 2 runs the check uses REST only
+            s["gqf"] += 1       # GraphQL answered nothing while REST did: after 2 runs the check uses REST, until the pass ends
         elif run.gql_ok > 0:
             s["gqf"] = 0
         for problem in run.problems:
@@ -759,7 +766,7 @@ class DeletedWorkItems:
 
     async def _d_batch(self, run: _Run, batch: list[int]) -> bool:
         """One batch. A 404 is a first one: it waits in ``confirm`` for step 4 of a run 15 minutes later.
-        ``False``: the sweep ends for this run with the cursor before the batch (``confirm`` is full)."""
+        ``False``: the sweep ends for this run with the cursor before the batch (``confirm`` or ``retry`` is full)."""
         s, idx = run.s, run.index
         present = await self._present(run, batch)
         if present is None:
@@ -775,6 +782,8 @@ class DeletedWorkItems:
                 continue
             if len(s["confirm"]) >= DELETION_CONFIRM_MAX:
                 run.confirm_full = True
+                return False
+            if len(s["retry"]) >= DELETION_RETRY_MAX:
                 return False
             outcome = await self._get(run, iid)
             if outcome == "gone":
@@ -814,6 +823,7 @@ class DeletedWorkItems:
         if run.count_read and s["rss"]:
             s["gap"], s["susp"], s["rss"] = run.delta, 0, False
         s["bad"] = [[f, min(n, DELETION_BAD_RUNS - 1)] for f, n in s["bad"]]
+        s["gqf"] = min(s["gqf"], 1)   # each pass tries GraphQL again: one failing run returns to REST, a success ends it
 
     # ------------------------------------------------------------------ step 6: R
 
@@ -1070,6 +1080,10 @@ class DeletionChecks:
     def __init__(self, connector: GitLabConnector) -> None:
         self.c = connector
         self._pending: dict[int, dict[str, tuple[DeletedWorkItems, dict[str, Any]]]] = {}
+
+    def clear(self) -> None:
+        """A new sync: a check an earlier sync queued and never ran (it was stopped) would use that sync's listing."""
+        self._pending.clear()
 
     def schedule(self, checker: DeletedWorkItems, project_id: int, **args: Any) -> None:  # noqa: ANN401
         self._pending.setdefault(project_id, {})[checker.kind.label] = (checker, args)

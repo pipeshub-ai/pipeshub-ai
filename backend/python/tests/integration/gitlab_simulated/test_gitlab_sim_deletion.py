@@ -6,6 +6,7 @@ import contextlib
 import pytest
 
 from app.connectors.sources.gitlab import constants as gl_constants
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from tests.integration.gitlab_simulated.helpers import ends, fail, pid
 
 BOTH_TRASH_MODES = True
@@ -13,14 +14,24 @@ BOTH_TRASH_MODES = True
 
 async def _sync_past_the_zero_hold(world, title: str) -> None:
     """The project's last issue was deleted, so GitLab counts 0: each sync keeps the issue and reports it,
-    up to 23h59 after the first; the first sync past 24 hours looks it up and says it is now removed, and the next,
-    15 minutes later, removes it by the second 404."""
-    for ahead_s in (0, gl_constants.DELETION_ZERO_HOLD_S - 60):
-        world.check_offset_ms += ahead_s * 1000
+    up to 23h50 after the first; the first sync past 24 hours looks it up and says it is now removed, and the next,
+    15 minutes later, removes it by the second 404. The check's clock is moved to times taken around the first sync,
+    so how long a sync takes cannot move a sync across the 24-hour line."""
+    def jump_to(ms: int) -> None:
+        world.check_offset_ms += ms - deletions.SYSTEM_CLOCK.now_ms()
+
+    async def held() -> None:
         err = await world.sync(expect_error=True)
         assert "lists no issues" in str(err), err
         assert title in await world.names("TICKET")
-    world.check_offset_ms += 60_000
+
+    hold_ms = gl_constants.DELETION_ZERO_HOLD_S * 1000
+    start = deletions.SYSTEM_CLOCK.now_ms()             # the hold's clock starts in the first sync, no earlier ...
+    await held()
+    end = deletions.SYSTEM_CLOCK.now_ms()               # ... and no later than this
+    jump_to(start + hold_ms - 600_000)
+    await held()
+    jump_to(end + hold_ms + 1000)
     err = await world.sync(expect_error=True)
     assert "has listed no issues" in str(err) and "for 24 hours" in str(err), err
     assert title in await world.names("TICKET")

@@ -63,8 +63,11 @@ async def test_a_missing_document_is_never_created_again(pg_provider, org_ctx) -
             await remove_state(pg_provider, org, "conn-ds4")
 
 
-@pytest.mark.xfail(reason="PostgreSQL's compare-and-set can apply for two writers at once; the fix is not made yet. "
-                          "Not strict: it passes when the race is not hit.", strict=False)
+@pytest.mark.xfail(reason="On PostgreSQL, update_sync_point_if can apply for more than one writer from the same rev "
+                          "(measured on PostgreSQL 17: several of 8 concurrent writers applied in most of 100 rounds), "
+                          "so one run's entries are lost; the fix is not made yet. Only the lost-write assertion is "
+                          "expected; not strict: it passes when the race is not hit.",
+                   raises=AssertionError, strict=False)
 async def test_two_runs_taking_over_one_old_document_keep_both_writes(pg_provider, org_ctx) -> None:
     org = new_org()
     with org_ctx(org):

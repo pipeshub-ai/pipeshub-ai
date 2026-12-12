@@ -260,7 +260,9 @@ class RuntimeHelper:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
 
-    async def _note_rejected_credentials(self, response: GitLabResponse, why: str | None) -> None:
+    async def _note_rejected_credentials(
+        self, response: GitLabResponse, why: str | None, *, flag_rate_limit: bool = True,
+    ) -> None:
         """Mark the run as signed out, once a second call is refused too: one endpoint's 401 is
         not enough to stop a sync. GitLab does not say whether a token was revoked or is wrong."""
         c = self.c
@@ -270,7 +272,8 @@ class RuntimeHelper:
         confirm = await self._execute_gitlab_op(lambda: c.data_source.get_user(), op_label="confirm credentials")
         if confirm.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             # The caller gets the original 401, which does not show the limit that cut the check short.
-            c.run_state.rate_limited = True
+            if flag_rate_limit:
+                c.run_state.rate_limited = True
             return
         if not self._is_auth_error(confirm):
             return
@@ -364,7 +367,7 @@ class RuntimeHelper:
         ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
         and must not silence the run's notices.
         """
-        response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label)
+        response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=flag_rate_limit)
         if flag_rate_limit and response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             self.c.run_state.rate_limited = True
         return response
@@ -375,6 +378,7 @@ class RuntimeHelper:
         *,
         timeout: float | None,
         op_label: str | None,
+        flag_rate_limit: bool = True,
     ) -> GitLabResponse:
         token_sent = self._current_token()
         response = await self._execute_gitlab_op(op, timeout=timeout, op_label=op_label)
@@ -388,11 +392,11 @@ class RuntimeHelper:
 
         self.logger.info("GitLab API returned auth error; refreshing OAuth token and retrying once.")
         if not await self.force_refresh_oauth_token():
-            await self._note_rejected_credentials(response, self._cannot_refresh)
+            await self._note_rejected_credentials(response, self._cannot_refresh, flag_rate_limit=flag_rate_limit)
             return response
         response = await self._execute_gitlab_op(op, timeout=timeout, op_label=op_label)
         if self._is_auth_error(response):
-            await self._note_rejected_credentials(response, "also after a token refresh")
+            await self._note_rejected_credentials(response, "also after a token refresh", flag_rate_limit=flag_rate_limit)
         return response
 
     def _current_token(self) -> str | None:

@@ -674,6 +674,17 @@ class TestRunOutcome:
         assert c.run_state.rejected is None
         assert c.run_state.rate_limited is True
 
+    async def test_a_rate_limited_check_for_a_caller_that_opted_out_leaves_the_run_unmarked(self) -> None:
+        refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
+        limited = GitLabResponse(success=False, error="429 Too Many Requests", status_code=429)
+        c, runtime = self._signed_out(MagicMock(return_value=limited))
+        with patch(self._PATCH_PATH) as mock_ss:
+            mock_ss.get_token_refresh_service = MagicMock(return_value=MagicMock())
+            response = await runtime.call_with_auth_retry(MagicMock(return_value=refused), flag_rate_limit=False)
+        assert response is refused
+        assert c.run_state.rejected is None
+        assert c.run_state.rate_limited is False
+
     async def test_an_api_token_is_told_apart_while_the_refresh_service_is_unavailable(self) -> None:
         refused = GitLabResponse(success=False, error="401 Unauthorized", status_code=401)
         c, runtime = self._signed_out(MagicMock(return_value=refused))

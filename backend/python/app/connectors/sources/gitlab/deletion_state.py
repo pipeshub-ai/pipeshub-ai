@@ -20,7 +20,9 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from .constants import DELETION_CONFIRM_MAX
+from app.utils import error_class
+
+from .constants import DELETION_CONFIRM_MAX, DELETION_RETRY_MAX
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,8 +43,8 @@ _DEFAULTS: dict[str, Any] = {
     # The poison-page resume point, the watchdog, the smoothed run spacing. A missing key reads as its default.
     "rafter": 0, "rpos": [0, []], "rfail": 0, "rskips": 0, "d_start": 0, "r_start": 0,
     "d_wd": 0, "r_wd": 0, "rss": False, "ivl": 0,
-    # When GitLab's count first read 0 for stored items (0: it does not now)
-    "z0": 0,
+    # When GitLab's count first read 0 for stored items (0: it does not now), and the z0 whose release was reported
+    "z0": 0, "zrep": 0,
 }
 
 logger = logging.getLogger(__name__)
@@ -162,7 +164,7 @@ def merge_states(mine: dict[str, Any], theirs: dict[str, Any], base: dict[str, A
     - R: ``rcur`` is an opaque GitLab cursor that cannot be ordered, so every R field (``rcur``, ``rafter``, ``rpos``,
       ``rfb``, ``rfail``, ``rskips``, ``r_start``, ``r_wd``) comes together from the run further by (``rpasses``, REST
       mode, position, ``last``).
-    - ``retry`` is a union; ``bad`` is a union by batch, keeping the larger failure count.
+    - ``retry`` is a union, cut to ``DELETION_RETRY_MAX``; ``bad`` is a union by batch, keeping the larger failure count.
     - ``confirm`` (``[iid, first 404 ms]``) is a union keeping the earlier time per iid, without the entries ``base``
       had that either run dropped since (the item was seen again or removed): a drop is never undone by a merge. It
       is cut to the ``DELETION_CONFIRM_MAX`` earliest, so one run never removes more than that.
@@ -187,7 +189,7 @@ def merge_states(mine: dict[str, Any], theirs: dict[str, Any], base: dict[str, A
     else:
         day = max((mine, theirs), key=lambda x: x["bday"])
         out["bday"], out["bused"] = day["bday"], day["bused"]
-    out["retry"] = sorted({*mine["retry"], *theirs["retry"]})
+    out["retry"] = sorted({*mine["retry"], *theirs["retry"]})[:DELETION_RETRY_MAX]   # one dropped waits for the next pass
     ours, others = {tuple(e) for e in mine["confirm"]}, {tuple(e) for e in theirs["confirm"]}
     dropped = {tuple(e) for e in base["confirm"]} - (ours & others)
     confirm: dict[int, int] = {}
@@ -215,10 +217,15 @@ def _store_errors() -> tuple[type[BaseException], ...]:
     except ImportError:
         pass
     try:
-        from neo4j.exceptions import Neo4jError, ServiceUnavailable
+        from app.services.graph_db.neo4j.neo4j_client import (
+            Neo4jError,
+            ServiceUnavailable,
+        )
         errors += [Neo4jError, ServiceUnavailable]                         # transient and deadlock errors
     except ImportError:
         pass
+    from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
+    errors.append(Neo4jUnavailableError)                                   # no driver, or a reconnect that failed
     try:
         from asyncpg.exceptions import InterfaceError, PostgresError
         errors += [PostgresError, InterfaceError]                          # serialization failure, deadlock, closed connection
@@ -258,7 +265,8 @@ class DeletionStateStore:
             try:
                 await self._sp.update_sync_point(self._key, document)
             except errors as exc:
-                logger.warning("The deletion-check state of %s was not written: %s", self._key, type(exc).__name__)
+                error_class.log_failure(logger, "gitlab.deletion_state.write_failed", exc, level=logging.WARNING,
+                                        include_error_text=False, sync_point_key=self._key)
                 return None
             return LoadedState(s, 1, exists=True, fresh=False)
         mine, base = s, loaded
@@ -274,8 +282,9 @@ class DeletionStateStore:
             try:
                 raw = await self._sp.read_sync_point(self._key) or None
             except errors as exc:
-                logger.warning("The deletion-check state of %s was not written: %s, then the re-read failed with %s",
-                               self._key, type(raised).__name__ if raised else "a lost race", type(exc).__name__)
+                error_class.log_failure(logger, "gitlab.deletion_state.reread_failed", exc, level=logging.WARNING,
+                                        include_error_text=False, sync_point_key=self._key,
+                                        write_error_type=type(raised).__name__ if raised else "lost_race")
                 return None
             current = decode_state(raw, self._clock_ms())
             if not current.exists:

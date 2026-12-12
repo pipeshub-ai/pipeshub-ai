@@ -314,6 +314,7 @@ class Harness:
         self.store = Store()
         self.sp = FakeSyncPoint()
         self.problems: list[str] = []
+        self.timeouts: list[Any] = []
         self.rows_seen: list[tuple[str, list[WorkItemRow]]] = []
         self.ingested: list[list[int]] = []
         self.ingest_ok = True
@@ -341,9 +342,11 @@ class Harness:
         return res
 
     async def _ds_call(self, method: Any, *a: Any, _gitlab_timeout: Any = None, _flag_rate_limit: bool = True, **kw: Any) -> GitLabResponse:  # noqa: ANN401
+        self.timeouts.append(_gitlab_timeout)
         return self._flag(method(*a, **kw), _flag_rate_limit)
 
     async def _ds_call_async(self, method: Any, *a: Any, _gitlab_timeout: Any = None, _flag_rate_limit: bool = True, **kw: Any) -> GitLabResponse:  # noqa: ANN401
+        self.timeouts.append(_gitlab_timeout)
         res = method(*a, **kw)
         return self._flag(await res if inspect.isawaitable(res) else res, _flag_rate_limit)
 

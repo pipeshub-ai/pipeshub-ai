@@ -136,7 +136,12 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         async def ingest(items: list[Any]) -> bool:
             # The deletion check stores what GitLab shows and PipesHub lacks: the same path as the listing,
             # and a throwaway watermark so it never moves a checkpoint.
-            return await self.store_listed(project_id, items, {}, FailedItems())
+            # An item whose attachments could not be read is left unstored, so the check's next pass tries it again.
+            failed = FailedItems()
+            stored = await self.store_listed(project_id, items, {}, failed, keep_partial=False)
+            if failed.count:
+                c.note_sync_problem(f"{failed.count} issue(s) of project {project_id} could not be synced")
+            return stored
 
         c.deletion_checks.schedule(
             c.deleted_issues, project_id, created_after=created_after, created_before=created_before,
@@ -145,14 +150,15 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
         )
 
     async def store_listed(
-        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems
+        self, project_id: int, items: list[Any], watermarks: dict[str, int], failed: FailedItems,
+        *, keep_partial: bool = True,
     ) -> bool:
         """Build and store issues read from GitLab, ``batch_size`` at a time. The one place a listing's
         exclusions live, so the deletion check's come-backs obey them too. ``False``: a batch could not be
         stored (the caller keeps its checkpoint behind it)."""
         c = self.c
         for i in range(0, len(items), c.batch_size):
-            batch_records = await self._build_issue_records(items[i : i + c.batch_size], failed)
+            batch_records = await self._build_issue_records(items[i : i + c.batch_size], failed, keep_partial=keep_partial)
             if not await self.process_new_records(batch_records, watermarks):
                 self.logger.warning(
                     "Issue batch failed for project %s at offset %s; stopping so the "
@@ -168,7 +174,7 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
     # ------------------------------------------------------------------
 
     async def _build_issue_records(
-        self, issue_batch: list[Any], failed: FailedItems | None = None
+        self, issue_batch: list[Any], failed: FailedItems | None = None, *, keep_partial: bool = True
     ) -> list[RecordUpdate]:
         """Build TicketRecord + attachment records from a batch of GitLab issues.
 
@@ -196,6 +202,8 @@ class IssuesSync(GitLabIssuesPermissionsMixin):
                     getattr(issue, "iid", "?"), getattr(issue, "project_id", "?"), e,
                 )
                 count_failed_work_item(failed, issue)
+                if not keep_partial:
+                    record_updates_batch.pop()
                 continue
             # Attachments follow the parent issue's indexing flag
             if not issues_enabled:

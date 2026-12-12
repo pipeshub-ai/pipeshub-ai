@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -289,6 +290,33 @@ async def _raise_connection_error(_key: str) -> dict[str, Any]:
     raise ConnectionError("down")
 
 
+async def test_a_neo4j_driver_that_cannot_reconnect_is_a_lost_race_logged_once_without_its_text(caplog) -> None:
+    from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
+    from app.utils.error_class import classify_error
+    from tests.support.log_capture import failure_line
+
+    down = Neo4jUnavailableError("secret-host:7687 unreachable")
+    sp = _Raising(_stored({"dcur": 10}, rev=3), [down])
+    store = DeletionStateStore(sp, "k", lambda: NOW)  # type: ignore[arg-type]
+    loaded = await store.load()
+    sp.read_sync_point = _raise_connection_error          # type: ignore[method-assign]
+    with caplog.at_level(logging.WARNING):
+        assert await store.save(loaded, {"dcur": 99}) is None
+    reread = ConnectionError("down")
+    failure_line(caplog.records, "gitlab.deletion_state.reread_failed", classify_error(reread), logging.WARNING,
+                 "secret-host", "down")
+
+    class Down(FakeSyncPoint):
+        async def update_sync_point(self, key: str, data: dict[str, Any]) -> None:
+            raise Neo4jUnavailableError("secret-host:7687 unreachable")
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert await DeletionStateStore(Down(None), "k", lambda: NOW).save(  # type: ignore[arg-type]
+            await DeletionStateStore(Down(None), "k", lambda: NOW).load(), {"dcur": 1}) is None  # type: ignore[arg-type]
+    failure_line(caplog.records, "gitlab.deletion_state.write_failed", classify_error(down), logging.WARNING, "secret-host")
+
+
 async def test_a_programming_error_is_not_a_lost_race() -> None:
     sp = _Raising(_stored({"dcur": 10}, rev=3), [KeyError("bug")])
     store = DeletionStateStore(sp, "k", lambda: NOW)  # type: ignore[arg-type]
@@ -304,9 +332,12 @@ async def test_a_state_that_is_too_large_escapes_save_even_when_the_first_try_ra
     sp2 = _Raising(_stored({"dcur": 10}, rev=3), [ConnectionError("a")])
     store2 = DeletionStateStore(sp2, "k", lambda: NOW)  # type: ignore[arg-type]
     loaded2 = await store2.load()
-    sp2.doc = _stored({"retry": list(range(1500))}, rev=4)       # the merge makes ours too big
+    # The merge makes ours too big: their R place (a long cursor) joins our full queues; each fits alone.
+    sp2.doc = _stored({"rcur": "c" * (MAX_STATE_BYTES - 2500), "rpasses": 9}, rev=4)
+    ours = {**loaded2.s, "retry": list(range(10**6, 10**6 + 200)),
+            "confirm": [[10**6 + i, NOW - i] for i in range(100)]}
     with pytest.raises(StateTooLarge):
-        await store2.save(loaded2, {**loaded2.s, "retry": list(range(1500, 3000))})
+        await store2.save(loaded2, ours)
 
 
 async def test_an_error_after_the_write_committed_is_a_success_not_a_second_write() -> None:

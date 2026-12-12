@@ -3,6 +3,9 @@ and items that are deleted, moved or hidden are removed or brought back."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from gitlab_server_fake import parse_time
 from gitlab_world import WEB, build_acme, web_issue_ids, web_mr_ids
 
@@ -145,3 +148,55 @@ async def test_the_listing_hands_the_iids_it_showed_to_the_deletion_check(harnes
     _mrs(gitlab, 4, 5)
     await harness.sync()
     assert seen == {"issue": {1, 2, 3}, "merge request": {4, 5}}
+
+
+
+@pytest.mark.parametrize("kind", ["issue", "merge request"])
+async def test_an_item_the_scan_brings_back_is_not_stored_without_its_attachments(harness, gitlab, db, monkeypatch, kind) -> None:
+    """Only the deletion check's scan finds this item (it last changed before the checkpoint). If its attachments
+    cannot be read it is not stored half, so the scan tries it again, and the sync says it could not be synced."""
+    from app.connectors.sources.gitlab.issues import IssuesSync
+    from app.connectors.sources.gitlab.merge_requests import MergeRequestsSync
+
+    build_acme(gitlab)
+    if kind == "issue":
+        _issues(gitlab, 1, 2)
+        cls, method, record_type, ids = IssuesSync, "_issue_attachment_records", "TICKET", web_issue_ids
+    else:
+        _mrs(gitlab, 1, 2)
+        cls, method, record_type, ids = MergeRequestsSync, "_mr_attachment_records", "PULL_REQUEST", web_mr_ids
+    await harness.sync()
+    if kind == "issue":
+        gitlab.add_issue(WEB, 3, "Came back", OLD, created_at=OLD)
+    else:
+        gitlab.add_merge_request(WEB, 3, "Came back", OLD)       # the fake creates merge requests at OLD
+    real = getattr(cls, method)
+
+    async def failing(self, item, record) -> object:
+        if getattr(item, "iid", None) == 3:
+            raise RuntimeError("upload read failed")
+        return await real(self, item, record)
+
+    with monkeypatch.context() as m:
+        m.setattr(cls, method, failing)
+        await harness.sync_incomplete()
+    assert not ids(3) & set(db.by_type(record_type))
+    await harness.sync()
+    assert ids(1, 2, 3) <= set(db.by_type(record_type))
+
+
+async def test_a_check_an_earlier_sync_queued_does_not_run_in_the_next(harness, gitlab) -> None:
+    """A sync was stopped after a listing queued its check; the next sync's listing fails, so it queues none: the old
+    check (with the old sync's listing and bounds) must not run."""
+    build_acme(gitlab)
+    _issues(gitlab, 1)
+    connector = await harness.sync()
+    ran: list[int] = []
+
+    async def stale(project_id, **kw) -> None:
+        ran.append(project_id)
+
+    connector.deletion_checks.schedule(SimpleNamespace(kind=SimpleNamespace(label="issue"), reconcile=stale), WEB)
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues", 500)
+    await harness.sync_incomplete(connector)
+    assert ran == []

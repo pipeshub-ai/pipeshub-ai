@@ -217,6 +217,11 @@ def touch(index: StoredIndex) -> None:
 
 
 def _evict(cap_rows: int, keep: int) -> None:
+    for token, (ref, key) in list(_LRU.items()):        # entries of connectors that are gone, or of replaced indexes
+        book = ref()
+        if book is None or key not in book.items:
+            del _LRU[token]
+
     def total() -> int:
         rows = 0
         for ref, key in _LRU.values():

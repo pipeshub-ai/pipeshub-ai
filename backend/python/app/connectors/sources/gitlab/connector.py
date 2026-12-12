@@ -499,6 +499,7 @@ class GitLabConnector(BaseConnector):
         try:
             await self.repos.cancel_timestamp_backfill()
             self.sync_problems = []
+            self.deletion_checks.clear()
             await self.runtime.refresh_token_if_needed()
             self.logger.info("Starting GitLab sync")
             self.sync_filters, self.indexing_filters = await load_connector_filters(

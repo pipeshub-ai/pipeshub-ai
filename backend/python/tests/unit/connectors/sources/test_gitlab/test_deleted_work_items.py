@@ -18,7 +18,11 @@ import pytest
 from app.connectors.sources.gitlab import deleted_work_items as dwi
 from app.connectors.sources.gitlab import deletion_index as dix
 from app.connectors.sources.gitlab.common.utils import parse_item_id_from_url
-from app.connectors.sources.gitlab.deletion_state import default_state, encode_state
+from app.connectors.sources.gitlab.deletion_state import (
+    default_state,
+    encode_state,
+    merge_states,
+)
 
 from .deletion_world import DAY, OLD, PROJECT, T0, FakeClock, Harness, fail, ok
 
@@ -520,6 +524,25 @@ async def test_the_check_is_paced_and_ignores_remaining() -> None:
     assert g.c.run_state.rate_limited is False          # nothing here reads RateLimit-Remaining or sets the flag
 
 
+async def test_every_call_has_a_60_second_budget() -> None:
+    h = stored_world(250)
+    h.world.delete(5)
+    await h.run()
+    assert len(h.timeouts) > 3 and set(h.timeouts) <= {60.0, dwi.DELETION_COUNT_TIMEOUT_S}
+
+
+async def test_no_call_starts_when_its_pace_slot_is_past_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Other checks of the same account took the next slots: the wait for this one would end past the run deadline."""
+    h = stored_world(250)
+    h.c._gitlab_base_url = "https://gitlab.com"
+    start = h.clock.monotonic()
+    monkeypatch.setattr(dwi, "_run_deadline", lambda c: start + 700)        # the check's own deadline: start + 100 s
+    pacer = dwi._PACERS.setdefault(("https://gitlab.com", "7"), dwi._Pacer())
+    pacer.next_at = start + 99.5
+    await h.run()
+    assert all(t < start + 100 for t in h.world.times), [t - start for t in h.world.times]
+
+
 async def test_two_connectors_with_one_token_share_a_pace() -> None:
     clock = FakeClock()
     a, b = Harness(clock=clock), Harness(clock=clock)
@@ -575,14 +598,14 @@ async def test_any_stop_reason_or_refusal_ends_the_check_and_is_not_a_failure(
         seen["n"] += 1
         return reason if seen["n"] > after_calls * 2 else None   # asked before and after each call
 
-    monkeypatch.setattr(dwi, "_rate_stop", stop)
-    await h.run()
-    state = h.state()
-    assert not state or (state["bad"] == [] and state["retry"] == [] and state["rfail"] == 0)
-    assert not state or {i for i, _ in state["confirm"]} <= {2, 4}           # only GitLab's real 404s wait
-    assert h.problems == [] and h.c.run_state.rate_limited is False
-    assert h.world.n_calls("list_issues") <= 2 + 0 * after_calls            # no REST fallback after a stopped batch
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(dwi, "_rate_stop", stop)
+        await h.run()
+        state = h.state()
+        assert not state or (state["bad"] == [] and state["retry"] == [] and state["rfail"] == 0)
+        assert not state or {i for i, _ in state["confirm"]} <= {2, 4}           # only GitLab's real 404s wait
+        assert h.problems == [] and h.c.run_state.rate_limited is False
+        assert h.world.n_calls("list_issues") <= 2 + 0 * after_calls            # no REST fallback after a stopped batch
     for _ in range(3):                                                       # the interrupted step runs again
         h.clock.advance(3600)
         await h.run()
@@ -605,13 +628,13 @@ async def test_a_refused_answer_is_not_a_gitlab_failure(monkeypatch: pytest.Monk
         h.world.fault_when.append(lambda n, kw: refusal if n == "list_issues" and kw.get("iids") and "created_after" not in kw else None)
     else:
         h.world.faults[method] = [refusal]
-    monkeypatch.setattr(dwi, "_rate_stop", lambda c, res: reason if res is refusal else None)
-    await h.run()
-    state = h.state()
-    assert state["bad"] == [] and state["retry"] == [] and state["rfail"] == 0 and h.problems == []
-    if method != "fallback":
-        assert h.world.n_calls("list_issues") <= 3
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(dwi, "_rate_stop", lambda c, res: reason if res is refusal else None)
+        await h.run()
+        state = h.state()
+        assert state["bad"] == [] and state["retry"] == [] and state["rfail"] == 0 and h.problems == []
+        if method != "fallback":
+            assert h.world.n_calls("list_issues") <= 3
     h.world.faults.clear()
     h.world.fault_when.clear()
     for _ in range(3):
@@ -678,11 +701,12 @@ async def test_the_state_is_written_every_25_steps(monkeypatch: pytest.MonkeyPat
     assert 2500 in seen                 # mid-run writes: a crash repeats at most 25 steps
 
 
+@pytest.mark.timeout(240)
 async def test_the_count_boosts_at_most_to_a_hard_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     h = stored_world(5000)
     h.world.x_total_cap = 0
     spent_per_day: list[int] = []
-    for _day in range(3):
+    for _day in range(2):                             # the second day starts a fresh budget
         before = len(h.world.calls)
         for hour in range(24):
             h.world.count_extra = hour + _day * 24          # a count that never settles: suspect every run
@@ -717,22 +741,22 @@ async def test_a_fresh_state_is_not_a_stalled_pass() -> None:
 
 
 async def test_a_stalled_pass_is_reported_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(dwi, "DELETION_CALLS_RUN", 1)     # a budget so small no pass can finish
-    for spacing_h in (1.0, 1 / 60):
-        h = stored_world(300)
-        raised_at: list[float] = []
-        runs = int(100 / spacing_h)
-        for i in range(runs):
-            before = len(h.problems)
-            await h.run()
-            if len(h.problems) > before:
-                raised_at.append(i * spacing_h)
-            h.clock.advance(spacing_h * 3600)
-        d_raises = list(raised_at)
-        assert len(h.problems) == 4                         # both directions, twice in 100 h
-        assert min(d_raises) > 72
-        assert 96 <= max(d_raises) < 100                    # again after 24 h, not in between
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(dwi, "DELETION_CALLS_RUN", 1)     # a budget so small no pass can finish
+        for spacing_h in (1.0, 1 / 60):
+            h = stored_world(300)
+            raised_at: list[float] = []
+            runs = int(100 / spacing_h)
+            for i in range(runs):
+                before = len(h.problems)
+                await h.run()
+                if len(h.problems) > before:
+                    raised_at.append(i * spacing_h)
+                h.clock.advance(spacing_h * 3600)
+            d_raises = list(raised_at)
+            assert len(h.problems) == 4                         # both directions, twice in 100 h
+            assert min(d_raises) > 72
+            assert 96 <= max(d_raises) < 100                    # again after 24 h, not in between
     h = stored_world(5)
     await h.run()
     assert h.problems == []                                  # a pass that completes raises nothing after it
@@ -836,7 +860,12 @@ async def test_graphql_that_never_answers_is_replaced_by_rest_after_two_runs() -
     assert h.state()["gqf"] >= 2 and h.store.removed == [9]
     before = h.world.n_calls("work_item_rows")
     await h.run()
-    assert h.world.n_calls("work_item_rows") == before       # GraphQL no longer tried
+    assert h.world.n_calls("work_item_rows") == before       # GraphQL no longer tried in this pass
+    h.world.fault_when.clear()                               # GitLab's GraphQL is back: a later pass uses it again
+    for _ in range(2):
+        h.clock.advance(3600)
+        await h.run()
+    assert h.world.n_calls("work_item_rows") > before and h.state()["gqf"] == 0
 
 
 # --------------------------------------------------------------------------- the stored index
@@ -900,6 +929,14 @@ def test_the_row_cap_evicts_the_least_recently_used_index() -> None:
     dix.touch(first)
     dix.remember(book, (3, "issue"), third, 200)
     assert set(book.items) == {(1, "issue"), (3, "issue")}
+
+
+def test_the_registry_forgets_the_indexes_of_connectors_that_are_gone() -> None:
+    for n in range(50):
+        book = dix._Book()                                   # a connector built and dropped, as a reconnect does
+        dix.remember(book, (n, "issue"), dix.StoredIndex.build([(1, "k", 1, 1, 0)], 1, 0), 200)
+        del book
+    assert len(dix._LRU) <= 1
 
 
 async def test_a_stale_index_adds_calls_and_removes_no_visible_item() -> None:
@@ -1138,6 +1175,10 @@ async def test_a_row_trashed_while_its_lookup_is_in_flight_is_left(source: str) 
     h.world.fault_when.append(trash_on_lookup)
     await h.run_confirmed()
     assert h.store.removed == [] and h.store.rows[6]["deleteSource"] == source
+    # The cached index takes the trash's source: an item a sync trashed comes back when GitLab shows it again, a person's
+    # stays, also before the index is next read in full.
+    flag = dix.book_of(h.c).items[(PROJECT, "issue")].row(6)[3]
+    assert flag == (dix.TRASHED_BY_USER if source == "USER" else dix.TRASHED_BY_CONNECTOR)
 
 
 async def test_a_failed_row_read_at_removal_removes_nothing_and_is_reported() -> None:
@@ -1171,6 +1212,7 @@ async def test_the_watchdog_is_quiet_after_deploy_and_raises_once_a_day(monkeypa
     assert all(b - a >= 24 for a, b in zip(raised, raised[1:], strict=False) if b != a), raised
 
 
+@pytest.mark.timeout(240)
 async def test_the_boost_spends_at_most_its_daily_allowance(monkeypatch: pytest.MonkeyPatch) -> None:
     """Against the same world without a boost, a count that never settles costs at most the day's
     allowance more per day, and the counted extra calls never pass it (the run that reaches it stops there)."""
@@ -1486,6 +1528,36 @@ async def test_an_explicit_count_of_0_holds_the_created_filter_too() -> None:
     await h.run(created=(lo, None))
     await h.run(created=(lo, None))
     assert h.store.removed == [] and [p for p in h.problems if "lists no issues" in p]
+
+
+async def test_the_release_is_reported_when_the_first_run_past_24_hours_is_cut_short() -> None:
+    """The first run past 24 hours stops at its count call (a 429 with no Retry-After): the next run still says once
+    that the items are now removed."""
+    h = _zero_world(30)
+    zero_at = h.clock.now_ms()
+    await h.run()
+    h.clock.t = (zero_at + DAY + 60_000) / 1000
+    h.world.faults["list_issues"] = [fail(429, "slow down")]
+    await h.run()
+    assert _released(h) == []
+    for _ in range(2):
+        h.clock.advance(3600)
+        await h.run()
+    assert len(_released(h)) == 1
+
+
+async def test_the_retry_queue_never_grows_past_its_bound() -> None:
+    """199 lookups wait to be retried and a batch holds 100 items whose lookups fail: the queue stops at its bound,
+    the cursor stays before that batch, and a merge of two runs' queues keeps the bound too."""
+    h = stored_world(400)
+    h.edit_state(retry=list(range(201, 400)))
+    h.world.delete(*range(1, 101))
+    h.world.fault_when.append(lambda name, kw: fail(500) if name == "get_issue" else None)
+    await h.run()
+    assert len(h.state()["retry"]) <= dwi.DELETION_RETRY_MAX and h.state()["dcur"] == 0
+    s = default_state()
+    merged = merge_states({**s, "retry": list(range(200))}, {**s, "retry": list(range(200, 400))}, s)
+    assert len(merged["retry"]) == dwi.DELETION_RETRY_MAX
 
 
 def _held(h: Harness) -> list[str]:

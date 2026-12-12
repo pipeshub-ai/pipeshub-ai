@@ -33,10 +33,13 @@ async def test_sweep_that_comes_back_empty_removes_only_confirmed_deletions(worl
     gone = gl.add_issue(p, "Gone", author=org["dev"])
     await world.sync()
     gone.deleted = True
-    # The id sweep answers 200 with nothing: every stored issue becomes a candidate.
-    fail(world, lambda m, path, q: m == "GET" and path.endswith(f"{pid(p)}/issues") and q.get("per_page") == "100"
-         and "updated_after" not in q, status="empty", times=1)
+    # The check's GraphQL batch fails once, so it asks REST by iid, and that answers 200 with nothing: every stored
+    # issue becomes a candidate, and only the one GitLab answers 404 for, twice, is removed.
+    graphql = fail(world, lambda m, path, q: m == "POST" and path == "/api/graphql", status=500, times=1)
+    empty = fail(world, lambda m, path, q: m == "GET" and path.endswith(f"{pid(p)}/issues") and "iids" in q,
+                 status="empty", times=1)
     await world.sync_confirmed()
+    assert graphql.times == 0 and empty.times == 0
     assert await world.names("TICKET") == sorted(i.title for i in keep)
 
 
