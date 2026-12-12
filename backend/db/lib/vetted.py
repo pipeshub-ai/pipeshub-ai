@@ -31,6 +31,8 @@ A manifest is ``functions:`` and a list of entries::
       audit_in_body: true              # person admin: the body writes the audit row itself (only when it changed something)
       admin_effect: unblock | role_change | admin_signout | clear_if_last
       fanout: [schema.table]           # person self/admin: org-scoped tables of other orgs it may write (needs vetted_write)
+      global_reads: [schema.table]     # org read: the tables of ``reads`` that are not org-scoped (a catalog joined on its key): every other table
+                                       # a body reads is filtered by ``<alias>.org_id = v_org``, and the manifest refuses a body that does not
       requires_job: [kind]             # jobs import_*: refuses unless platform.jobs has a job with status 'running' of one of these kinds
       dedupe: schema.table             # write: may answer "already processed" for this external-issuer table (ON CONFLICT DO NOTHING)
       callers: [path]                  # dedupe: the only source paths (below backend/) that may call it
@@ -112,6 +114,7 @@ class Arg:
     item_length: tuple[int, int] | None = None
     item_range: tuple[int, int] | None = None
     item_enum: tuple[str, ...] | None = None
+    same_length_as: str | None = None       # another array argument: the two have as many items (refused with 22023 before anything else runs)
 
 
 PIN_OPS = ("insert", "upsert", "update", "delete")
@@ -156,6 +159,7 @@ class Fn:
     audit_in_body: bool = False
     admin_effect: str | None = None
     fanout: tuple[str, ...] = ()
+    global_reads: tuple[str, ...] = ()
     requires_job: tuple[str, ...] = ()
     dedupe: str | None = None
     callers: tuple[str, ...] = ()
@@ -356,12 +360,33 @@ def _check_identity(fn: Fn, where: str) -> None:
     for t in (*fn.writes, *fn.fanout, *([fn.audit] if fn.audit else [])):
         if t.partition(".")[0] != fn.schema:
             raise ManifestError(f"{where}: {t} is outside the function's schema (one vetted owner per schema)")
-    if fn.scope == "person" or fn.cls == "jobs" or fn.dedupe:      # the tables a body names are the tables the manifest declares
+    if fn.scope == "person" or fn.cls == "jobs" or fn.dedupe or (fn.scope == "org" and fn.cls == "read"):      # the tables a body names are the tables the manifest declares
         listed = {*fn.reads, *fn.writes, *fn.fanout, *([fn.audit] if fn.audit else []), *([fn.dedupe] if fn.dedupe else [])}
         for text in (fn.body, fn.actor, fn.admin_check, fn.member):
             for t in _TABLE_REF.findall(normalise(text)):
+                if fn.scope == "org" and t.partition(".")[0].lower() != fn.schema:
+                    continue            # an alias's column (``f.v``), not a table of the function's schema
                 if t.lower() not in listed and not (fn.requires_job and t.lower() == "platform.jobs"):
                     raise ManifestError(f"{where}: the body names {t}, which reads/writes/fanout/audit does not list")
+
+    if fn.scope == "org" and fn.cls == "read":
+        text = normalise(fn.body)
+        if re.search(r"\bv_org\s*:=|(?:^|;|\bthen|\belse|\bbegin|\bloop)\s*v_org\s*=|\binto\s+(?:strict\s+)?v_org\b", text, re.I):
+            raise ManifestError(f"{where}: the body assigns v_org (the session's organisation is read once, in the prologue)")
+        ctes = set(re.findall(r"\b([a-z_][a-z0-9_]*)\s*(?:\([^)]*\))?\s+as\s+(?:not\s+)?(?:materialized\s+)?\(", text, re.I))
+        for name in re.findall(r"(?<!distinct )\b(?:from|join)\s+([a-z_][a-z0-9_]*)\b(?!\s*[.(])", text, re.I):
+            if name.lower() not in ctes and name.lower() not in ("lateral", "unnest", "only"):
+                raise ManifestError(f"{where}: the body reads {name} without a schema (search_path would resolve it; name the table as {fn.schema}.{name})")
+        # A LINT for the common mistakes, not a guarantee of org isolation (text patterns: some bodies get past it; a parser-based rule is a follow-up):
+        # ``<alias>.org_id = v_org`` as many times as the body names a table of its schema. The gate for a graph function is its real-PostgreSQL
+        # cross-organisation test (the generated suite does not cover graph or kg).
+        if not set(fn.global_reads) <= set(fn.reads):
+            raise ManifestError(f"{where}: global_reads names a table that reads does not")
+        named = _TABLE_REF.findall(text) + re.findall(rf",\s*({re.escape(fn.schema)}\.[a-z_][a-z0-9_]*)\b(?![.(])", text, re.I)      # FROM a, b: a table too
+        refs = [t for t in named if t.partition(".")[0].lower() == fn.schema and t.lower() not in fn.global_reads]
+        filters = re.findall(r"\b\w+\.org_id = v_org\b|(?<![\w.])org_id = v_org\b", normalise(fn.body))
+        if refs and len(filters) < len(refs):
+            raise ManifestError(f"{where}: the body reads {len(refs)} table(s) of {fn.schema} but filters {len(filters)} by org_id = v_org")
 
 
 _TOKENS = re.compile(r"('(?:[^']|'')*')|--[^\n\r]*|/\*(?:[^*]|\*+[^*/])*\*+/")
@@ -409,7 +434,7 @@ def parse(entry: dict, source: str = "") -> Fn:
     where = f"{source}: {entry.get('name', '?')}"
     unknown = set(entry) - {"name", "class", "scope", "writer", "grants", "args", "returns", "no_org", "org_arg", "ext", "custom_plan",
                             "content_ok", "extends", "reads", "body", "test", "writes", "effect", "person_arg", "actor", "admin_check", "member", "audit",
-                            "admin_effect", "fanout", "requires_job", "dedupe", "callers", "audit_in_body", "pins"}
+                            "admin_effect", "fanout", "requires_job", "dedupe", "callers", "audit_in_body", "pins", "global_reads"}
     if unknown:
         raise ManifestError(f"{where}: unknown keys {sorted(unknown)}")
     schema, _, name = str(entry.get("name", "")).partition(".")
@@ -432,7 +457,7 @@ def parse(entry: dict, source: str = "") -> Fn:
     args = []
     for a in entry.get("args", []):
         bad = set(a) - {"name", "type", "default", "nullable", "length", "range", "enum", "pattern", "max_items",
-                        "item_not_null", "item_length", "item_range", "item_enum"}
+                        "item_not_null", "item_length", "item_range", "item_enum", "same_length_as"}
         if bad or not isinstance(a.get("type"), str) or not _TYPE.match(a["type"]):
             raise ManifestError(f"{where}: bad argument {a}")
         enum = a.get("enum")
@@ -457,7 +482,7 @@ def parse(entry: dict, source: str = "") -> Fn:
                         _pair(a.get("length"), f"{where} length"), _pair(a.get("range"), f"{where} range"),
                         tuple(enum) if enum else None, pattern, items, bool(a.get("item_not_null")),
                         _pair(a.get("item_length"), f"{where} item_length"), _pair(a.get("item_range"), f"{where} item_range"),
-                        tuple(str(v) for v in item_enum) if item_enum else None))
+                        tuple(str(v) for v in item_enum) if item_enum else None, _ident(a.get("same_length_as"), "same_length_as", where) if a.get("same_length_as") else None))
     returns = str(entry.get("returns", "")).strip()
     if not _RETURNS.match(returns):
         raise ManifestError(f"{where}: returns must be a type, SETOF type or TABLE (name type, ...) of the allowed types, got {returns!r}")
@@ -471,7 +496,7 @@ def parse(entry: dict, source: str = "") -> Fn:
             writes=_tables(entry.get("writes"), "writes", where), effect=entry.get("effect"), person_arg=entry.get("person_arg"),
             actor=_select(entry.get("actor"), "actor", where), admin_check=_select(entry.get("admin_check"), "admin_check", where),
             member=_select(entry.get("member"), "member", where), audit=_one_table(entry.get("audit"), "audit", where),
-            admin_effect=entry.get("admin_effect"), fanout=_tables(entry.get("fanout"), "fanout", where),
+            admin_effect=entry.get("admin_effect"), fanout=_tables(entry.get("fanout"), "fanout", where), global_reads=_tables(entry.get("global_reads"), "global_reads", where),
             requires_job=tuple(_ident(k, "a job kind", where) for k in entry.get("requires_job", ())),
             dedupe=_one_table(entry.get("dedupe"), "dedupe", where), callers=_callers(entry.get("callers"), where),
             audit_in_body=_flag(entry, "audit_in_body", where), pins=_pins(entry.get("pins"), schema, cls, scope, where))
@@ -559,6 +584,8 @@ def _validation(fn: Fn) -> list[str]:
             per_item.append((f"e IS NOT NULL AND e NOT IN ({vals})", "has an item that is not one of the allowed values"))
         for cond, why in per_item:
             refuse(f"{guard}EXISTS (SELECT 1 FROM unnest({a.name}) e WHERE {cond})", a.name, why)
+        if a.same_length_as:
+            refuse(f"cardinality({a.name}) <> cardinality({a.same_length_as})", a.name, f"must have as many items as {a.same_length_as}")
     return out
 
 
@@ -703,6 +730,10 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND (vetted_read OR vetted_write))", (t,)).fetchone()[0]
             if not ok:
                 out.append(("71 function reads a table that did not opt into vetted_read", f"{canon} -> {t}"))
+        for t in f.global_reads:
+            ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND class = 'global')", (t,)).fetchone()[0]
+            if not ok:
+                out.append(("71 function declares a table global that the registry holds as org-scoped", f"{canon} -> {t}"))
         for t in (*f.writes, *f.fanout, *([f.audit] if f.audit else [])):
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND vetted_write)", (t,)).fetchone()[0]
             if not ok:

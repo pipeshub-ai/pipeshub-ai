@@ -4572,6 +4572,9 @@
             "retrying": "Reintentando",
             "failed": "Error",
             "too_large": "Demasiado grande",
+            "partial": "Parcialmente creado",
+            "waiting_on_memory": "Esperando memoria",
+            "deferred_disk": "Esperando espacio en disco",
             "unknown": "Desconocido"
           }
         },
@@ -8522,6 +8525,9 @@
       "building": "El grafo se está generando, así que lo que ves puede estar incompleto.",
       "retrying": "La generación del grafo tuvo un problema y se está reintentando.",
       "failed": "La última generación del grafo falló, por lo que esta vista puede estar desactualizada.",
+      "partial": "Una parte del grafo aún se está creando; pueden faltar algunos vínculos.",
+      "waiting_on_memory": "El grafo espera memoria en el host, por lo que lo que ves puede estar incompleto.",
+      "deferred_disk": "El grafo espera espacio en disco en el host, por lo que lo que ves puede estar incompleto.",
       "unknown": "No se pudo leer el estado de este grafo."
     },
     "empty": {

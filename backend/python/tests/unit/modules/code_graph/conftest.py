@@ -3,7 +3,8 @@
 Implements only what block projection and edge resolution actually call, so the
 resolution ladder can be exercised without a database.
 """
-from collections.abc import Awaitable, Callable
+import logging
+from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 
@@ -20,9 +21,38 @@ ORG_ID = "org1"
 GROUP_ID = "repo1"
 
 
-class FakeGraphProvider:
+class _Blocks(dict):
+    """The blocks, with the keys of each record kept beside them as they are set and removed, so a lookup by record is not a scan
+    of every block (a repo's whole projection asked for every record in turn: quadratic). Kept as it goes, not built on first use,
+    so a test that measures memory around a build does not see an index appear in it."""
+
     def __init__(self) -> None:
-        self.blocks: dict[str, dict] = {}
+        super().__init__()
+        self.by_record: dict = {}
+
+    def __setitem__(self, key, value) -> None:
+        old = dict.get(self, key)
+        if old is not None and old.get("recordId") != value.get("recordId"):
+            self.by_record.get(old.get("recordId"), {}).pop(key, None)
+        self.by_record.setdefault(value.get("recordId"), {})[key] = None
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key) -> None:
+        self.by_record.get(self[key].get("recordId"), {}).pop(key, None)
+        super().__delitem__(key)
+
+    def pop(self, key, *default) -> object:
+        if key in self:
+            self.by_record.get(self[key].get("recordId"), {}).pop(key, None)
+        return super().pop(key, *default)
+
+
+class FakeGraphProvider:
+    def is_write_conflict(self, error: BaseException) -> bool:
+        return False        # as the interface's default: the in-memory graph has no concurrent writer to collide with
+
+    def __init__(self) -> None:
+        self.blocks: dict[str, dict] = _Blocks()
         self.edges: list[dict] = []
         # recordId -> file path. The real graph keeps this on `codeFiles`, one
         # row per file, rather than on every block.
@@ -108,7 +138,7 @@ class FakeGraphProvider:
         })
 
     async def delete_edges_by_source_keys(
-        self, source_keys, edge_collection, filters=None, transaction=None, exclude=None,
+        self, source_keys, edge_collection, filters=None, transaction=None, exclude=None, older_than=None,
     ) -> int:
         sources = set(source_keys)
         keep, removed = [], 0
@@ -120,6 +150,7 @@ class FakeGraphProvider:
                     for field, value in (filters or {}).items()
                 )
                 and not any(edge.get(field) == value for field, value in (exclude or {}).items())
+                and all(edge.get(field) is None or edge[field] < value for field, value in (older_than or {}).items())
             )
             if matches:
                 removed += 1
@@ -146,9 +177,12 @@ class FakeGraphProvider:
             # The repo's code files, empty ones included, as the builder lists them.
             return [{"_key": record_id} for record_id in self.code_files]
         fields = [f for f in return_fields or ("name", "kind") if f != "_key"]
+        candidates = self.blocks.items()
+        if "recordId" in filters and isinstance(self.blocks, _Blocks):
+            candidates = [(key, self.blocks[key]) for key in self.blocks.by_record.get(filters["recordId"], ())]
         return [
             {"_key": key, **{f: doc.get(f) for f in fields}}
-            for key, doc in self.blocks.items()
+            for key, doc in candidates
             if all(doc.get(field) == value for field, value in filters.items())
         ]
 
@@ -188,21 +222,43 @@ class FakeGraphProvider:
             self.blocks[key].update({k: v for k, v in node.items() if k not in ("id", "_key")})
         return found
 
+    async def update_nodes_if(self, collection, updates_by_key, conditions) -> list[str]:
+        """Each block's own updates, merged while every condition holds on that block (the reference ``holds``)."""
+        from app.services.graph_db.conditions import holds
+        done = []
+        for key, fields in updates_by_key.items():
+            block = self.blocks.get(key) if collection == CollectionNames.BLOCKS.value else None
+            if block is None or not all(holds(c, block) for c in conditions):
+                continue
+            if "externalRefs" in fields:
+                self.ref_updates = [*getattr(self, "ref_updates", []), (key, fields["externalRefs"])]
+            block.update(fields)
+            done.append(key)
+        return done
+
     async def delete_nodes(self, keys, collection, transaction=None) -> bool:
         for key in keys:
             self.blocks.pop(key, None)
         return True
 
-    async def batch_upsert_node_relations(self, edges, transaction=None) -> bool:
-        # Both providers update a matching edge in place.
-        index = {(e["_from"], e["_to"], e["relationshipType"]): e for e in self.edges}
+    async def batch_upsert_node_relations(self, edges, transaction=None, *, keep_newer=False) -> bool:
+        # Both providers update a matching edge in place; ``keep_newer`` leaves a newer one as it is.
+        # The index outlives the call (rebuilding it per batch made a whole-repo projection quadratic): it is the one built for this
+        # list, and the list only grows here; every deletion assigns a new list.
+        cached = getattr(self, "_edge_index", None)
+        if cached is None or cached[0] is not self.edges or cached[1] != len(self.edges):
+            cached = (self.edges, len(self.edges), {(e["_from"], e["_to"], e["relationshipType"]): e for e in self.edges})
+        index = cached[2]
         for edge in edges:
             key = (edge["_from"], edge["_to"], edge["relationshipType"])
             if key in index:
+                if keep_newer and (index[key].get("buildGeneration") or 0) > (edge.get("buildGeneration") or 0):
+                    continue
                 index[key].update(edge)
             else:
                 self.edges.append(edge)
                 index[key] = edge
+        self._edge_index = (self.edges, len(self.edges), index)
         return True
 
     # -- assertions helpers ---------------------------------------------
@@ -262,3 +318,40 @@ def c_repo(index_file) -> Callable[[dict[str, bytes]], Awaitable[None]]:
         for i, (path, source) in enumerate(files.items()):
             await index_file(f"r{i}", path, source, "cpp" if path.endswith((".cpp", ".hpp")) else "c")
     return _repo
+
+
+@pytest.fixture(autouse=True)
+def _quiet_builder_warnings() -> Iterator[None]:
+    """The builder's per-file warnings are noise in these tests; they are muted for each test and put back after it."""
+    before = logging.root.manager.disable
+    logging.disable(logging.WARNING)
+    try:
+        yield
+    finally:
+        logging.disable(before)
+
+
+def ledger_owners() -> set[int]:
+    """The budgets that hold a reservation now (the process-wide ledger's keys)."""
+    from app.modules.code_graph import build_budget
+    with build_budget._LEDGER_LOCK:
+        return set(build_budget._LEDGER)
+
+
+def drop_reservations_added_since(before: set[int]) -> None:
+    """Remove the reservations that were not there at ``before``: while a test runs, every reservation made is the test's. Only those: one
+    that was there and has been released since (a budget's finalizer, or the test itself) stays released, and one that was there and is
+    still held is left alone."""
+    from app.modules.code_graph import build_budget
+    with build_budget._LEDGER_LOCK:
+        for owner in set(build_budget._LEDGER) - before:
+            build_budget._LEDGER.pop(owner, None)
+
+
+@pytest.fixture(autouse=True)
+def _budget_ledger_is_restored() -> Iterator[None]:
+    """A build budget's reservation lives in a process-wide ledger; a test that admits one and does not release it must not leave it for the
+    next test (a budget caught in a reference cycle is released only when the collector runs)."""
+    before = ledger_owners()
+    yield
+    drop_reservations_added_since(before)

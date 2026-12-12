@@ -67,8 +67,8 @@ class _Crates:
         """The full path a `use` in *path* binds *name* to (`use super::helpers;` -> `super::helpers`)."""
         if path not in self._uses:
             uses: dict[str, str] = {}
-            record = index.record_by_file.get(path)
-            for block_id in index.blocks_by_record.get(record, ()) if record else ():
+            record = index.record_by_file[path]
+            for block_id in (index.blocks_by_record[record] or ()) if record else ():
                 for fact in index.rows[block_id].pending_edges:
                     if fact.get("relation") == "IMPORTS" and fact.get("qualifiedPrefix"):
                         uses.setdefault(fact.get("localName") or fact.get("toName") or "", fact["qualifiedPrefix"])
@@ -78,9 +78,9 @@ class _Crates:
     def top_names(self, index: SymbolIndex, path: str) -> set[str]:
         """The names *path* defines at its top level."""
         if path not in self._tops:
-            record = index.record_by_file.get(path)
-            self._tops[path] = {row.name for b in (index.blocks_by_record.get(record, ()) if record else ())
-                                if (row := index.rows.get(b)) is not None and row.name and not row.parent_block_id}
+            record = index.record_by_file[path]
+            self._tops[path] = {row.name for b in ((index.blocks_by_record[record] or ()) if record else ())
+                                if (row := index.rows[b]) is not None and row.name and not row.parent_block_id}
         return self._tops[path]
 
 
@@ -192,8 +192,8 @@ def _reexported(index: SymbolIndex, crates: _Crates, path: str, item: str, depth
     hop leads to a definition."""
     if _defines(index, crates, path, item) or depth >= _MAX_REEXPORT_HOPS:
         return path
-    record = index.record_by_file.get(path)
-    for block_id in index.blocks_by_record.get(record, ()) if record else ():
+    record = index.record_by_file[path]
+    for block_id in (index.blocks_by_record[record] or ()) if record else ():
         for fact in index.rows[block_id].pending_edges:
             relation = fact.get("relation")
             if relation == "IMPORTS" and (fact.get("localName") or fact.get("toName")) == item:
@@ -214,23 +214,23 @@ def impl_type(index: SymbolIndex, block_id: str, bindings: Mapping[str, object])
     """The type an `impl` block's method belongs to: the type of that name in the impl's own module scope, else
     the one the file's `use` binds to that name (none when bound outside the repo, `use reqwest::Client`), else
     the type of that name, same file, else nearest."""
-    row, seen = index.rows.get(block_id), set()
+    row, seen = index.rows[block_id], set()
     while row is not None and row.kind != "impl" and row.parent_block_id and row.parent_block_id not in seen:
         seen.add(row.parent_block_id)
-        row = index.rows.get(row.parent_block_id)
+        row = index.rows[row.parent_block_id]
     if row is None or row.kind != "impl" or not row.name:
         return None
     # A type of that name in the impl's own module scope is what it names, whatever a `use` elsewhere in the file
     # binds (`mod tests { use super::TestCase; }` binds the file's name, unplaced when tests/ is no crate module).
     beside = [c for c in index.candidates(row.name)
-              if c in index.type_blocks and index.file_by_block.get(c) == row.file_path
-              and (own := index.rows.get(c)) is not None and own.parent_block_id == row.parent_block_id]
+              if c in index.type_blocks and index.file_by_block[c] == row.file_path
+              and (own := index.rows[c]) is not None and own.parent_block_id == row.parent_block_id]
     if len(beside) == 1:
         return beside[0]
     bound = bindings.get(row.name)
     if bound is not None:
         return bound if bound in index.type_blocks else None
     types = [c for c in index.candidates(row.name)
-             if c in index.type_blocks and (index.file_by_block.get(c) or "").endswith(".rs")]
+             if c in index.type_blocks and (index.file_by_block[c] or "").endswith(".rs")]
     winners = path_proximity_winner(types, index.file_by_block, row.file_path)
     return winners[0] if len(winners) == 1 else None

@@ -4595,6 +4595,9 @@
             "retrying": "重试中",
             "failed": "失败",
             "too_large": "过大",
+            "partial": "部分已构建",
+            "waiting_on_memory": "等待内存",
+            "deferred_disk": "等待磁盘空间",
             "unknown": "未知"
           }
         },
@@ -8364,6 +8367,9 @@
       "building": "图谱正在构建，当前显示的内容可能不完整。",
       "retrying": "图谱构建遇到问题，正在重试。",
       "failed": "上一次图谱构建失败，此视图可能已过时。",
+      "partial": "图的一部分仍在构建中，部分链接可能缺失。",
+      "waiting_on_memory": "图正在等待主机内存，因此所见内容可能不完整。",
+      "deferred_disk": "图正在等待主机磁盘空间，因此所见内容可能不完整。",
       "unknown": "无法读取此图谱的状态。"
     },
     "empty": {

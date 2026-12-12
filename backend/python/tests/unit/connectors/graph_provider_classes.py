@@ -82,7 +82,7 @@ READS = frozenset("""
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people get_records_people_summary
     get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers serves
-    list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
+    list_sync_points list_trashed_records list_user_knowledge_bases max_edge_generation opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
     get_records_by_external_ids get_records_by_connector_external_ids get_user_team_roles
@@ -118,7 +118,7 @@ HARMLESS = frozenset("""
     stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale stage_states_unheld_revisions
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
-    upsert_person_by_email upsert_person_by_source_key upsert_sync_point
+    upsert_person_by_email upsert_person_by_source_key upsert_sync_point create_sync_point_if_absent
     remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 

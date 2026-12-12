@@ -440,10 +440,15 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     if state == "ready" and counts["completed"] and CODE_GRAPH_ENABLED:  # with the kill switch off no graph is built, so none is waited for
         graph_state, built_at = await _graph_status(graph, org_id, user_id, connector_id)
         out["codeGraph"] = graph_state
-        if graph_state in ("never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown"):
+        if graph_state in ("never_built", "building", "waiting_on_indexing", "retrying", "stale", "unknown",
+                           "waiting_on_memory", "deferred_disk"):
             state = "indexing"
         elif graph_state in ("failed", "too_large"):
             state = "failed"
+        elif graph_state == "partial":
+            # Built except for some files, which a later build covers: ready, as a repository with failed files is, and the note says so
+            # (waiting would never end for a file no build can read).
+            out["note"] = "Part of the code graph is not built yet; links through some files may be missing until it is."
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
@@ -454,7 +459,7 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
     if state == "ready" and counts["failed"]:
         # FAILED is an outcome (retries happen before it; only "Reindex failed" reopens it), so it cannot hold the
         # repository short of ready: the note says what is missing.
-        out["note"] = (f"{counts['failed']} file(s) could not be indexed: one never indexed cannot be searched, one indexed before "
+        out["note"] = ((out["note"] + " " if out.get("note") else "") + f"{counts['failed']} file(s) could not be indexed: one never indexed cannot be searched, one indexed before "
                        "may still serve its earlier copy. "
                        f"GET /local-repos/{{repoKey}} lists up to {FAILED_FILES_SHOWN} in failedFiles with the reason.")
     if failed_files and counts["failed"]:

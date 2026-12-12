@@ -164,7 +164,7 @@ async def test_an_incremental_build_past_a_slice_is_built_whole_in_slices(case, 
         patched.setattr(edge_builder, "_resolve_calls", one_slice_held)
         result = await _build(graph, 1, patched, touched_record_ids={c_rid(p) for p in edited},
                               deleted_names=deleted_names)
-    if result.built_whole:
+    if result.full:
         assert result.files_reresolved == len(graph.blobs)
         assert set().union(*sliced) == set(graph.blobs) and all(len(part) == 1 for part in sliced)
     else:
@@ -256,7 +256,7 @@ async def test_a_file_emptied_in_a_change_past_a_slice_loses_its_own_edges(graph
     for key in doomed:
         graph.blocks.pop(key)
     result = await _build(graph, 1, monkeypatch, touched_record_ids={"r1"}, deleted_names=deleted)
-    assert result.built_whole
+    assert result.full
     assert not [e for e in graph.code_edges() if e["_from"].endswith("/r1")]
 
 
@@ -283,3 +283,28 @@ async def test_every_caller_of_a_cached_base_list_keeps_its_edges(graph, index_f
     result = await _build(graph, 1, monkeypatch)
     assert result.facts_missing == 1
     assert {(e["_from"], e["_to"]) for e in graph.code_edges(RecordRelations.CALLS.value)} >= before
+
+
+async def test_the_blocks_whose_external_refs_a_sliced_build_wrote_are_counted_across_its_slices(graph, index_file, monkeypatch) -> None:
+    """The count adds over the slices (each flush writes its own files' lists): the python repos above call no library, so their
+    equal counts could not show a slice's count replacing the last one's."""
+    for i in range(3):
+        await index_file(f"ext{i}", f"src/m{i}.py", f"import requests\n\n\ndef f{i}(url):\n    return requests.get(url)\n".encode(), "python")
+    sliced = await _build(graph, 1, monkeypatch)
+    assert sliced.external_refs_written == 3
+    assert (await _build(graph, 1, monkeypatch)).external_refs_written == 0      # the lists are stored: nothing to write again
+
+
+async def test_an_incremental_build_turned_into_a_sliced_full_build_persists_a_full_selection(monkeypatch) -> None:
+    """A retry of a build that died in its slices must read the selection of a full build ("*"), as the cost-crossover conversion
+    writes, not the incremental one it started from: a retry that outgrew its memory would otherwise be built bounded, incrementally."""
+    graph = await _python_repo(3)
+    persisted: list[list[str]] = []
+
+    async def persist(selection: list[str]) -> None:
+        persisted.append(list(selection))
+
+    touched = {next(iter(graph.code_files))}
+    result = await _build(graph, 1, monkeypatch, touched_record_ids=touched, persist_selection=persist)
+    assert result.full and result.files_reresolved > 1
+    assert persisted[-1][0] == "*", persisted
