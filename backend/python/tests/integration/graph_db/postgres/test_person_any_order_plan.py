@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import uuid
 
 import asyncpg
@@ -27,6 +26,7 @@ from app.services.graph_db.postgres.entity_access import (
     _PERSON_ANY_ORDER_LISTED_SQL,
     _PERSON_ANY_ORDER_SQL,
 )
+from tests.support import plan_gate
 
 from .test_departments_relink_plan import PARTITIONS, _admin
 from .test_grants import in_org
@@ -42,10 +42,6 @@ MAX_BUFFERS = 5_000
 
 def _buffers(plan: dict) -> int:
     return int(plan.get("Shared Hit Blocks", 0)) + int(plan.get("Shared Read Blocks", 0))
-
-
-def _scans(plan: dict) -> list[dict]:
-    return ([plan] if "Relation Name" in plan else []) + [s for c in plan.get("Plans", []) for s in _scans(c)]
 
 
 async def _load(pg_db, org: str, records: int, people: int) -> None:
@@ -120,11 +116,8 @@ async def test_the_read_is_bounded_by_the_persons_edges_not_the_orgs_records(pg_
             plan = await pg_db.run(explain)
         assert _buffers(plan) <= MAX_BUFFERS, f"{state}: {_buffers(plan)} buffers for a person with {RECORDS // PEOPLE} records among {RECORDS}"
         # The person's edges are read by the person's id, not by the org: the edge indexes are (org, id, type), and a read that only holds the org
-        # reads every entity relation of the org per statement.
-        for scan in _scans(plan):
-            if scan["Relation Name"].startswith("edges") and "Index Name" in scan:  # a bitmap heap scan's condition is on its index scan
-                assert re.search(r"\b(to_id|from_id)\b", scan.get("Index Cond", "")), (
-                    f"{state}: {scan['Node Type']} on {scan['Relation Name']} reads the edges by org alone: {scan.get('Index Cond')!r}")
+        # (an index scan, every index scan under a bitmap heap scan, a sequential scan) reads every entity relation of the org per statement.
+        assert not (bad := plan_gate.unkeyed(plan, "edges", r"\b(to_id|from_id)\b")), f"{state}: the edges are not read by the person's id: {bad}"
     finally:
         await _erase(pg_db, org)
         for other in others:

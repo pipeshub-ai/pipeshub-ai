@@ -824,7 +824,9 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
                     again = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
                     times.append((time.monotonic() - t) * 1000)
                     # Every round answers as the first did: a call that ran into the deadline answers 503, the first may not have.
-                    assert again == got or (label == "hidden-only" and again == 503), (size, q, "a later round answered differently", again)
+                    # hidden-only may answer 503 (past the scan cap, or a deadline) or nobody, whichever round: each is a valid answer
+                    ok = again in ([], 503) if label == "hidden-only" else again == got
+                    assert ok, (size, q, "a later round answered differently", again)
                 row[label] = {"p50_ms": round(statistics.median(times), 1), "max_ms": round(max(times), 1)}
                 if label != "hidden-only":  # its answer is 503 by design past the scan cap
                     from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
