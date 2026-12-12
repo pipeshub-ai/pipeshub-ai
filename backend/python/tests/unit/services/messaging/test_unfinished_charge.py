@@ -551,3 +551,21 @@ class TestHousekeeping:
             assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
         lines = [r for r in caplog.records if r.getMessage() == "retry.running_set_unreadable"]
         assert len(lines) == 1 and lines[0].outcome == "failure" and lines[0].error_class
+
+
+class TestSettleKeepsLaterAttempts:
+    async def test_a_settle_keeps_a_live_attempt_of_another_process_that_started_later(self, tracker) -> None:
+        """A succeeded while B (another process, another epoch) had started after it: B's entry and one count stay, so a crash of B right
+        after is charged, as a first attempt (no free crash)."""
+        await tracker.start_charged_attempt("r", "pA", "tA")
+        await tracker.start_charged_attempt("r", "pB", "tB")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="pA", token="tA")
+        assert await tracker.unfinished_attempts("r") == 1
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # B alone in its process: a first attempt, charged whole
+
+    async def test_a_settle_drops_the_attempts_that_started_before_it(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "pB", "tB")  # an earlier attempt that never finished: history
+        await tracker.start_charged_attempt("r", "pA", "tA")
+        await tracker.finish_charged_attempt("r", settled=True, epoch="pA", token="tA")
+        assert await tracker.unfinished_attempts("r") == 0
+        assert await tracker._client().exists(tracker._entries_key("r")) == 0

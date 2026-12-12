@@ -76,33 +76,46 @@ return {before, entries}
 # count updated in one step, so no other attempt's start can come between them and no failure can leave half of it done.
 #   * Not settled: the attempt's own entry and count are taken back; an entry a newer attempt of the same record in the same epoch has
 #     written is left alone.
-#   * Settled (the record succeeded, so its crash history goes): with no newer live attempt, both keys are deleted. When a newer attempt of the
-#     same epoch is running (its token is on the entry), every earlier entry goes and that attempt's entry stays, with a count of one, so a
-#     crash of it is scored as a first attempt.
+#   * Settled (the record succeeded, so its crash history goes; with no entry of its own, all of it): every entry with a sequence number at or below the attempt's own goes. An entry
+#     with a higher one belongs to an attempt that started later (a newer attempt of the same epoch, or one in another process) and stays;
+#     the count becomes the number of entries kept, so a crash of such an attempt is scored as a first attempt. With none kept, both keys go.
 # Returns 1 when the entry was this attempt's, else 0.
 _FINISH_SCRIPT = """
 local current = 1
 local stored = redis.call('HGET', KEYS[2], ARGV[1])
-if ARGV[2] ~= '' then
+local own = 0
+if not stored then
+  own = 9007199254740991
+elseif ARGV[2] ~= '' then
   if stored and (stored == ARGV[2] or string.sub(stored, -(#ARGV[2] + 1)) == ':' .. ARGV[2]) then
+    own = tonumber(string.match(stored, '^(%d+)')) or 0
     redis.call('HDEL', KEYS[2], ARGV[1])
   else
     current = 0
+    own = (tonumber(string.match(stored, '^(%d+)')) or 1) - 1
   end
 else
+  own = tonumber(string.match(stored, '^(%d+)')) or 0
   redis.call('HDEL', KEYS[2], ARGV[1])
 end
 if ARGV[3] == '1' then
-  if current == 1 or not stored then
+  local all = redis.call('HGETALL', KEYS[2])
+  local sequence = redis.call('HGET', KEYS[2], '_seq')
+  local keep = {}
+  for i = 1, #all, 2 do
+    if all[i] ~= '_seq' and (tonumber(string.match(all[i + 1], '^(%d+)')) or 0) > own then
+      keep[#keep + 1] = all[i]
+      keep[#keep + 1] = all[i + 1]
+    end
+  end
+  redis.call('DEL', KEYS[2])
+  if #keep == 0 then
     redis.call('DEL', KEYS[1])
-    redis.call('DEL', KEYS[2])
   else
-    local sequence = redis.call('HGET', KEYS[2], '_seq')
-    redis.call('DEL', KEYS[2])
     if sequence then redis.call('HSET', KEYS[2], '_seq', sequence) end
-    redis.call('HSET', KEYS[2], ARGV[1], stored)
+    for i = 1, #keep, 2 do redis.call('HSET', KEYS[2], keep[i], keep[i + 1]) end
     redis.call('EXPIRE', KEYS[2], ARGV[4])
-    redis.call('SET', KEYS[1], 1, 'EX', ARGV[4])
+    redis.call('SET', KEYS[1], #keep / 2, 'EX', ARGV[4])
   end
 else
   local count = redis.call('DECR', KEYS[1])
