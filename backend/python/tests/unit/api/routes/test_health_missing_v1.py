@@ -1,0 +1,131 @@
+"""An OpenAI-compatible endpoint without /v1 answers a bare 404, which read as "model not found"."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import openai
+import pytest
+
+from app.api.routes import health
+
+_BASE = "https://llm.example.com"
+_REQUEST = httpx.Request("POST", f"{_BASE}/chat/completions")
+
+
+def _status_error(cls: type[openai.APIStatusError], status: int, body: dict) -> openai.APIStatusError:
+    return cls(f"Error code: {status} - {body}", response=httpx.Response(status, request=_REQUEST), body=body)
+
+
+_ROUTE_MISSING = _status_error(openai.NotFoundError, 404, {"detail": "Not Found"})
+_MODEL_MISSING = _status_error(
+    openai.NotFoundError, 404, {"object": "error", "message": "The model `gemma4` does not exist."},
+)
+_KEY_REJECTED = _status_error(openai.AuthenticationError, 401, {"error": {"message": "Invalid API key"}})
+
+
+def _config(endpoint: str = _BASE, provider: str = "openAICompatible") -> dict:
+    return {"provider": provider, "configuration": {"model": "gemma4", "endpoint": endpoint, "apiKey": "k"}}
+
+
+def _request() -> MagicMock:
+    request = MagicMock()
+    request.app.container.logger.return_value = MagicMock()
+    return request
+
+
+class _Server:
+    """A model server: what it raises for a base URL, by whether the URL ends in /v1."""
+
+    def __init__(self, *, without_v1: Exception, with_v1: Exception | None = None) -> None:
+        self.without_v1, self.with_v1 = without_v1, with_v1
+        self.endpoints: list[str] = []
+
+    async def check_one(self, llm_config: dict, model_name: str, _logger: Any) -> dict:  # noqa: ANN401
+        endpoint = llm_config["configuration"]["endpoint"]
+        self.endpoints.append(endpoint)
+        error = self.with_v1 if endpoint.endswith("/v1") else self.without_v1
+        if error is not None:
+            raise error
+        return {"tool_calling": True, "streaming": True, "sample": "hi", "model": model_name}
+
+
+async def _route(server: _Server, config: dict, *, correct: bool) -> tuple[int, dict]:
+    body = {**config, **({"correctEndpoint": True} if correct else {})}
+    with patch.object(health, "_check_one_llm", side_effect=server.check_one), \
+         patch.object(health, "_settings_refusal", new_callable=AsyncMock, return_value=None), \
+         patch.object(health, "_probe_local_endpoint", new_callable=AsyncMock):
+        response = await health.health_check(_request(), "llm", body)
+    return response.status_code, json.loads(response.body)
+
+
+async def test_a_save_that_keeps_the_corrected_endpoint_passes_with_v1_added() -> None:
+    server = _Server(without_v1=_ROUTE_MISSING)
+
+    status, body = await _route(server, _config(), correct=True)
+
+    assert status == 200
+    assert body["endpoint"] == f"{_BASE}/v1"
+    assert server.endpoints == [_BASE, f"{_BASE}/v1"]
+
+
+async def test_a_check_that_saves_nothing_names_the_missing_v1_instead_of_passing() -> None:
+    status, body = await _route(_Server(without_v1=_ROUTE_MISSING), _config(f"{_BASE}/"), correct=False)
+
+    assert status == 400
+    assert body["details"]["error_code"] == "endpoint_missing_v1"
+    assert f"{_BASE}/chat/completions answered \"Not Found\"" in body["message"]
+    assert f"Change it to {_BASE}/v1" in body["message"]
+    assert "endpoint" not in body and health._V1_ENDPOINT not in body["details"]
+
+
+async def test_a_404_with_v1_too_names_both_urls_and_the_model() -> None:
+    server = _Server(without_v1=_ROUTE_MISSING, with_v1=_ROUTE_MISSING)
+
+    status, body = await _route(server, _config(), correct=True)
+
+    assert status == 400
+    assert body["details"]["error_code"] == "model_not_found"
+    assert f"{_BASE}/chat/completions" in body["message"] and f"{_BASE}/v1/chat/completions" in body["message"]
+    assert '"gemma4"' in body["message"]
+    assert health._V1_ENDPOINT not in body["details"]
+
+
+async def test_the_v1_answer_is_shown_when_that_route_exists() -> None:
+    status, body = await _route(_Server(without_v1=_ROUTE_MISSING, with_v1=_KEY_REJECTED), _config(), correct=True)
+
+    assert status == 400
+    assert f"With /v1 added ({_BASE}/v1), it answered:" in body["message"]
+    assert "API key" in body["message"]
+
+
+@pytest.mark.parametrize(("config", "error"), [
+    (_config(), _MODEL_MISSING),
+    (_config(f"{_BASE}/v1"), _ROUTE_MISSING),
+    (_config(provider="openAI"), _ROUTE_MISSING),
+    (_config(), _KEY_REJECTED),
+    (_config(), health.ModelNotListedError("gemma4 is not in the list")),
+], ids=["404-names-the-model", "already-v1", "not-openai-compatible", "not-a-404", "model-not-listed"])
+async def test_no_second_call_when_the_endpoint_is_not_the_problem(config: dict, error: Exception) -> None:
+    server = _Server(without_v1=error, with_v1=error)
+
+    status, body = await _route(server, config, correct=True)
+
+    assert status != 200
+    assert server.endpoints == [config["configuration"]["endpoint"]]
+    assert "answered \"Not Found\"" not in body["message"]
+
+
+async def test_the_bulk_check_saves_what_it_was_sent_so_it_names_the_fix_instead_of_passing() -> None:
+    server = _Server(without_v1=_ROUTE_MISSING)
+    with patch.object(health, "_check_one_llm", side_effect=server.check_one), \
+         patch.object(health, "_settings_refusal", new_callable=AsyncMock, return_value=None):
+        response = await health.llm_health_check(_request(), [_config()])
+
+    body = json.loads(response.body)
+    assert response.status_code == 400
+    assert body["details"]["error_code"] == "endpoint_missing_v1"
+    assert server.endpoints == [_BASE, f"{_BASE}/v1"]

@@ -198,6 +198,7 @@ import {
 } from '../../storage/utils/s3-credentials.util';
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
+import { correctedEndpoint } from '../utils/ai-model-health';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import {
@@ -3939,6 +3940,7 @@ export const addAIModelProvider =
         isReasoning,
         contextLength,
         ...localityMark(locality),
+        correctEndpoint: true,
       };
       if (modelType === 'embedding') {
         // Only the model that will embed may reshape the vector store; any
@@ -3988,6 +3990,12 @@ export const addAIModelProvider =
           },
         });
         return;
+      }
+
+      // The check passed only with /v1 added to the endpoint: save the one that works.
+      const endpoint = correctedEndpoint(aiResponseData.data, configuration.endpoint);
+      if (endpoint) {
+        configuration.endpoint = endpoint;
       }
 
       const modelFriendlyName = configuration.modelFriendlyName;
@@ -4247,6 +4255,8 @@ export const updateAIModelProvider =
         ...localityMark(
           locality === undefined ? targetModel.locality : locality,
         ),
+        // Only an endpoint the request sets: correcting a stored one would read below as a moved destination.
+        correctEndpoint: 'endpoint' in incoming,
       };
       const activeEmbeddingBefore =
         targetModelType === 'embedding'
@@ -4323,6 +4333,12 @@ export const updateAIModelProvider =
             },
           });
           return;
+        }
+        // The check passed only with /v1 added: save that endpoint. `incoming` is this object,
+        // so the destination checks in the write below compare the endpoint that is saved.
+        const endpoint = correctedEndpoint(aiResponseData.data, configuration.endpoint);
+        if (endpoint) {
+          configuration.endpoint = endpoint;
         }
       }
 

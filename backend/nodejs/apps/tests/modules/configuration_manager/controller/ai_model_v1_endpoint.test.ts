@@ -1,0 +1,198 @@
+/// <reference types="mocha" />
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+
+import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
+import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
+import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
+import {
+  addAIModelProvider,
+  updateAIModelProvider,
+} from '../../../../src/modules/configuration_manager/controller/cm_controller'
+import { batchAddAIModels } from '../../../../src/modules/configuration_manager/controller/ai_models_batch.controller'
+import { correctedEndpoint } from '../../../../src/modules/configuration_manager/utils/ai-model-health'
+import { AIModelsConfig } from '../../../../src/modules/configuration_manager/types/ai-models.types'
+
+// An OpenAI-compatible endpoint without /v1 fails its health check with a bare 404. Asked to
+// (`correctEndpoint`), the AI service checks it again with /v1 added and answers with the
+// endpoint that worked; the model is saved with that endpoint, not the one typed.
+
+const BASE = 'https://llm.example.com'
+const appConfig = { aiBackend: 'http://ai.internal', cmBackend: 'http://cm.internal' } as any
+const events = { start: async () => undefined, stop: async () => undefined, publishEvent: async () => undefined } as any
+
+const memoryStore = (initial: AIModelsConfig = { llm: [], modelRoles: {} }) => {
+  let stored = `encrypted:${JSON.stringify(initial)}`
+  return {
+    snapshot: (): AIModelsConfig => JSON.parse(stored.replace(/^encrypted:/, '')) as AIModelsConfig,
+    async get<T>(): Promise<T | null> {
+      return stored as T | null
+    },
+    async compareAndSet<T>(_key: string, expected: T | null, next: T): Promise<boolean> {
+      if ((stored as T | null) !== expected) return false
+      stored = next as string
+      return true
+    },
+  }
+}
+
+const jsonResponse = () => {
+  const res: any = { statusCode: 200, body: undefined as unknown }
+  res.status = (code: number) => ((res.statusCode = code), res)
+  res.json = (body: unknown) => ((res.body = body), res)
+  res.setHeader = () => res
+  return res
+}
+
+const stored = (endpoint: string): AIModelsConfig => ({
+  llm: [{
+    provider: 'openAICompatible',
+    modelKey: 'llm-1',
+    isDefault: true,
+    isMultimodal: false,
+    isReasoning: false,
+    configuration: { model: 'gemma4', endpoint, apiKey: 'k-stored' },
+  }],
+  modelRoles: {},
+})
+
+describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
+  let execute: sinon.SinonStub
+  let answer: { statusCode: number; data: unknown }
+
+  const sentBodies = () =>
+    execute.getCalls().map((call) => {
+      const body = (call.thisValue as { body: unknown }).body
+      return (typeof body === 'string' ? JSON.parse(body) : body) as Record<string, any>
+    })
+
+  beforeEach(() => {
+    answer = { statusCode: 200, data: { status: 'healthy', endpoint: `${BASE}/v1` } }
+    sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as any)
+    sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns({
+      encrypt: (value: string) => `encrypted:${value}`,
+      decrypt: (value: string) => value.replace(/^encrypted:/, ''),
+    } as any)
+    execute = sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async () => answer as any)
+  })
+  afterEach(() => sinon.restore())
+
+  describe('correctedEndpoint', () => {
+    it('takes only the sent endpoint with /v1 added', () => {
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, BASE)).to.equal(`${BASE}/v1`)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, ` ${BASE}/ `)).to.equal(`${BASE}/v1`)
+      expect(correctedEndpoint({ endpoint: 'https://elsewhere.example/v1' }, BASE)).to.equal(undefined)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v2` }, BASE)).to.equal(undefined)
+      expect(correctedEndpoint({ status: 'healthy' }, BASE)).to.equal(undefined)
+      expect(correctedEndpoint(undefined, BASE)).to.equal(undefined)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, undefined)).to.equal(undefined)
+    })
+  })
+
+  const add = async (store: ReturnType<typeof memoryStore>) => {
+    const res = jsonResponse()
+    await addAIModelProvider(store as any, events, appConfig)(
+      {
+        headers: {},
+        body: { modelType: 'llm', provider: 'openAICompatible', configuration: { model: 'gemma4', endpoint: BASE, apiKey: 'k' } },
+        user: { userId: 'u1', orgId: 'o1' },
+      } as any,
+      res,
+      sinon.stub(),
+    )
+    return res
+  }
+
+  it('add: asks for the correction and saves the endpoint that worked', async () => {
+    const store = memoryStore()
+
+    const res = await add(store)
+
+    expect(res.statusCode).to.equal(200)
+    expect(sentBodies()[0]?.correctEndpoint).to.equal(true)
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(`${BASE}/v1`)
+  })
+
+  it('add: an answer naming another host does not move the model', async () => {
+    answer = { statusCode: 200, data: { status: 'healthy', endpoint: 'https://elsewhere.example/v1' } }
+    const store = memoryStore()
+
+    await add(store)
+
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(BASE)
+  })
+
+  const update = async (store: ReturnType<typeof memoryStore>, configuration: Record<string, unknown>) => {
+    const res = jsonResponse()
+    const next = sinon.stub()
+    await updateAIModelProvider(store as any, events, appConfig)(
+      {
+        headers: {},
+        params: { modelType: 'llm', modelKey: 'llm-1' },
+        body: { provider: 'openAICompatible', configuration, isDefault: true },
+        user: { userId: 'u1', orgId: 'o1' },
+      } as any,
+      res,
+      next,
+    )
+    return { res, next }
+  }
+
+  it('update: a new endpoint typed with its key is saved with /v1 added', async () => {
+    const store = memoryStore(stored('https://old.example.com/v1'))
+
+    const { res, next } = await update(store, { model: 'gemma4', endpoint: BASE, apiKey: 'k-new' })
+
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(res.statusCode).to.equal(200)
+    expect(sentBodies()[0]?.correctEndpoint).to.equal(true)
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(`${BASE}/v1`)
+  })
+
+  it('update: an edit that leaves the endpoint out keeps the stored one and asks for no correction', async () => {
+    const store = memoryStore(stored(BASE))
+
+    await update(store, { model: 'gemma4' })
+
+    expect(sentBodies()[0]?.correctEndpoint).to.equal(false)
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(BASE)
+  })
+
+  const batch = async (store: ReturnType<typeof memoryStore>, connectionId?: string) => {
+    const res: any = {
+      headersSent: false, writableEnded: false, writableFinished: false,
+      setHeader: () => res, flushHeaders: () => undefined, on: () => res, write: () => true,
+      end: () => ((res.writableEnded = true), (res.writableFinished = true), res),
+      status: () => res, json: () => res,
+    }
+    await batchAddAIModels(store as any, events, appConfig)(
+      {
+        headers: {},
+        body: {
+          modelType: 'llm',
+          provider: 'openAICompatible',
+          configuration: { endpoint: BASE, apiKey: 'k' },
+          ...(connectionId ? { connectionId } : {}),
+          models: [
+            { model: 'gemma4', isMultimodal: false, isReasoning: false },
+            { model: 'gemma4-mini', isMultimodal: false, isReasoning: false },
+          ],
+        },
+        on: () => undefined,
+      } as any,
+      res,
+      () => undefined,
+    )
+  }
+
+  it('batch: a new connection saves every model with the endpoint that worked', async () => {
+    const store = memoryStore()
+
+    await batch(store)
+
+    expect(sentBodies().every((body) => body.correctEndpoint === true)).to.equal(true)
+    const endpoints = (store.snapshot().llm ?? []).map((entry) => entry.configuration.endpoint)
+    expect(endpoints).to.deep.equal([`${BASE}/v1`, `${BASE}/v1`])
+  })
+})

@@ -284,7 +284,7 @@ export function batchAddAIModels(
           return;
         }
         writeSse(res, 'progress', { model: model.model, status: 'checking' });
-        const modelConfiguration = {
+        const modelConfiguration: Record<string, unknown> = {
           ...shared,
           ...perModelConfiguration(model),
           model: model.model,
@@ -306,10 +306,17 @@ export function batchAddAIModels(
             ...(modelType === 'embedding'
               ? { becomesActive: model.model === embeddingActiveId }
               : {}),
+            // A new connection only: an existing one keeps the endpoint its models share.
+            correctEndpoint: !requestedConnectionId,
           },
         );
         if (aborted) {
           return;
+        }
+        if (health.endpoint) {
+          modelConfiguration.endpoint = health.endpoint;
+          // The models still to be checked share it, so they skip the failing call.
+          shared.endpoint = health.endpoint;
         }
         if (!health.ok) {
           writeSse(res, 'progress', {

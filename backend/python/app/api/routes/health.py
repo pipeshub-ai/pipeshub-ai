@@ -1,12 +1,13 @@
 import asyncio
 import inspect
 import ipaddress
+import json
 import logging
 import os
 import re
 import shutil
 import socket
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
@@ -55,6 +56,7 @@ from app.utils.log_redaction import redact_error_for_log
 from app.utils.model_egress import EndpointRefused
 from app.utils.openai_hosts import (
     endpoint_path_problem,
+    endpoint_with_v1,
     is_openai_api_url,
     openai_wrong_host,
     openai_wrong_host_message,
@@ -663,9 +665,16 @@ async def _model_setup_failed_response(
     name = configuration.get("modelFriendlyName") or model_config.get("modelFriendlyName") or model or kind
     code = "model_not_found" if isinstance(e, ModelNotListedError) else provider_error_code(e)
     if code in _REJECTED_SETTINGS_CODES:
+        # A server that has the route but not the model names the model; a bare "Not Found" is a route it doesn't have.
+        v1 = (
+            endpoint_with_v1(provider, configuration.get("endpoint"))
+            if code == "model_not_found" and not isinstance(e, ModelNotListedError)
+            and (not model or model.lower() not in str(e).lower())
+            else None
+        )
         return _config_error(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
-            model_config, model, error_code=code, reason=shown,
+            model_config, model, error_code=code, reason=shown, **({_V1_ENDPOINT: v1} if v1 else {}),
         )
     # A model on this machine or network that never accepted the connection is unreachable, not slow:
     # "try again" cannot help, so it is answered below with what blocks a connection instead.
@@ -1135,6 +1144,81 @@ def _config_error(
     )
 
 
+# Set in a failed check's details when the endpoint answered a bare 404 and lacks /v1; ``_with_v1_endpoint`` removes it.
+_V1_ENDPOINT = "v1_endpoint"
+# What the OpenAI SDK adds to the base URL for each model type's check, to name the URL that was called.
+_OPERATION_PATHS = {
+    "llm": "/chat/completions",
+    "decision": "/chat/completions",
+    "embedding": "/embeddings",
+    "imageGeneration": "/images/generations",
+    "tts": "/audio/speech",
+    "stt": "/audio/transcriptions",
+}
+
+
+def _json_body(response: object) -> dict[str, Any]:
+    try:
+        content = json.loads(getattr(response, "body", b""))
+    except (TypeError, ValueError):
+        return {}
+    return content if isinstance(content, dict) else {}
+
+
+async def _with_v1_endpoint(
+    model_type: str,
+    model_config: dict,
+    response: JSONResponse,
+    recheck: Callable[[dict], Awaitable[JSONResponse]] | None,
+    *,
+    save_corrected: bool = False,
+) -> JSONResponse:
+    """A check that failed because the endpoint lacks /v1, checked again with it added.
+
+    It passes with ``endpoint`` set to the corrected URL only when the caller saves that URL (``save_corrected``):
+    otherwise the saved model would keep the URL that fails. Else the admin is told the URL that was called."""
+    content = _json_body(response)
+    details = content.get("details")
+    v1 = details.pop(_V1_ENDPOINT, None) if isinstance(details, dict) else None
+    if not v1:
+        return response
+    configuration = model_config.get("configuration") or {}
+    retried = None
+    if recheck is not None:
+        retried = await recheck({**model_config, "configuration": {**configuration, "endpoint": v1}})
+        if retried.status_code == 200 and save_corrected:
+            return JSONResponse(status_code=200, content={**_json_body(retried), "endpoint": v1})
+    path = _OPERATION_PATHS.get(model_type, "")
+    called = f"{str(configuration.get('endpoint')).strip().rstrip('/')}{path}"
+    provider = _provider_display_name(model_config.get("provider"))
+    model = details.get("model") or ""
+    if retried is None:
+        message = (
+            f"{provider} answered \"Not Found\" at {called}. Most OpenAI-compatible servers serve their API "
+            f"under /v1: if this one does, change the endpoint to {v1}. Otherwise check the model name "
+            f"\"{model}\", then try again."
+        )
+    elif retried.status_code == 200:
+        details["error_code"] = "endpoint_missing_v1"
+        message = (
+            f"{called} answered \"Not Found\", but the same server answers at {v1}: the endpoint is missing /v1. "
+            f"Change it to {v1} in Workspace > AI Models, then try again."
+        )
+    elif (_json_body(retried).get("details") or {}).get("error_code") == "model_not_found":
+        message = (
+            f"{provider} answered \"Not Found\" at {called}, and at {v1}{path} too. Check that the endpoint is the "
+            f"server's OpenAI API base URL and that \"{model}\" is a model it serves, then try again."
+        )
+    else:
+        # The /v1 route exists, so its answer is the one that says what is wrong.
+        message = (
+            f"{called} answered \"Not Found\". With /v1 added ({v1}), it answered: "
+            f"{_json_body(retried).get('message') or 'an error'}"
+        )
+    content["message"] = message
+    return JSONResponse(status_code=response.status_code, content=content)
+
+
 def _response_text(response: object) -> str:
     """Readable text from a LangChain response, for a user-facing message.
 
@@ -1306,7 +1390,10 @@ async def llm_health_check(request: Request, llm_configs: list[dict] = Body(...)
     for llm_config in llm_configs:
         response = await _settings_refusal("llm", llm_config) or await perform_llm_health_check(llm_config, logger)
         if response.status_code != 200:
-            return response
+            # Nothing here saves a corrected endpoint, so a check that passes with /v1 still fails, naming the URL.
+            return await _with_v1_endpoint(
+                "llm", llm_config, response, lambda config: perform_llm_health_check(config, logger),
+            )
         await _probe_local_endpoint(llm_config, logger)
 
     return JSONResponse(
@@ -1749,7 +1836,9 @@ async def embedding_health_check(request: Request, embedding_configs: list[dict]
         if _is_upstream_failure(e):
             config = _chosen_embedding_config(embedding_configs)
             model = (config.get("configuration") or {}).get("model") or ""
-            return await _model_setup_failed_response("embedding model", config, model, e)
+            return await _with_v1_endpoint(
+                "embedding", config, await _model_setup_failed_response("embedding model", config, model, e), None,
+            )
         error_msg = EMBEDDING_UNAVAILABLE_MESSAGE
         return JSONResponse(
             status_code=500,
@@ -2944,6 +3033,8 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
     """Health check endpoint to validate the health of the application."""
 
     logger = request.app.container.logger()
+    # The caller saves the endpoint the check returns (Node's add and edit), so a missing /v1 may be fixed for it.
+    save_corrected = model_config.pop("correctEndpoint", False) is True
     try:
         logger.info(f"Health check endpoint called for {model_type}")
 
@@ -2966,7 +3057,11 @@ async def health_check(request: Request, model_type: str, model_config: dict = B
                     "timestamp": get_epoch_timestamp_in_ms(),
                 },
             )
-        return await checker(request, model_config, logger)
+        response = await checker(request, model_config, logger)
+        return await _with_v1_endpoint(
+            model_type, model_config, response, lambda config: checker(request, config, logger),
+            save_corrected=save_corrected,
+        )
 
     except Exception as e:
         logger.error("Health check failed: %s", type(e).__name__, exc_info=True)
