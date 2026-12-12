@@ -768,6 +768,9 @@ async def automatic_timeline_search(
     )
 
 
+_SCOPE_NOT_READY_STATUS = "code_vector_scope_not_ready"      # ``Status.CODE_VECTOR_SCOPE_NOT_READY``: the search API's refusal of a scope still being prepared
+
+
 async def timeline_search_response(
     search: Callable[[dict[str, int] | None, int], Awaitable[dict[str, Any] | None]],
     *,
@@ -817,6 +820,11 @@ async def timeline_search_response(
             period_limit=period_limit, on_whole_span=whole.append,
         )
     span_answer = whole[0] if whole and isinstance(whole[0], dict) else None
+    # A code-summary scope that is not ready is refused for the request, as a plain search refuses it, whichever periods happened to run
+    # before the marker was set and whatever the others found: a timeline of mixed periods would be an answer in part.
+    refused = next((r for r in responses if r.get("status") == _SCOPE_NOT_READY_STATUS), None)
+    if refused is not None:
+        return refused
     found = isinstance(collected, _Collected) and any(h.results for h in collected.hits)
     if not found and not any(r.get("status_code", 200) == 200 for r in responses):
         # A failure wins over "no accessible records": a 404 from any search

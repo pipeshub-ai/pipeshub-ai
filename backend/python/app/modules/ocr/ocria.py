@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
 from app.modules.ocr.provider import OcrBackendError
-from app.modules.ocr.render import page_images
+from app.modules.ocr.render import RenderRefused, page_images
 from app.modules.ocr.result import (
     OcrIdentity,
     OcrLine,
@@ -141,6 +141,7 @@ def ocria_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, dead
         raise OcrBackendError("the LiteParse runtime for OCRia-nano-1 is not installed")
     pages: list[OcrPage] = []
     failed: list[int] = []
+    refused: list[tuple[int, str]] = []
     numbers: list[int] = []
     images: list[tuple[object, int]] = []
 
@@ -182,15 +183,18 @@ def ocria_pages(pdf: bytes, page_numbers: Sequence[int], limits: OcrLimits, dead
     # At most BATCH_PAGES rendered pages are held at once: a 300-page scan at the pixel cap would otherwise keep
     # gigabytes of pixels until the PDF for LiteParse is written.
     for number, image, dpi in page_images(pdf, page_numbers, limits, deadline_s):
-        if image is None:
+        if isinstance(image, RenderRefused):
             failed.append(number)
-            continue
-        numbers.append(number)
-        images.append((image, dpi))
-        if len(images) >= BATCH_PAGES:
-            read_batch()
+            refused.append((number, image.reason))
+        elif image is None:
+            failed.append(number)
+        else:
+            numbers.append(number)
+            images.append((image, dpi))
+            if len(images) >= BATCH_PAGES:
+                read_batch()
     read_batch()
-    return OcrResult(ocria_identity(), tuple(pages), tuple(sorted(failed)))
+    return OcrResult(ocria_identity(), tuple(pages), tuple(sorted(failed)), tuple(refused))
 
 
 class OcriaProvider:

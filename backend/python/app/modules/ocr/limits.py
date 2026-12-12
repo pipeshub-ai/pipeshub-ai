@@ -15,6 +15,7 @@ MAX_OCR_MPIXELS_ENV: Final = "OCR_MAX_OCR_IMAGE_MPIXELS"
 PAGE_TIMEOUT_ENV: Final = "OCR_PAGE_TIMEOUT_SECONDS"
 DOCUMENT_TIMEOUT_ENV: Final = "OCR_DOCUMENT_TIMEOUT_SECONDS"
 MEMORY_MB_ENV: Final = "OCR_MEMORY_MB"
+RENDER_MEMORY_MB_ENV: Final = "OCR_RENDER_MEMORY_MB"
 JOBS_ENV: Final = "OCR_JOBS"
 LANGUAGES_ENV: Final = "OCR_LANGUAGES"
 MAX_CONCURRENT_ENV: Final = "OCR_MAX_CONCURRENT"
@@ -36,6 +37,9 @@ class OcrLimits:
     document_timeout_s: float = 0.0
     # Address space of each OCR process, in MB; 0 leaves it unlimited.
     memory_mb: int = 3072
+    # The most one page may take in the pdfium process (``render``), in MB; less when the container has less free.
+    # A legal page's images are under ``max_page_mpixels`` together: 50 MP of CMYK JPEG 2000 decodes to about 1 GB.
+    render_memory_mb: int = 1200
     jobs: int = 2
     languages: str = "eng"
     # Documents read by an OCR engine at once in one indexing process. OnnxTR holds about 1 GB while it reads, so 2
@@ -66,11 +70,12 @@ def limits_from_env() -> OcrLimits:
         languages = default.languages
     return OcrLimits(
         max_pages=max(1, env_int(MAX_PAGES_ENV, default.max_pages)),
-        max_page_mpixels=env_float(MAX_PAGE_MPIXELS_ENV, default.max_page_mpixels, low=1.0, high=10_000.0),
+        max_page_mpixels=_page_mpixels(default.max_page_mpixels),
         max_ocr_mpixels=env_float(MAX_OCR_MPIXELS_ENV, default.max_ocr_mpixels, low=0.5, high=100.0),
         page_timeout_s=env_float(PAGE_TIMEOUT_ENV, default.page_timeout_s, low=1.0, high=3600.0),
         document_timeout_s=env_float(DOCUMENT_TIMEOUT_ENV, default.document_timeout_s, low=0.0, high=86_400.0),
         memory_mb=max(0, env_int(MEMORY_MB_ENV, default.memory_mb)),
+        render_memory_mb=min(16_384, max(128, env_int(RENDER_MEMORY_MB_ENV, default.render_memory_mb))),
         jobs=min(16, max(1, env_int(JOBS_ENV, default.jobs))),
         languages=languages,
         max_concurrent=min(8, max(1, env_int(MAX_CONCURRENT_ENV, default.max_concurrent))),
@@ -78,10 +83,40 @@ def limits_from_env() -> OcrLimits:
     )
 
 
+# OCRmyPDF refuses a larger --skip-big, which would fail every text layer.
+MAX_PAGE_MPIXELS: Final = 5000.0
+
+
+def _page_mpixels(default: float) -> float:
+    import math
+    import os
+
+    value = env_float(MAX_PAGE_MPIXELS_ENV, default, low=1.0, high=MAX_PAGE_MPIXELS)
+    try:
+        asked = float(os.getenv(MAX_PAGE_MPIXELS_ENV) or default)
+    except ValueError:
+        asked = default
+    if math.isfinite(asked) and asked > MAX_PAGE_MPIXELS:  # a non-finite setting is the default, not a clamp
+        from app.utils.logging_fields import log_once
+
+        if log_once("ocr.limits.max_page_mpixels"):
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "ocr.limit_clamped", extra={"setting": MAX_PAGE_MPIXELS_ENV, "value": MAX_PAGE_MPIXELS},
+            )
+    return value
+
+
 _SET_LIMIT_AND_EXEC: Final = (
     "import os, resource, sys\n"
     "limit = int(sys.argv[1])\n"
     "resource.setrlimit(resource.RLIMIT_AS, (limit, limit))\n"
+    # Tesseract and OCRmyPDF read untrusted files: the kernel's first choice when memory runs out, before the worker.
+    "try:\n"
+    "    open('/proc/self/oom_score_adj', 'w').write('1000')\n"
+    "except OSError:\n"
+    "    pass\n"
     "os.execvp(sys.argv[2], sys.argv[2:])\n"
 )
 

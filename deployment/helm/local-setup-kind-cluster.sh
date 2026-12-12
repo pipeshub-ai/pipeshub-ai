@@ -10,6 +10,8 @@ RELEASE_NAME="${RELEASE_NAME:-pipeshub-ai}"
 NAMESPACE="${NAMESPACE:-pipeshub-local}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHART_DIR="${SCRIPT_DIR}/pipeshub-ai"
+# shellcheck source=scripts/wait-for-release.sh
+source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 
 # Customization knobs (all overridable from the environment):
 #   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:latest.
@@ -316,12 +318,7 @@ helm upgrade --install "${RELEASE_NAME}" "${CHART_DIR}" \
   --set replicaCount=0
 
 echo "Waiting for infrastructure services to become ready..."
-kubectl rollout status deployment/"${RELEASE_NAME}"-mongodb -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-redis-master -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-kafka -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-zookeeper -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-neo4j -n "${NAMESPACE}" --timeout=15m
-kubectl rollout status statefulset/"${RELEASE_NAME}"-qdrant -n "${NAMESPACE}" --timeout=15m
+wait_for_release_infra "${RELEASE_NAME}" "${NAMESPACE}" 15m
 
 echo "Infrastructure is ready. Deploying app (replicas = 1)..."
 kubectl delete pod -n "${NAMESPACE}" -l "app.kubernetes.io/instance=${RELEASE_NAME},app.kubernetes.io/component=main" --ignore-not-found >/dev/null 2>&1 || true

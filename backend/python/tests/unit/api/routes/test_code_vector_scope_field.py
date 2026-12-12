@@ -161,6 +161,7 @@ async def test_the_assistant_chat_route_puts_the_flag_in_the_turn_dict() -> None
         # The route reads the org's AI mode before it builds the model; this test is about the turn dict, so cloud.
         with cloud_mode(), patch("app.api.routes.chatbot.get_llm_for_chat",
                    new=AsyncMock(return_value=(MagicMock(), {"provider": "openai", "isMultimodal": False}, {}))), \
+                patch("app.api.routes.chatbot.symbol_units_marked", new=AsyncMock(return_value=True)), \
                 patch("app.api.routes.chatbot.run_chat_stream", side_effect=fake_run_chat_stream):
             [c async for c in _generate_chat_stream_via_agent_loop(request, ChatQuery(query="hi", codeVectorScope=scope), AsyncMock(), graph, AsyncMock())]
         assert seen["codeVectorScope"] == scope

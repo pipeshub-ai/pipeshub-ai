@@ -16,6 +16,7 @@ import re
 import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -184,9 +185,14 @@ async def _digest(w: W) -> str:
 
 async def _connect(mp: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
     try:
-        return await connect_neo4j(log, mp)
+        g = await connect_neo4j(log, mp)
     except Exception as exc:
         backend_unavailable("neo4j", exc)
+    # connect_neo4j hands the provider a bare MagicMock as its config service, which cannot be awaited: the listing's flag reads
+    # (`_kh_listing_state_ready`) raised TypeError and logged a failure every minute. An awaitable service with no flag set is what a
+    # store that was never stamped has, and the listing derives its state per request, as it did.
+    g.config_service = MagicMock(get_config=AsyncMock(return_value=None))
+    return g
 
 
 # Seeding the 6,200-record world takes seconds, so the tests that only read it share one (`w`). A test that writes to the world (a stamp,
@@ -235,8 +241,16 @@ def bfs(w, start, d) -> dict[str, int]:
     return seen
 
 
+def service(w) -> KnowledgeHubService:
+    """The listing service as the API builds it, with the key that signs cursors: without one a caller pages by number, and every page re-reads
+    all the pages before it (``MAX_PAGE_WALK``), so a listing of N pages costs N(N+1)/2 page queries."""
+    config = MagicMock()
+    config.get_config = AsyncMock(return_value={"scopedJwtSecret": "tool-bounds-test-secret"})
+    return KnowledgeHubService(log, w.g, config)
+
+
 async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
-    svc = KnowledgeHubService(log, w.g)
+    svc = service(w)
     out, cursor = [], None
     pages = 0
     while True:
@@ -248,8 +262,22 @@ async def nodes(w, start, ptype, **kw) -> tuple[list[Any], int, Any]:
         cursor = r.pagination.nextCursor
         if not r.pagination.hasNext or pages > 100:
             return out, pages, r
-        if not cursor:
-            kw = {**kw, "page": pages + 1}  # no cursor secret in this harness: page by number
+        assert cursor, "a listing with a next page hands out a cursor"
+
+
+async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeypatch) -> None:
+    """A walk by cursor reads each page once. By page number every page re-reads the ones before it, so the 6,200 rows of this world took 528
+    page queries for 32 pages (127 s on Neo4j) and the tests that list them timed out in CI."""
+    calls = []
+    real = w.g.get_knowledge_hub_connector_page_v3
+
+    async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        calls.append(1)
+        return await real(*a, **k)
+    monkeypatch.setattr(w.g, "get_knowledge_hub_connector_page_v3", counted)
+    items, pages, _ = await nodes(w, w.app, "app", flattened=True, depth=3, limit=1000)
+    assert pages > 3 and len(items) > 6000, (pages, len(items))
+    assert len(calls) <= 2 * pages, (len(calls), pages)
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])

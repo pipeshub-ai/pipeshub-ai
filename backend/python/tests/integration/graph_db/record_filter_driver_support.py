@@ -242,7 +242,7 @@ def _path_world(path: str, n: int, legal: set[int], seed: int, *, mixed_ids: boo
     if path == "space":
         w.grants.append({"kind": "space", "user": rp.MEI, "space": rp.SPACE})
     for j in range(n):
-        rid = f"{('A-b', 'a_B', 'a.b', 'B-a', 'b B')[j % 5]}-{path}-{seed}-{j}" if mixed_ids else f"rf-{path}-{seed}-{j}"
+        rid = f"{('A-b', 'a_B', 'a.b', 'B-a', 'b-B')[j % 5]}-{path}-{seed}-{j}" if mixed_ids else f"rf-{path}-{seed}-{j}"
         rec = {"id": rid, "org": rp.ORG, "recordType": "FILE", "created": 1000 + 100 * j, "updated": 1000 + 100 * j,
                "extension": "pdf", "mimeType": "application/pdf", "vrid": f"v-{rid}"}
         if j in legal:
@@ -268,7 +268,7 @@ async def check_narrow_searches_by_access_path(store: Store, sizes: tuple[int, .
         for n in sizes:
             for seed in range(2):
                 rng = random.Random(1000 * n + seed)
-                w = _path_world(path, n, set(rng.sample(range(n), rng.randint(1, max(1, n // 4)))), seed)
+                w = _path_world(path, n, set(rng.sample(range(n), rng.randint(1, max(1, n // 4)))), seed, mixed_ids=True)
                 await store.load(w)
                 with store.scope(rp.ORG):
                     window = {"source_created_after_ms": 1000 + 100 * (n - 1) - 50}      # the last record only

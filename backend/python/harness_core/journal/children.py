@@ -291,8 +291,12 @@ def run_workspace(spec: RunSpec, session_id: str) -> str | None:
     if WORKSPACE_MOUNT in _str_list(_pipeshub(spec).get("mounts")):
         audience = _pipeshub(spec).get("audience")
         collaborator = isinstance(audience, dict) and audience.get("sessionRole") == "collaborator"
+        # A run whose host pinned its history works in its asker's own workspace, the owner's too (Node's
+        # ``principalWorkspaceId``; ``RunContext.workspace_id``): its children merge back there.
+        history = _pipeshub(spec).get("history")
+        pinned = isinstance(history, dict) and history.get("earlierTurns") == "pinned"
         actor = spec.principal_ref.removeprefix("p_")
-        return principal_workspace_id(session_id, actor, collaborator=collaborator)
+        return principal_workspace_id(session_id, actor, collaborator=collaborator or pinned)
     return None
 
 

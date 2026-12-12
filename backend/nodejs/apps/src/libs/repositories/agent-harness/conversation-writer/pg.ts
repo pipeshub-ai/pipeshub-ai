@@ -34,7 +34,8 @@ import type {
 import { isAnswerRow } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields } from './mongo';
+import { runFailureFields, withHostFields } from './mongo';
+import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
   HarnessRun,
@@ -70,6 +71,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     accounted?: AccountedConversation,
   ): Promise<string> {
     const message: NewMessage = {
+      // The host's first: a field the harness writes itself is never the host's to set.
+      ...((turn.hostFields ?? {}) as Partial<NewMessage>),
       ...buildUserQueryMessage(
         turn.query,
         turn.appliedFilters,
@@ -181,10 +184,13 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         tx,
         accounted,
         [
-          buildAIFailureResponseMessage(
-            transcript.message,
-            transcript.parts as IMessagePart[] | undefined,
-            runFailureFields(run.runId, transcript),
+          withHostFields(
+            run,
+            buildAIFailureResponseMessage(
+              transcript.message,
+              transcript.parts as IMessagePart[] | undefined,
+              runFailureFields(run.runId, transcript),
+            ),
           ),
         ],
         failed(transcript.message, transcript.code),
@@ -192,17 +198,16 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       return true;
     }
     // The legacy stream persisted each question card before the answer.
-    const questions = transcript.questions.map(
-      (question) =>
-        ({
-          messageType: 'tool_call',
-          content: '',
-          tools: [
-            { toolName: 'ask_user_question', toolResult: question.toolData },
-          ],
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }) as unknown as IMessage,
+    const questions = transcript.questions.map((question) =>
+      withHostFields(run, {
+        messageType: 'tool_call',
+        content: '',
+        tools: [
+          { toolName: 'ask_user_question', toolResult: question.toolData },
+        ],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as unknown as IMessage),
     );
     return this.saveAnswer(
       run,
@@ -264,6 +269,11 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
       });
+      // A turn whose host pinned it: the host's fields, as its own routes store them.
+      Object.assign(
+        answer,
+        hostRowFields(run, answer as unknown as Record<string, unknown>, label),
+      );
     }
     const change = classifiedFailureChange(data);
     await appendAccountedPg(

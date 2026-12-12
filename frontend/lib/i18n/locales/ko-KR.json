@@ -8652,10 +8652,6 @@
       "apps": "앱에서 시작",
       "none": "읽을 수 있는 항목 중 일치하는 것이 없습니다.",
       "searchFailed": "검색을 완료하지 못했습니다.",
-      "related": "관련 항목",
-      "relatedLoading": "이웃 항목을 찾는 중…",
-      "relatedFailed": "이웃 항목을 불러오지 못했습니다.",
-      "relatedEmpty": "한 단계 거리에 읽을 수 있는 다른 항목이 없습니다.",
       "open": "그래프에서 열기",
       "group": {
         "in": "들어오는 링크",
@@ -8681,8 +8677,7 @@
         "team": "팀",
         "group": "그룹",
         "role": "역할"
-      },
-      "retry": "다시 시도"
+      }
     }
   },
   "accessNotice": {
@@ -9619,6 +9614,7 @@
       "files_one": "파일 {{count}}개 편집",
       "files_other": "파일 {{count}}개 편집",
       "askedYou": "질문함",
+      "askedName": "{{name}}님에게 질문함",
       "approvals_one": "승인 {{count}}건",
       "approvals_other": "승인 {{count}}건",
       "costSoFar": "지금까지 {{cost}}"

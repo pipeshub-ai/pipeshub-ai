@@ -55,6 +55,7 @@ import {
   LOOP_EXECUTOR,
   MCP_CARRIED_PINS_FEATURE,
   MCP_FIRST_USE_FEATURE,
+  PINNED_HISTORY_FEATURE,
   PinnedRunSpec,
   pinsDescriptors,
   pinsKnowledgeSelection,
@@ -1239,6 +1240,11 @@ export function childRunDocument(
       ? { attribution: { ...parent.attribution } }
       : {}),
     ...(parent.agentKey !== undefined ? { agentKey: parent.agentKey } : {}),
+    // A group chat turn's child is its asker's alone, as the turn is (`HarnessRun.askerOnly`).
+    ...(parent.askerOnly === true ||
+    (parent.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE)
+      ? { askerOnly: true as const }
+      : {}),
     userMessageKey: `child:${subject.childRunId}`,
     idempotencyKey: runKeys.digest(
       parent.orgId,

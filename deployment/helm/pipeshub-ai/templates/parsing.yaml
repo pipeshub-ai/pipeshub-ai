@@ -12,33 +12,27 @@ uvicorn's shutdown with the in-flight bound, inside which a parse still running 
 the answer window, then the join of cut parses, then Docling's stop. The three times must fit the grace period; an extraEnv
 entry of the same name replaces the chart's value and is the one that is checked. Whole seconds only.
 */ -}}
-{{- $drain := .Values.parsing.drain | default dict }}
+{{- $settings := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
 {{- $grace := int .Values.parsing.terminationGracePeriodSeconds }}
 {{- $unwindJoin := 20 }}
 {{- $doclingStop := 10 }}
 {{- /* CANCEL_CLEANUP_WAIT_S (5) plus DRAIN_BOUND_MARGIN_SECONDS (5) of the service, kept inside the in-flight bound. */ -}}
 {{- $cancelCleanup := 10 }}
-{{- $extra := dict }}
-{{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
 {{- /* A drain entry with a blank value is "not set": it is neither checked nor rendered, so the chart's value stands. */}}
-{{- range .Values.parsing.extraEnv }}
-{{- $v := toString .value }}
-{{- if not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>"))) }}{{- $_ := set $extra .name $v }}{{- end }}
-{{- end }}
-{{- $delayRaw := ternary (get $extra "PARSING_DRAIN_DELAY_SECONDS") (toString $drain.delaySeconds) (hasKey $extra "PARSING_DRAIN_DELAY_SECONDS") }}
-{{- /* An empty or null delay is "not set": the chart picks 10 s, or less when the grace period leaves no room for more
-(down to 0, the earlier behaviour), so that an upgrade that did not touch the setting still renders. */}}
-{{- if or (eq $delayRaw "") (eq $delayRaw "<nil>") }}
-{{- $delayRaw = toString (max 0 (min 10 (sub $grace 45))) }}
+{{- $overridden := $settings.overridden | default list }}
+{{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
+{{- $delayRaw := $settings.delay }}
+{{- /* An empty delay is "not set": the chart picks the time the Service may still route to the pod, or less when the
+grace period leaves no room for it (pipeshub-ai.parsingDrainSettings). */}}
+{{- if eq $delayRaw "" }}
+{{- $delayRaw = toString (int $settings.default) }}
 {{- else if not (regexMatch "^[0-9]+$" $delayRaw) }}
 {{- fail (printf "parsing.drain.delaySeconds (or the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv) must be a whole number of seconds, 0 or more, or empty; got %q" $delayRaw) }}
 {{- end }}
 {{- $delay := int $delayRaw }}
-{{- $inflightRaw := ternary (get $extra "PARSING_DRAIN_INFLIGHT_SECONDS") (toString $drain.inflightSeconds) (hasKey $extra "PARSING_DRAIN_INFLIGHT_SECONDS") }}
-{{- $answerRaw := ternary (get $extra "PARSING_DRAIN_ANSWER_SECONDS") (toString $drain.answerSeconds) (hasKey $extra "PARSING_DRAIN_ANSWER_SECONDS") }}
-{{- /* An empty or null value means "computed". */}}
-{{- if or (eq $inflightRaw "") (eq $inflightRaw "<nil>") }}{{ $inflightRaw = "" }}{{ end }}
-{{- if or (eq $answerRaw "") (eq $answerRaw "<nil>") }}{{ $answerRaw = "" }}{{ end }}
+{{- /* An empty value means "computed". */}}
+{{- $inflightRaw := $settings.inflight }}
+{{- $answerRaw := $settings.answer }}
 {{- range $label, $raw := dict "parsing.drain.inflightSeconds" $inflightRaw "parsing.drain.answerSeconds" $answerRaw }}
 {{- if and (ne $raw "") (not (regexMatch "^[0-9]+$" $raw)) }}
 {{- fail (printf "%s must be a whole number of seconds, 0 or more, or empty; got %q" $label $raw) }}
@@ -125,15 +119,15 @@ spec:
               value: {{ .Values.parsing.maxConcurrent | quote }}
             {{- end }}
             {{- /* Hand-off at shutdown: one order, checked above. */}}
-            {{- if not (hasKey $extra "PARSING_DRAIN_DELAY_SECONDS") }}
+            {{- if not (has "PARSING_DRAIN_DELAY_SECONDS" $overridden) }}
             - name: PARSING_DRAIN_DELAY_SECONDS
               value: {{ $delay | quote }}
             {{- end }}
-            {{- if and (not $legacy) (not (hasKey $extra "PARSING_DRAIN_INFLIGHT_SECONDS")) }}
+            {{- if and (not $legacy) (not (has "PARSING_DRAIN_INFLIGHT_SECONDS" $overridden)) }}
             - name: PARSING_DRAIN_INFLIGHT_SECONDS
               value: {{ $inflight | quote }}
             {{- end }}
-            {{- if not (hasKey $extra "PARSING_DRAIN_ANSWER_SECONDS") }}
+            {{- if not (has "PARSING_DRAIN_ANSWER_SECONDS" $overridden) }}
             # A parse still running when the answer window ends is answered "stopping, send it again" instead of being
             # cut when the pod is killed.
             - name: PARSING_DRAIN_ANSWER_SECONDS
