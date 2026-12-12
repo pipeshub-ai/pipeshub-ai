@@ -183,6 +183,17 @@ class SyncPoint(ISyncPoint):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: Dict[str, Any], encrypt_fields: Optional[List[str]] = None) -> Dict[str, Any]:
         return await self.create_sync_point(sync_point_key, sync_point_data, encrypt_fields)
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict[str, Any], sync_point_data: dict[str, Any]) -> bool:
+        """Compare-and-set: write ``sync_point_data`` only if every ``expected`` field of the stored point still holds
+        its value (``None`` matches a missing field). False when it does not, or the point does not exist yet (create it
+        with ``update_sync_point`` first). A ``None`` in the data removes that field."""
+        # This path does not go through ``create_sync_point``, so it skips that method's ``settle_listings(hold=True)``.
+        # That is harmless for the point it exists for (the GitLab deleted-item check's state), which holds no listing
+        # judgement: nothing here is a listing to settle. Do not use it for a point that does.
+        full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.update_sync_point_if(full_sync_point_key, expected, sync_point_data)
+
     async def delete_sync_point(self, sync_point_key: str) -> Dict[str, Any]:
         full_sync_point_key = self._get_full_sync_point_key(sync_point_key)
 

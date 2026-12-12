@@ -14347,8 +14347,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -14818,8 +14823,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15232,8 +15242,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -15508,8 +15523,13 @@ components:
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
             In chat, `summary` runs the turn on the legacy chat loop, so it does not take the durable chat path; `units` and
-            leaving it out route the turn as before. Points indexed before block types were recorded carry no block type and are
-            not matched under `summary` until the record is indexed again.
+            leaving it out route the turn as before.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         toolApproval:
           $ref: '#/components/schemas/ToolApprovalAnswer'
         runId:
@@ -17472,8 +17492,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
     RetrieveChunk:
       type: object
       required: [id, text, record, citation]
@@ -17677,8 +17701,12 @@ components:
             it are not matched. Other records are searched the same either way, and what you may
             read does not change: the option only narrows the search. It applies to the semantic
             search, not to keyword (grep) or knowledge-graph results.
-            Points indexed before block types were recorded carry no block type and are not matched under `summary` until the
-            record is indexed again.
+            Until the code files already indexed have been prepared for it (a one-time job the indexing service runs after an upgrade),
+            `summary` is refused rather than answered in part: `/search` and `/retrieve` and the non-streaming chat routes answer 422 with
+            a message, and a chat stream ends with an error frame whose `code` is `code_vector_scope_not_ready`. Search without the option
+            meanwhile. Text points of a code file written before block types were recorded are also left out
+            of a `summary` search. Indexing the record again does not bring them back, because a block whose content
+            is unchanged keeps its points: they come back only if that record's points are deleted before it is indexed again, or if the deployment keeps the old copy served while a re-index writes a new one (`INDEXING_KEEP_OLD_COPY`), which writes every point afresh.
         timeline:
           type: string
           enum: [created, modified, 'off']
@@ -23886,6 +23914,13 @@ components:
       type: string
       enum: [llm, embedding, ocr, slm, reasoning, multiModal, imageGeneration, tts, stt, decision]
       description: Type of AI model
+    SavableModelType:
+      type: string
+      enum: [llm, embedding, imageGeneration, tts, stt, decision]
+      description: |
+        Type a model can be added or edited as: the types the AI service can health-check.
+        Stored models of the other model types can still be read and deleted. Making a non-default
+        one the default answers 400 and leaves the default unchanged, because that runs the health check.
     AIModelProviderConfig:
       type: object
       additionalProperties: false
@@ -25581,7 +25616,7 @@ components:
         - configuration
       properties:
         modelType:
-          $ref: '#/components/schemas/ModelType'
+          $ref: '#/components/schemas/SavableModelType'
         provider:
           type: string
           minLength: 1
@@ -31713,6 +31748,15 @@ components:
         isCurrentUser:
           type: boolean
           description: True for the caller.
+        linked:
+          type: boolean
+          description: |
+            False for a member of the caller's organization listed after the people linked to readable records
+            (only with `members=true`). It says what the lookup checked, not what a filter on them will find:
+            with a name in `q`, none of the people the lookup found on readable records in this scope is this
+            member (by id or email); with an empty `q`, none of the recent records the lookup read links them. A filter on them can still match an older
+            record, or a record linked to another person with their email. The caller's own row on an empty `q`
+            is always true.
     EntityCapabilities:
       type: object
       description: Which entity lookups the caller is served; see `GET /search/entities/capabilities`.
@@ -32106,7 +32150,95 @@ components:
             type: string
           reason:
             type: string
-            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota]
+            enum: [ignored, too_large, invalid_path, too_many_files, hash_mismatch, binary, user_quota, insufficient_space]
+    LocalRepoRefusal:
+      type: object
+      description: |
+        A refusal of the Local Repository API. `detail.reasonCode` names the limit or condition and `error.reasonCode` repeats it in the
+        envelope the other routes use, so one key reads the same whichever layer refused. A repository whose stored state is damaged is refused with `409` and
+        `state_unreadable` on every route; one written by a newer release of the server (a rolling upgrade) is refused with `503`, `Retry-After` and
+        `state_newer_release`, and nothing is changed. `GET /local-repos` lists either with `state: unreadable` and the same `error` and `reasonCode`, and
+        `DELETE` removes a damaged one.
+      properties:
+        detail:
+          type: object
+          properties:
+            reasonCode:
+              type: string
+              enum: [body_too_large, too_many_entries, batch_too_large, repository_busy, graph_unavailable, disk_full, state_unreadable, state_newer_release, repository_deleting, repository_limit]
+            message:
+              type: string
+            limit:
+              type: integer
+              description: With `too_many_entries`, the most entries one call may hold.
+            maxBodyBytes:
+              type: integer
+              description: With `body_too_large`, the request body limit.
+            maxBatchFiles:
+              type: integer
+              description: With `batch_too_large`.
+            maxBatchBytes:
+              type: integer
+              description: With `batch_too_large`.
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            reasonCode:
+              type: string
+    LocalRepoCommit:
+      type: object
+      description: |
+        The state of the build that publishes the pushed files. A commit returns at once with an `epoch`; the files are published when
+        `committedEpoch` reaches it. While `epoch` is above `committedEpoch`, the status `state` is `syncing` (or `failed`), never `ready`.
+      properties:
+        state:
+          type: string
+          enum: [idle, queued, building, failed]
+        epoch:
+          type: integer
+          description: The newest commit asked for.
+        committedEpoch:
+          type: integer
+          description: The newest commit published.
+        reason:
+          type: string
+          nullable: true
+          description: Why the build failed (`staged_bytes_missing`, `insufficient_space`, an error class).
+        heartbeatAt:
+          type: integer
+          nullable: true
+          description: Milliseconds since the epoch of the build's last sign of life.
+        progress:
+          type: object
+          properties:
+            done:
+              type: integer
+            total:
+              type: integer
+    LocalRepoBudget:
+      type: object
+      description: What a push may still take from the volume, and the terms it is made of.
+      properties:
+        available:
+          type: integer
+          description: Bytes the volume has free for this service.
+        held:
+          type: integer
+          description: Bytes every repository of the server holds on disk.
+        reserve:
+          type: integer
+          description: What is kept for the other writers of the volume and for the largest step that must not fail.
+        budget:
+          type: integer
+          description: '`available` plus what this repository already holds, less `reserve`.'
+        terms:
+          type: object
+          additionalProperties: true
+          description: How the reserve was derived (`others`, `swing`, `growthBytesPerSecond`, `remainingSeconds`, `largestStep`, `source`, `ownHeld`).
     LocalRepoStatus:
       type: object
       properties:
@@ -32118,7 +32250,9 @@ components:
           type: string
         state:
           type: string
-          enum: [empty, syncing, indexing, ready, failed, stuck]
+          enum: [empty, syncing, indexing, ready, failed, stuck, unreadable, unavailable]
+        commit:
+          $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
           description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
@@ -32138,7 +32272,11 @@ components:
                 description: The reason stored for the record; null when none was stored. Some processing stages store the error's own text.
         error:
           type: string
-          description: Why the state is `failed` or `stuck`.
+          description: Why the state is `failed`, `stuck`, `unreadable` or `unavailable`.
+        reasonCode:
+          type: string
+          enum: [state_unreadable, state_newer_release, repository_busy, graph_unavailable]
+          description: Present when the state is `unreadable` (`state_unreadable` when the stored state is damaged, `state_newer_release` when a newer release of the server wrote it) or `unavailable` (`repository_busy` when another request is changing it, `graph_unavailable` when its connector could not be read just now). In the list, such a repository has only `repoKey`, `state`, `error` and `reasonCode`; `DELETE` removes a damaged one.
         generation:
           type: integer
         syncedGeneration:
@@ -32199,6 +32337,25 @@ components:
                   type: integer
                 maxUserBytes:
                   type: integer
+                maxBodyBytes:
+                  type: integer
+                  description: The most one request body may hold. A client sizes its calls to it.
+                maxPathBytes:
+                  type: integer
+                manifestPageSize:
+                  type: integer
+                  description: |
+                    An estimate of the number of manifest entries a page can carry: sized so the body fits in the worst-case encoding, and, once the
+                    repository has timing samples, bounded by its mean measured cost per entry (a mean, not an upper bound: a call that runs past its
+                    time stops early and reports how many entries it judged, and the client sends the rest again). A client may send more when its
+                    own encoded body fits `maxBodyBytes`.
+                manifestPageSource:
+                  type: string
+                  enum: [body, time]
+                diffSecondsPerEntry:
+                  type: number
+            budget:
+              $ref: '#/components/schemas/LocalRepoBudget'
   responses:
     LicenseUnauthorized:
       description: Unauthorized - Valid bearer token required
@@ -41660,6 +41817,9 @@ paths:
         `page=0` and `limit=0` pass the route's validation; the connector service then refuses
         them and Node reports that as `400` `Failed to get users`. Query parameters other than
         `page`, `limit` and `search` are ignored.
+
+        The `email` field is omitted from every user when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: listUsersGraph
       security:
         - bearerAuth: []
@@ -41724,7 +41884,7 @@ paths:
                     items:
                       type: object
                       additionalProperties: false
-                      required: [id, _key, _id, userId, email, name, isActive]
+                      required: [id, _key, _id, userId, name, isActive]
                       properties:
                         id:
                           type: string
@@ -41742,6 +41902,7 @@ paths:
                           description: The MongoDB user id
                         email:
                           type: string
+                          description: Omitted when the `HIDE_EMAIL` environment variable is `true`
                         name:
                           type: string
                           description: Full name; empty for an invited user who has not set one
@@ -47215,6 +47376,9 @@ paths:
 
         A `page` or `limit` below 1, a `limit` above 100 or a non-numeric value is answered
         `400`, and a fractional value is truncated (`1.5` reads as `1`). Query parameters not listed here are dropped.
+
+        The `email` field is omitted from every member when the `HIDE_EMAIL` environment variable
+        is set to `true`, as it is from `GET /users/{id}`.
       operationId: getUsersInGroup
       security:
         - bearerAuth: []
@@ -79408,11 +79572,29 @@ paths:
         '403':
           description: The token lacks the required scope
         '409':
-          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`)
+          description: The repository is being deleted, or the user already has the most repositories one person may keep (`limits.maxReposPerUser`), or its stored state is damaged (`state_unreadable`). The refusal names which in `detail.reasonCode` (`repository_deleting`, `repository_limit`, `state_unreadable`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: A newer release of the server wrote this repository (`state_newer_release`); nothing was changed. Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '411':
           description: The request has no Content-Length (a chunked body)
         '413':
-          description: The request body is over the size limit
+          description: The request body is over the size limit (`detail.reasonCode` is `body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '422':
           description: The body names a field this API does not accept, or the name has markup, control or format characters
     get:
@@ -79422,7 +79604,7 @@ paths:
       description: |
         `state` is `empty` (nothing committed), `syncing`, `indexing`, `ready` (searchable; when some files failed to index, `note` says so, `indexing.failed` counts every one and `failedFiles` lists at most 50 with their reasons), `failed` or `stuck` (the commit is
         more than two minutes old and no sync is running; commit again). Polling also restarts a sync that was
-        coalesced with a newer commit.
+        coalesced with a newer commit. `commit` is the state of the build that publishes the pushed files; while it is pending `state` is `syncing`.
       operationId: getLocalRepo
       security:
         - bearerAuth: []
@@ -79440,8 +79622,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user, or one outside the token's connection limit
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '503':
-          description: The repository's connector or its failed files could not be read from the graph just now; try again
+          description: Another request is changing this repository (`repository_busy`), a newer release of the server wrote it (`state_newer_release`), or the repository's connector or its failed files could not be read from the graph just now (`graph_unavailable`). Every cause answers with the `LocalRepoRefusal` body and a `Retry-After`; retry after it.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
     delete:
       tags:
         - Local Repositories
@@ -79472,6 +79668,12 @@ paths:
       description: |
         Returns the paths to upload. With `complete: true` the server deletes every path the list leaves out;
         `deleted` removes paths explicitly (a rename is a deleted path plus a new one).
+
+        A client that can send the rest of a page again sets `resumable: true`: the server then stops at its time budget (counted from the arrival
+        of the request) and reports how many deletions were applied (`deletedProcessed`) and how many entries it judged (`processed`); the
+        client sends the entries from `processed` on again, and the deletions from `deletedProcessed` on again (a page can stop in its deletions with
+        `processed: 0`); it repeats until both lists are consumed. The server stops early only when `resumable` is true and `complete` is false: a page
+        with `complete: true` is always judged whole, whatever `resumable` says, and so is any page without `resumable`.
       operationId: diffLocalRepoManifest
       security:
         - bearerAuth: []
@@ -79503,6 +79705,10 @@ paths:
                 complete:
                   type: boolean
                   default: false
+                resumable:
+                  type: boolean
+                  default: false
+                  description: The client will send the entries the server did not judge again (see `processed`).
                 deleted:
                   type: array
                   items:
@@ -79527,14 +79733,46 @@ paths:
                     type: integer
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+                  processed:
+                    type: integer
+                    description: How many of the page's entries were judged (all of them unless the page was `resumable` and ran out of time).
+                  deletedProcessed:
+                    type: integer
+                    description: How many of the page's `deleted` paths were applied.
         '401':
           description: Unauthorized
         '403':
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
-          description: Too many manifest entries
+          description: Too many manifest entries (`too_many_entries`, with `detail.limit`), or a body over the size limit (`body_too_large`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/files:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -79591,10 +79829,17 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
         '413':
           description: |
-            Two different refusals. A batch over `limits.maxBatchFiles` or `limits.maxBatchBytes`, or a body over the size limit, stores nothing and
-            answers `{ "detail": "..." }`. An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
+            Two different refusals. A batch of more than `limits.maxBatchFiles` files, a batch of several files over `limits.maxBatchBytes` (one
+            file may be larger), or a body over the size limit, stores nothing and answers `{ "detail": { "reasonCode": ..., "message": ... } }`
+            with `reasonCode` `batch_too_large` or `body_too_large` (and `error.reasonCode` repeats it). An upload that would take the user's repositories past `limits.maxUserBytes` stores the files that fit
             and answers with the body below: send the files in `rejected` again only after removing something, and do not commit a repository
             believing that every file arrived.
           content:
@@ -79603,13 +79848,33 @@ paths:
                 type: object
                 properties:
                   detail:
-                    type: string
+                    oneOf:
+                      - type: string
+                      - $ref: '#/components/schemas/LocalRepoRefusal/properties/detail'
+                  error:
+                    $ref: '#/components/schemas/LocalRepoRefusal/properties/error'
                   stored:
                     type: array
                     items:
                       type: string
                   rejected:
                     $ref: '#/components/schemas/LocalRepoRejected'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`; nothing was stored.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '507':
+          description: The server's disk is full (`disk_full`); nothing was stored. A file the volume cannot take without eating into the reserve is `rejected` with `insufficient_space` instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
   /local-repos/{repoKey}/commit:
     parameters:
       - $ref: '#/components/parameters/LocalRepoKey'
@@ -79617,7 +79882,14 @@ paths:
       tags:
         - Local Repositories
       summary: Start indexing the pushed files
-      description: Bumps the repository generation and starts a sync. Safe to call after every burst of changes.
+      description: |
+        Asks for the pushed files to be published as a new generation, and starts a sync once they are. Safe to call after every burst of changes.
+
+        The publishing is a background build: this call waits a short time for a small repository and otherwise answers `202` at once. The
+        reply's `commit.epoch` is the repository's current commit epoch when the reply is made, which is the one this call asked for unless another
+        commit queued a later one meanwhile (then it is that later one); the files of this call are published when `commit.committedEpoch`
+        reaches the epoch it was given, and `state` stays `syncing` until then. A commit made while a build runs gets the next epoch when files were pushed since the build took its snapshot,
+        and otherwise joins it. A build that failed is reported as `failed` with `commit.reason`; commit again to repeat it.
       operationId: commitLocalRepo
       security:
         - bearerAuth: []
@@ -79637,7 +79909,7 @@ paths:
                   description: What the client left out before sending, as a count per reason (`ignored_folder`, `binary`, `too_large`, `linked`, `unreadable`). Shown in the status.
       responses:
         '202':
-          description: Accepted; the current status
+          description: Accepted; the current status, with the `commit` object
           content:
             application/json:
               schema:
@@ -79648,6 +79920,22 @@ paths:
           description: The token lacks the required scope
         '404':
           description: No such repository for this user
+        '409':
+          description: The repository's stored state is damaged (`state_unreadable`); nothing was read or changed. Delete it and push it again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
+        '503':
+          description: Another request is changing this repository (`repository_busy`). Retry after `Retry-After`.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LocalRepoRefusal'
 
   # -------------------- Skills --------------------
   /api-toolsets/validate:
@@ -86523,7 +86811,7 @@ paths:
               required: [modelType, provider, configuration, models]
               properties:
                 modelType:
-                  type: string
+                  $ref: '#/components/schemas/SavableModelType'
                 provider:
                   type: string
                 configuration:
@@ -87059,7 +87347,7 @@ paths:
           in: path
           required: true
           schema:
-            $ref: '#/components/schemas/ModelType'
+            $ref: '#/components/schemas/SavableModelType'
         - name: modelKey
           in: path
           required: true
@@ -101987,16 +102275,34 @@ paths:
         People to pick in an Author filter (or, with `role=editor`, a Last modified by
         filter): those whose name starts with `q`, or whose email is `q`, and who are
         linked by that role to a record the caller can read. With `agentKey`, only
-        records in that agent's knowledge count. The organisation directory is never
-        listed: a name that matches no one and a person linked only to records the
-        caller cannot read both give an empty list. With `connectorIds`, only records
-        in those apps or collections count.
+        records in that agent's knowledge count. With `connectorIds`, only records
+        in those apps or collections count. With `members=true`, active members of the
+        caller's organization that the same name rules match (every member for an empty
+        `q`) follow, by name, marked `linked: false`, until `limit` (for an OAuth app or
+        token, only when it also holds `user:read`); type more of a name to reach a
+        member past `limit`. Service accounts and disabled users are never listed, and a
+        removed member may stay listed for a short while. If the member list cannot be
+        read, the call answers 503. A person who is not a member is listed only through
+        a record the caller can read: a name that matches neither a member nor a person
+        linked to a readable record gives no row, and so does a non-member linked only
+        to records the caller cannot read.
 
-        An empty `q` lists only the caller, marked `isCurrentUser`. Names match by
-        prefix from 3 characters; 2 characters match a whole name only; an exact name
+        An empty `q` lists the caller first, marked `isCurrentUser`, then other people
+        linked by that role to the searchable (indexed) records the caller can read,
+        newest first. A record's time is its last-modified time at the source, else the
+        time it was last updated here (an upload may carry a date its content states);
+        the newest 500 such records count. `limit` counts the whole result, the
+        caller included, so `limit=1` returns the caller alone. A listed person is named
+        by their name; an exact-email search may not find them (no email, or an address
+        that search does not accept). The caller is listed even when no readable record
+        links them. The order uses only records the caller can read. When the database
+        in use cannot list recent records (PostgreSQL today), an empty `q` returns the
+        caller alone. Names match by prefix from 3 characters; 2 characters match a whole name only; an exact name
         or email is preferred over a prefix. The lookup reads the people the name
         matches, never every record the caller can read, under a time limit: a name
         that cannot be checked in time answers 503, and more of the name narrows it.
+        With `members=true`, the members after them are read from the organization's
+        member list.
       operationId: searchPeople
       security:
         - bearerAuth: []
@@ -102045,9 +102351,18 @@ paths:
             type: string
             maxLength: 8000
             pattern: '^[A-Za-z0-9_\-:.,]*$'
+        - name: members
+          in: query
+          required: false
+          description: "`true` also lists the organization's other members after the linked people, marked `linked: false`."
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: The people, the caller first, then by name.
+          description: >-
+            The people, the caller first. With a name in `q`, the rest by name; with an empty
+            `q`, the rest by their newest searchable record the caller can read, newest first.
           content:
             application/json:
               schema:

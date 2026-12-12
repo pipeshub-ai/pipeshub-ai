@@ -619,7 +619,7 @@ class PermissionsMixin(PgBase):
         if org_id != org:
             return AccessibleContainers(scope_connector_ids=scope_set)
         try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             if not user_key:
                 return AccessibleContainers(fallback_reason="user_not_found")
@@ -643,7 +643,7 @@ class PermissionsMixin(PgBase):
     async def get_accessible_connector_types(self, user_id: str, org_id: str) -> list[str]:
         """Types of the apps the user passes the gate for. A failed read widens the search (an empty list), it never narrows it."""
         try:
-            user = await self.get_user_by_user_id(user_id)
+            user = await self.get_user_by_user_id(user_id, org_id=org_id)
             user_key = (user or {}).get("id") or (user or {}).get("_key")
             return _distinct_connector_types(await self.get_gated_apps(user_key, org_id)) if user_key else []
         except Exception as e:
@@ -881,7 +881,7 @@ class PermissionsMixin(PgBase):
         cannot read. A failed read raises, never an answer of None."""
         if org_id != current_org_id():
             return None
-        user = await self.get_user_by_user_id(user_id, raise_on_error=True)
+        user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
         user_key = (user or {}).get("id") or (user or {}).get("_key")
         if not user_key:
             return None
@@ -967,7 +967,7 @@ class PermissionsMixin(PgBase):
                 # A caller that acts on the map must not read another org's binding as "reaches nothing".
                 raise OrgMismatch("the asked org is not the bound org")
             return {}
-        user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+        user = await self.get_user_by_user_id(user_id, raise_on_error=raise_on_error, org_id=org_id)
         user_key = (user or {}).get("id") or (user or {}).get("_key")
         if not user_key:
             return {}
@@ -1010,8 +1010,26 @@ class PermissionsMixin(PgBase):
                 .replace("{limit}", "" if cap is None else f" LIMIT {int(cap) + 1}"), org, wide, kbs, *scope)) if wide or kbs else []
             access_sql.over_cap(cap, len(rows))
             have = {r["id"] for r in rows}
-            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap)
-            reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap) if walked_apps else (set(), {})
+            async def walked_rows(tx: Tx, ids: list[str], cols: str = _CANDIDATE_COLUMNS) -> list[Any]:
+                """The walked records the search reads: the same gate, connectors, metadata filters and dates as the app-wide read."""
+                return list(await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id{cols} FROM graph.nodes r
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
+                  AND r.doc->>'connectorId' = ANY($3::text[])
+                  AND {gate} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
+                      SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
+                      WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
+                  {dates}
+                ORDER BY r.id""".replace("{cols}", f", {cols}" if cols else "").replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, ids, sorted(level), *scope))
+
+            async def read_by_search(ids: set[str]) -> set[str]:
+                """Of the records the walk reached, those the search's filters keep, so the read budget counts what the search reads (as the
+                other graph stores, which filter in the walk) and not the whole reach."""
+                rest = sorted(ids - have)
+                return (ids & have) | {r["id"] for i in range(0, len(rest), _CHECK_CHUNK * 5) for r in await walked_rows(tx, rest[i:i + _CHECK_CHUNK * 5], "")}
+
+            by_class, walked_apps = await _kg_admitted(tx, org, sorted(level), access, cap=cap, keep=read_by_search if cap is not None else None)
+            reached, below = await access_sql.reachable_records(tx, org, access, walked_apps, cap=cap, keep=read_by_search) if walked_apps else (set(), {})
             for a, (sure, undecided) in by_class.items():
                 below[a] = sure      # admitted by its class in this snapshot: what the access check answers for it
                 reached |= sure | undecided
@@ -1027,18 +1045,11 @@ class PermissionsMixin(PgBase):
             whole = [a for a in (*kbs, *wide) if a in sizes and 2 * found[a] >= sizes[a]]
             for a in whole:
                 if a in wide:
-                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2)
+                    below[a] = await access_sql.records_below_app(tx, org, a, granted, opens=True, cap=None if cap is None else 2 * int(cap) + 2,
+                                                                     keep=read_by_search if cap is not None else None)
             walked = [i for i in sorted(reached) if i not in have]
             for i in range(0, len(walked), _CHECK_CHUNK * 5):
-                rows += await tx.fetch("""/* pipeshub:graph.accessible_candidates */ SELECT r.id, {cols} FROM graph.nodes r
-                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[]) AND r.doc->>'orgId' = $1
-                  AND r.doc->>'connectorId' = ANY($3::text[])
-                  AND {gate} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
-                  AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
-                      SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
-                      WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
-                  {dates}
-                ORDER BY r.id""".replace("{cols}", _CANDIDATE_COLUMNS).replace("{gate}", gate).replace("{dates}", _DATE_FILTER), org, walked[i:i + _CHECK_CHUNK * 5], sorted(level), *scope)
+                rows += await walked_rows(tx, walked[i:i + _CHECK_CHUNK * 5])
             members = {(m["from_id"], m["to_id"]) for m in await tx.fetch(      # one scan of the memberships of these apps, not a lookup per record
                 "/* pipeshub:graph.accessible_members */ SELECT from_id, to_id FROM graph.edges WHERE org_id = $1 AND coll = 'belongsTo' AND from_coll = 'records'"
                 " AND to_coll = 'apps' AND to_id = ANY($2::text[])", org, whole)} if whole else set()
@@ -1071,11 +1082,11 @@ class PermissionsMixin(PgBase):
 # a class the viewer's grants meet with no grant of the record's own ($4) or one that needs the record's own grant ($5, $6).
 _KG_ADMITTED = f"""/* pipeshub:kg.accessible_records */ SELECT r.id FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.kind = 3 AND {kgl.LIVE} AND {kgl.DECIDED}
     AND NOT r.class_id = ANY($3::bigint[]) AND (r.class_id = ANY($4::bigint[]) OR (r.class_id = ANY($5::bigint[]) AND r.id = ANY($6::text[])))
-    LIMIT $7"""
+    AND r.id > $8 ORDER BY r.id LIMIT $7"""
 
 
 async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any], *,
-                       cap: int | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
+                       cap: int | None = None, keep: Callable[[set[str]], Awaitable[set[str]]] | None = None) -> tuple[dict[str, tuple[set[str], set[str]]], list[str]]:
     """For each record-level connector kg serves in this snapshot: the records its classes admit, and the few rows no class decides (the access check's). Every other
     connector, and one with more undecided rows or classes than a listing evaluates, is left to the walk (the second value)."""
     if not kg_read.enabled() or current_or_system().kind == "system":
@@ -1093,8 +1104,16 @@ async def _kg_admitted(tx: Tx, org: str, apps: list[str], access: dict[str, Any]
             rest.append(a)
             continue
         own = sorted(access["by_connector"].get(a) or [])
-        admitted = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
-                                  None if cap is None else cap + 1)  # LIMIT NULL reads every row
-        access_sql.over_cap(cap, len(admitted))
-        out[a] = ({r["id"] for r in admitted}, set(undecided))
+        admitted_ids: set[str] = set()
+        after = ""
+        while True:      # a page of ids at a time (keyset on the id): with ``keep`` the search's filters decide each page and ``cap`` counts the admitted ones
+            page = await tx.fetch(_KG_ADMITTED, org, sk, unvouched, sorted(sets["plain"]), sorted(sets["own"]), own,
+                                  access_sql.WALK_NODE_BOUND if keep is not None else (None if cap is None else cap + 1), after)  # LIMIT NULL reads every row
+            ids = {r["id"] for r in page}
+            admitted_ids |= await keep(ids) if keep is not None else ids
+            access_sql.over_cap(cap, len(admitted_ids))
+            if keep is None or len(page) < access_sql.WALK_NODE_BOUND:
+                break
+            after = page[-1]["id"]
+        out[a] = (admitted_ids, set(undecided))
     return out, rest

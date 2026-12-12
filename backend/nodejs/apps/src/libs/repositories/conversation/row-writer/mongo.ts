@@ -25,6 +25,7 @@ import { newObjectId } from '../../ids';
 import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
+import { orgOfCall } from '../mongo-org';
 import type { MessageDto, NewMessage } from '../types';
 
 type Session = ClientSession | null | undefined;
@@ -126,7 +127,7 @@ export const reserveChangeRevs = async (
   orgId?: string,
 ): Promise<number> => {
   const updated = await ChatSession.findOneAndUpdate(
-    { _id: String(sessionId), ...(orgId !== undefined && { orgId }) },
+    { _id: String(sessionId), orgId: orgOfCall(orgId) },
     { $inc: { rev: k } },
     {
       returnDocument: 'after',
@@ -203,7 +204,12 @@ export async function replaceRow(
       session,
     );
     if (!existing) return null;
-    const changeRev = await reserveChangeRevs(existing.sessionId, 1, session);
+    const changeRev = await reserveChangeRevs(
+      existing.sessionId,
+      1,
+      session,
+      orgId,
+    );
     const labelHistory = replacedLabelHistory(existing);
     const replaced = await ChatSessionMessage.findOneAndReplace(
       {
@@ -236,21 +242,22 @@ export async function replaceRow(
 }
 
 /**
- * Changes some fields of one row of `sessionId` in place and gives it a fresh change stamp. `filter` names the row;
- * any other condition in it must still hold. False when no row matched; a removed row never does. `unset` names fields
- * the same write removes. The edition's own row writes use it with their own conditions.
+ * Changes some fields of one row of `sessionId` of `orgId` in place and gives it a fresh change stamp. `filter` names
+ * the row; any other condition in it must still hold. False when no row matched; a removed row never does. `unset`
+ * names fields the same write removes. The edition's own row writes use it with their own conditions.
  */
 export const setMessageFields = async (
   sessionId: { toString(): string } | string,
+  orgId: string,
   filter: QueryFilter<IChatSessionMessageDocument>,
   fields: Record<string, unknown>,
   tx?: Tx | ClientSession | null,
   unset: readonly string[] = [],
 ): Promise<boolean> => {
   const session = sessionFrom(tx);
-  const changeRev = await reserveChangeRevs(sessionId, 1, session);
+  const changeRev = await reserveChangeRevs(sessionId, 1, session, orgId);
   const result = await ChatSessionMessage.updateOne(
-    { ...filter, sessionId: String(sessionId), ...NOT_REMOVED },
+    { ...filter, sessionId: String(sessionId), orgId, ...NOT_REMOVED },
     {
       $set: { ...fields, changeRev },
       ...(unset.length > 0 && {
@@ -318,12 +325,19 @@ const retireRow = async (
     );
     const labelHistory = archivedLabelHistory(stored, removedAt);
     if (!labelHistory) {
-      return (await setMessageFields(scope.sessionId, target, emptied, session))
+      return (await setMessageFields(
+        scope.sessionId,
+        scope.orgId,
+        target,
+        emptied,
+        session,
+      ))
         ? cited
         : null;
     }
     const retired = await setMessageFields(
       scope.sessionId,
+      scope.orgId,
       { ...target, ...sameLabelVersion(stored) },
       { ...emptied, labelVer: newObjectId(), labelHistory },
       session,

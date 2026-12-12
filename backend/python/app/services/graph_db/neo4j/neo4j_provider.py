@@ -72,7 +72,11 @@ from app.services.graph_db.common.uncalled_scan import (
     Candidate,
     find_uncalled,
 )
-from app.services.graph_db.common.utils import kh_author_edges, record_status_field
+from app.services.graph_db.common.utils import (
+    file_extension_key,
+    kh_author_edges,
+    record_status_field,
+)
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
 from app.utils.db_query_log import expecting
 
@@ -447,7 +451,7 @@ from app.telemetry.backend import METRICS_BACKEND
 from app.utils import error_class
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
-from app.utils.logging_fields import log_event
+from app.utils.logging_fields import log_event, shown_id
 from app.utils.request_deadline import seconds_left
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import CONNECTOR_OFF
@@ -12730,7 +12734,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # The lock comes first so the conditions read a write that committed while
         # this waited, instead of overwriting it (Neo4j's lost-update pattern).
         query = f"""
-        MATCH (sp:{label} {{syncPointKey: $key}})
+        MATCH (sp:{label  # vocabulary: closed (collection_to_label of the sync points collection, the only one every provider caller passes; the same-named SyncPoint and data store methods take no collection)
+        } {{syncPointKey: $key}})
         WITH sp LIMIT 1
         SET sp.{_MATCH_LOCK} = true
         REMOVE sp.{_MATCH_LOCK}
@@ -15638,7 +15643,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             Optional[Dict]: Record details with permissions if accessible, None otherwise
         """
         try:
-            self.logger.debug(f"🚀 Checking record access for user {user_id}, record {record_id}")
+            self.logger.debug("🚀 Checking record access for user %s, record %s", user_id, shown_id(record_id))
 
             # The user's own node in this org (cypher_user_in_org), as main's org isolation reads it.
             user_query = f"MATCH (u:User {{userId: $user_id}}) WHERE {cypher_user_in_org('u', '$org_id')} RETURN u LIMIT 1"
@@ -15666,7 +15671,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 record_id, CollectionNames.RECORDS.value, transaction, raise_on_error=True,
             )
             if not record:
-                self.logger.warning(f"⚠️ Record not found: {record_id}")
+                self.logger.warning("⚠️ Record not found: %s", shown_id(record_id))
                 return None
             if not is_live_record(record):
                 self.logger.info("Record %s is in the trash; no access", record_id)
@@ -18624,8 +18629,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
-    ) -> set[tuple[str, str]]:
-        """Return (name_lower, mime_type_str) tuples for all non-deleted file
+    ) -> set[tuple[str, str, str]]:
+        """Return (name_lower, mime_type_str, extension_lower) tuples for all non-deleted file
         records that are immediate children of *parent_folder_id* (or KB root
         when None).  Called once per unique parent before the per-file loop so
         duplicate-name detection is O(1) per file instead of one DB round-trip.
@@ -18635,12 +18640,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 query = f"""
                 MATCH (rec:Record)-[:BELONGS_TO]->(kb:App {{id: $kb_id, type: "KB"}})
                 OPTIONAL MATCH (rec)-[:IS_OF_TYPE]->(file:File {{isFile: true}})
-                WITH rec, coalesce(rec.mimeType, file.mimeType) AS mime_type
+                WITH rec, coalesce(rec.mimeType, file.mimeType) AS mime_type, coalesce(file.extension, rec.extension) AS extension
                 WHERE {cypher_live_record("rec")}
                   AND mime_type IS NOT NULL
                   AND NOT mime_type IN $folder_mime_types
                   AND NOT (rec)<-[:NODE_RELATION {{relationshipType: "PARENT_CHILD"}}]-(:Record)
-                RETURN toLower(rec.recordName) AS name_lower, mime_type
+                RETURN toLower(rec.recordName) AS name_lower, mime_type, extension
                 """
                 params: dict = {"kb_id": kb_id, "folder_mime_types": FOLDER_MIME_TYPES}
             else:
@@ -18650,12 +18655,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                       (rec:Record)
                 MATCH (rec)-[:IS_OF_TYPE]->(file:File {{isFile: true}})
                 WHERE {cypher_live_record("rec")}
-                RETURN toLower(rec.recordName) AS name_lower, coalesce(rec.mimeType, file.mimeType) AS mime_type
+                RETURN toLower(rec.recordName) AS name_lower, coalesce(rec.mimeType, file.mimeType) AS mime_type,
+                       coalesce(file.extension, rec.extension) AS extension
                 """
                 params = {"parent_folder_id": parent_folder_id}
             results = await self.client.execute_query(query, parameters=params, txn_id=transaction)
             return {
-                (r.get("name_lower"), str(r.get("mime_type") or ""))
+                (r.get("name_lower"), str(r.get("mime_type") or ""), file_extension_key(r.get("extension")))
                 for r in (results or [])
                 if r.get("name_lower")
             }
@@ -28159,7 +28165,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def get_records_people_summary(
         self, record_ids: Sequence[str], org_id: str, *,
-        author_edges: Sequence[str], modifier_edges: Sequence[str],
+        author_edges: Sequence[str], modifier_edges: Sequence[str], name_from_email: bool = False,
     ) -> dict[str, dict[str, dict[str, Any] | None]]:
         """See :meth:`IGraphDBProvider.get_records_people_summary`."""
         ids, edges = check_people_summary_args(record_ids, org_id, author_edges, modifier_edges)
@@ -28178,7 +28184,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE e.edgeType IN $edges AND p.orgId = $org_id AND (p:{user} OR p:{person})
             RETURN rec.id AS recordId, e.edgeType AS edgeType, p.id AS id,
                    CASE WHEN p:{user} THEN $users ELSE $people END AS collection,
-                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName,
+                   p.fullName AS fullName, p.firstName AS firstName, p.lastName AS lastName, p.email AS email,
                    e.sourceTimestamp AS sourceTimestamp"""
 
         rows = await self._execute_hinted(
@@ -28186,7 +28192,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {"ids": ids, "org_id": org_id, "edges": edges, "users": CollectionNames.USERS.value, "people": CollectionNames.PEOPLE.value},
             None, index=_RECORD_ID_INDEX,
         )
-        return pick_people_summary((dict(r) for r in rows or []), author_edges, modifier_edges)
+        return pick_people_summary(
+            (dict(r) for r in rows or []), author_edges, modifier_edges, name_from_email=name_from_email)
 
     async def get_record_organizations(self, record_id: str, org_id: str) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_organizations`."""
@@ -29289,6 +29296,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             rows = await self.client.execute_query(query, parameters=parameters, **options)
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or []]
         return RecordCandidates(keys, capped=len(keys) >= cap, walk=walk, walk_capped=walk_capped)
+
+    async def get_recent_record_keys(
+        self,
+        org_id: str,
+        *,
+        connector_ids: list[str],
+        limit: int,
+        after: tuple[int, str] | None = None,
+        within: list[dict[str, list[str]]] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[CandidateKey]:
+        """See :meth:`IGraphDBProvider.get_recent_record_keys`."""
+        if not org_id or not connector_ids:
+            return []
+        if not self.client:
+            raise RuntimeError("Neo4j client is not connected")
+        # The records of the connectors are filtered, then sorted and cut by the keyset in one statement: a Top-N over
+        # the filtered records, so the page is exact however many the connectors hold.
+        rows = await self.client.execute_query(
+            f"""
+            WITH {{id: 'recent', connectorIds: $connector_ids}} AS ref
+            MATCH (rec:Record) WHERE {self._ENTITY_CANDIDATE_RECORD_FILTER}
+                AND {self._ENTITY_WITHIN_FILTER}
+            WITH rec, {self._entity_candidate_newest} AS sort_ts
+            WHERE $after_ts IS NULL OR sort_ts < $after_ts OR (sort_ts = $after_ts AND rec.id > $after_id)
+            RETURN rec.id AS id, sort_ts
+            ORDER BY sort_ts DESC, rec.id ASC
+            LIMIT $limit
+            """,
+            parameters={
+                "org_id": org_id, "connector_ids": list(connector_ids), "within": within_param(within),
+                "completed": ProgressStatus.COMPLETED.value, "record_types": None, "limit": max(1, limit),
+                "after_ts": after[0] if after else None, "after_id": after[1] if after else None,
+            },
+            **({"timeout": timeout_seconds} if timeout_seconds is not None else {}),
+        )
+        return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
 
     # One level of a walk: the children of the frontier it may enter, and on
     # the first level the records a root links to as their member. Only the
@@ -33279,7 +33323,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if user_ids:
                 user_keys = []
                 for uid in user_ids:
-                    user = await self.get_user_by_user_id(uid)
+                    user = await self.get_user_by_user_id(uid, org_id=org_id)
                     if user:
                         user_keys.append(user.get("id") or user.get("_key"))
 
@@ -33717,6 +33761,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="update_agent_template")
             return False
 
+    async def _linked_app_org(self, connector_id: str, transaction: str | None = None) -> str | None:
+        """The organisation of app ``connector_id`` as ``cypher_app_org`` reads it: its ``orgId``, else the one organisation
+        linked to it. None when it has neither."""
+        rows = await self.client.execute_query(
+            f"MATCH (app:App {{id: $connector_id}}) RETURN {cypher_app_org('app')} AS org LIMIT 1",
+            parameters={"connector_id": connector_id}, txn_id=transaction,
+        )
+        org = rows[0].get("org") if rows else None
+        return org if isinstance(org, str) and org else None
+
     async def get_app_creator_user(self, connector_id: str, transaction: str | None = None) -> User | None:
         """
         Get the creator user for an app by connectorId.
@@ -33728,9 +33782,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             created_by = app.get("createdBy")
             if not created_by:
                 return None
-            user_doc = await self.get_user_by_user_id(
-                user_id=created_by
-            )
+            # An app the orgId backfill has not reached stores none: its organisation is the one linked to it
+            # (``cypher_app_org``). An app of no single organisation has no creator here.
+            org_id = app.get("orgId") or await self._linked_app_org(connector_id, transaction)
+            if not org_id:
+                return None
+            user_doc = await self.get_user_by_user_id(user_id=created_by, org_id=org_id)
             if not user_doc:
                 return None
             return User.from_arango_user(user_doc)

@@ -88,12 +88,51 @@ def trim(spec: dict) -> dict:
     }
 
 
+def merge_newly_served(existing: dict, fresh: dict) -> tuple[dict, list[str]]:
+    """Add the operations the simulator now serves to an already trimmed description, leaving everything else as it is.
+
+    A full refresh re-trims against GitHub's current description and can change unrelated schemas; this adds only the
+    operations that are ``x-not-modelled`` in ``existing`` but served by ``sim/rest.py`` now, with the schemas they need.
+    """
+    served = _served_operations()
+    added: list[str] = []
+    for template, item in existing["paths"].items():
+        for method, op in item.items():
+            if (method, template) in served and "x-not-modelled" in op:
+                item[method] = fresh["paths"][template][method]
+                added.append(f"{method.upper()} {template}")
+    components = fresh["components"]
+    kept = existing["components"]
+    pending = _refs({t: dict(item.items()) for t, item in existing["paths"].items()})
+    while pending:
+        ref = pending.pop()
+        _, _, kind, name = ref.split("/", 3)
+        if name in kept.get(kind, {}):
+            continue
+        kept.setdefault(kind, {})[name] = components[kind][name]
+        pending |= _refs(components[kind][name])
+    return existing, added
+
+
 def _write(name: str, data: bytes) -> None:
     (HERE / name).write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
     print(f"{name}: {len(data):,} bytes before compression, sha256 {hashlib.sha256(data).hexdigest()}")
 
 
+def add_served(argv: list[str]) -> None:
+    """``refresh_specs.py --add-served [REST.json]``: add only the newly served operations (see ``merge_newly_served``)."""
+    source = Path(argv[0]).read_bytes() if argv else urllib.request.urlopen(REST_URL, timeout=120).read()
+    print(f"source REST description sha256 {hashlib.sha256(source).hexdigest()}")
+    existing = json.loads(gzip.decompress((HERE / "api.github.com.trimmed.json.gz").read_bytes()))
+    merged, added = merge_newly_served(existing, json.loads(source))
+    print("added:", *added, sep="\n  ")
+    _write("api.github.com.trimmed.json.gz", json.dumps(merged, sort_keys=True).encode())
+
+
 def main(argv: list[str]) -> None:
+    if argv and argv[0] == "--add-served":
+        add_served(argv[1:])
+        return
     if argv:
         rest, schema = Path(argv[0]).read_bytes(), Path(argv[1]).read_bytes()
     else:

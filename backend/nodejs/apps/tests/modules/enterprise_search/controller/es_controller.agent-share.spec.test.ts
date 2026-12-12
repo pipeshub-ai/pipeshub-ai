@@ -10,6 +10,7 @@ import * as conversationArtifacts from '../../../../src/modules/artifacts/servic
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentListScope, chatListScope, withListScope } from '../helpers/list-scope'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
@@ -135,7 +136,7 @@ const listAll = () => withListScope(controller.getAllConversations as JsonHandle
 async function call(handler: JsonHandler, req: never): Promise<{ status: number | undefined; body: any }> {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   if (next.called) throw next.firstCall.args[0]
   return { status: res.statusCode, body: res.jsonBody }

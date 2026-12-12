@@ -390,10 +390,10 @@ def _team_name(team: dict[str, Any] | None, org_id: str) -> str | None:
     return team.get("name") or None
 
 
-async def _author_user(graph: IGraphDBProvider, author_id: str) -> dict[str, Any] | None:
-    """An author is stamped under the graph key (REST) or the user id (run time)."""
+async def _author_user(graph: IGraphDBProvider, author_id: str, org_id: str) -> dict[str, Any] | None:
+    """An author is stamped under the graph key (REST) or the user id (run time); the user id is looked up in ``org_id``."""
     user = await graph.get_document(author_id, CollectionNames.USERS.value)
-    return user if user is not None else await graph.get_user_by_user_id(author_id)
+    return user if user is not None else await graph.get_user_by_user_id(author_id, org_id=org_id)
 
 
 async def _sharing_names(
@@ -407,7 +407,7 @@ async def _sharing_names(
             continue
         author = sharing.author_id
         if author and author not in authors:
-            user = await _author_user(graph, author)
+            user = await _author_user(graph, author, org_id)
             authors[author] = user if _person_name(user, org_id) is not None else None
         if sharing.team_id and sharing.team_id not in teams:
             teams[sharing.team_id] = _team_name(
@@ -1060,7 +1060,7 @@ async def command_provenance(
     services = await _get_services(request)
     org_id = _caller_org(request)
     graph = services["graph_provider"]
-    author = _person_name(await graph.get_user_by_user_id(author_id), org_id) if author_id else None
+    author = _person_name(await graph.get_user_by_user_id(author_id, org_id=org_id), org_id) if author_id else None
     team = _team_name(await graph.get_document(team_id, CollectionNames.TEAMS.value), org_id) if team_id else None
     return JSONResponse(status_code=200, content={"author": author, "authorFormer": author is None, "team": team})
 
@@ -1400,7 +1400,7 @@ async def list_versions(request: Request, name: str) -> JSONResponse:
     graph = ctx["graph_provider"]
     names: dict[str, str | None] = {}
     for author in {e["updatedBy"] for e in entries if e["updatedBy"]}:
-        names[author] = _person_name(await _author_user(graph, author), org_id)
+        names[author] = _person_name(await _author_user(graph, author, org_id), org_id)
     for e in entries:
         by = e["updatedBy"]
         e["updatedByName"] = names.get(by) if by else None

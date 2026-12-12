@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
@@ -39,6 +41,7 @@ from app.connectors.core.sync import sync_runner
 from app.connectors.sources.github_teams import runtime as runtime_module
 from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
 from app.connectors.sources.github_teams.git_sync import GitSync
+from app.core.org_context import OrgContext, bind
 from app.sources.client.github import github as client_module
 from app.sources.external.github import github_async as ds_module
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -81,10 +84,48 @@ ABSENT_ON_PURPOSE: dict[str, tuple[str, Any]] = {
     "updated_at": ("pull-request-review has submitted_at only", lambda d: "submitted_at" in d),
 }
 
+class OrgBound:
+    """The PostgreSQL graph provider checks the org of every call (``org_context_missing`` otherwise): this binds the world's
+    org around each coroutine call, as a request or a job would. Plain attributes and sync methods pass through."""
+
+    def __init__(self, provider: Any, org_id: str, db: Any) -> None:  # noqa: ANN401
+        self._p, self._org, self._db = provider, org_id, db
+
+    async def disconnect(self) -> None:
+        await self._db.close()
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        attr = getattr(self._p, name)
+        if not inspect.iscoroutinefunction(attr):
+            return attr
+
+        async def call(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            with bind(OrgContext(self._org, None, "job", "job:github-teams-it", "t")):
+                return await attr(*args, **kwargs)
+
+        return call
+
+
+async def connect_postgres(monkeypatch: Any) -> tuple[Any, Any]:  # noqa: ANN401
+    """The production PostgreSQL graph provider on the migrated test database (PG_CORE_URL, see
+    ``scripts/prepare_pg_test_db.sh``)."""
+    from app.core.db import DbConfig, KernelDB
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    if not os.environ.get("PG_CORE_URL"):
+        pytest.skip("PG_CORE_URL is not set")
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "off")  # as the provider's own real-database suites: payloads are the connector's
+    db = KernelDB(DbConfig.from_env("connectors"))
+    await db.start()
+    return PostgresGraphProvider(logging.getLogger("github_teams_it.postgres"), db), db
+
+
 async def connect(backend: str, monkeypatch: Any) -> Any:  # noqa: ANN401
     """The production graph provider on the integration graph store (NEO4J_IT_URI /
     ARANGO_IT_URL, see ``tests.integration.real_graph``)."""
     logger = logging.getLogger(f"github_teams_it.{backend}")
+    if backend == "postgres":
+        return await connect_postgres(monkeypatch)
     try:
         if backend == "neo4j":
             return await connect_neo4j(logger, monkeypatch)
@@ -118,18 +159,21 @@ async def remove_owned(graph: Any, org_id: str, connector_id: str) -> None:  # n
 
 class Producer:
     def __init__(self) -> None:
-        self.events: list[tuple[str, dict[str, Any]]] = []
+        self.events: list[tuple[str, dict[str, Any]]] = []  # not yet consumed by ``World.index``
+        self.history: list[tuple[str, dict[str, Any]]] = []  # everything ever sent
 
     async def initialize(self) -> None:
         return None
 
     async def send_message(self, topic: str, message: dict[str, Any], key: str | None = None, **_: Any) -> bool:  # noqa: ANN401
         self.events.append((topic, message))
+        self.history.append((topic, message))
         return True
 
     async def send_messages(self, topic: str, items: list[Any], **_: Any) -> list[bool]:  # noqa: ANN401
         for _key, message in items:
             self.events.append((topic, message))
+            self.history.append((topic, message))
         return [True] * len(items)
 
     def of_type(self, event_type: str) -> list[dict[str, Any]]:
@@ -201,13 +245,18 @@ class Diff:
 
 class World:
     def __init__(self, backend: str, graph: Any, gh: GitHub) -> None:  # noqa: ANN401
+        if backend == "postgres":
+            graph, self._pg_db = graph  # (provider, db); wrapped below once the org id exists
         self.backend, self.graph, self.gh = backend, graph, gh
         self.api = ApiServer(gh)
         self.internet = Internet(gh, self.api)
         suffix = uuid.uuid4().hex[:10]
-        self.org_id = f"org-gh-{suffix}"
+        # The PostgreSQL graph store holds an org id to its own format (24 hex characters); the others take any text.
+        self.org_id = uuid.uuid4().hex[:24] if backend == "postgres" else f"org-gh-{suffix}"
         self.connector_id = f"ghteams-{suffix}"
         self.creator_id = f"user-creator-{suffix}"
+        if backend == "postgres":
+            self.graph = graph = OrgBound(graph, self.org_id, self._pg_db)
         self.creator_email = "admin@acme.com"
         # A sync that showed the creator's account records them in the listed-authenticators marker for good.
         self.creator_was_listed = False
@@ -242,21 +291,28 @@ class World:
                      soft_delete: bool = False, git_mode: bool = False) -> "World":
         graph = await connect(backend, monkeypatch)
         world = cls(backend, graph, GitHub(behaviour))
-        world.soft_delete = soft_delete
-        if git_mode:
-            await world._start_git_host(monkeypatch)
-        await world.api.start()
-        world._patch(monkeypatch)
-        now = get_epoch_timestamp_in_ms()
-        await graph.batch_upsert_nodes(
-            [{"id": world.org_id, "name": "Acme", "accountType": "enterprise", "isActive": True,
-              "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.ORGS.value)
-        await graph.batch_upsert_nodes(
-            [{"id": world.connector_id, "name": "GitHub Teams", "type": Connectors.GITHUB_TEAMS.value,
-              "appGroup": "Github", "scope": "team", "isActive": True, "createdBy": world.creator_id,
-              "authType": "API_TOKEN", "isConfigured": True, "isAuthenticated": True, "orgId": world.org_id,
-              "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
-        await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
+        try:
+            graph = world.graph
+            world.soft_delete = soft_delete
+            if git_mode:
+                await world._start_git_host(monkeypatch)
+            await world.api.start()
+            world._patch(monkeypatch)
+            now = get_epoch_timestamp_in_ms()
+            await graph.batch_upsert_nodes(
+                [{"id": world.org_id, "name": "Acme", "accountType": "enterprise", "isActive": True,
+                  "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.ORGS.value)
+            await graph.batch_upsert_nodes(
+                [{"id": world.connector_id, "name": "GitHub Teams", "type": Connectors.GITHUB_TEAMS.value,
+                  "appGroup": "Github", "scope": "team", "isActive": True, "createdBy": world.creator_id,
+                  "authType": "API_TOKEN", "isConfigured": True, "isAuthenticated": True, "orgId": world.org_id,
+                  "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.APPS.value)
+            await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
+        except BaseException:
+            # The graph connection (a PostgreSQL pool) is open: a fixture whose setup raised never reaches ``destroy``, so it is closed here.
+            with contextlib.suppress(Exception):
+                await world.destroy()
+            raise
         return world
 
     async def _start_git_host(self, monkeypatch: Any) -> None:  # noqa: ANN401
@@ -395,6 +451,39 @@ class World:
         else:
             values["branch"] = {"operator": "in", "type": "select", "value": [branch]}
         self.branch = branch
+
+    def save_sync_filter(self, key: str, entries: list[str] | None) -> bool:
+        """The admin saves a list filter (Exclude, Include, Pinned revisions). Whether the next sync is a full one is decided by
+        the product's own rule (``code_filters_need_full_sync``, the one every save route uses), not by this harness."""
+        import copy
+
+        from app.connectors.core.registry.code_indexing_flags import (
+            code_filters_need_full_sync,
+        )
+
+        old = copy.deepcopy(self.config)
+        values = self.config["filters"]["sync"].setdefault("values", {})
+        if entries is None:
+            values.pop(key, None)
+        else:
+            values[key] = {"operator": "in", "type": "list", "value": list(entries)}
+        needs = code_filters_need_full_sync(old, self.config)
+        if needs and self.synced_once:
+            self.pending_full_sync = True
+        return needs
+
+    def set_pins(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("pinned_revisions", entries)
+
+    def set_includes(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("include_paths", entries)
+
+    def set_excludes(self, entries: list[str] | None) -> bool:
+        return self.save_sync_filter("exclude_paths", entries)
+
+    def deleted_records(self) -> list[dict[str, Any]]:
+        """The ``deleteRecord`` events sent so far: the message the indexing side turns into removing a record's vectors."""
+        return [m for _, m in self.producer.history if isinstance(m, dict) and m.get("eventType") == "deleteRecord"]
 
     def set_indexing(self, **values: bool) -> None:
         self.config["filters"]["indexing"]["values"] = {
@@ -719,15 +808,16 @@ class World:
     # ------------------------------------------------------------------ teardown
 
     async def destroy(self) -> None:
-        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
-        if self.connector is not None:
-            with contextlib.suppress(Exception):
-                await self.connector.cleanup()
-        await self.api.stop()
-        if getattr(self, "git_host", None) is not None:
-            await self.git_host.stop()
-            shutil.rmtree(self.git_root, ignore_errors=True)
+        # The graph connection is closed whatever an earlier step raised (a setup that failed half way calls this too).
         try:
+            sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(self.connector_id)
+            if self.connector is not None:
+                with contextlib.suppress(Exception):
+                    await self.connector.cleanup()
+            await self.api.stop()
+            if getattr(self, "git_host", None) is not None:
+                await self.git_host.stop()
+                shutil.rmtree(self.git_root, ignore_errors=True)
             await remove_owned(self.graph, self.org_id, self.connector_id)
         finally:
             disconnect = getattr(self.graph, "disconnect", None)

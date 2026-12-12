@@ -172,7 +172,7 @@ describe('OAuthDcrService', () => {
   })
 
   // The MCP_SCOPES that backend/env.template and the Compose files ship.
-  const shippedMcpScopes = 'openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete'.split(',')
+  const shippedMcpScopes = 'openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete'.split(',')
 
   // Cursor registers with no scope and then asks /authorize for everything in scopes_supported.
   it('gives a client that names no scope every scope discovery advertises, so its /authorize request is refused nothing and it can refresh', async () => {

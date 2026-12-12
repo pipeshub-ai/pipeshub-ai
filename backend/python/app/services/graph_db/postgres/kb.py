@@ -370,7 +370,7 @@ class KbMixin(PgBase):
 
     async def _kb_writer(self, kb_id: str, user_id: str) -> dict:
         """The user and their role when they may write to the knowledge base, else the refusal. A user with no role at all reads as 404 (existence is hidden)."""
-        user = await self.get_user_by_user_id(user_id=user_id)
+        user = await self.get_user_by_user_id(user_id=user_id, org_id=current_org_id())
         if not user:
             return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")

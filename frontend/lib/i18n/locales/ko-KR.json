@@ -586,7 +586,10 @@
     "applyFilters": "필터 적용",
     "sort": "정렬",
     "sortAscending": "오름차순",
-    "sortDescending": "내림차순"
+    "sortDescending": "내림차순",
+    "otherMembers": "다른 멤버",
+    "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
+    "authorsMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
   },
   "form": {
     "leaveBlankToKeep": "기존 값을 유지하려면 비워 두세요.",
@@ -957,7 +960,8 @@
     "selectionActionsNoticeEnterprise": "선택한 항목 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
     "uploadExtrasNotice": "이 파일을 먼저 인덱싱",
     "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
-    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요."
+    "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요.",
+    "authorFilterEmptyHint": "선택한 작성자의 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 작성자를 선택하거나 필터를 지우세요."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2298,7 +2302,10 @@
       "cleared": "필터를 지웠습니다",
       "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
       "removeChip": "{{name}} 제거",
-      "selectedCount_other": "{{count}}개 선택됨"
+      "selectedCount_other": "{{count}}개 선택됨",
+      "groupOtherMembers": "다른 멤버",
+      "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
+      "peopleMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
     },
     "quickFilters": {
       "tab": "빠른 필터",
@@ -4469,6 +4476,7 @@
         },
         "methodLabel": "인증 방법",
         "methodPlaceholder": "인증 유형 선택...",
+        "instanceNamePlaceholder": "예: Production {{name}}",
         "credentialsHeading": "{{name}} 자격 증명",
         "credentialsSubtext": "{{name}} 인증 정보를 입력하세요",
         "oauthCreateHelperAdmin": "저장된 OAuth 앱이 있으면 위에서 선택하거나, 새 OAuth 앱 만들기를 선택하고 아래에 클라이언트 자격 증명을 입력하세요. 먼저 이 리디렉션/콜백 URL을 IdP에 등록하세요.",
@@ -8016,6 +8024,12 @@
       "refusedNotAllowed": "이 작업이 실행되는 대상자만 보낼 내용을 바꿀 수 있습니다. 요청대로 허용하거나 거부할 수 있습니다.",
       "refusedNotOffered": "이 요청은 편집할 수 없습니다. 요청대로 허용하거나 거부하세요."
     },
+    "notApprovable": {
+      "sharedSources": "이 채팅은 공유되어 있고 이 답변은 여기 있는 모든 사람이 열 수 없는 출처를 사용했으므로, 이 작업은 여기에서 실행할 수 없습니다.",
+      "sharedAnswer": "누군가 회원님과만 공유한 답변을 전달하게 되므로, 이 작업은 여기에서 실행할 수 없습니다.",
+      "sharedSkill": "이 채팅은 공유되어 있고 이 답변은 여기 있는 모든 사람이 열 수 없는 출처를 사용했으므로, 스킬을 여기에 저장할 수 없습니다.",
+      "refused": "이 작업은 이 채팅에서 실행할 수 없습니다. 거부할 수 있습니다."
+    },
     "externalPolicy": {
       "why": "조직의 정책 시스템이 이 작업을 사람이 승인하도록 요청했습니다. 결정하기 전까지는 아무것도 실행되지 않습니다."
     },
@@ -8646,10 +8660,6 @@
       "apps": "앱에서 시작",
       "none": "읽을 수 있는 항목 중 일치하는 것이 없습니다.",
       "searchFailed": "검색을 완료하지 못했습니다.",
-      "related": "관련 항목",
-      "relatedLoading": "이웃 항목을 찾는 중…",
-      "relatedFailed": "이웃 항목을 불러오지 못했습니다.",
-      "relatedEmpty": "한 단계 거리에 읽을 수 있는 다른 항목이 없습니다.",
       "open": "그래프에서 열기",
       "group": {
         "in": "들어오는 링크",
@@ -8675,8 +8685,7 @@
         "team": "팀",
         "group": "그룹",
         "role": "역할"
-      },
-      "retry": "다시 시도"
+      }
     }
   },
   "accessNotice": {
@@ -9613,6 +9622,7 @@
       "files_one": "파일 {{count}}개 편집",
       "files_other": "파일 {{count}}개 편집",
       "askedYou": "질문함",
+      "askedName": "{{name}}님에게 질문함",
       "approvals_one": "승인 {{count}}건",
       "approvals_other": "승인 {{count}}건",
       "costSoFar": "지금까지 {{cost}}"

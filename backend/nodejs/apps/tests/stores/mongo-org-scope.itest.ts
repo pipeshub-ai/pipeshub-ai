@@ -17,6 +17,7 @@ import { DocumentModel } from '../../src/modules/storage/schema/document.schema'
 import { UserController } from '../../src/modules/user_management/controller/users.controller';
 import { Users } from '../../src/modules/user_management/schema/users.schema';
 import { ForbiddenError } from '../../src/libs/errors/http.errors';
+import { asRequestUser } from '../helpers/request-org-context';
 
 const oid = () => new mongoose.Types.ObjectId();
 const A = oid(), B = oid(), uA = oid(), uB = oid();
@@ -87,14 +88,16 @@ describe('Org scoping against a real MongoDB', function () {
     await ChatSession.collection.insertOne({ _id: sid, orgId: B, userId: uB, createdAt: new Date(), updatedAt: new Date() });
     const r = await ChatSessionMessage.collection.insertOne({ sessionId: sid, orgId: B, seq: 1, messageType: 'user_query', content: 'secret', createdAt: new Date(), updatedAt: new Date() });
     const m = r.insertedId;
-    expect(await U.getMessages(sid, { orgId: A })).to.have.length(0);
-    expect(await U.getMessages(sid, { orgId: B })).to.have.length(1);
-    expect(await U.updateMessageById(m, A, { messageType: 'bot_response', content: 'x' } as any)).to.equal(null);
-    expect(await U.appendMessageFeedback(m, A, { isHelpful: true })).to.equal(null);
-    expect(await U.retireMessagesById([m], { sessionId: sid, orgId: A })).to.equal(0);
+    // Each call runs as a request of the org it names does: the stores act only for the bound org.
+    const as = <T>(org: mongoose.Types.ObjectId, fn: () => Promise<T>): Promise<T> => asRequestUser({ orgId: String(org) }, fn);
+    expect(await as(A, () => U.getMessages(sid, { orgId: A }))).to.have.length(0);
+    expect(await as(B, () => U.getMessages(sid, { orgId: B }))).to.have.length(1);
+    expect(await as(A, () => U.updateMessageById(m, A, { messageType: 'bot_response', content: 'x' } as any))).to.equal(null);
+    expect(await as(A, () => U.appendMessageFeedback(m, A, { isHelpful: true }))).to.equal(null);
+    expect(await as(A, () => U.retireMessagesById([m], { sessionId: sid, orgId: A }))).to.equal(0);
     const after: any = await ChatSessionMessage.collection.findOne({ _id: m });
     expect(after.content).to.equal('secret');
     expect(after.feedback ?? []).to.have.length(0);
-    expect(await U.retireMessagesById([m], { sessionId: sid, orgId: B })).to.equal(1);
+    expect(await as(B, () => U.retireMessagesById([m], { sessionId: sid, orgId: B }))).to.equal(1);
   });
 });

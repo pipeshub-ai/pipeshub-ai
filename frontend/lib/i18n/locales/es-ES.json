@@ -580,7 +580,10 @@
     "applyFilters": "Aplicar filtros",
     "sort": "Ordenar",
     "sortAscending": "Ascendente",
-    "sortDescending": "Descendente"
+    "sortDescending": "Descendente",
+    "otherMembers": "Otros miembros",
+    "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
+    "authorsMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
   },
   "form": {
     "leaveBlankToKeep": "Déjalo vacío para conservar el valor existente.",
@@ -956,7 +959,8 @@
     "selectionActionsNoticeEnterprise": "Elegir qué elementos seleccionados se indexan primero forma parte de la Enterprise Edition.",
     "uploadExtrasNotice": "Indexar estos archivos primero",
     "uploadExtrasNoticeEnterprise": "Elegir qué cargas se indexan primero forma parte de la Enterprise Edition.",
-    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este."
+    "replaceFileWrongType": "Elige un archivo .{{extension}} para reemplazar este.",
+    "authorFilterEmptyHint": "Nada de los autores elegidos coincide con estos filtros. Elige otros autores o quita los filtros."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2343,7 +2347,10 @@
       "removeChip": "Quitar {{name}}",
       "selectedCount_one": "{{count}} seleccionado",
       "selectedCount_many": "{{count}} seleccionados",
-      "selectedCount_other": "{{count}} seleccionados"
+      "selectedCount_other": "{{count}} seleccionados",
+      "groupOtherMembers": "Otros miembros",
+      "otherMembersNote": "No hay nada reciente suyo en lo que puedes ver aquí.",
+      "peopleMore": "Se muestran las primeras {{count}} personas. Escribe un nombre para encontrar a otras."
     },
     "quickFilters": {
       "tab": "Filtros rápidos",
@@ -4445,6 +4452,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "p. ej. {{name}} de producción",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Introduce los detalles de autenticación de {{name}}",
         "oauthCreateHelperAdmin": "Si existen apps OAuth guardadas, elige una arriba o elige «Crear nueva app OAuth» e introduce las credenciales de cliente abajo. Registra primero esta URL de redirección/callback en tu IdP.",
@@ -8127,6 +8135,12 @@
       "refusedNotAllowed": "Solo la persona para la que se ejecuta esta tarea puede cambiar lo que envía. Puedes permitirla o denegarla tal como se pide.",
       "refusedNotOffered": "Esta solicitud no se puede editar. Permítela o deniégala tal como se pide."
     },
+    "notApprovable": {
+      "sharedSources": "Este chat es compartido y esta respuesta usó fuentes que no todos aquí pueden abrir, así que la acción no se puede ejecutar aquí.",
+      "sharedAnswer": "Esto reenviaría una respuesta que alguien compartió solo contigo, así que la acción no se puede ejecutar aquí.",
+      "sharedSkill": "Este chat es compartido y esta respuesta usó fuentes que no todos aquí pueden abrir, así que la habilidad no se puede guardar aquí.",
+      "refused": "Esta acción no se puede ejecutar desde este chat. Puedes denegarla."
+    },
     "externalPolicy": {
       "why": "El sistema de políticas de tu organización pidió que una persona apruebe esto. No ocurrirá nada hasta que decidas."
     },
@@ -8804,10 +8818,6 @@
       "apps": "Empezar desde una app",
       "none": "No hay coincidencias que puedas leer.",
       "searchFailed": "No se pudo completar la búsqueda.",
-      "related": "Relacionado",
-      "relatedLoading": "Buscando elementos vecinos…",
-      "relatedFailed": "No se pudieron cargar los elementos vecinos.",
-      "relatedEmpty": "No hay nada más que puedas leer a un paso de distancia.",
       "open": "Abrir en el grafo",
       "group": {
         "in": "Enlaces entrantes",
@@ -8833,8 +8843,7 @@
         "team": "equipo",
         "group": "grupo",
         "role": "rol"
-      },
-      "retry": "Reintentar"
+      }
     }
   },
   "accessNotice": {
@@ -9790,6 +9799,7 @@
       "files_other": "Editó {{count}} archivos",
       "files_many": "Editó {{count}} de archivos",
       "askedYou": "Le hizo una pregunta",
+      "askedName": "Le hizo una pregunta a {{name}}",
       "approvals_one": "{{count}} aprobación",
       "approvals_other": "{{count}} aprobaciones",
       "approvals_many": "{{count}} aprobaciones",

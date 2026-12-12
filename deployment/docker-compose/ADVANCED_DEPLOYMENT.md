@@ -1009,6 +1009,23 @@ Anthropic, …) and **external connectors** (Google, Slack, Microsoft, …) requ
 the **`pipeshub-ai` container** to reach the public internet — not just your
 browser or host shell.
 
+### Docling PDF models
+
+The image carries the two models Docling's PDF pipeline loads (layout and table structure, both table modes) in
+`/opt/pipeshub/docling-models`, so the first PDF parse makes no Hugging Face request and works with no route out.
+Settings, none needed by default:
+
+- `PIPESHUB_DOCLING_MODELS_DIR`: another directory with the same layout, or `off` to read the Hugging Face cache
+  as before. A named directory is checked against the pinned hashes once per process.
+- `DOCLING_ARTIFACTS_PATH` (Docling's own setting) takes precedence over both.
+- `python -m app.modules.parsers.pdf.docling_models verify [DIR]` checks a directory against the pinned hashes and
+  downloads nothing (with no `DIR` it checks the configured or default one). To fill the Hugging Face cache for an
+  install that does not use the image's copy, run `python -m app.modules.parsers.pdf.docling_models` with no
+  subcommand, with `PIPESHUB_DOCLING_MODELS_DIR=off` set.
+- The log line `docling.models.source`, written when a process parses its first PDF (a process that parses none writes nothing), says where it reads the models: `image`, `operator` or `hub`
+  (with a `reason`). If Docling rejects the directory, the process logs an error and fetches the models from the
+  Hub instead of falling back to another parser.
+
 ### Symptoms
 
 - **Add model** for a cloud provider hangs or fails with a connectivity / timeout error

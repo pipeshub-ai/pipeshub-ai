@@ -594,6 +594,13 @@ def record_status_field(name: str) -> str:
     return name
 
 
+def file_extension_key(extension: object) -> str:
+    """A stored file extension as the knowledge-base duplicate-name check compares it: no leading dot, lower case,
+    "" for none. A file's name is stored without its extension, and some extensions share a MIME type (.ts and .tsx,
+    .c and .h), so name and MIME type alone would call two different files one."""
+    return str(extension or "").lstrip(".").lower()
+
+
 def build_connector_stats_response(
     rows: List[Dict[str, Any]],
     statuses: List[str],

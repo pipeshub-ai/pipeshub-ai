@@ -194,20 +194,51 @@ installer says so and engine runs are refused.
   (`BAAI/bge-m3` when `PIPESHUB_AI_MODE` is a Private mode; `python -m app.ai_mode.prefetch` fetches it). The `latest` image
   carries bge-large; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
   volume on a connected host, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in `.env`.
-- **Document layout.** The image carries the layout model of the pdfplumber parser. Docling's own models (its
-  layout model `docling-project/docling-layout-heron` and its table model `docling-project/docling-models`) are
-  not in the image: Docling downloads them the first time it parses a complex PDF, which fails with no route out.
-  Fill them into the Hugging Face volume on a connected host with the same image, which builds the parser's own
-  converter and prints each model it now holds:
+- **Document layout.** The image carries the models Docling's PDF pipeline loads (the layout model
+  `docling-project/docling-layout-heron` and the table model `docling-project/docling-models`, both table modes) in
+  `/opt/pipeshub/docling-models`, at pinned commits, with their licence texts and a `NOTICE`. A complex PDF parses
+  with no route out and no fill step. Check the directory on any host with:
 
   ```sh
-  docker compose -p pipeshub-ai run --rm --no-deps -w /app/python pipeshub-ai \
+  docker run --rm --entrypoint python -w /app/python IMAGE -m app.modules.parsers.pdf.docling_models verify
+  ```
+
+  A directory you mount elsewhere is named by `PIPESHUB_DOCLING_MODELS_DIR`; `off` makes Docling read the Hugging
+  Face cache as before, and `DOCLING_ARTIFACTS_PATH` (Docling's own setting) wins over both. Only an image built
+  with `BUNDLE_DOCLING_MODELS=0`, or an install that sets `off`, needs the cache filled. On a connected host, with
+  the same image, this (with `off`, so the image's copy is not used) builds the parser's own converter and prints each model it now holds:
+
+  ```sh
+  docker compose -p pipeshub-ai run --rm --no-deps -w /app/python \
+    -e PIPESHUB_DOCLING_MODELS_DIR=off pipeshub-ai \
     python -m app.modules.parsers.pdf.docling_models
   ```
 
+  The fill stops with an error when `DOCLING_ARTIFACTS_PATH` is set in that container (Docling would read that
+  directory and download nothing), so run it without that variable. The offline host then runs without it too, or
+  sets the same variable and mounts that directory.
+
+  The Compose files do not forward `PIPESHUB_DOCLING_MODELS_DIR` or `DOCLING_ARTIFACTS_PATH` from `.env`: the `-e`
+  above applies to the fill container only. Pass the setting to the running service with an override file, with the
+  directory mounted when you name one:
+
+  ```yaml
+  # docker-compose.override.yml
+  services:
+    pipeshub-ai:
+      environment:
+        - PIPESHUB_DOCLING_MODELS_DIR=off          # or the mounted directory, e.g. /models/docling
+      # volumes:
+      #   - ./docling-models:/models/docling:ro
+  ```
+
+  A named directory that fails `verify DIR` (run it on the connected host first) is not used: the parser falls back
+  to the Hugging Face cache (log line `docling.models.source source=hub reason=verify_failed`), and offline that
+  works only when the cache was filled as above.
+
   Then move the `pipeshub_hf_cache` volume to the air-gapped host (for example `tar` it out of a container that
-  mounts it) before the first start, and keep `HF_HUB_OFFLINE=1`. The layout model has no pinned revision upstream:
-  the cache holds what was current when you filled it, and stays so offline.
+  mounts it) before the first start, and keep `HF_HUB_OFFLINE=1`. The cache holds what was current when you filled
+  it, and stays so offline.
 
 ## Checked with no route out
 
@@ -222,8 +253,8 @@ proxy to the gateways only) and the chat-loop harness project run on it. It runs
 
 `deployment/docker-compose/tests/airgap_install_smoke.sh` (R25-OPS) runs this page as written, with the image built
 from the repository's `Dockerfile`: it lists every image the install names with `docker compose config --images`
-and stops if one is missing (nothing is pulled), fills Docling's models with
-`python -m app.modules.parsers.pdf.docling_models`, then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
+and stops if one is missing (nothing is pulled), checks Docling's models are in the image (and fills a volume with
+`python -m app.modules.parsers.pdf.docling_models` as an image built without them needs), then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
 `PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
 an overlay (`PIPESHUB_COMPOSE_OVERRIDES`) that makes the `pipeshub` network internal and publishes the app only
 through the inbound-only ingress. On that install, `airgap_check.py` holds (every network internal but the

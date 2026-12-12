@@ -281,7 +281,7 @@ class TestMrCommentAdditionalPaths:
         c.attachments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
         return c, CommentsHelper(c)
 
-    async def test_list_merge_request_changes_failure_raises(self) -> None:
+    async def test_list_merge_request_diffs_failure_raises(self) -> None:
         """When list_merge_request_changes fails, exception is raised."""
         c, helper = self._make_mr_helper()
         notes_res = _ok_res([])  # empty notes
@@ -453,7 +453,7 @@ class TestMrFileChangeContent:
     than the notes and changes listings fails the test.
     """
 
-    def _run(self, changes: list[dict]) -> tuple[MagicMock, CommentsHelper, list[tuple[str, dict]]]:
+    def _run(self, changes: list[dict], **payload: object) -> tuple[MagicMock, CommentsHelper, list[tuple[str, dict]]]:
         c = make_mock_connector()
         c.attachments = MagicMock()
         c.attachments.embed_images_as_base64 = AsyncMock(return_value="text")
@@ -466,9 +466,9 @@ class TestMrFileChangeContent:
             if fn is ds.list_merge_request_notes:
                 calls.append(("notes", kwargs))
                 return _ok_res([])
-            if fn is ds.list_merge_request_changes:
+            if fn is ds.list_merge_request_diffs:
                 calls.append(("changes", kwargs))
-                return _ok_res({"sha": "abc", "changes": changes})
+                return _ok_res({"sha": "abc", "changes": changes, **payload})
             raise AssertionError(f"unexpected call {fn}")
 
         c.runtime.ds_call = AsyncMock(side_effect=ds_call)
@@ -592,6 +592,66 @@ class TestMrFileChangeContent:
             "src/gone.py": ("removed", None), "src/moved.py": ("renamed", "src/old.py")}
         assert all(m.path == p and m.additions is None and m.deletions is None for p, m in meta.items())
         assert isinstance(next(b for b in blocks if b.file_change_metadata).data, str)
+
+    async def test_omitted_files_are_named_and_still_linked(self) -> None:
+        c, helper, _ = self._run([
+            _change("src/a.py"),
+            {"new_path": "src/b.py", "old_path": "src/b.py", "omitted": True, "new_file": True,
+             "deleted_file": False, "renamed_file": False},
+            {"new_path": "src/n.py", "old_path": "src/o.py", "omitted": True, "new_file": False,
+             "deleted_file": False, "renamed_file": True},
+        ], truncated=True, omitted_count=2, omitted_exact=True)
+        c.repos.synced_project_path = AsyncMock(return_value="a/b/proj")
+        c.data_entities_processor.on_pr_file_changes = AsyncMock(return_value=Linked(3, 0))
+        blocks, _ = await helper.build_merge_request_comment_blocks(
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record())
+        assert [b.name for b in blocks if b.file_change_metadata] == ["block for file src/a.py"]
+        _, changes, _ = c.data_entities_processor.on_pr_file_changes.await_args.args
+        assert [(ch.path, ch.status, ch.previous_path) for ch in changes] == [
+            ("src/a.py", "modified", None), ("src/b.py", "added", None), ("src/n.py", "renamed", "src/o.py")]
+
+    async def _not_indexed(self, helper: CommentsHelper) -> str:
+        blocks, _ = await helper.build_merge_request_comment_blocks(
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record())
+        return next(b.data for b in blocks if b.name == "files not indexed")
+
+    @staticmethod
+    def _omitted(n: int, pad: str = "") -> list[dict]:
+        return [{"new_path": f"{pad}o{i:05d}.py", "old_path": f"{pad}o{i:05d}.py", "omitted": True,
+                 "new_file": False, "deleted_file": False, "renamed_file": False} for i in range(n)]
+
+    async def test_an_exact_omitted_count_is_stated_as_a_number(self) -> None:
+        _, helper, _ = self._run(self._omitted(3), truncated=True, omitted_count=10, omitted_exact=True)
+        text = await self._not_indexed(helper)
+        assert text.startswith("Diff not indexed: 10 more files.")
+        assert text.splitlines()[-1] == "... and 7 more files."
+
+    async def test_a_count_that_is_a_lower_bound_says_at_least(self) -> None:
+        _, helper, _ = self._run(self._omitted(3), truncated=True, omitted_count=5001, omitted_exact=False)
+        text = await self._not_indexed(helper)
+        assert text.startswith("Diff not indexed: at least 5001 files.")
+        assert "5001 more files" not in text and text.splitlines()[-1] == "... and 4998 or more files."
+
+    async def test_the_listed_names_have_a_byte_budget_and_the_rest_are_counted(self) -> None:
+        _, helper, _ = self._run(self._omitted(5000, pad="d/" * 50), truncated=True, omitted_count=5000,
+                                 omitted_exact=True)
+        text = await self._not_indexed(helper)
+        listed = text.count("\n- ")
+        assert 0 < listed < 5000 and len(text.encode()) <= 101_000
+        assert text.splitlines()[-1] == f"... and {5000 - listed} more files."
+
+    @pytest.mark.parametrize(("extra", "listed"), [(0, 10), (1, 9)])
+    async def test_the_name_text_budget_is_inclusive_at_its_edge(self, extra: int, listed: int) -> None:
+        """Ten names that fill MR_OMITTED_NAMES_TEXT_BYTES exactly are all listed; one byte more drops the last."""
+        from app.connectors.sources.gitlab.comments import MR_OMITTED_NAMES_TEXT_BYTES
+
+        line_bytes = MR_OMITTED_NAMES_TEXT_BYTES // 10            # "- " + path + "\n" per name
+        files = self._omitted(10, pad="p" * (line_bytes - len("- o00000.py\n")))
+        files[-1]["new_path"] = files[-1]["old_path"] = "q" * extra + files[-1]["new_path"]
+        _, helper, _ = self._run(files, truncated=True, omitted_count=10, omitted_exact=True)
+        text = await self._not_indexed(helper)
+        assert text.count("\n- ") == listed
+        assert (text.splitlines()[-1] == "... and 1 more files.") is (listed == 9)
 
     @pytest.mark.parametrize("mr_url, base_url", [
         ("https://gitlab.com/a/b/proj/-/merge_requests/1", "https://gitlab.com"),          # nested groups

@@ -36,6 +36,8 @@ _ERROR_CODE_STATUS: dict[str, int] = {
     # The selection cannot be searched as asked; the message says what to change.
     "selection_too_large": 422,
     "selection_not_ready": 422,
+    # codeVectorScope: summary before the indexed code files are prepared for it: the message says to try later or search without it.
+    "code_vector_scope_not_ready": 422,
     # Nothing in the chosen sources is readable: the message says so at once.
     "selection_empty": 422,
     "accessible_records_not_found": 422,
