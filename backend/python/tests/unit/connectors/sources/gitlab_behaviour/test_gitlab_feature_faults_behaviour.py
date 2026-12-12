@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import logging
 import time
 
 import pytest
@@ -18,7 +17,7 @@ from test_gitlab_feature_behaviour import (
     web_files,
 )
 
-from tests.support.log_capture import logged_line
+from app.connectors.sources.gitlab.constants import DELETION_LAG_S, DELETION_ZERO_HOLD_S
 
 PARTS = ["repository", "issues", "merge_requests"]
 PART_ATTR = {"repository": "repository_access_level", "issues": "issues_access_level",
@@ -461,46 +460,50 @@ def _issues_off_with_total(gitlab) -> None:
                 headers={"X-Total": "0", "X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
 
 
-async def test_older_gitlab_issues_off_removes_them_through_the_sweep(harness, gitlab, db, monkeypatch) -> None:
+def _issues_off_without_a_total(gitlab) -> None:
+    """Above 10,000 items GitLab leaves the count out; the check then asks GraphQL, which also counts 0."""
+    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 200, body=[],
+                headers={"X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
+
+
+async def _held_for_a_day_then_removed(harness, connector, db, deletion_clock) -> None:
+    """Without the level, an empty listing is all GitLab says, and it looks the same as every issue deleted or a
+    listing gone wrong: the deletion check keeps them for 24 hours and says so on each run, then removes each one
+    after two 'not found' answers at least 15 minutes apart."""
+    for _ in range(2):
+        assert not await run(harness, connector)
+        assert content(db, "issues") == web_issue_ids(1, 2)
+        assert any("GitLab lists no issues for project 11 while PipesHub holds 2" in p for p in connector.sync_problems)
+        deletion_clock.advance(3600)
+    deletion_clock.advance(DELETION_ZERO_HOLD_S)
+    await run(harness, connector)                 # the hold ends: the first 'not found' for each
+    assert any("for 24 hours" in p for p in connector.sync_problems)
+    deletion_clock.advance(DELETION_LAG_S)
+    assert await run(harness, connector)
+    assert not content(db, "issues")
+
+
+@pytest.mark.parametrize("count", ["x_total", "graphql"])
+async def test_older_gitlab_issues_off_is_held_for_a_day_then_removed(harness, gitlab, db, monkeypatch,
+                                                                       deletion_clock, count) -> None:
     seed(gitlab)
     connector, notices = await connector_with_notices(harness)
     await harness.sync(connector)
     assert content(db, "issues")
     _older_gitlab(monkeypatch)
     turn(gitlab, "issues", "disabled")     # the server answers as off; the payload has no level key
-    _issues_off_with_total(gitlab)
-    for _ in range(2):
-        await run(harness, connector)
-    assert not content(db, "issues")
+    (_issues_off_with_total if count == "x_total" else _issues_off_without_a_total)(gitlab)
+    await _held_for_a_day_then_removed(harness, connector, db, deletion_clock)
     assert "12001" in db.records
-    assert not connector.sync_problems
+    assert removal_notices(notices) == []  # no level was read, so no part is announced as turned off
 
 
-async def test_older_gitlab_issues_off_without_a_total_keeps_them_and_logs_why(harness, gitlab, db, monkeypatch,
-                                                                                caplog) -> None:
-    """No level in the payload and no X-Total on the listing: without a count the deletion check does not run
-    (GitLab leaves the count out above 10,000 items), so the issues stay and each run logs that it did not look."""
+async def test_older_gitlab_issues_off_with_a_graph_read_error_in_the_check(harness, gitlab, db, checkpoints,
+                                                                            monkeypatch, deletion_clock) -> None:
+    """A store outage in the deletion check is not an empty store: the run records nothing as checked, and the
+    healthy runs after it still hold, then remove, the issues GitLab hides."""
     seed(gitlab)
     connector, _ = await connector_with_notices(harness)
-    await harness.sync(connector)
-    _older_gitlab(monkeypatch)
-    turn(gitlab, "issues", "disabled")
-    gitlab.fail("GET", rf"^/api/v4/projects/{WEB}/issues$", 200, body=[],
-                headers={"X-Total-Pages": "1", "X-Page": "1", "X-Per-Page": "100"})
-    with caplog.at_level(logging.WARNING):
-        for _ in range(2):
-            caplog.clear()
-            assert await run(harness, connector)
-            logged_line(caplog.records, logging.WARNING, "GitLab gave no issue count for project 11")
-    assert content(db, "issues") == web_issue_ids(1, 2)
-
-
-async def test_older_gitlab_issues_off_with_a_graph_read_error_in_the_sweep(harness, gitlab, db, checkpoints,
-                                                                            monkeypatch) -> None:
-    """DeletedWorkItems._stored reads without raise_on_error: [] on an outage. The sweep must not then be recorded
-    as done, or the count rule never sweeps again and the issues stay readable for good."""
-    seed(gitlab)
-    connector, notices = await connector_with_notices(harness)
     await harness.sync(connector)
     _older_gitlab(monkeypatch)
     turn(gitlab, "issues", "disabled")
@@ -515,14 +518,14 @@ async def test_older_gitlab_issues_off_with_a_graph_read_error_in_the_sweep(harn
             return []
         return await real(self, collection, filters, return_fields, raise_on_error=raise_on_error)
 
+    state = f"GITLAB/{WEB}-work-items-deletion-check/"
+    before = checkpoints.points.get(state)
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", outage)
     await run(harness, connector)
+    assert content(db, "issues") == web_issue_ids(1, 2)
+    assert checkpoints.points.get(state) == before
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
-    for _ in range(3):
-        await run(harness, connector)
-    assert not content(db, "issues"), (
-        "issues GitLab hides stay stored after healthy runs; deletion-check state "
-        f"{checkpoints.points.get(f'GITLAB/{WEB}-work-items-deletion-check/')}")
+    await _held_for_a_day_then_removed(harness, connector, db, deletion_clock)
 
 
 # --- 9. `private` level ------------------------------------------------------------------------------------------
@@ -659,11 +662,11 @@ async def test_re_enable_after_an_interrupted_removal_with_staggered_items(harne
     assert after == before, f"missing after re-enable: {sorted(before - after)}"
 
 
-# --- 13. Pre-existing: DeletedWorkItems._stored reads without raise_on_error (base-compatible form) ---------------
-async def test_a_deleted_issue_with_a_graph_read_error_in_the_sweep_is_removed_later(harness, gitlab, db, checkpoints,
-                                                                                    monkeypatch) -> None:
-    """An issue deleted on GitLab; the sweep's stored read answers [] on an outage. The sweep must not be recorded
-    as done, or the count rule never sweeps again and the deleted issue stays readable for good."""
+# --- 13. A store outage in the deletion check does not count as checked --------------------------------------------
+async def test_a_deleted_issue_with_a_graph_read_error_in_the_check_is_removed_later(harness, gitlab, db, checkpoints,
+                                                                                    monkeypatch, deletion_clock) -> None:
+    """An issue deleted on GitLab; the check's stored read fails. Nothing is recorded as checked, so the next
+    healthy runs find the deletion and remove it (two 'not found' answers 15 minutes apart)."""
     seed(gitlab)
     connector, _ = await connector_with_notices(harness)
     await harness.sync(connector)
@@ -678,15 +681,18 @@ async def test_a_deleted_issue_with_a_graph_read_error_in_the_sweep_is_removed_l
             return []
         return await real(self, collection, filters, return_fields, raise_on_error=raise_on_error)
 
-    sweep = f"GITLAB/{WEB}-work-items-deletion-check/"
+    state = f"GITLAB/{WEB}-work-items-deletion-check/"
+    before = checkpoints.points.get(state)
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", outage)
-    assert not await run(harness, connector)
+    await run(harness, connector)
     assert "11001" in db.records
-    assert checkpoints.points[sweep]["sweep_pending"] is True
+    assert checkpoints.points.get(state) == before
     monkeypatch.setattr(FakeDataStore, "get_nodes_by_filters", real)
     assert await run(harness, connector)
+    deletion_clock.advance(DELETION_LAG_S)
+    assert await run(harness, connector)
     assert "11001" not in db.records
-    assert checkpoints.points[sweep]["sweep_pending"] is False
+    assert "11002" in db.records
 
 
 # --- the removal runs every run while a part is off; the flag only records that it finished ------------------------

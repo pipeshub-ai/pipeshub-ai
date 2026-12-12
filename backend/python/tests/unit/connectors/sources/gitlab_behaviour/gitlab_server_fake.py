@@ -587,6 +587,10 @@ class FakeGitLab:
         return _not_found()
 
     def _readable_items(self, viewer: GLUser | None, project: GLProject, kind: str) -> list[dict[str, Any]]:
+        level = project.issues_access_level if kind == "issues" else project.merge_requests_access_level
+        if level == "disabled":
+            # GitLab shows no item of a feature that is off, to REST and GraphQL alike (a count of 0).
+            return []
         items = project.issues if kind == "issues" else project.merge_requests
         if kind == "issues" and not (viewer and viewer.is_admin) and self._level_for(viewer, project) < REPORTER:
             items = [i for i in items if not i["confidential"]]
@@ -603,11 +607,9 @@ class FakeGitLab:
 
     def _work_items(self, req: SeenRequest, project: GLProject, tail: list[str], raw_path: str) -> Reply:
         kind = tail[0]
-        level = project.issues_access_level if kind == "issues" else project.merge_requests_access_level
-        if level == "disabled":
-            if kind == "issues":
-                # gitlab.com: an empty list (with X-Total: 0) for the project's issues, 404 for one issue.
-                return self._offset_page([], req, raw_path) if len(tail) == 1 else _not_found("Issue")
+        # With issues off gitlab.com answers an empty list (X-Total: 0) and 404 for one issue (``_readable_items``);
+        # with merge requests off it answers 403.
+        if kind == "merge_requests" and project.merge_requests_access_level == "disabled":
             return _json({"message": "403 Forbidden"}, status=403)
         items = self._readable_items(self._viewer(req), project, kind)
         if len(tail) == 1:
