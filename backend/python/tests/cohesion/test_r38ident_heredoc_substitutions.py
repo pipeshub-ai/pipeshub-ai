@@ -24,7 +24,7 @@ def shell_scripts(base: Path) -> list[Path]:
         p
         for root in ("deployment", "scripts")
         for p in (base / root).rglob("*.sh")
-        if p.is_file() and "node_modules" not in p.parts
+        if p.is_file() and "node_modules" not in p.relative_to(base).parts
     )
 
 
