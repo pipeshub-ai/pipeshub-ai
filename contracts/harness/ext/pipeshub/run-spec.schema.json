@@ -305,7 +305,7 @@
       "properties": {
         "workspaceId": {
           "type": "string",
-          "pattern": "^ws:\\S+:fork:\\S+$",
+          "pattern": "^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+:fork:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
           "maxLength": 512,
           "description": "The child's own workspace: a fork of its parent's, the only workspace it may write."
         },
@@ -319,7 +319,7 @@
           "properties": {
             "workspaceId": {
               "type": "string",
-              "pattern": "^ws:\\S+$",
+              "pattern": "^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
               "maxLength": 512,
               "description": "The parent's workspace the fork was taken from, and that its changes merge back into."
             },
@@ -419,11 +419,14 @@
       ],
       "properties": {
         "earlierTurns": {
-          "const": "answers",
-          "description": "Each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole."
+          "enum": [
+            "answers",
+            "pinned"
+          ],
+          "description": "answers: each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole. pinned: the host chose the earlier turns this run's model is given and pinned them on the run's input (previousConversations); the model is given exactly those, then the run's own turn whole, and nothing else of the session's journal: no imported history, no other run's entries, and no compaction summary written before this run."
         }
       },
-      "description": "How the run's model is given the session's earlier turns. Pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
+      "description": "How the run's model is given the session's earlier turns. answers: pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. pinned: pinned by Node on a run whose host gave it its earlier turns, and only on a run that requires the worker feature pinned_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
     },
     "memory": {
       "type": "object",
@@ -499,7 +502,7 @@
         "url": {
           "type": "string",
           "maxLength": 2048,
-          "pattern": "^https://[^/@?#\\s]+/[^?#@\\s]+$",
+          "pattern": "^https://[^/@?#\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+/[^?#@\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$",
           "description": "The repository's https URL, without credentials (https://github.com/owner/name)."
         },
         "baseRef": {
@@ -599,6 +602,7 @@
         "mcp_first_use",
         "model_fallback",
         "output_locale",
+        "pinned_history",
         "region_aware",
         "release_pin",
         "resolved_config",
@@ -611,6 +615,7 @@
         "steering_references",
         "trace_content",
         "trigger_context",
+        "turn_filters",
         "turn_labels",
         "vendor_signin",
         "workspace_forks"
@@ -674,7 +679,7 @@
             "type": "string",
             "minLength": 2,
             "maxLength": 256,
-            "pattern": "^/\\S+$"
+            "pattern": "^/[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$"
           },
           "description": "Absolute folders outside the workspace the setup fills: what the post-setup snapshot keeps. Empty: no snapshot, the setup runs in every session."
         },

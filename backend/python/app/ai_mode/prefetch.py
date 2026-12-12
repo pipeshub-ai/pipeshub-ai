@@ -1,0 +1,332 @@
+"""The models a Private AI mode runs on: fetch them into the Hugging Face cache once, and check they are there.
+
+    python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
+    python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
+
+Both also check OnnxTR's OCR models (``app/modules/ocr/models.py``), which the image bakes into ``OCR_MODEL_DIR``
+rather than the Hugging Face cache; the fetch downloads any missing there. Only models the fetch can download are
+checked here: Tesseract's Hindi model comes from the image's OS package and is checked with the image
+(``python -m app.modules.ocr.models engines``).
+
+Both also cover the embedder the app will use when it is not the pinned one: the saved embedding entry's model when
+the bundled server runs it, else the default model the app falls back to with none saved (``embedder_in_use``).
+Settings that cannot be read within a few seconds count as none saved unless the caller says a store should hold
+some: the installer passes ``PIPESHUB_PREFETCH_NEW_INSTALL=false`` for an existing install, and there both cover the
+rest and exit 2, which certifies nothing about the embedder. ``true`` (a new install, whose store holds none yet) and
+no value (a CI job or an image build, with no stack at all) cover the default model the app falls back to.
+
+A Private mode makes no call to a public model hub at run time: ``process_monitor.sh`` turns the hub clients offline
+(``HF_HUB_OFFLINE=1``), so the embedder, the reranker and Docling's layout and table models must already be in
+HF_HOME, the model volume (Compose: ``pipeshub_hf_cache``). Run this once with a route out, in the app container
+(``docker compose run --rm --no-deps --entrypoint /usr/local/bin/docker-entrypoint.sh -e HF_HUB_OFFLINE=
+-e TRANSFORMERS_OFFLINE= pipeshub-ai sh -c 'cd /app/python && python -m app.ai_mode.prefetch'``: the service's own
+entrypoint ignores the command, and a saved ``HF_HUB_OFFLINE=1`` would stop the download), or on
+a connected machine with HF_HOME set to a folder you then copy into the volume. The embedder and the reranker are
+pinned to the revisions their quality and latency were measured on.
+
+Only the standard library is imported at module level: the embedding server imports this on start.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import posixpath
+import sys
+import threading
+from pathlib import Path
+from typing import Final
+
+from app.ai_mode.contract import InvalidAiModeEnv
+from app.config.constants.ai_models import (
+    LOCAL_EMBEDDING_PROVIDERS,
+    PRIVATE_MODE_EMBEDDING_MODEL,
+    PRIVATE_MODE_EMBEDDING_REVISION,
+    embedder_in_use,
+)
+
+# In the app container the hub clients are held offline; the fetch is the one step that must reach the hub.
+PREFETCH_COMMAND: Final = "cd /app/python && HF_HUB_OFFLINE= TRANSFORMERS_OFFLINE= python -m app.ai_mode.prefetch"
+
+_RERANKER: Final = "cross-encoder/ettin-reranker-32m-v1"  # app.modules.reranker.local_model.CPU_RERANKER_MODEL
+_RERANKER_REVISION: Final = "b33e5ceb5110773ea9cf5e00c9bedc83a8c2afdd"
+_RERANKER_INT8: Final = ("openvino/openvino_model_qint8_quantized.xml", "openvino/openvino_model_qint8_quantized.bin")
+PINNED_REVISIONS: Final = {PRIVATE_MODE_EMBEDDING_MODEL: PRIVATE_MODE_EMBEDDING_REVISION, _RERANKER: _RERANKER_REVISION}
+# The repositories Docling's PDF pipeline (layout, TableFormer in either mode) loads: the revision Docling asks for and
+# the files it reads there (a test keeps them equal to the installed Docling's).
+_TABLEFORMER: Final = tuple(
+    f"model_artifacts/tableformer/{mode}/{name}"
+    for mode in ("accurate", "fast") for name in ("tm_config.json", f"tableformer_{mode}.safetensors")
+)
+DOCLING_FILES: Final = {
+    "docling-project/docling-layout-heron": ("main", ("config.json", "model.safetensors", "preprocessor_config.json")),
+    "docling-project/docling-models": ("v2.3.0", ("config.json", *_TABLEFORMER)),
+}
+DOCLING_REPOS: Final = tuple(DOCLING_FILES)
+# Same as embedding_main.MODEL_DOWNLOAD_IGNORE_PATTERNS (a test keeps them equal): runtimes sentence-transformers
+# never loads, plus the model card's images.
+IGNORE_PATTERNS: Final = [
+    "*.onnx", "*.msgpack", "*.h5", "*.tflite", "*.ot", "onnx/**", "openvino/**", "coreml/**",
+]
+# The file every sentence-transformers snapshot needs; it names the modules, each loaded from its own ``path`` (the
+# root holds no model files when no module sits there, as in a word-embedding model).
+_REQUIRED: Final = ("modules.json",)
+# One of each group. An interrupted download leaves the files it finished, so the weights and tokenizer are looked for.
+_WEIGHTS: Final = ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json")
+_TOKENIZER: Final = ("tokenizer.json", "tokenizer.model", "sentencepiece.bpe.model", "spiece.model", "vocab.txt", "vocab.json")
+# What a module type (the class name in ``modules.json``) loads from its folder; Normalize and other types load nothing.
+_MODULE_FILES: Final = {
+    "Transformer": (("config.json",), _WEIGHTS, _TOKENIZER),
+    "WordEmbeddings": (("wordembedding_config.json",), _WEIGHTS, ("whitespacetokenizer_config.json",
+                       "phrasetokenizer_config.json", *_TOKENIZER)),
+    "Pooling": (("config.json",),),
+    "Dense": (("config.json",), _WEIGHTS),
+    "LayerNorm": (("config.json",), _WEIGHTS),
+}
+# A store that answers does so in milliseconds; one not started yet is given up on quickly.
+SETTINGS_READ_TIMEOUT_S: Final = 3.0
+# The installer sets it: true for a new install (its settings store holds none yet), false for an existing one (a
+# store should answer). Unset means no stack is known (a CI job, an image build): no store is needed.
+NEW_INSTALL_ENV: Final = "PIPESHUB_PREFETCH_NEW_INSTALL"
+# The exit status when every other model is there but the saved embedder could not be looked up.
+UNRESOLVED_EXIT: Final = 2
+
+
+class UnresolvedSettings(RuntimeError):
+    """The saved AI model settings cannot be read on an install that may have some: the embedder is unknown."""
+
+
+def private_mode() -> bool:
+    """Whether the deployment is held to a Private mode (``PIPESHUB_AI_MODE``). A value the contract would refuse
+    counts as Private: the process refuses to start on it anyway, and nothing here may open the network for it."""
+    return (os.getenv("PIPESHUB_AI_MODE") or "").strip() not in ("", "cloud")
+
+
+def pinned_revision(model_name: str) -> str | None:
+    """The revision a Private mode loads ``model_name`` at; ``None`` in cloud mode, which loads what it always did."""
+    return PINNED_REVISIONS.get(model_name) if private_mode() else None
+
+
+def missing_model_message(model_name: str) -> str:
+    """The log line and error for a model that is not in the cache while hub downloads are off."""
+    extra = "" if model_name in PINNED_REVISIONS or model_name in DOCLING_REPOS else f" {model_name}"
+    return (
+        f"Model '{model_name}' is not in the model cache (HF_HOME) and hub downloads are off (HF_HUB_OFFLINE=1, "
+        f"always on in a Private AI mode). Fetch it where huggingface.co is reachable with: {PREFETCH_COMMAND}{extra}"
+    )
+
+
+def _snapshot(repo: str, revision: str | None, *, local_files_only: bool) -> str:
+    from huggingface_hub import snapshot_download
+
+    return snapshot_download(repo, revision=revision, ignore_patterns=IGNORE_PATTERNS, local_files_only=local_files_only)
+
+
+def fetch(extra_models: tuple[str, ...] = ()) -> None:
+    """Download every Private-mode model (and ``extra_models``, at their current revision) into the cache."""
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError
+
+    from app.modules.parsers.pdf.docling_models import fetch as fetch_docling
+
+    for repo, revision in PINNED_REVISIONS.items():
+        _snapshot(repo, revision, local_files_only=False)
+    for name in _RERANKER_INT8:
+        hf_hub_download(_RERANKER, name, revision=_RERANKER_REVISION)
+    for repo in extra_models:
+        _snapshot(repo, None, local_files_only=False)
+        if not _cached(repo, None, "modules.json"):
+            # Asked for alone, a file the repository lacks is recorded in the cache as absent: the check then tells a
+            # plain checkpoint from a download cut short before its modules.json.
+            with contextlib.suppress(EntryNotFoundError):
+                hf_hub_download(repo, "modules.json")
+    fetch_docling()
+
+
+def _saved_settings() -> object:
+    """The saved AI model settings, read from the configuration store; raises when they cannot be read in time."""
+    import asyncio
+    import logging
+
+    from app.config.configuration_service import ConfigurationService
+    from app.config.constants.service import config_node_constants
+    from app.config.providers.encrypted_store import EncryptedKeyValueStore
+
+    async def read() -> object:
+        # Quiet: on a first install the store is not up yet, which is expected, not an error to show the operator.
+        logger = logging.getLogger(f"{__name__}.settings")
+        logger.propagate = False
+        if not any(isinstance(h, logging.NullHandler) for h in logger.handlers):
+            logger.addHandler(logging.NullHandler())
+        service = ConfigurationService(logger=logger, key_value_store=EncryptedKeyValueStore(logger=logger))
+        return await service.get_config(config_node_constants.AI_MODELS.value, use_cache=False, raise_on_error=True)
+
+    result: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            result["settings"] = asyncio.run(read())
+        except Exception as error:
+            result["error"] = error
+
+    # A thread of its own, so a store that never answers cannot hold the installer past the timeout.
+    reader = threading.Thread(target=run, name="prefetch-settings", daemon=True)
+    reader.start()
+    reader.join(SETTINGS_READ_TIMEOUT_S)
+    if "settings" not in result:
+        raise TimeoutError("the AI model settings could not be read") from result.get("error")  # type: ignore[arg-type]
+    return result["settings"]
+
+
+def embedder() -> str | None:
+    """The model the app embeds with (``embedder_in_use``) when the bundled server runs it, else None. Settings that
+    cannot be read count as none saved (the app's fallback, ``fallback_embedding_model``) unless the caller declared an
+    existing install (``PIPESHUB_PREFETCH_NEW_INSTALL=false``); there this raises ``UnresolvedSettings``."""
+    try:
+        settings = _saved_settings()
+    except Exception as error:
+        if (os.getenv(NEW_INSTALL_ENV) or "").strip().lower() == "false":
+            raise UnresolvedSettings("the saved AI model settings cannot be read") from error
+        settings = None
+        print(  # noqa: T201 - CLI
+            "INFO no AI model settings can be read (a new install, or no stack here): "
+            "the default embedding model is covered too",
+            file=sys.stderr,
+        )
+    provider, model = embedder_in_use(settings)
+    return model if provider in LOCAL_EMBEDDING_PROVIDERS else None
+
+
+def _extra(embedding_model: str | None) -> tuple[str, ...]:
+    return (embedding_model,) if embedding_model and embedding_model not in PINNED_REVISIONS else ()
+
+
+def _cached(repo: str, revision: str | None, name: str) -> str | None:
+    from huggingface_hub import try_to_load_from_cache
+
+    path = try_to_load_from_cache(repo, name, revision=revision)
+    return path if isinstance(path, str) else None
+
+
+def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
+    """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
+    sharded checkpoint) and tokenizer, plus ``extra``. A plain Transformers checkpoint, one the cache records as having
+    no ``modules.json``, loads as one Transformer module at the root, then pooling that reads no file."""
+    from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
+
+    plain = try_to_load_from_cache(repo, "modules.json", revision=revision) is _CACHED_NO_EXIST
+    if not all(_cached(repo, revision, f) for f in (() if plain else _REQUIRED) + extra):
+        return False
+    try:
+        modules = [{"type": "Transformer"}] if plain else json.loads(
+            Path(_cached(repo, revision, "modules.json") or "").read_text()
+        )
+        for module in modules:
+            folder = module.get("path") or ""
+            for group in _MODULE_FILES.get(str(module.get("type") or "").rsplit(".", 1)[-1], ()):
+                found = next((p for f in group if (p := _cached(repo, revision, posixpath.join(folder, f)))), None)
+                if found is None:
+                    return False
+                if found.endswith(".index.json"):
+                    shards = set(json.loads(Path(found).read_text())["weight_map"].values())
+                    if not all(_cached(repo, revision, posixpath.join(folder, s)) for s in shards):
+                        return False
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False  # an unreadable or malformed modules.json or index: the model would not load either
+    return True
+
+
+def missing(embedding_model: str | None = None) -> list[str]:
+    """The Private-mode models the cache cannot serve offline, and ``embedding_model`` when it is not a pinned one
+    (at the revision a plain fetch stores). Reads the disk only."""
+    gaps = [
+        repo for repo, revision in PINNED_REVISIONS.items()
+        if not _loadable(repo, revision, _RERANKER_INT8 if repo == _RERANKER else ())
+    ]
+    gaps.extend(repo for repo in _extra(embedding_model) if not _loadable(repo, None))
+    gaps.extend(
+        repo for repo, (revision, files) in DOCLING_FILES.items()
+        if not all(_cached(repo, revision, f) for f in files)
+    )
+    return gaps
+
+
+def ocr_gaps() -> list[str]:
+    """OnnxTR's pinned model files missing from ``OCR_MODEL_DIR`` or not matching their hash. Reads the disk only."""
+    from app.modules.ocr.models import SHIPPED, ModelUnavailable, checked_path
+
+    gaps = []
+    for model in SHIPPED:
+        try:
+            checked_path(model)
+        except ModelUnavailable:
+            gaps.append(model.name)
+    return gaps
+
+
+def ocr_missing_message(name: str) -> str:
+    from app.modules.ocr.models import MODEL_DIR_ENV, model_dir
+
+    return (
+        f"OCR model file {name} is not in {model_dir()} ({MODEL_DIR_ENV}) or does not match its pinned hash. Fetch "
+        f"it where its URL is reachable with: cd /app/python && python -m app.modules.ocr.models fetch {model_dir()}"
+    )
+
+
+def _done(gaps: list[str], *, unresolved: bool) -> int:
+    if gaps:
+        return 1
+    if unresolved:
+        print(  # noqa: T201 - CLI
+            "the saved AI model settings cannot be read (is the stack's settings store running?), so the embedding "
+            "model they name was not checked; run this again with the stack up",
+            file=sys.stderr,
+        )
+        return UNRESOLVED_EXIT
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    unresolved = False
+    try:
+        used = embedder()
+    except InvalidAiModeEnv as error:
+        print(error, file=sys.stderr)  # noqa: T201 - CLI
+        return 1
+    except UnresolvedSettings:
+        used, unresolved = None, True
+    if argv[:1] == ["--check"]:
+        gaps = missing(used)
+        for repo in gaps:
+            print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
+        ocr = ocr_gaps()
+        for name in ocr:
+            print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI
+        return _done([*gaps, *ocr], unresolved=unresolved)
+    from app.utils.env_utils import hf_hub_offline
+
+    if hf_hub_offline():
+        print("HF_HUB_OFFLINE is on: run this where huggingface.co is reachable", file=sys.stderr)  # noqa: T201 - CLI
+        return 1
+    try:
+        fetch(tuple(dict.fromkeys((*argv, *_extra(used)))))
+        if ocr_gaps():
+            from app.modules.ocr.models import fetch as fetch_ocr
+            from app.modules.ocr.models import model_dir
+
+            fetch_ocr(model_dir())
+    except Exception as error:
+        print(f"could not fetch the models: {type(error).__name__}: {error}", file=sys.stderr)  # noqa: T201 - CLI
+        return 1
+    gaps = missing(used)
+    for repo in gaps:
+        print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
+    ocr = ocr_gaps()
+    for name in ocr:
+        print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI
+    return _done([*gaps, *ocr], unresolved=unresolved)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

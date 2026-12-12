@@ -1,6 +1,8 @@
 """Tests for app.api.middlewares.auth"""
 
 import asyncio
+import re
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -394,8 +396,22 @@ def _make_fake_request(authorization=None):
     request = MagicMock()
     request.headers = headers
     request.app.container.logger.return_value = MagicMock()
+    request.app.container.config_service.return_value = _node_records_complete()
     request.state = MagicMock()
     return request
+
+
+def _node_records_complete() -> MagicMock:
+    """A config service whose session-end store says Node's records are complete, so Node's answers may be reused."""
+
+    async def get_config(key: str, **_kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:
+            return {"state": "done", "at": 1, "instance": "node-1"}
+        return None
+
+    service = MagicMock()
+    service.get_config = get_config
+    return service
 
 
 # ---------------------------------------------------------------------------
@@ -1236,6 +1252,53 @@ class TestAuthRoleHelpers:
         role = await resolve_request_role(request, _session_payload(role="admin"))
         assert role == "admin"
         mock_role.assert_awaited_once()
+
+
+class TestAdminOnlyScopesFollowTheLiveRole:
+    """A personal access token outlives a demotion, so its admin-only scopes count only while Node says its owner is
+    an admin. Other tokens keep theirs: consent does not cap scopes by the consenting person's role."""
+
+    @staticmethod
+    async def _resolve(role: str, scopes: list[str], client_id: str = "pat-system:org1") -> list[str]:
+        payload = {"isOAuth": True, "client_id": client_id, "oauthScopes": list(scopes)}
+        with patch("app.api.middlewares.auth.fetch_caller_role", new_callable=AsyncMock,
+                   return_value=CallerRole(CallerRoleStatus.VALID, role)):
+            await resolve_request_role(_make_fake_request(), payload)
+        return payload["oauthScopes"]
+
+    @pytest.mark.asyncio
+    async def test_an_admins_pat_keeps_them(self) -> None:
+        assert await self._resolve("admin", ["kb:read", "team:write", "data_explorer:read"]) == [
+            "kb:read", "team:write", "data_explorer:read"]
+
+    @pytest.mark.asyncio
+    async def test_a_demoted_owners_pat_loses_them_and_keeps_the_rest(self) -> None:
+        assert await self._resolve("member", ["kb:read", "team:write", "org:admin", "semantic:read"]) == [
+            "kb:read", "semantic:read"]
+
+    @pytest.mark.asyncio
+    async def test_a_member_pat_without_them_is_unchanged(self) -> None:
+        assert await self._resolve("member", ["kb:read", "agent:execute"]) == ["kb:read", "agent:execute"]
+
+    @pytest.mark.parametrize("client_id", ["client123", "svc-system:org1"])
+    @pytest.mark.asyncio
+    async def test_any_other_token_of_a_member_keeps_them(self, client_id: str) -> None:
+        # An authorization-code or device token from an admin-registered app, a client_credentials or service token.
+        assert await self._resolve("member", ["kb:read", "team:write"], client_id) == ["kb:read", "team:write"]
+
+    @staticmethod
+    def _node_source(path: str) -> str:
+        return (Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/modules/oauth_provider" / path).read_text()
+
+    def test_the_list_matches_the_node_api(self) -> None:
+        block = re.search(r"export const AdminOnlyScopes = new Set<string>\(\[(.*?)\]\)",
+                          self._node_source("config/scopes.config.ts"), re.S).group(1)
+        assert set(re.findall(r"'([^']+)'", block)) == auth_module.ADMIN_ONLY_TOKEN_SCOPES
+
+    def test_the_pat_prefix_matches_the_node_api(self) -> None:
+        node = re.search(r"export const PAT_APP_CLIENT_ID_PREFIX = '([^']+)'",
+                         self._node_source("constants/constants.ts")).group(1)
+        assert node == auth_module.PAT_CLIENT_ID_PREFIX
 
 
 # ---------------------------------------------------------------------------

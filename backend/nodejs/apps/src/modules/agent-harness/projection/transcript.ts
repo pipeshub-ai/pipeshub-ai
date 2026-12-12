@@ -693,6 +693,7 @@ const USER_FACING_FAILURES: ReadonlySet<string> = new Set([
   // do (pick fewer items, wait for the source, ask the agent's owner) and differ for an agent's own limit.
   'selection_too_large',
   'selection_not_ready',
+  'code_vector_scope_not_ready',
   'selection_empty',
   'accessible_records_not_found',
   // WP-79: a tool its MCP server stopped offering mid-run; the worker's words name the server by its label.

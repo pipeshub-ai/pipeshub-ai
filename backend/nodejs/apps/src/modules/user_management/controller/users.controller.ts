@@ -107,7 +107,11 @@ import {
 } from '../services/entity_events.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { isServiceAccountEmail } from '../constants/service-account.constants';
+import {
+  assertReservedEmailDomainBelongsToServiceAccount,
+  assertServiceAccountRole,
+  isServiceAccountEmail,
+} from '../constants/service-account.constants';
 import { assertSeatFor, getSeatGuard } from '../../../libs/edition/seat-guard';
 import type {
   GraphUserListResponse,
@@ -172,20 +176,13 @@ import {
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
 import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import { withoutHiddenEmail } from '../utils/hide-email';
 
 // What the auth service reads from an email lookup: the session and refresh
 // tokens it issues, the sign-in checks, and the first-login update.
 export const USER_LOOKUP_FIELDS = '_id orgId email fullName role hasLoggedIn';
 
-/**
- * With HIDE_EMAIL=true no read of other users carries their email: the single read, the
- * directory list and the bulk lookup alike, or the list would give away what the single read hides.
- */
-export function withoutHiddenEmail<T extends object>(user: T): T {
-  if (process.env.HIDE_EMAIL !== 'true') return user;
-  const { email: _email, ...rest } = user as T & { email?: unknown };
-  return rest as T;
-}
+export { withoutHiddenEmail };
 
 export const USER_LOOKUP_EMAIL_MISMATCH_MESSAGE =
   'This lookup token was issued for a different email address.';
@@ -1518,6 +1515,14 @@ export class UserController {
         normalizedEmail(updateFields.email) !== normalizedEmail(user.email)
       ) {
         assertEmailChangeIsSelf(req.user.userId, id);
+        assertReservedEmailDomainBelongsToServiceAccount(
+          user.kind,
+          normalizedEmail(updateFields.email),
+        );
+      }
+      // Before anything is written or mailed; the schema hook is the backstop.
+      if (updateFields.role !== undefined) {
+        assertServiceAccountRole(user.kind, String(updateFields.role));
       }
 
       const orgId = req.user.orgId;
@@ -1927,6 +1932,7 @@ export class UserController {
         return;
       }
       assertEmailChangeIsSelf(req.user.userId, id);
+      assertReservedEmailDomainBelongsToServiceAccount(user.kind, newEmail);
       await assertEmailFreeForChange(
         req.user.orgId as string,
         newEmail,
@@ -2442,6 +2448,9 @@ export class UserController {
       if (invalidEmails.length > 0) {
         throw new BadRequestError('Invalid emails are found');
       }
+      this.refuseServiceAccountAddresses(
+        this.normalizeEmails(emails as string[]),
+      );
 
       // role is validated by bulkInviteValidationSchema when present
       const inviteRole = role === 'admin' ? 'admin' : 'member';
@@ -2677,6 +2686,20 @@ export class UserController {
     } catch (error) {
       auditUserRefusal('user.invite', error);
       next(error);
+    }
+  }
+
+  /**
+   * Refuses the whole batch before anything is written; the message names no
+   * address, as client messages here never do. The user schema refuses them too, but only at the save, by which
+   * time the other addresses in the batch may already be stored.
+   */
+  protected refuseServiceAccountAddresses(emails: readonly string[]): void {
+    const reserved = emails.filter((email) => isServiceAccountEmail(email));
+    if (reserved.length > 0) {
+      throw new BadRequestError(
+        'Addresses reserved for service accounts cannot be invited.',
+      );
     }
   }
 
@@ -3339,7 +3362,14 @@ export class UserController {
         }
       }
 
-      res.status(HTTP_STATUS.OK).json(data);
+      // The same rule as the other directory reads: with HIDE_EMAIL on, no row carries an email.
+      res
+        .status(HTTP_STATUS.OK)
+        .json(
+          Array.isArray(data?.users)
+            ? { ...data, users: data.users.map(withoutHiddenEmail) }
+            : data,
+        );
     } catch (error: any) {
       next(error);
     }
@@ -3423,7 +3453,10 @@ export class UserController {
           usersMails: [currentEmail],
           subject: `${getBrandConfig().productName} | Your email address is being changed`,
           templateData: {
-            orgName: org?.shortName ?? org?.registeredName,
+            // An org saved with an empty short name still has a registered one.
+            orgName: [org?.shortName, org?.registeredName].find(
+              (orgName) => typeof orgName === 'string' && orgName !== '',
+            ),
             name: user.fullName,
             newEmail,
           },

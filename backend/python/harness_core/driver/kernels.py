@@ -38,7 +38,10 @@ class ExecutorUnavailable(RunRefused):
 
 
 class ClaimedKernel(Protocol):
-    """Runs one claimed attempt to a disposition (``DurableKernel`` and, from E1, ``EngineKernel``)."""
+    """Runs one claimed attempt to a disposition (``DurableKernel`` and, from E1, ``EngineKernel``).
+
+    A kernel may also say it cannot run yet (``available`` False: an engine kernel whose sandbox broker has not
+    answered); it is then refused as a kernel this worker lacks is (``ExecutorUnavailable``)."""
 
     async def run_claimed(self, claim: Claim, *, claim_sent_at: float) -> Disposition: ...
 
@@ -46,7 +49,7 @@ class ClaimedKernel(Protocol):
 
 
 class KernelRegistry[K]:
-    """Executor kind -> kernel; fixed at construction, one kernel per kind."""
+    """Executor kind -> kernel; fixed at construction, one kernel per kind (which may become ``available`` later)."""
 
     def __init__(self, entries: Iterable[tuple[str, K]]) -> None:
         super().__init__()
@@ -62,7 +65,7 @@ class KernelRegistry[K]:
     def kernel_for(self, spec: RunSpec) -> K:
         kind = executor_kind(spec)
         kernel = self._kernels.get(kind)
-        if kernel is None:
+        if kernel is None or not getattr(kernel, "available", True):
             raise ExecutorUnavailable(kind)
         return kernel
 

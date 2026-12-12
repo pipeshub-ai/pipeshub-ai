@@ -38,13 +38,6 @@
       "modelInfo": {
         "chatMode": "internal_search"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 1,
@@ -69,13 +62,6 @@
       "modelInfo": {
         "chatMode": "quick"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 2,
@@ -85,6 +71,7 @@
       "messageType": "error",
       "content": "No AI model is set up for this workspace yet. An admin can add one in Workspace → AI Models, then you can send your message again.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "labelVer": "oid-6",
       "_id": "oid-7",

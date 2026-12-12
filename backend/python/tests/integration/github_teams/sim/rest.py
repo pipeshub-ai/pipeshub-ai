@@ -81,7 +81,7 @@ def repo_obj(r: Repo, component: str = "full-repository") -> dict[str, Any]:
     return spec.make(component, id=r.id, name=r.name, full_name=r.full_name, owner=owner_obj(r.owner),
                      private=r.visibility != "public", visibility=r.visibility,
                      html_url=f"https://github.com/{r.full_name}", default_branch=r.default_branch,
-                     archived=r.archived, has_issues=r.has_issues, fork=False, disabled=False, size=r.size_kb)
+                     archived=r.archived, has_issues=r.has_issues, has_pull_requests=r.has_pull_requests, fork=False, disabled=False, size=r.size_kb)
 
 
 def label_obj(name: str) -> dict[str, Any]:
@@ -337,7 +337,7 @@ class _Drop(Exception):
 def _path_values(template: str, path: str) -> list[str]:
     names = re.findall(r"\{([^}]+)\}", template)
     pattern = "^" + re.sub(r"\\\{[^}]+\\\}", "([^/]+)", re.escape(template)) + "$"
-    if template.endswith("{path}"):
+    if template.endswith(("{path}", "/git/ref/{ref}")):
         pattern = pattern[:-len("([^/]+)$")] + "(.+)$"
     m = re.match(pattern, path)
     return [unquote(v) for v in m.groups()] if m else [""] * len(names)
@@ -649,12 +649,14 @@ def list_blocking(s, viewer, p, q) -> Response:
 @route("GET", "/repos/{owner}/{repo}/pulls")
 def list_pulls(s, viewer, p, q) -> Response:
     repo = _repo(s, viewer, p)
+    if not repo.has_pull_requests:  # live: 404 while pull requests are turned off
+        raise not_found()
     rows = list(repo.pulls.values())
     state = q.get("state", "open")
     if state != "all":
         rows = [r for r in rows if r.state == state]
     sort = q.get("sort", "created")
-    key = (lambda r: (r.updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
+    key = (lambda r: (r.list_updated_at, r.id)) if sort == "updated" else (lambda r: (r.created_at, r.id))
     default_dir = "desc" if sort in ("created", "updated") and "direction" not in q else q.get("direction", "desc")
     rows.sort(key=key, reverse=default_dir == "desc")
     page, links = paginate([pr_obj(r, "pull-request-simple") for r in rows], q, f"/repos/{p['owner']}/{p['repo']}/pulls")
@@ -663,6 +665,8 @@ def list_pulls(s, viewer, p, q) -> Response:
 
 def _pull(s: ApiServer, viewer, p) -> PullRequest:
     repo = _repo(s, viewer, p)
+    if not repo.has_pull_requests:
+        raise not_found()
     pr = repo.pulls.get(int(p["pull_number"]))
     if pr is None:
         raise not_found()
@@ -868,11 +872,57 @@ def list_commits(s, viewer, p, q) -> Response:
     ws = s.ws
     repo = _repo(s, viewer, p)
     start = ws.resolve(repo, q.get("sha"))
+    if start is None and not repo.branches:  # live: a repository with no commit answers 409
+        raise Reply(409, {"message": "Git Repository is empty.", "status": "409"})
     if start is None:  # live, 2026-10-26: an unknown ``sha`` is a plain 404
         raise not_found()
     history = ws.path_history(repo, q["path"], start) if q.get("path") else [repo.commits[c] for c in ws.ancestors(repo, start)]
     page, links = paginate([commit_obj(repo, c.sha) for c in history], q, f"/repos/{p['owner']}/{p['repo']}/commits")
     return 200, page, links
+
+
+@route("GET", "/repos/{owner}/{repo}/commits/{ref}")
+def get_commit(s, viewer, p, q) -> Response:
+    """Live (octocat/Hello-World, 2026-11-28): an unknown id or name answers 422 "No commit found for SHA"; a commit held
+    only by a fork of the repository answers 200 (one object store per fork network)."""
+    ws = s.ws
+    repo = _repo(s, viewer, p)
+    sha = ws.resolve(repo, p["ref"])
+    if sha is None:
+        raise Reply(422, {"message": f"No commit found for SHA: {p['ref']}", "documentation_url": "", "status": "422"})
+    return 200, commit_obj(repo, sha), {}
+
+
+def _git_ref_object(repo: Repo, name: str) -> dict[str, Any]:
+    target = repo.tags[name]
+    kind = "tag" if target in repo.tag_objects else "commit"
+    return {"type": kind, "sha": target, "url": ""}
+
+
+@route("GET", "/repos/{owner}/{repo}/git/ref/{ref}")
+def get_git_ref(s, viewer, p, q) -> Response:
+    """Exact, singular: ``heads/<branch>`` or ``tags/<tag>``; the qualified ``refs/..`` form is a 404 (live)."""
+    repo = _repo(s, viewer, p)
+    ref = p["ref"]
+    if ref.startswith("heads/") and ref[len("heads/"):] in repo.branches:
+        obj = {"type": "commit", "sha": repo.branches[ref[len("heads/"):]], "url": ""}
+    elif ref.startswith("tags/") and ref[len("tags/"):] in repo.tags:
+        obj = _git_ref_object(repo, ref[len("tags/"):])
+    else:
+        raise not_found()
+    return 200, spec.make("git-ref", ref=f"refs/{ref}", url="", object=obj), {}
+
+
+@route("GET", "/repos/{owner}/{repo}/git/tags/{tag_sha}")
+def get_git_tag(s, viewer, p, q) -> Response:
+    repo = _repo(s, viewer, p)
+    found = repo.tag_objects.get(p["tag_sha"])
+    if found is None:
+        raise not_found()
+    kind, target = found
+    sig = {"name": "dev", "email": "dev@example.com", "date": iso(0)}
+    return 200, spec.make("git-tag", sha=p["tag_sha"], url="", tag="t", message="tag", tagger=sig,
+                          object={"type": kind, "sha": target, "url": ""}), {}
 
 
 @route("GET", "/rate_limit")

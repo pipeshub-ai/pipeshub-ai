@@ -19,6 +19,10 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.postgres.access import (
     CHILDREN,
     CHILDREN_OPEN,
+    CHILDREN_OPEN_PAGE_SHARED,
+    CHILDREN_OPEN_SHARED,
+    CHILDREN_PAGE_SHARED,
+    CHILDREN_SHARED,
     NODE_INFO,
     PARENTS,
     _info,
@@ -90,11 +94,9 @@ async def test_the_membership_read_never_gets_the_generic_plan(kb_world) -> None
             await tx._con.execute("SET LOCAL plan_cache_mode = auto")
             return out
         seen = await p._txn(t).run(plans)
-        # by the asked records: the primary key, or the edges to apps by holder (graph_0032), which holds these membership edges too
-        assert any(n.endswith(("_pkey", "edges_app_by_holder")) for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
-        # the generic plan reads every membership edge of the app (edges_by_target), or, where the planner finds it, the edges to apps by holder (graph_0032);
-        # the statement is planned for its arguments either way
-        assert any(n.endswith(("to_id_idx", "edges_app_by_holder")) for n in seen["force_generic_plan"]), f"the generic plan reads neither: {seen}"
+        # by the asked records: the primary key, or the edges to apps by grantee (graph_0033), whose predicate's ``from_id >= ''`` the asked ids imply
+        assert any(n.endswith(("_pkey", "edges_app_by_grantee")) for n in seen["force_custom_plan"]) and not any(n.endswith("to_id_idx") for n in seen["force_custom_plan"]), seen
+        assert any(n.endswith("to_id_idx") for n in seen["force_generic_plan"]), f"the generic plan no longer reads edges_by_target: {seen}"
         # eight checks in the one unit: the sixth and later runs would take the generic plan
         for _ in range(8):
             got = await p._kh_v3_accessible_rows("u", org, asked, [], access=None, transaction=t)
@@ -208,6 +210,57 @@ async def test_a_batch_of_virtual_record_ids_is_read_by_index_probes_at_any_size
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
+async def test_the_second_parent_probe_of_the_bounded_walk_reads_by_the_childs_key_on_a_leaf_never_analysed(pg_db) -> None:
+    """The ``shared`` column of the bounded walk's children statements asks, for each child, whether another hierarchy edge points at it. On an edges leaf as a fresh
+    database leaves it (no row count, its indexes counted as one empty page, no column statistics) and autovacuum not yet run, the probe written as a plain ``EXISTS`` was
+    planned by ``org_id`` alone: a scan of the org's edges for each child (2,000 children: 0.4 to 1 s instead of 7 ms; 20,000: three minutes). Each of the four statements
+    reads the probe by ``edges_by_neighbour_in`` on the child's collection and id."""
+    kids = 2000
+    admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    while True:
+        org = uuid.uuid4().hex[:24]
+        leaf = await admin.fetchval("SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'graph.edges_def'::regclass AND "
+                                    "satisfies_hash_partition('graph.edges_def'::regclass, 16, (regexp_replace(c.relname, '^edges_h', ''))::int, $1::text)", org)
+        if leaf:
+            break
+    try:
+        await admin.execute(f"ALTER TABLE graph.{leaf} SET (autovacuum_enabled = off)")
+        await admin.execute(f"ANALYZE graph.{leaf}")      # statistics from before the org's rows
+        await admin.execute("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'recordGroups', 'big', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'recordGroups', 'other', jsonb_build_object('orgId', $1::text, 'connectorId', 'app')
+            UNION ALL SELECT $1, 'records', 'c' || g, jsonb_build_object('orgId', $1::text, 'connectorId', 'app') FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
+            SELECT $1, 'nodeRelations', 'recordGroups', 'big', 'records', 'c' || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb FROM generate_series(1, $2::int) g
+            UNION ALL SELECT $1, 'nodeRelations', 'recordGroups', 'other', 'records', 'c' || g, 'PARENT_CHILD', '{"relationshipType": "PARENT_CHILD"}'::jsonb
+              FROM generate_series(1, $2::int, 100) g
+            UNION ALL SELECT $1, 'inheritPermissions', 'records', 'c' || g, 'recordGroups', 'big', '', '{}'::jsonb FROM generate_series(1, $2::int) g""", org, kids)
+        await admin.execute(f"UPDATE pg_class SET reltuples = -1, relpages = 0 WHERE relname = '{leaf}'")
+        await admin.execute(f"UPDATE pg_class SET reltuples = 0, relpages = 1 WHERE oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = 'graph.{leaf}'::regclass)")
+        await admin.execute(f"DELETE FROM pg_statistic WHERE starelid = 'graph.{leaf}'::regclass")
+        types = ["PARENT_CHILD", "ATTACHMENT"]
+        for name, sql, args in (("walk", CHILDREN_SHARED, (types, "app", [], None)), ("open", CHILDREN_OPEN_SHARED, (types, None)),
+                                ("walk page", CHILDREN_PAGE_SHARED, (types, "app", [], None, "", "")), ("open page", CHILDREN_OPEN_PAGE_SHARED, (types, None, "", ""))):
+            async def explain(tx: Tx, sql: str = sql, args: tuple = args) -> tuple[object, list[bool]]:
+                async with seeks(tx):
+                    plan = await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, org, ["recordGroups"], ["big"], *args)
+                    return plan, [r["shared"] for r in await tx.fetch(sql, org, ["recordGroups"], ["big"], *args)]
+            with in_org(org):
+                ran, shared = await pg_db.run(explain)
+            plan = plan_gate.root(ran)
+            probes = [n for n in plan_gate.scans(plan, "edges") if n.get("Alias") == "o"]
+            assert probes, (name, "the probe was not planned")
+            assert not [str(n.get("Index Cond")) for n in probes if not plan_gate.keyed(n, r"\bto_id\b")], (name, [(n.get("Index Name"), n.get("Index Cond")) for n in probes])
+            assert len(shared) == kids and sum(shared) == kids // 100, (name, sum(shared), len(shared))      # every hundredth child has a second parent
+            assert plan.get("Shared Hit Blocks", 0) + plan.get("Shared Read Blocks", 0) < 16 * kids, (name, plan.get("Shared Hit Blocks"))      # the plain probe read 120k to 3.9M
+    finally:
+        await admin.execute("DELETE FROM graph.edges WHERE org_id = $1", org)
+        await admin.execute("DELETE FROM graph.nodes WHERE org_id = $1", org)
+        await admin.execute(f"ALTER TABLE graph.{leaf} RESET (autovacuum_enabled)")
+        await admin.execute(f"ANALYZE graph.{leaf}")      # the leaf as a real analyse leaves it: the next test on it must not plan on the state set above
+        await admin.close()
+
+
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the_statistics_do_not_know_the_org_in(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hop of the walk down from a group with 2,000 children, half of them inheriting from it. On a leaf whose statistics put the org at a row (its rows
     written after the last analyse) the joins of the hop read the org's nodes and scanned the group's edges once per node, then the org's inherit edges once
@@ -234,7 +287,7 @@ async def test_the_walk_down_reads_each_child_by_its_key_on_every_edges_leaf_the
         # before this one left there, and only some of their states make the planner scan the leaf.
         await admin.execute("UPDATE pg_class SET reltuples = 3, relpages = greatest(pg_relation_size(oid) / 8192, 1) WHERE relnamespace = 'graph'::regnamespace AND relname ~ '^nodes_h[0-9]+$'")
         for o in orgs:
-            for sql, args, taken in ((CHILDREN, ("app", []), kids // 2), (CHILDREN_OPEN, (), kids)):
+            for sql, args, taken in ((CHILDREN, ("app", [], None), kids // 2), (CHILDREN_OPEN, (None,), kids)):
                 async def explain(tx: Tx, sql: str = sql, args: tuple = args, o: str = o) -> tuple[object, int]:
                     async with seeks(tx):
                         plan = await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, o, ["recordGroups"], ["big"], ["PARENT_CHILD", "ATTACHMENT"], *args)

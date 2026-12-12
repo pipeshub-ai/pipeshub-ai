@@ -514,3 +514,99 @@ async def test_a_ref_the_kept_results_cut_split_is_never_carried_as_a_shorter_on
     await parked_turn.restore(_context(store), history, call_id="f1")
 
     assert _shown(await history.messages(), "s1").endswith(f"[{EARLIER_TURN_REF}…\n[result cut]")
+
+
+# ---- a chat others read: its history gives the earlier replies' text alone (Node's `answersOnlyTurns`) ----------
+
+_ROOM_WAITING = "Waiting for your approval to run createConfluencePage on Atlassian."
+
+
+def _in_the_room(store: _Store, ref: str = "participant_1") -> Any:  # noqa: ANN401
+    """A room turn's context: `parked_turn` reads only the sender's name in the history from the collaboration block."""
+    context = _context(store)
+    context.extensions["collaboration"] = SimpleNamespace(currentSenderRef=ref)
+    return context
+
+
+async def _kept_in_the_room(store: _Store) -> None:
+    """Dana's run as the model had it: the page created, then a call that stopped on its approval card."""
+    agent = SimpleNamespace(visible_tools={"mcp_atlassian_createConfluencePage"}, context=await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="", tool_calls=[ToolCall(id="c0", name="mcp_atlassian_getSpaces", arguments={})]),
+        ToolMessage(content="Spaces: TS (id 77).", tool_call_id="c0"),
+        AssistantMessage(content="", tool_calls=[_CREATE]),
+        ToolMessage(content=_ROOM_WAITING, tool_call_id="c1"),
+    ))
+    await parked_turn.keep(_in_the_room(store), agent, call_id="c1", ttl_seconds=60)  # type: ignore[arg-type]
+
+
+def _bobs_rows() -> list[Message]:
+    return [UserMessage(content="[participant_2]: what is on the board today?"), AssistantMessage(content="Two items.")]
+
+
+async def test_in_a_chat_others_read_the_turn_goes_back_in_place_of_the_persons_own_waiting_reply() -> None:
+    """The history has Dana's reply as its text alone, then Bob's turn: her turn goes back in place of that reply, and
+    Bob's rows stay as the history gives them."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content=_ROOM_WAITING),
+        *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") == ["mcp_atlassian_createConfluencePage"]
+
+    messages = await history.messages()
+    assert [type(m).__name__ for m in messages] == [
+        "UserMessage", "AssistantMessage", "ToolMessage", "AssistantMessage", "ToolMessage", "UserMessage", "AssistantMessage",
+    ]
+    assert messages[2].content == "Spaces: TS (id 77)." and messages[4].tool_call_id == "c1"
+    assert [m.content for m in messages[5:]] == [m.content for m in _bobs_rows()]
+
+
+async def test_someone_elses_waiting_reply_is_never_replaced() -> None:
+    """The same waiting line after Bob's question is Bob's turn: nothing of Dana's goes there."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(UserMessage(content="[participant_2]: make the plan page"), AssistantMessage(content=_ROOM_WAITING))
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+    assert not any(isinstance(m, ToolMessage) for m in await history.messages())
+
+
+async def test_a_waiting_reply_blanked_since_gets_nothing_back() -> None:
+    """Blanked because Dana can't read what her turn used any more: the reply no longer waits, so nothing goes back."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="You can't see this answer. It used content you don't have access to."),
+        *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+    assert not any(isinstance(m, ToolMessage) for m in await history.messages())
+
+
+async def test_another_cards_waiting_reply_is_not_taken_for_this_one() -> None:
+    store = _Store()
+    await _kept_in_the_room(store)
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"),
+        AssistantMessage(content="Waiting for your approval to run deletePage on Atlassian."),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None
+
+
+async def test_a_turn_kept_in_parts_goes_back_only_where_its_copies_are() -> None:
+    """A turn carried on once had other people's rows between its parts: with no copy to place them by, it stays out."""
+    store = _Store()
+    await _kept_in_the_room(store)
+    store.values[_KEY]["parts"] = [2, 2]
+    history = await _history(
+        UserMessage(content=f"[participant_1]: {_QUESTION}"), AssistantMessage(content=_ROOM_WAITING), *_bobs_rows(),
+    )
+
+    assert await parked_turn.restore(_in_the_room(store), history, call_id="c1") is None

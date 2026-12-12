@@ -98,6 +98,7 @@ def send(
     *,
     params: dict[str, str] | None = None,
     body: Any = None,
+    files: dict[str, tuple[str, bytes, str]] | None = None,
     timeout: float = 60,
 ) -> Reply:
     """One request as the holder of ``token``; the status and the start of the reply."""
@@ -108,6 +109,8 @@ def send(
         kwargs["params"] = params
     if body is not None:
         kwargs["json"] = body
+    if files is not None:
+        kwargs["files"] = files
     with requests.request(method, url, **kwargs) as resp:
         text = resp.raw.read(_BODY_LIMIT, decode_content=True).decode("utf-8", "replace")
         return Reply(resp.status_code, text)
@@ -753,9 +756,9 @@ class World:
 
     # ------------------------------------------------------------------- teams
 
-    def _create_team(self, caller: str, what: str) -> str:
+    def _create_team(self, caller: str, what: str, name: str | None = None) -> str:
         body = self._json(caller, "POST", _TEAMS, f"Creating {what}", ok=(200, 201),
-                          json={"name": self._unique_name("team")})
+                          json={"name": name or self._unique_name("team")})
         data = body.get("data")
         team_id = str(data.get("id") or "") if isinstance(data, dict) else ""
         if not team_id:
@@ -770,7 +773,8 @@ class World:
 
     def _build_teams(self) -> dict[str, str]:
         # A team a member made and owns, which the other member has no role on.
-        return {"creator_team": self._create_team(CREATOR, "the member's test team")}
+        name = self._unique_name("team")
+        return {"creator_team": self._create_team(CREATOR, "the member's test team", name), "creator_team_name": name}
 
     # ------------------------------------------------------------ access limit
 

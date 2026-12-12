@@ -53,7 +53,7 @@ async def test_flag_on_an_unlabelled_old_copy_is_rebuilt_once_then_skipped(
     await world.run(_event(world, connector))
     assert world.parses == 1, "the old rendering was kept"
     world.processor.process_plain_text_document.assert_called_once()
-    assert world.state[pi.IDENTITY_FIELD] == "inproc:source_text@1"
+    assert world.state[pi.IDENTITY_FIELD] == "inproc:source_text_packed@1"  # a JSON file's lines are packed
 
     if record_type == "FILE":  # a CODE_FILE is never skipped on same bytes, with or without a label
         await world.run(_event(world, connector))
@@ -129,7 +129,8 @@ def _twin(identity: str | None, *, record_type: str = "FILE") -> dict[str, Any]:
     (None, False),                       # a copy nobody labelled is the old rendering (and, flag off, none is ever labelled)
     ("inproc:json@1", False),            # built by the structured reader
     ("inproc:txt@1", False),
-    ("inproc:source_text@1", True),      # built as the file's lines (a label written while the flag was on)
+    ("inproc:source_text@1", False),     # its lines, but a sentence point each: not the packed copy a JSON file now has
+    ("inproc:source_text_packed@1", True),  # built as the file's packed lines (a label written while the flag was on)
 ])
 async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
     monkeypatch: pytest.MonkeyPatch, flag: str, identity: str | None, shares: bool,
@@ -164,6 +165,50 @@ async def test_a_repository_file_takes_only_a_twin_copy_built_as_its_lines(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("flag", FLAGS)
+@pytest.mark.parametrize(("mine", "theirs", "shares"), [
+    (("text/plain", "txt", "config.txt"), ("application/yaml", "yaml", "config.yaml"), False),  # packed lines are not prose lines
+    (("application/yaml", "yaml", "config.yaml"), ("text/plain", "txt", "config.txt"), False),
+    (("text/plain", "txt", "config.txt"), ("text/html", "html", "index.html"), True),           # both a sentence point per line
+    (("application/yaml", "yaml", "config.yaml"), ("application/json", "json", "b.json"), True),  # both packed
+])
+async def test_a_repository_twin_is_shared_only_when_its_lines_were_embedded_the_same_way(
+    monkeypatch: pytest.MonkeyPatch, flag: str, mine: tuple[str, str, str], theirs: tuple[str, str, str], shares: bool,
+) -> None:
+    """A YAML file's copy is packed by line; a byte-identical .txt taking it would get packed points instead of a point per line."""
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
+    mime, ext, name = mine
+    world = _repo_world("GITHUB", "FILE", mime=mime, ext=ext, name=name)
+    twin_mime, twin_ext, twin_name = theirs
+    # The label the twin's own run wrote (while the flag was on).
+    label = pi.parser_identity(twin_mime, twin_ext, twin_name, "FILE", pipeline=pi.PIPELINE_IN_PROCESS, connector_name="GITHUB")
+    twin = {**_twin(label), "mimeType": twin_mime, "recordName": twin_name}
+    real = world.graph.get_document.side_effect
+
+    async def get(key: str, collection: str, **kw: object) -> dict[str, Any] | None:
+        if collection == "files" and key == "rec-9":
+            return {"_key": "rec-9", "extension": twin_ext}
+        return await real(key, collection, **kw)
+
+    world.graph.get_document = AsyncMock(side_effect=get)
+    assert await world.ep._twin_shares_parser(world.state, twin) is shares
+
+
+@pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
+def test_a_queued_txt_twin_is_not_promoted_with_a_packed_yaml_copy(
+    monkeypatch: pytest.MonkeyPatch, connector: str, record_type: str,
+) -> None:
+    monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", "true")
+    label = pi.parser_identity("application/yaml", "yaml", "config.yaml", record_type, pipeline=pi.PIPELINE_IN_PROCESS,
+                               connector_name=connector)
+    source = {**_twin(label), "connectorName": connector, "recordType": record_type, "recordName": "config.yaml"}
+    queued = {"connectorName": connector, "recordType": record_type, "mimeType": "text/plain", "recordName": "config.txt"}
+    assert pi.promotion_fields(source, queued, {"extension": "txt"}, at=T0 + 9, vrid=TWIN_VRID) is None
+    same = {**queued, "mimeType": "application/json", "recordName": "b.json"}
+    assert pi.promotion_fields(source, same, {"extension": "json"}, at=T0 + 9, vrid=TWIN_VRID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", FLAGS)
 async def test_another_connectors_json_twin_is_shared_as_before(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
     monkeypatch.setenv("RECORD_PARSER_IDENTITY_WRITE", flag)
     world = World(node={"connectorName": "DRIVE", "origin": "CONNECTOR"})
@@ -187,16 +232,17 @@ async def test_another_connectors_file_never_takes_a_repository_copy_built_as_li
 
 
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
-@pytest.mark.parametrize(("mime", "ext", "name"), [
-    ("application/json", "json", "a.json"), ("text/html", "html", "a.html"), ("application/yaml", "yaml", "a.yaml"),
-    ("text/plain", "txt", "notes.txt"),
+@pytest.mark.parametrize(("mime", "ext", "name", "label"), [
+    ("application/json", "json", "a.json", "source_text_packed@1"), ("application/yaml", "yaml", "a.yaml", "source_text_packed@1"),
+    ("text/plain", "css", "globals.css", "source_text_packed@1"),
+    ("text/html", "html", "a.html", "source_text@1"), ("text/plain", "txt", "notes.txt", "source_text@1"),
 ])
 def test_every_repository_connector_labels_its_text_and_data_files_source_text(
-    connector: str, record_type: str, mime: str, ext: str, name: str,
+    connector: str, record_type: str, mime: str, ext: str, name: str, label: str,
 ) -> None:
     for service in (False, True):
-        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) == "source_text@1"
-        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name="DRIVE") != "source_text@1"
+        assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) == label
+        assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=service, connector_name="DRIVE"))
 
 
 @pytest.mark.parametrize(("connector", "record_type"), CONNECTORS)
@@ -205,12 +251,15 @@ def test_every_repository_connector_labels_its_text_and_data_files_source_text(
     ("text/x-c++src", "cc", "a.cc"),
 ])
 def test_documents_and_code_with_a_grammar_keep_their_labels(connector: str, record_type: str, mime: str, ext: str, name: str) -> None:
-    assert pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector) != "source_text@1"
+    assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector))
 
 
 def test_a_revision_bump_of_the_lines_route_changes_no_other_label(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(pi.PARSER_ROUTE_REV, "source_text", 2)
-    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text@2"
+    assert pi.parser_key("text/plain", "txt", "a.txt", "FILE", service=False, connector_name="GITHUB") == "source_text@2"
+    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text_packed@1"
+    monkeypatch.setitem(pi.PARSER_ROUTE_REV, "source_text_packed", 3)
+    assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="GITHUB") == "source_text_packed@3"
     assert pi.parser_key("application/json", "json", "a.json", "FILE", service=False, connector_name="DRIVE") == "json@1"
     assert pi.parser_key("text/plain", "txt", "a.txt", "FILE", service=False, connector_name="DRIVE") == "txt@1"
 
@@ -224,7 +273,7 @@ def test_a_revision_bump_of_the_lines_route_changes_no_other_label(monkeypatch: 
 def test_binary_readers_keep_their_own_keys_in_a_repository(mime: str, ext: str, name: str, record_type: str) -> None:
     for connector in ("LOCAL REPOSITORY", "GITHUB", "GITLAB"):
         for service in (False, True):
-            assert pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector) != "source_text@1"
+            assert not pi.is_source_text_key(pi.parser_key(mime, ext, name, record_type, service=service, connector_name=connector))
 
 
 @pytest.mark.parametrize("record_type", ["FILE", "CODE_FILE"])
@@ -232,7 +281,7 @@ def test_binary_readers_keep_their_own_keys_in_a_repository(mime: str, ext: str,
 def test_a_dot_markdown_file_keeps_the_markdown_reader(record_type: str, mime: str) -> None:
     for connector in ("LOCAL REPOSITORY", "GITHUB"):
         key = pi.parser_key(mime, "markdown", "README.markdown", record_type, service=False, connector_name=connector)
-        assert key != "source_text@1"
+        assert not pi.is_source_text_key(key)
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])
@@ -240,7 +289,7 @@ def test_a_dot_markdown_file_keeps_the_markdown_reader(record_type: str, mime: s
 def test_a_file_skipped_by_name_is_not_labelled_as_read_by_the_lines_reader(connector: str, name: str) -> None:
     ext = name.rsplit(".", 1)[-1]
     for record_type in ("FILE", "CODE_FILE"):
-        assert pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector) != "source_text@1"
+        assert not pi.is_source_text_key(pi.parser_key("text/plain", ext, name, record_type, service=False, connector_name=connector))
 
 
 @pytest.mark.parametrize("ext", ["log", "cfg"])
@@ -269,7 +318,9 @@ def test_the_label_is_source_text_exactly_when_the_lines_reader_runs(connector: 
     route = dispatch.route if dispatch else None
     lines_reader_runs = EventProcessor._reads_as_lines(connector, route, name, code_ext, ext, {}, b"x\n", record_type) and name_skip(name) is None
     label = pi.parser_key(mime, ext, name, record_type, service=False, connector_name=connector)
-    assert (label == "source_text@1") is lines_reader_runs, (route, label)
+    assert pi.is_source_text_key(label) is lines_reader_runs, (route, label)
+    if lines_reader_runs:
+        assert label == pi.source_text_key(name), (route, label)  # packed JSON, YAML and CSS carry their own label
 
 
 @pytest.mark.parametrize("connector", ["GITHUB", "GITLAB", "LOCAL REPOSITORY"])

@@ -40,6 +40,8 @@ from uuid import uuid4
 
 from app.agent_loop_lib.tools.base import ParameterType, Tag, ToolParameter
 from app.agent_loop_lib.tools.decorators import tool
+from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
+from app.agents.agent_loop.public_error import public_error
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.registry.auth_builder import AuthBuilder
 from app.connectors.core.registry.tool_builder import (
@@ -48,6 +50,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetCategory,
 )
 from app.telemetry.modules import code_graph_metrics
+from app.utils.error_class import log_failure
 from app.utils.record_access import knowledge_user_id_of
 
 from .diff_impact import impact_of_diff_impl
@@ -151,6 +154,7 @@ _NOT_CALLS = frozenset({
 })
 
 _INCLUDE_TESTS_DESC = "Include test files and test symbols in results. False by default."
+_READ_INCLUDE_TESTS_DESC = "Not needed here: a file you name is read even if it is a test file."
 _REPO_DESC = (
     "The repository, as results show it in `repo` (e.g. `acme/shop`, or just "
     "`shop`). Only needed when one connector holds several repos and a path "
@@ -432,7 +436,7 @@ class CodeGraph:
 
     async def _anchor_path(
         self, connector_id: str, file_path: str | None, record_id: str | None,
-        repo: str | None = None,
+        repo: str | None = None, qualified_name: str | None = None,
     ) -> tuple[str | None, str | None, dict[str, Any] | None]:
         """Resolve the file a call starts from, given a path OR a `Record ID`.
 
@@ -451,10 +455,15 @@ class CodeGraph:
         if denied:
             return None, None, denied
         if not record_id:
-            return None, None, {"error": (
+            if qualified_name:
+                return None, None, public_error(
+                    "qualified_name needs file_path too: give the repo-relative `file_path` "
+                    "(or `record_id`) of the file that defines it."
+                )
+            return None, None, public_error(
                 "Give either `file_path` (repo-relative) or `record_id` (the "
                 "`Record ID` from a knowledge-search result)."
-            )}
+            )
         not_code = {"error": (
             f"record_id {record_id!r} is not an indexed code file. Code files "
             "show `Type: CODE_FILE` and a `Path:` in search results."
@@ -485,6 +494,16 @@ class CodeGraph:
     def _in_scope(self, connector_id: str) -> dict[str, Any] | None:
         if self._scope_unknown:
             return {"error": "This agent's knowledge sources could not be read; try again."}
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
+
+        if turn_people_clauses(self._state) is not None:
+            # A repository is admitted only whole, as under a partial bound, and none is wholly by the turn's people.
+            return {"error": (
+                "The code graph cannot be held to the people this conversation is filtered to. "
+                "Use knowledgegraph__search, which is."
+            )}
         # An empty list means every connector, unless a bound emptied it.
         if (self._allowed_connector_ids or self._bounded) and connector_id not in self._allowed_connector_ids:
             return {"error": (
@@ -814,7 +833,7 @@ class CodeGraph:
             ),
             ToolParameter(
                 name="include_tests", type=ParameterType.BOOLEAN, required=False,
-                default=False, description=_INCLUDE_TESTS_DESC,
+                default=False, description=_READ_INCLUDE_TESTS_DESC,
             ),
             ToolParameter(
                 name="repo", type=ParameterType.STRING, required=False, default=None,
@@ -836,7 +855,7 @@ class CodeGraph:
         include_tests: bool = False,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(
@@ -847,7 +866,9 @@ class CodeGraph:
                 user_id=self._user_id, connector_id=connector_id,
                 blob_store=self._blob_store, file_path=path,
                 qualified_name=qualified_name, lines=lines,
-                max_lines=max_lines, include_tests=include_tests, repo=repo,
+                # The caller named this file, so a test file is read like any other;
+                # include_tests stays in the schema but only gates tools that pick files themselves.
+                max_lines=max_lines, include_tests=True, repo=repo,
             ),
             "Failed to read the code",
         )
@@ -859,7 +880,34 @@ class CodeGraph:
             and not result.get("truncated")
         ):
             self._state.setdefault("full_records_fetched", set()).add(record_id)
+        if record_id and "error" not in result:
+            await self._cite_read(result, record_id, path)
         return self._to_output(as_untrusted(result))
+
+    async def _cite_read(self, result: dict[str, Any], record_id: str, path: str | None) -> None:
+        """Give a read a Citation ID, as knowledge tools give what they show.
+
+        The citation opens the file's record and quotes the path and lines read;
+        a re-read of the same file keeps its one Citation ID.
+        shortcut: record-level, not the line-anchored `web_url`; add a code-span
+        citation kind in citations.py if line-precise links are wanted.
+        """
+        if "blocks" in result and not result["blocks"]:
+            return  # the read showed nothing (e.g. a range past the file's end): nothing to cite
+        shown_path = result.get("file_path") or path or ""
+        spans = [b for b in result.get("blocks") or [] if isinstance(b, dict)] or [result]
+        starts = [b["start_line"] for b in spans if isinstance(b.get("start_line"), int)]
+        ends = [b["end_line"] for b in spans if isinstance(b.get("end_line"), int)]
+        facts = f"{shown_path} L{min(starts)}-{max(ends)}" if starts and ends else shown_path
+        try:
+            refs = await cite_listed_records(self._state, self._graph_provider, self._org_id, {record_id: facts})
+        except Exception as exc:  # the citation is extra: never lose the read over it
+            log_failure(self._log, "code_graph.read_code.cite_failed", exc, record_id=record_id, include_error_text=False)
+            return
+        if ref := refs.get(record_id):
+            label = re.sub(r"[\[\]()]", "_", shown_path)  # a path can't rewrite the suggested link
+            result["cite"] = ref
+            result["cite_note"] = f"Cite what this read shows as [{label}]({ref})."
 
     @tool(
         path="/tools/codegraph/find_symbol_path",
@@ -1260,7 +1308,7 @@ class CodeGraph:
         repo: str | None = None,
         edge_types: list[str] | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(
@@ -1420,7 +1468,7 @@ class CodeGraph:
         *,
         repo: str | None = None,
     ) -> tuple[bool, str]:
-        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo)
+        path, repo, error = await self._anchor_path(connector_id, file_path, record_id, repo, qualified_name)
         if error is not None:
             return self._to_output(error)
         result = await self._run(

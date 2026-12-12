@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.local_folder.connector import _cfg
 from app.connectors.sources.local_repo import store
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -24,6 +25,6 @@ async def remove_mirror(config_service: Any, logger: Logger, org_id: str, owner_
         for repo in repos:
             await asyncio.to_thread(repo.destroy, connector_id)
         return True
-    except (store.StoreError, OSError, ValueError):
-        logger.error("local repo: the mirror of connector %s could not be removed; its files stay on the server", connector_id, exc_info=True)
+    except (store.StoreError, OSError, ValueError) as exc:
+        log_failure(logger, "local_repo.mirror_not_removed", exc, include_error_text=False, connector_id=connector_id)  # its files stay on the server
         return False

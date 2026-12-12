@@ -17,6 +17,7 @@ import type { CredentialRepository } from '../../../src/libs/repositories/creden
 import type { OrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config/types';
 import type { Tx, UnitOfWork } from '../../../src/libs/repositories/uow';
 import { getIdentityPort } from '../../../src/libs/repositories/identity';
+import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 
 /** What the organisation, metrics and lookup suites need. */
 export interface OrgFixture {
@@ -507,6 +508,34 @@ export function describeRemainingContract(
       await new Promise((r) => setTimeout(r, 5));
       await projects.touchActivity(p._id);
       expect((await projects.getLive(p._id))!.lastActivityAt).to.be.greaterThan(p.lastActivityAt);
+    });
+
+    it('a call bound to one org finds and changes nothing of another org, by id alone', async () => {
+      const [orgA, orgB] = [fx.newId(), fx.newId()];
+      const owner = fx.newId();
+      const asOrg = <T>(org: string, fn: () => Promise<T>): Promise<T> =>
+        runWithOrgContext(makeOrgContext({ orgId: org, userId: owner, kind: 'user', source: 'jwt' }), fn);
+      const p = await projects.create(orgB, owner, { ...base, name: 'B' });
+      const gone = await projects.create(orgB, owner, { ...base, name: 'BGone' });
+      await projects.markDeleted(gone._id, owner);
+      const before = await projects.getLive(p._id);
+      await asOrg(orgA, async () => {
+        expect(await projects.getLive(p._id), 'getLive').to.equal(null);
+        expect(await projects.getDeleted(gone._id), 'getDeleted').to.equal(null);
+        expect(await projects.update(p._id, { name: 'stolen' }), 'update').to.equal(null);
+        expect(await projects.setPinned(p._id, owner, true, false), 'setPinned').to.equal(null);
+        expect(await projects.upsertMembers(p._id, [{ principalId: fx.newId(), principalType: 'user', role: 'editor' }], owner), 'upsertMembers').to.equal(null);
+        expect(await projects.removeMember(p._id, owner, 'user'), 'removeMember').to.equal(null);
+        expect(await projects.isLiveWithoutTeamMembers(p._id), 'isLiveWithoutTeamMembers').to.equal(false);
+        expect(await projects.claimLinkedKb(p._id, null, 'kb-stolen'), 'claimLinkedKb').to.equal(null);
+        await projects.touchActivity(p._id);
+        expect(await projects.markDeleted(p._id, owner), 'markDeleted').to.equal(null);
+      });
+      expect(await projects.getLive(p._id)).to.deep.equal(before);
+      expect((await projects.getDeleted(gone._id))?._id).to.equal(gone._id);
+      // the same calls bound to the project's own org still find it
+      expect((await asOrg(orgB, () => projects.getLive(p._id)))?._id).to.equal(p._id);
+      expect(await asOrg(orgB, () => projects.isLiveWithoutTeamMembers(p._id))).to.equal(true);
     });
   });
 

@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Literal, override
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from app.utils.logger import create_logger
+from app.utils.web_fetch_proxy import WebFetchProxy, web_fetch_proxy
 
 if TYPE_CHECKING:
     from curl_cffi import CurlOpt
@@ -70,6 +71,10 @@ class FetchError(Exception):
     def __init__(self, message: str, status_code: int = 0) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+
+class BlockedAddressError(FetchError):
+    """The URL names, or resolves to, an address or host name the policy refuses."""
 
 
 class UnresolvableHostError(FetchError):
@@ -154,6 +159,8 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_privat
     multicast, reserved and unspecified addresses stay blocked.
     """
     policy = {"block_non_global": block_non_global, "allow_private": allow_private}
+    if _has_zone(ip):
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return _ip_is_blocked(ip.ipv4_mapped, **policy)
@@ -202,13 +209,22 @@ def literal_ip(host: str) -> IPAddress | None:
         pass
     try:
         return ipaddress.ip_address(socket.inet_aton(host))
-    except (OSError, UnicodeError):
+    except (OSError, UnicodeError, ValueError):  # ValueError: an embedded NUL
         return None
 
 
+def _has_zone(ip: IPAddress) -> bool:
+    """An IPv6 address with a zone (``fd00:ec2::254%eth0``). A zone only means something on a
+    link-local address, and the zoned form compares unequal to the plain one, so the metadata
+    list would never match it."""
+    return isinstance(ip, ipaddress.IPv6Address) and ip.scope_id is not None
+
+
 def is_never_allowed_address(ip: IPAddress) -> bool:
-    """Link-local, unspecified and cloud metadata addresses: nothing a user or admin configures may
-    reach them, whatever else a deployment allows."""
+    """Link-local, unspecified and cloud metadata addresses, and any IPv6 address with a zone:
+    nothing a user or admin configures may reach them, whatever else a deployment allows."""
+    if _has_zone(ip):
+        return True
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped:
             ip = ip.ipv4_mapped
@@ -250,15 +266,14 @@ def _check_static(
         raise FetchError("URL has an invalid port") from e
 
     if refuses_hostname(hostname):
-        raise FetchError(f"Blocked unsafe URL hostname: {hostname}")
+        raise BlockedAddressError(f"Blocked unsafe URL hostname: {hostname}")
 
-    try:
-        literal_ip = ipaddress.ip_address(hostname)
-    except ValueError:
-        literal_ip = None
-    if literal_ip is not None and refuses_address(literal_ip):
-        raise FetchError(f"Blocked unsafe URL address: {literal_ip}")
-    return parsed.scheme, hostname, port, literal_ip
+    # The legacy spellings too (2852039166 is 169.254.169.254): the resolver reads them as
+    # addresses, so a check that only knows dotted quads would pass them where nothing resolves (save time).
+    address = literal_ip(hostname)
+    if address is not None and refuses_address(address):
+        raise BlockedAddressError(f"Blocked unsafe URL address: {address}")
+    return parsed.scheme, hostname, port, address
 
 
 def _public_rule(
@@ -330,7 +345,7 @@ def resolve_http_target(
         except ValueError:
             continue
         if refuses_address(ip):
-            raise FetchError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
+            raise BlockedAddressError(f"Blocked unsafe URL: hostname {hostname!r} resolves to {ip}")
         if ip not in addresses:
             addresses.append(ip)
 
@@ -466,6 +481,21 @@ def resolved_addresses(host: str) -> list[IPAddress]:
         if ip not in addresses:
             addresses.append(ip)
     return addresses
+
+
+def check_public_http_url_for_proxy(url: str) -> None:
+    """The address check for a hop sent through the deployment's proxy
+    (``app.utils.web_fetch_proxy``): refuse a blocked scheme, host name or literal address, and a
+    name that resolves here to a blocked address. A name that does not resolve here is left to
+    the proxy, which resolves it itself.
+
+    Raises:
+        FetchError: if the URL is refused.
+    """
+    try:
+        resolve_public_http_target(url)
+    except UnresolvableHostError:
+        return
 
 
 def validate_public_http_url(url: str, *, block_non_global: bool = True) -> None:
@@ -649,11 +679,13 @@ def _try_curl_cffi(
     *,
     follow_redirects: bool = True,
     pin: PublicTarget | None = None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult | None:
     """Try curl_cffi with rotating profiles or an explicit profile list.
 
     With ``follow_redirects=False`` a 3xx is returned as-is so the caller can validate the
-    next hop. With ``pin`` the request goes only to that validated address.
+    next hop. With ``pin`` the request goes only to that validated address; with ``proxy``
+    it goes through that proxy instead.
     """
     try:
         from curl_cffi import CurlOpt
@@ -662,6 +694,9 @@ def _try_curl_cffi(
         return None
 
     request_url, curl_options = (url, None) if pin is None else _curl_pinned_request(url, pin)
+    session_options: dict[str, object] = {"trust_env": pin is None}
+    if proxy is not None:
+        session_options = {"trust_env": False, "proxy": proxy.url, "verify": proxy.verify}
 
     if profiles is None:
         available = _get_profiles()
@@ -678,7 +713,7 @@ def _try_curl_cffi(
     for profile in profiles_to_try:
         try:
             with Session(
-                impersonate=profile, timeout=timeout, trust_env=pin is None, curl_options=curl_options
+                impersonate=profile, timeout=timeout, curl_options=curl_options, **session_options
             ) as session:
                 # Force HTTP/1.1 if requested (bypasses HTTP/2 fingerprinting)
                 if not use_http2:
@@ -776,6 +811,7 @@ def _try_requests(
     *,
     follow_redirects: bool = True,
     pin: PublicTarget | None = None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult | None:
     try:
         import requests as req
@@ -787,6 +823,10 @@ def _try_requests(
         if pin is not None:
             session.trust_env = False  # no environment proxies: a proxy would resolve the name again
             session.mount(f"{pin.scheme}://", _pinned_requests_adapter(pin))
+        elif proxy is not None:
+            session.trust_env = False
+            session.proxies = {"http": proxy.url, "https": proxy.url}
+            session.verify = proxy.verify
         session.headers.update(headers)
 
         # Add a realistic User-Agent (requests doesn't set one by default)
@@ -856,7 +896,9 @@ def fetch_url(
             link-local, CGNAT, metadata-style hosts, and related SSRF-prone targets
             before any network I/O, re-validate every redirect hop (at most
             ``_MAX_REDIRECTS``), and connect each hop only to its validated address,
-            without environment proxies or the cloudscraper strategy. Set False only
+            without environment proxies or the cloudscraper strategy. With
+            ``PIPESHUB_WEB_FETCH_VIA_PROXY`` on, a hop goes through the deployment's proxy
+            instead (see ``app.utils.web_fetch_proxy``). Set False only
             for URLs an operator configured, never for URLs a user, a model or a
             third-party document supplied.
 
@@ -886,8 +928,13 @@ def fetch_url(
     current_url = url
     for _ in range(_MAX_REDIRECTS + 1):
         _reject_http_userinfo(current_url)
-        target = resolve_public_http_target(current_url)
-        result = _run_pinned_with_failover(run, current_url, target)
+        proxy = web_fetch_proxy(current_url)
+        if proxy is not None:
+            check_public_http_url_for_proxy(current_url)
+            result = run(current_url, follow_redirects=False, pin=None, proxy=proxy)
+        else:
+            target = resolve_public_http_target(current_url)
+            result = _run_pinned_with_failover(run, current_url, target)
         location = _redirect_location(result)
         if location is None:
             return result
@@ -935,6 +982,7 @@ def _run_strategies(
     verbose: bool,
     follow_redirects: bool,
     pin: PublicTarget | None,
+    proxy: WebFetchProxy | None = None,
 ) -> FetchResult:
     req_headers = _build_headers(url, referer, headers)
     selected_profiles = [profile] if profile else None
@@ -950,6 +998,7 @@ def _run_strategies(
                 profiles=selected_profiles,
                 follow_redirects=follow_redirects,
                 pin=pin,
+                proxy=proxy,
             ),
         ),
         "curl_cffi_h1": (
@@ -962,6 +1011,7 @@ def _run_strategies(
                 profiles=selected_profiles,
                 follow_redirects=follow_redirects,
                 pin=pin,
+                proxy=proxy,
             ),
         ),
         "cloudscraper": (
@@ -973,14 +1023,14 @@ def _run_strategies(
         "requests": (
             "requests",
             lambda: _try_requests(
-                url, req_headers, timeout, follow_redirects=follow_redirects, pin=pin
+                url, req_headers, timeout, follow_redirects=follow_redirects, pin=pin, proxy=proxy
             ),
         ),
     }
 
     if strategy is not None and strategy not in strategy_map:
         raise FetchError(f"Unknown fetch strategy: {strategy}")
-    if pin is not None:
+    if pin is not None or proxy is not None:
         # cloudscraper answers Cloudflare challenges by requesting URLs the challenge names
         # (cloudscraper/cloudflare.py follows its Location), past any hop check or pin.
         if strategy == "cloudscraper":

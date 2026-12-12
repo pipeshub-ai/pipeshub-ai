@@ -8,6 +8,7 @@ Responsibilities:
 
 from __future__ import annotations
 
+import threading
 from typing import TYPE_CHECKING
 
 from app.connectors.core.base.data_processor.pr_links import link_changed_files
@@ -29,6 +30,9 @@ from .common.utils import parse_item_id_from_url
 from .models import GitlabLiterals, RecordUpdate
 from .repos import _code_blob_web_path
 
+# The names of omitted files listed in a merge request's text, in bytes; the rest are only counted.
+MR_OMITTED_NAMES_TEXT_BYTES = 100_000
+
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
@@ -36,6 +40,24 @@ if TYPE_CHECKING:
 def is_internal_note(note: object) -> bool:
     """Internal notes are for Planner and up. GitLab before 15.0 calls the flag ``confidential``."""
     return getattr(note, "internal", False) is True or getattr(note, "confidential", False) is True
+
+
+def is_system_note(note: object) -> bool:
+    """GitLab hides cross-references a reader cannot see; the connector reads as one account, so none are kept."""
+    return getattr(note, "system", False) is True
+
+
+def _file_change_metadata(file_change: dict) -> FileChangeMetadata:
+    """The link a merge request keeps to a file it changed, from one entry of GitLab's diff list."""
+    path = file_change.get("new_path", "")
+    old_path = file_change.get("old_path", "")
+    renamed = file_change.get("renamed_file", False)
+    return FileChangeMetadata(
+        path=path,
+        previous_path=old_path if renamed and old_path and old_path != path else None,
+        status=("added" if file_change.get("new_file", False) else "removed" if file_change.get("deleted_file", False)
+                else "renamed" if renamed else "modified"),
+    )
 
 
 class CommentsHelper:
@@ -78,7 +100,7 @@ class CommentsHelper:
 
         for comment in comments:
             # The issue's readers include Guests; an internal note is not theirs to read.
-            if is_internal_note(comment):
+            if is_internal_note(comment) or is_system_note(comment):
                 continue
             raw_markdown_content: str = getattr(comment, "body", "") or ""
             child_records, remaining_records = await c.attachments.make_child_records_of_attachments(
@@ -145,7 +167,8 @@ class CommentsHelper:
         base_project_url = f"{c._gitlab_base_url}/api/v4/projects/{project_id}"
 
         for comment in comments:
-            is_system_comment = getattr(comment, "system", False)
+            if is_system_note(comment):
+                continue
             is_review_comment = getattr(comment, "position", None)
 
             if is_review_comment:
@@ -181,20 +204,11 @@ class CommentsHelper:
                 list_remaining_attachments.extend(remaining_attachments)
                 comment_author = getattr(comment, "author", {})
                 comment_username = comment_author.get("username")
-                data = markdown_content_with_images_base64
 
                 if comment_username:
-                    if is_system_comment:
-                        comment_name = f"System Comment by {comment_username} on merge request {mr_number}"
-                        data = f"System comment \n\n {markdown_content_with_images_base64}"
-                    else:
-                        comment_name = f"Comment by {comment_username} on merge request {mr_number}"
+                    comment_name = f"Comment by {comment_username} on merge request {mr_number}"
                 else:
-                    if is_system_comment:
-                        comment_name = f"System Comment on merge request {mr_number}"
-                        data = f"System comment \n\n {markdown_content_with_images_base64}"
-                    else:
-                        comment_name = f"Comment on merge request {mr_number}"
+                    comment_name = f"Comment on merge request {mr_number}"
 
                 comment_modified_date = getattr(comment, GitlabLiterals.UPDATED_AT.value, "")
                 source_modified_date = string_to_datetime(comment_modified_date)
@@ -205,7 +219,7 @@ class CommentsHelper:
                     type=GroupType.TEXT_SECTION.value,
                     format=DataFormat.MARKDOWN.value,
                     sub_type=GroupSubType.COMMENT.value,
-                    data=data,
+                    data=markdown_content_with_images_base64,
                     weburl=mr_url,
                     source_modified_date=source_modified_date,
                     requires_processing=True,
@@ -215,10 +229,15 @@ class CommentsHelper:
                 block_groups.append(bg)
 
         # File diff blocks
-        file_changes_res = await c.runtime.ds_call(
-            c.data_source.list_merge_request_changes,
-            project_id=int(project_id), mr_iid=mr_number,
-        )
+        # Set once this stream stops waiting (done, timed out or cancelled), so the worker requests no further page.
+        gave_up = threading.Event()
+        try:
+            file_changes_res = await c.runtime.ds_call(
+                c.data_source.list_merge_request_diffs,
+                project_id=int(project_id), mr_iid=mr_number, cancelled=gave_up.is_set,
+            )
+        finally:
+            gave_up.set()
         if not file_changes_res.success:
             raise_for_stream_fetch(
                 success=file_changes_res.success,
@@ -230,8 +249,11 @@ class CommentsHelper:
 
         file_changes = file_changes_res.data or {}
         changes = file_changes.get("changes", [])
+        omitted_files: list[dict] = [fc for fc in changes if fc.get("omitted")]
 
         for file_change in changes:
+            if file_change.get("omitted"):
+                continue
             file_path = file_change.get("new_path", "")
             old_path = file_change.get("old_path", "")
             diff_content = file_change.get("diff", "") or ""
@@ -294,14 +316,44 @@ class CommentsHelper:
                 comments=comments_list,
                 requires_processing=True,
                 # GitLab gives no line counts: they stay unknown.
-                file_change_metadata=FileChangeMetadata(
-                    path=file_path,
-                    previous_path=old_path if is_renamed_file and old_path and old_path != file_path else None,
-                    status=("added" if is_new_file else "removed" if is_deleted_file
-                            else "renamed" if is_renamed_file else "modified"),
-                ),
+                file_change_metadata=_file_change_metadata(file_change),
             )
             block_groups.append(bg_n)
+            block_group_number += 1
+
+        if file_changes.get("truncated"):
+            omitted_count = max(int(file_changes.get("omitted_count") or 0), len(omitted_files))
+            exact = bool(file_changes.get("omitted_exact", True))
+            head = (f"Diff not indexed: {omitted_count} more files." if exact
+                    else f"Diff not indexed: at least {omitted_count} files.")
+            lines = [f"{head} The diff of this merge request was cut to its first files; "
+                     f"these files changed but their diff is not here."]
+            # Names are listed up to a byte budget, then only counted, so the record stays bounded.
+            shown, used = 0, 0
+            for fc in omitted_files:
+                line = f"- {fc.get('new_path') or fc.get('old_path') or ''}"
+                used += len(line.encode("utf-8")) + 1
+                if used > MR_OMITTED_NAMES_TEXT_BYTES:
+                    break
+                lines.append(line)
+                shown += 1
+            if omitted_count > shown:
+                lines.append(f"... and {omitted_count - shown} more files." if exact
+                             else f"... and {omitted_count - shown} or more files.")
+            # A review comment on a file left out of the diff stays with the merge request, here, also for files
+            # past the named ones.
+            kept_paths = {fc.get("new_path", "") for fc in changes if not fc.get("omitted")}
+            omitted_comments = [cs for path, cs in map_file_r_comments.items() if cs and path not in kept_paths]
+            block_groups.append(BlockGroup(
+                index=block_group_number,
+                name="files not indexed",
+                type=GroupType.TEXT_SECTION.value,
+                format=DataFormat.MARKDOWN.value,
+                sub_type=GroupSubType.CONTENT.value,
+                data=redact_secrets("\n".join(lines)).text,
+                comments=omitted_comments,
+                requires_processing=True,
+            ))
             block_group_number += 1
 
         # The path the code walk built the code-file ids on, never one read off the MR's URL: a self-hosted
@@ -314,8 +366,9 @@ class CommentsHelper:
         else:
             if project_path:
                 await link_changed_files(c.data_entities_processor, record, block_groups,
-                                         lambda path: _code_blob_web_path(project_path, path))
-            elif any(g.file_change_metadata for g in block_groups):
+                                         lambda path: _code_blob_web_path(project_path, path),
+                                         also_changed=[_file_change_metadata(fc) for fc in omitted_files])
+            elif omitted_files or any(g.file_change_metadata for g in block_groups):
                 self.logger.info("Project %s has no code walked yet; MR %s not linked to the files it changed",
                                  project_id, mr_url)
         return block_groups, list_remaining_attachments

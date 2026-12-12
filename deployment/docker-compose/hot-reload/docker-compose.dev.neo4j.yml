@@ -150,7 +150,8 @@ services:
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
 
       # MCP OAuth scopes
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
 
       # Token config
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
@@ -181,6 +182,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and

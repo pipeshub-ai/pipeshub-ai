@@ -28,7 +28,9 @@ from app.modules.transformers.document_extraction import (
     classify_request_blocks,
 )
 from app.services.base_client import (
+    DROPPED_MID_ANSWER,
     BaseServiceClient,
+    ServiceCallError,
     ServiceUnavailableError,
     parse_retry_after,
 )
@@ -174,6 +176,12 @@ class ExtractionClient(BaseServiceClient):
         except ServiceUnavailableError as exc:
             if exc.delivered:
                 await _charge_lost_reply(fields)
+            raise
+        except ServiceCallError as exc:
+            if isinstance(exc.__cause__, DROPPED_MID_ANSWER):
+                # The connection broke mid-answer, so the service may have done the work. The job is charged what the
+                # service recorded for this request (nothing when it recorded none); the stage retries the call.
+                await _charge_recorded_only(fields)
             raise
         if response.status_code >= HTTP_SERVER_ERROR:
             body = _json_or_none(response)
@@ -326,6 +334,20 @@ async def _charge_lost_reply(fields: dict[str, object], usage: object = None) ->
         return
     allowance = fields.get("send_allowance")
     trace.note_remote({"failed": allowance if isinstance(allowance, int) and allowance > 0 else 1, "unavailable": 1})
+
+
+async def _charge_recorded_only(fields: dict[str, object]) -> None:
+    """Charge the job what the service recorded for a request whose reply broke off: that usage as recorded, nothing
+    added or raised, and nothing at all when none was recorded."""
+    trace = current_job_trace()
+    if trace is None:
+        return
+    job_key, request_id = str(fields.get("job_key") or ""), str(fields.get("request_id") or "")
+    if not (job_key and request_id):
+        return
+    usage = await remote_usage.read(job_key, request_id)
+    if isinstance(usage, dict):
+        trace.note_remote(usage)
 
 
 def _note_remote_usage(body: object) -> None:

@@ -20,6 +20,8 @@ import {
   type EditionBoot,
 } from '../../../libs/edition/edition-boot';
 import type { SeatGuard } from '../../../libs/edition/seat-guard';
+import type { SignInGate } from '../../../libs/edition/sign-in-gate';
+import { mountSaml } from '../auth/routes/saml.routes';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import type { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
@@ -42,6 +44,8 @@ import {
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   graceReminderSubject,
+  keyEndKeyName,
+  keyEndReminderSubject,
   reminderOutcome,
   sendGraceReminder,
   type GraceReminderDeps,
@@ -59,9 +63,35 @@ import {
   SERVICE_ACCOUNTS_HOLD_SEATS,
   type SeatLimit,
 } from './license-seats';
+import { SSO_FEATURE } from './license-policy';
 import {
+  billingPortal,
+  changeSeats,
+  checkIn,
+  developmentKey,
+  fetchSubscription,
+  forgetCheckout,
+  LICENSE_REVOKED,
+  plans,
+  pollCheckout,
+  refreshSubscriptionIfDue,
+  refusedWith,
+  refuseTrialOnceLicensed,
+  reportReturned,
+  startCheckout,
+  startEmailCheck,
+  startTrial,
+  verifyEmail,
+  verifyTrial,
+  type StoreUpdate,
+} from './license-billing';
+import {
+  featureLicensed,
   installLicense,
+  licenseNow,
+  updateLicenseKey,
   licenseStatus,
+  type InstallResult,
   publishPermissionSync,
   type LicenseStatusView,
   type LicenseStore,
@@ -76,18 +106,28 @@ export const LICENSE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Values are encrypted like every other `/services` key, so the Python store can read them. */
 export function encryptedLicenseStore(
-  kv: Pick<KeyValueStoreService, 'get' | 'set'>,
+  kv: Pick<KeyValueStoreService, 'get' | 'set' | 'compareAndSet'>,
   encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
-): LicenseStore {
+): Required<LicenseStore> {
+  const decoded = (stored: string | null): unknown =>
+    stored === null || stored === ''
+      ? null
+      : (JSON.parse(encryption.decrypt(stored)) as unknown);
+  const encoded = (value: unknown): string =>
+    encryption.encrypt(JSON.stringify(value));
   return {
-    async read(key) {
-      const stored = await kv.get<string>(key);
-      return stored === null || stored === ''
-        ? null
-        : (JSON.parse(encryption.decrypt(stored)) as unknown);
+    read: async (key) => decoded(await kv.get<string>(key)),
+    write: (key, value) => kv.set(key, encoded(value)),
+    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+    async update(key, next) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const stored = await kv.get<string>(key);
+        const value = next(decoded(stored));
+        if (value === undefined) return;
+        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+      }
+      throw new Error(`${key} kept changing while it was being updated`);
     },
-    write: (key, value) =>
-      kv.set(key, encryption.encrypt(JSON.stringify(value))),
   };
 }
 
@@ -107,9 +147,10 @@ export const setLicenseStore = (replacement: LicenseStore | null): void => {
   store = replacement;
 };
 /** Opens the configured store on first use, so a store that cannot open fails one check, not start-up. */
-const defaultStore: LicenseStore = {
+export const defaultStore: LicenseStore = {
   read: (key) => configuredStore().read(key),
   write: (key, value) => configuredStore().write(key, value),
+  update: (key, next) => updateLicenseKey(configuredStore(), key, next),
 };
 
 const logger = Logger.getInstance({ service: 'License' });
@@ -129,6 +170,46 @@ export function encryptedClaims(
     release: (key) => kv.delete(key),
   };
 }
+
+/** How often a stored value is read again when another request changed it first. */
+const UPDATE_TRIES = 5;
+
+/**
+ * Changes one encrypted value only if it is still exactly what was read.
+ * Compared on the stored ciphertext: each encryption uses a new IV, so the
+ * same JSON encrypted again would never match.
+ */
+export function encryptedUpdate(
+  kv: Pick<KeyValueStoreService, 'get' | 'compareAndSet'>,
+  encryption: Pick<EncryptionService, 'encrypt' | 'decrypt'>,
+  tries: number = UPDATE_TRIES,
+): StoreUpdate {
+  return async (key, change) => {
+    for (let attempt = 0; attempt < tries; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const current =
+        stored === null || stored === ''
+          ? null
+          : (JSON.parse(encryption.decrypt(stored)) as unknown);
+      const next = encryption.encrypt(JSON.stringify(change(current)));
+      if (await kv.compareAndSet<string>(key, stored, next)) return true;
+    }
+    return false;
+  };
+}
+
+let update: StoreUpdate | null = null;
+/** The configured store's compare-and-set update, opened on first use like the store. */
+const defaultUpdate: StoreUpdate = (key, change) => {
+  if (!update) {
+    const config = loadConfigurationManagerConfig();
+    update = encryptedUpdate(
+      KeyValueStoreService.getInstance(config),
+      EncryptionService.getInstance(config.algorithm, config.secretKey),
+    );
+  }
+  return update(key, change);
+};
 
 let claims: Pick<GraceReminderDeps, 'claim' | 'release'> | null = null;
 const configuredClaims = (): Pick<GraceReminderDeps, 'claim' | 'release'> => {
@@ -176,7 +257,16 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
     release: (key) => configuredClaims().release(key),
     admins: installAdmins,
     mailConfigured: async () => (await mailSender().getSmtpConfig()) !== null,
-    async send({ orgId, to, daysLeft, endsAt, key, keyDate, keyIncludesSync }) {
+    async send({
+      orgId,
+      to,
+      daysLeft,
+      endsAt,
+      key,
+      keyDate,
+      keyIncludesSync,
+      keyEnd,
+    }) {
       const sender = mailSender();
       const smtp = await sender.getSmtpConfig(orgId);
       if (smtp === null) return 'retry';
@@ -188,7 +278,9 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
           dateStyle: 'long',
           timeZone: 'UTC',
         });
-      const subject = graceReminderSubject(key, keyIncludesSync, daysLeft);
+      const subject = keyEnd
+        ? keyEndReminderSubject(keyEnd.keyType, keyEnd.keyEnded, daysLeft)
+        : graceReminderSubject(key, keyIncludesSync, daysLeft);
       const result = await sender.send(
         {
           orgId,
@@ -205,6 +297,10 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             keyIncludesSync,
             keyEnded: key === 'ended',
             keyOn: keyDate === null ? '' : onDate(keyDate),
+            // The key in force running out, not the upgrade grace.
+            keyEnd: keyEnd !== undefined,
+            keyEndEnded: keyEnd?.keyEnded ?? false,
+            keyName: keyEnd ? keyEndKeyName(keyEnd.keyType) : '',
             link: `${frontendUrl}/workspace/license/`,
           },
         },
@@ -278,6 +374,36 @@ export const licenceSeatGuard: SeatGuard = {
   },
 };
 
+/** The sign-in methods a licence key must cover, and the feature that covers each. */
+export const LICENSED_SIGN_IN_METHODS: Readonly<Record<string, string>> = {
+  samlSso: SSO_FEATURE,
+};
+
+/**
+ * Holds back each sign-in method the licence in force does not cover: no key,
+ * one past its grace, or one whose `features` leave it out. A store that
+ * cannot be read holds them back too; password and email OTP are never held.
+ */
+export const licenceSignInGate = (
+  licenseStore: LicenseStore = defaultStore,
+): SignInGate => ({
+  async unavailable() {
+    const held: string[] = [];
+    for (const [method, feature] of Object.entries(LICENSED_SIGN_IN_METHODS)) {
+      try {
+        if (!(await featureLicensed(licenseStore, feature))) held.push(method);
+      } catch (error) {
+        logger.warn('Could not read the licence for a sign-in method', {
+          method,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        held.push(method);
+      }
+    }
+    return held;
+  },
+});
+
 export type LicenseStatusWithSeats = LicenseStatusView & {
   /** Null when nothing limits seats: no license in force, or `unlimited` seats. */
   seatLimit: SeatLimit | null;
@@ -319,10 +445,38 @@ const installBodySchema = z.object({
   }),
 });
 
+/** Installs a key file and answers with the install result and seats; the key itself is never logged. */
+async function installWithSeats(
+  licenseStore: LicenseStore,
+  license: unknown,
+  from: string,
+  precondition?: () => Promise<void>,
+): Promise<InstallResult> {
+  const result = await installLicense(
+    licenseStore,
+    license,
+    new Date(),
+    precondition,
+  );
+  if (result.installed) {
+    logger.info('License installed', {
+      from,
+      // The file just verified and stored; the one in force may be another (a renewal installed ahead).
+      licenseId: (
+        license as { license?: { licenseId?: unknown } } | null | undefined
+      )?.license?.licenseId,
+      status: result.status.status,
+      permissionSync: result.status.permissionSync,
+    });
+  }
+  return { ...result, status: await withSeats(licenseStore, result.status) };
+}
+
 /** Only an admin reads or installs the license; an OAuth app the admin authorised for something else is refused. */
 export function createLicenseRouter(
   container: Container,
   licenseStore: LicenseStore = defaultStore,
+  updateStored: StoreUpdate = defaultUpdate,
 ): Router {
   const router = Router();
   // Resolved per request, so mounting needs nothing from the container yet.
@@ -335,13 +489,13 @@ export function createLicenseRouter(
     requireScopes(OAuthScopeNames.ORG_ADMIN),
     userAdminCheck,
   ];
-  // No sign-in: the procurement site asks the install, server to server, whether its upgrade grace runs.
+  // No sign-in: anyone who can reach the install may ask whether its upgrade grace runs, and until when.
   // Only the end of the grace (null when licensed, not started or ended); nothing about the licence or the org.
   router.get(
     '/grace',
     async (_req: Request, res: Response, next: NextFunction) => {
       try {
-        const now = new Date();
+        const now = await licenseNow(licenseStore);
         res.json({
           graceEndsAt: upgradeGraceEndsAt(
             await licenseStatus(licenseStore, now),
@@ -391,35 +545,146 @@ export function createLicenseRouter(
       }
     },
   );
+  const install = (
+    license: unknown,
+    from: string,
+    precondition?: () => Promise<void>,
+  ): Promise<InstallResult> =>
+    installWithSeats(licenseStore, license, from, precondition);
+  /** Answers with what `handle` returns for the body; errors go to the error handler. */
+  const respond =
+    (handle: (body: unknown) => Promise<unknown>): RequestHandler =>
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        res.json(await handle(req.body));
+      } catch (error) {
+        next(error);
+      }
+    };
+  // Each route is written out with `...admin` so the admin-route inventory sees it.
   // Body: { license: <the license file's JSON> }. Installs it, or replaces the one in force with a newer one.
   router.post(
     '/',
     ...admin,
     ValidationMiddleware.validate(installBodySchema),
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const result = await installLicense(
-          licenseStore,
-          (req.body as { license?: unknown } | undefined)?.license,
-        );
-        if (result.installed) {
-          logger.info('License installed', {
-            // The file just verified and stored; the one in force may be another (a renewal installed ahead).
-            licenseId: (
-              req.body as { license: { license?: { licenseId?: unknown } } }
-            ).license.license?.licenseId,
-            status: result.status.status,
-            permissionSync: result.status.permissionSync,
-          });
-        }
-        res.json({
-          ...result,
-          status: await withSeats(licenseStore, result.status),
-        });
-      } catch (error) {
-        next(error);
+    respond((body) =>
+      install((body as { license?: unknown } | undefined)?.license, 'paste'),
+    ),
+  );
+  // The billing service, server to server, only when an admin starts a trial, a development key or a purchase.
+  router.post(
+    '/trial/start',
+    ...admin,
+    respond((body) => startTrial(licenseStore, updateStored, body)),
+  );
+  router.post(
+    '/trial/verify',
+    ...admin,
+    // Checked again as the key is written: a key installed while the service answered keeps the trial out.
+    respond(async (body) =>
+      install(await verifyTrial(licenseStore, body), 'trial', () =>
+        refuseTrialOnceLicensed(licenseStore),
+      ),
+    ),
+  );
+  router.post(
+    '/email/start',
+    ...admin,
+    respond((body) => startEmailCheck(licenseStore, updateStored, body)),
+  );
+  router.post(
+    '/email/verify',
+    ...admin,
+    respond((body) => verifyEmail(licenseStore, body)),
+  );
+  router.post(
+    '/development',
+    ...admin,
+    respond(async (body) =>
+      install(
+        await developmentKey(licenseStore, updateStored, body),
+        'development',
+      ),
+    ),
+  );
+  router.get(
+    '/plans',
+    ...admin,
+    respond(() => plans()),
+  );
+  router.post(
+    '/checkout',
+    ...admin,
+    respond((body) => startCheckout(licenseStore, updateStored, body)),
+  );
+  router.post(
+    '/checkout/poll',
+    ...admin,
+    respond(async (body) => {
+      const answer = await pollCheckout(licenseStore, body);
+      // `checkout`, not `status`: the install result's `status` is the licence view.
+      if (answer.status !== 'paid') {
+        return { checkout: answer.status, emailedTo: answer.emailedTo };
       }
-    },
+      const result = await install(answer.key, 'purchase');
+      void checkIn(licenseStore, answer.key);
+      // The key is in: a checkout that could not be forgotten is only a stale entry, never a reason to answer an error.
+      await forgetCheckout(updateStored, answer.checkoutId).catch(
+        (error: unknown) => {
+          logger.warn('Could not forget a paid checkout', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+      return { checkout: 'paid', emailedTo: answer.emailedTo, ...result };
+    }),
+  );
+  router.post(
+    '/checkout/returned',
+    ...admin,
+    respond((body) => reportReturned(licenseStore, body)),
+  );
+  // The purchased key's subscription: status (installing a newer key it brings), seats and the billing portal.
+  router.get(
+    '/subscription',
+    ...admin,
+    respond(async () => {
+      let fetched;
+      try {
+        fetched = await fetchSubscription(licenseStore);
+      } catch (error) {
+        // Revoked: nothing new is installed; the key held runs out on its own.
+        if (refusedWith(error, LICENSE_REVOKED))
+          return { subscription: null, revoked: true, keyUpdated: false };
+        throw error;
+      }
+      if (!fetched)
+        return { subscription: null, revoked: false, keyUpdated: false };
+      if (fetched.newer) {
+        await install(fetched.key, 'renewal');
+        void checkIn(licenseStore, fetched.key);
+      }
+      return {
+        subscription: fetched.view,
+        revoked: false,
+        keyUpdated: fetched.newer,
+      };
+    }),
+  );
+  router.post(
+    '/subscription/seats',
+    ...admin,
+    respond(async (body) => {
+      const changed = await changeSeats(licenseStore, body, countInstallPeople);
+      const result = await install(changed.key, 'seats');
+      void checkIn(licenseStore, changed.key);
+      return { subscription: changed.view, ...result };
+    }),
+  );
+  router.post(
+    '/subscription/portal',
+    ...admin,
+    respond(() => billingPortal(licenseStore)),
   );
   return router;
 }
@@ -429,11 +694,39 @@ let lastAllowed: boolean | undefined;
 let warnedAtStart = false;
 let lastRefusing: boolean | undefined;
 
+/** The daily refresh of a purchased key, in the background of the periodic check: it never holds a request up. */
+export async function refreshPurchasedKey(
+  licenseStore: LicenseStore,
+  now: Date = new Date(),
+): Promise<void> {
+  const refreshed = await refreshSubscriptionIfDue(
+    licenseStore,
+    async (key) => {
+      await installWithSeats(licenseStore, key, 'renewal');
+      void checkIn(licenseStore, key);
+    },
+    now,
+  );
+  if (refreshed.outcome === 'failed') {
+    logger.warn(
+      'Could not refresh the purchased licence key; the key held keeps working',
+      {
+        error: refreshed.error,
+      },
+    );
+  } else if (refreshed.outcome === 'revoked') {
+    logger.warn(
+      'The billing service revoked the purchased licence key; it runs out on its own',
+    );
+  }
+}
+
 async function checkLicense(licenseStore: LicenseStore): Promise<void> {
+  void refreshPurchasedKey(licenseStore);
   try {
     const answer = await publishPermissionSync(licenseStore);
     if (!warnedAtStart) {
-      const now = new Date();
+      const now = await licenseNow(licenseStore);
       for (const { message, fields } of startupWarnings(
         await licenseStatus(licenseStore, now),
         now,
@@ -492,10 +785,13 @@ export function stopLicenseCheck(): void {
 export const licenseEditionBoot: EditionBoot = {
   ...noopEditionBoot,
   seatGuard: licenceSeatGuard,
+  signInGate: licenceSignInGate(),
   mountRoutes: (app, containers) => {
     if (containers.entityManager) {
       app.use('/api/v1/license', createLicenseRouter(containers.entityManager));
     }
+    // SAML is mounted whatever the licence; its routes answer "not available" until a key covers SSO.
+    if (containers.auth) mountSaml(app, containers.auth);
   },
   startWorkers: () => {
     startLicenseCheck();

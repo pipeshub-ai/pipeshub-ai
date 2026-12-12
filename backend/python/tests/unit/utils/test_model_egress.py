@@ -40,6 +40,7 @@ from app.utils.model_egress import (
     VettedAsyncBackend,
     VettedSyncBackend,
     env_proxy_applies,
+    guard_botocore_client,
     guard_httpx_client,
     guarded_async_client,
 )
@@ -149,6 +150,22 @@ def _config(endpoint: str, **configuration: object) -> dict:
 
 
 ENDPOINT = "http://models.example:8000/v1"
+# Bedrock's optional private runtime endpoint (an interface VPC endpoint): botocore dials it, not httpx.
+BEDROCK_ENDPOINT = "http://models.example:8000"
+
+
+def _bedrock_config(**configuration: object) -> dict:
+    return {
+        "isDefault": True,
+        "configuration": {
+            "model": "anthropic.claude-3-haiku-20240307-v1:0",
+            "region": "eu-west-1",
+            "awsAccessKeyId": "AK",
+            "awsAccessSecretKey": "SK",
+            "endpoint_url": BEDROCK_ENDPOINT,
+            **configuration,
+        },
+    }
 AZURE = {"deploymentName": "d", "apiVersion": "2024-02-01"}
 _IMAGE = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
 
@@ -166,6 +183,20 @@ MODEL_CALLS: dict[str, ModelCall] = {
         MultimodalProviderConfig(provider="ollama", model_name="m", base_url=ENDPOINT, logger=MagicMock())
     ).embed_images([_IMAGE]),
     "provider-image-download": lambda: aimodels._download_provider_image(f"{ENDPOINT}/x.png"),
+    "bedrock-llm": lambda: get_generator_model("bedrock", _bedrock_config(maxRetries=0)).ainvoke("hi"),
+    "bedrock-embedding": lambda: get_embedding_model("bedrock", _bedrock_config(), "cohere.embed-v4").aembed_query("hi"),
+    "multimodal-bedrock": lambda: MultimodalEmbeddingFactory.create(
+        MultimodalProviderConfig(
+            provider="bedrock",
+            model_name="amazon.titan-embed-image-v1",
+            base_url=BEDROCK_ENDPOINT,
+            region_name="eu-west-1",
+            aws_access_key_id="AK",
+            aws_secret_access_key="SK",
+            sdk_retries=0,
+            logger=MagicMock(),
+        )
+    ).embed_images([_IMAGE]),
 }
 
 
@@ -220,6 +251,44 @@ async def test_platform_ollama_exempt_from_private_but_not_metadata(
     dns["ollama.example"] = answer
     await _call(lambda: get_embedding_model("ollama", _config("http://ollama.example:11434")).aembed_query("hi"))
     assert connects == dialled
+
+
+@pytest.mark.parametrize(("switch", "dialled"), [("", [(PRIVATE, 8000)]), ("true", [])], ids=["default", "blocked"])
+async def test_bedrock_private_endpoint_answer_refused_only_in_blocked_mode(
+    monkeypatch: pytest.MonkeyPatch, dns: dict, connects: list, switch: str, dialled: list
+) -> None:
+    """An interface VPC endpoint resolves to a private address: allowed unless the deployment blocks private ones."""
+    monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, switch)
+    dns["models.example"] = [PRIVATE]
+    await _call(MODEL_CALLS["bedrock-embedding"])
+    assert set(connects) == set(dialled)
+
+
+def test_bedrock_regional_client_keeps_botocores_own_connections() -> None:
+    from botocore.awsrequest import AWSHTTPSConnectionPool
+
+    client = aimodels._create_bedrock_client(
+        {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK"}, allow_ambient=False
+    )
+    assert client._endpoint.http_session._manager.pool_classes_by_scheme["https"] is AWSHTTPSConnectionPool
+
+
+def test_bedrock_endpoint_client_is_guarded_and_proxies_keep_their_own_pools() -> None:
+    from botocore.awsrequest import AWSHTTPSConnectionPool
+
+    client = aimodels._create_bedrock_client(
+        {"region": "eu-west-1", "awsAccessKeyId": "AK", "awsAccessSecretKey": "SK", "endpoint_url": BEDROCK_ENDPOINT},
+        allow_ambient=False,
+    )
+    session = client._endpoint.http_session
+    assert session._manager.pool_classes_by_scheme["https"] is not AWSHTTPSConnectionPool
+    assert issubclass(session._manager.pool_classes_by_scheme["https"], AWSHTTPSConnectionPool)
+    assert session._pool_classes_by_scheme["https"] is AWSHTTPSConnectionPool
+
+
+def test_a_client_without_botocores_session_is_refused_not_left_unguarded() -> None:
+    with pytest.raises(TypeError, match="unexpected HTTP session"):
+        guard_botocore_client(MagicMock(), BEDROCK_ENDPOINT)
 
 
 async def test_name_is_looked_up_once_per_connection(dns: dict, connects: list) -> None:

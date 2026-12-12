@@ -29,6 +29,8 @@ def _handler():
     handler = RecordEventHandler(
         logger=MagicMock(), config_service=AsyncMock(), event_processor=event_processor, producer=AsyncMock()
     )
+    # The delete's conversation redaction goes to Node; recorded here, as no Node runs in a unit test.
+    handler._redact_conversations = AsyncMock()
     return handler, pipeline
 
 
@@ -46,6 +48,7 @@ class TestDeleteRecordLeavesStorageToItsOwnEvent:
 
         pipeline.bulk_delete_embeddings.assert_awaited_once_with(["vr1"], org_id="org-1")
         pipeline.purge_stored_documents.assert_not_awaited()
+        handler._redact_conversations.assert_awaited_once_with("org-1", ["r1"])
 
 
 class TestDeleteStoredDocumentsEvent:

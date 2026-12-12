@@ -86,7 +86,10 @@ import {
   TERMINAL_RUN_STATUSES,
   transitionEffects,
   validateCommitBatch,
-  waitForPersonMs,
+  deploymentWaitMs,
+  expiresApprovals,
+  approvalWaitExpired,
+  leftToApprovalExpiry,
   WORKER_OWNED_RUN_STATUSES,
   endsWithoutTranscript,
   heldByAnotherAttempt,
@@ -159,7 +162,10 @@ import {
   notLastAnswer,
   rootRunDocument,
   rootRunRequirements,
+  withPinnedHistory,
   durableSessionTitle,
+  earlierRunLabel,
+  pinsHistory,
 } from '../domain/admission';
 import { AgentRunDefinition } from '../domain/agent-definition';
 import {
@@ -442,6 +448,7 @@ export class InMemoryExecutionStore
       if (
         command.nextRunId !== undefined ||
         command.regenerate !== undefined ||
+        command.pinnedHistory !== undefined ||
         command.input.sandboxCommand !== undefined
       ) {
         throw new HarnessConflictError(
@@ -479,9 +486,17 @@ export class InMemoryExecutionStore
         ? this.compactRequests.get(sessionScope)
         : undefined;
     const input = withCompact(
-      { ...copy(command.input), previousConversations: [] },
+      {
+        ...copy(command.input),
+        // The earlier turns the host pinned, as the Mongo and PostgreSQL stores give them; otherwise none here.
+        previousConversations:
+          command.pinnedHistory !== undefined
+            ? structuredClone([...command.pinnedHistory])
+            : [],
+      },
       command.harnessMajor,
       waiting,
+      command.pinnedHistory !== undefined,
     );
     if (input.compact !== undefined) this.compactRequests.delete(sessionScope);
     const run = rootRunDocument(command, {
@@ -511,16 +526,36 @@ export class InMemoryExecutionStore
       command.visibleRuns ?? [],
     );
     if (audience !== null) run.sessionRole = audience.sessionRole;
-    const memory = memoryPin(command.memory, audience !== null);
+    if (
+      command.pinnedHistory !== undefined &&
+      (command.turnRows?.answer !== undefined ||
+        command.turnRows?.basis !== undefined)
+    ) {
+      run.turnRows = structuredClone({
+        ...(command.turnRows.answer !== undefined
+          ? { answer: command.turnRows.answer }
+          : {}),
+        ...(command.turnRows.basis !== undefined
+          ? { basis: command.turnRows.basis }
+          : {}),
+      });
+    }
+    const memory = memoryPin(
+      command.memory,
+      audience !== null || command.pinnedHistory !== undefined,
+    );
     if (memory !== null) {
       this.memories.set(scope(command.orgId, command.runId), memory);
     }
-    const requires = rootRunRequirements(
-      run,
-      command,
-      this.journalFeatures.get(sessionScope) ?? [],
-      audience,
-      memory,
+    const requires = withPinnedHistory(
+      rootRunRequirements(
+        run,
+        command,
+        this.journalFeatures.get(sessionScope) ?? [],
+        audience,
+        memory,
+      ),
+      command.pinnedHistory !== undefined,
     );
     if (requires !== undefined) run.requires = requires;
     if (command.sessionId === null) {
@@ -993,7 +1028,8 @@ export class InMemoryExecutionStore
       (run) =>
         (worker === undefined || missingFor(run, worker).length === 0) &&
         (order.above === undefined ||
-          (run.priorityRank ?? 0) < priorityRank(order.above)),
+          (run.priorityRank ?? priorityRank(priorityClassOf(run))) <
+            priorityRank(order.above)),
     );
     // A stable sort: within a class the due order stands, as the Mongo index's notBefore does.
     const ordered = order.floor
@@ -1307,6 +1343,15 @@ export class InMemoryExecutionStore
     return copy(run);
   }
 
+  async approvalWaitsDue(limit: number): Promise<HarnessRun[]> {
+    const now = this.clock.now();
+    return [...this.runs.values()]
+      .filter((run) => approvalWaitExpired(run, now))
+      .sort((left, right) => left.absoluteDeadlineAt - right.absoluteDeadlineAt)
+      .slice(0, Math.max(limit, 0))
+      .map(copy);
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
     const cutoff = this.clock.now() - ageMs;
@@ -1481,7 +1526,13 @@ export class InMemoryExecutionStore
           personWaitDeadline(
             run,
             now,
-            personWaitWindowMs(run, waitForPersonMs()),
+            personWaitWindowMs(
+              run,
+              deploymentWaitMs(
+                effects.suspendedFor,
+                run.openInteractions ?? [],
+              ),
+            ),
           ),
         );
         holds = true;
@@ -1649,6 +1700,8 @@ export class InMemoryExecutionStore
       .filter(
         (run) =>
           run.actorId !== actorId &&
+          // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+          !pinsHistory(run) &&
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
       .reverse()
@@ -1700,8 +1753,15 @@ export class InMemoryExecutionStore
       )
       .pop();
     return [
-      ...(latest === undefined ? [] : [labelOf(latest.runId)]),
-      ...(seen?.visible ?? []).map(labelOf),
+      ...(latest === undefined
+        ? []
+        : [earlierRunLabel(latest, labelOf(latest.runId))]),
+      ...(seen?.visible ?? []).map((runId) => {
+        const earlier = this.runs.get(scope(run.orgId, runId));
+        return earlier === undefined
+          ? labelOf(runId)
+          : earlierRunLabel(earlier, labelOf(runId));
+      }),
     ];
   }
 
@@ -1771,7 +1831,11 @@ export class InMemoryExecutionStore
       if (ids.length === 0) assertResolvable(run, '');
       for (const interactionId of ids) assertResolvable(run, interactionId);
       const resumes = RESUMABLE_RUN_STATUSES.has(run.status);
-      if (resumes && run.absoluteDeadlineAt <= now) {
+      if (
+        resumes &&
+        run.absoluteDeadlineAt <= now &&
+        !expiresApprovals(command)
+      ) {
         throw new HarnessConflictError(
           'DEADLINE_EXCEEDED',
           'Run deadline has elapsed',
@@ -2248,6 +2312,7 @@ export class InMemoryExecutionStore
       if (run.absoluteDeadlineAt > now || !IDLE_RUN_STATUSES.has(run.status)) {
         continue;
       }
+      if (leftToApprovalExpiry(run, now)) continue;
       const before = copy(run);
       const data = { reason: 'deadline_exceeded' };
       if (await this.expireFailed(run, data, now, transcripts)) {

@@ -153,6 +153,33 @@ jobs:
           cd frontend
           npm run build
 
+      # The served-UI journeys (frontend/tests/e2e/author-filters) answer every API call themselves with page.route,
+      # so they need only the app built above: no backend, no login. They run light, then dark, against `next start`.
+      - name: Install the Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the served-UI journeys
+        working-directory: frontend
+        timeout-minutes: 15
+        env:
+          PLAYWRIGHT_NO_SERVER: '1'
+          BASE_URL: http://localhost:3001
+          # The composer journeys. knowledge-author, sources-narrowing and search-narrowing still fail on main (the Knowledge
+          # table's row names, the Sources tab and an unnamed dialog on the search page), so they are not run here
+          # until they are brought up to date.
+          SERVED_UI_SPECS: 'tests/e2e/author-filters/composer tests/e2e/author-filters/.*filter-c'
+        run: |
+          npm run start > "$RUNNER_TEMP/next-start.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null "$BASE_URL" && break; sleep 2; done
+          curl -fsS -o /dev/null "$BASE_URL" || { cat "$RUNNER_TEMP/next-start.log"; exit 1; }
+          # The patterns are regular expressions: split them into an array without letting the shell expand them as globs.
+          read -r -a specs <<< "$SERVED_UI_SPECS"
+          npx playwright test --project=served-ui "${specs[@]}"
+          AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
+
   ruff-lint-pr:
     runs-on: ubuntu-latest
 
@@ -186,6 +213,13 @@ jobs:
           else
             echo "No Python files changed, skipping ruff."
           fi
+
+      # Shipped schema pins are append-only. A conflict resolved by taking the other side rewrites a ledger line and
+      # still passes the unit tests, so compare the ledger with the base branch's copy: it may only gain lines.
+      - name: Fail if a shipped schema pin was changed or removed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 .github/scripts/check_schema_ledger_append_only.py "origin/$BASE_REF"
 
       # The log level already says what an emoji in a log line would (docs/logging.md).
       # Fails only on emoji log calls this pull request adds to backend/python/app.
@@ -276,6 +310,7 @@ jobs:
           CHANGED_FILES=$(git diff --name-only "$MERGE_BASE" -- \
             'deployment/docker-compose/**' \
             'deployment/neo4j/**' \
+            'deployment/model-server/**' \
             'install.sh' \
             'deployment/native/lib.sh' \
             'deployment/docker-entrypoint.sh' \
@@ -318,7 +353,11 @@ jobs:
         run: |
           docker run --rm --network none -v "$PWD:/w:ro" -w /w \
             bash:3.2@sha256:2556c2da19c32c1614d318645c73a7bf64d38be21cf69e98e3ca51f053983719 \
-            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+            bash -c 'for f in install.sh deployment/docker-compose/install.sh deployment/native/lib.sh deployment/docker-compose/tests/*.sh deployment/model-server/*.sh deployment/docker-compose/scripts/local-ai-model.sh; do bash -n "$f" || { echo "bash 3.2 cannot parse $f" >&2; exit 1; }; done'
+
+      - name: Model server package tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/model_server_test.sh
 
       - name: Installer sandbox-plane tests
         if: steps.changes.outputs.changed == 'true'

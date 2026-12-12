@@ -16,6 +16,7 @@ import {
   single,
   startHarness,
 } from './connectors-http-harness'
+import { VECTOR_STORE_REBUILD_AVAILABLE } from '../../../../src/edition'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { RESYNC_NOT_QUEUED_MESSAGE } from '../../../../src/modules/knowledge_base/services/kb.relation.service'
 
@@ -42,7 +43,11 @@ describe('Connector routes over HTTP', () => {
         const r = await call(h, 'POST', `/vector-store/${operation}`, sessionToken(h, member))
 
         expect(r.status).to.equal(403)
-        expect(errorMessage(r)).to.equal('You need admin access to do this. Ask an admin in your organisation.')
+        expect(errorMessage(r)).to.equal(
+          VECTOR_STORE_REBUILD_AVAILABLE
+            ? 'You need admin access to do this. Ask an admin in your organisation.'
+            : 'Rebuilding the vector store is not available on this deployment.',
+        )
         expect(h.backend.calls).to.have.length(0)
       })
 
@@ -55,6 +60,12 @@ describe('Connector routes over HTTP', () => {
 
         const r = await call(h, 'POST', `/vector-store/${operation}`, token)
 
+        // A deployment that does not offer the rebuild refuses it before the connector service.
+        if (!VECTOR_STORE_REBUILD_AVAILABLE) {
+          expect(r.status).to.equal(403)
+          expect(h.backend.calls).to.have.length(0)
+          return
+        }
         expect(r.status).to.equal(202)
         expect(r.body).to.deep.equal({ success: true, jobId: 'job-1' })
         const forwarded = single(h.backend.callsTo('POST', `/api/v1/connectors/vector-store/${operation}`))
@@ -101,7 +112,7 @@ describe('Connector routes over HTTP', () => {
 
       const r = await call(h, 'POST', '/vector-store/cleanup', oauthToken(h, admin, 'connector:sync'))
 
-      expect(r.status).to.equal(202)
+      expect(r.status).to.equal(VECTOR_STORE_REBUILD_AVAILABLE ? 202 : 403)
     })
 
     it('treats a token for a user in another org as unknown', async () => {
@@ -593,18 +604,38 @@ describe('Connector routes over HTTP', () => {
 
       const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1&baseUrl=https%3A%2F%2Fapp.acme.test', sessionToken(h, member))
 
-      expect(r.status).to.equal(200)
+      expect(r.status).to.equal(400)
       expect(r.body).to.deep.equal({
         redirectUrl: 'https://app.acme.test/connectors/done',
         success: false,
         error: 'invalid_state',
         errorMessage: 'The sign-in link expired. Start connecting again.',
+        message: 'The sign-in link expired. Start connecting again.',
       })
       const forwarded = single(h.backend.calls)
       expect(forwarded.query.get('code')).to.equal('c1')
       expect(forwarded.query.get('state')).to.equal('s1')
       expect(forwarded.query.get('base_url')).to.equal('https://app.acme.test')
     })
+
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503]] as const) {
+      it(`answers ${status}, not 200, when the connector service reports ${error}`, async () => {
+        h.backend.on('GET', '/api/v1/connectors/oauth/callback', {
+          status: 200,
+          body: {
+            redirect_url: 'https://app.acme.test/connectors/oauth/callback?oauth_error=' + error,
+            success: false,
+            error,
+            error_message: 'The sign-in could not be completed.',
+          },
+        })
+
+        const r = await call(h, 'GET', '/oauth/callback?code=c1&state=s1', sessionToken(h, member))
+
+        expect(r.status).to.equal(status)
+        expect(r.body).to.include({ success: false, error, message: 'The sign-in could not be completed.' })
+      })
+    }
 
     it('marks a successful sign-in', async () => {
       h.backend.on('GET', '/api/v1/connectors/oauth/callback', {

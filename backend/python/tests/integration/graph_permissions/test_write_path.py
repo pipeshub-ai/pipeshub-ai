@@ -52,7 +52,7 @@ from .write_path_support import (
     _suffix,
 )
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("hard_delete_by_default")]
 
 
 @pytest.fixture(params=["arango", "neo4j"])

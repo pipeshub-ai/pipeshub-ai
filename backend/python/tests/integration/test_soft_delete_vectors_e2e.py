@@ -1,18 +1,17 @@
 """Search vectors through the trash, against a real Qdrant and a real Neo4j or ArangoDB.
 
 The indexing service's own cleanup (``IndexingPipeline.bulk_delete_embeddings``,
-with the arguments its ``softDeleteRecords`` and ``deleteRecord`` handlers pass)
+with the arguments its ``deleteRecord`` handler passes)
 runs over a real Qdrant collection made by the real ``CollectionRegistry``, and
 asks a real graph which records still use each virtual record. Records go to
-the trash, come back and are purged through the production write path, restore
-service and purge.
+the trash and are purged through the production write path and purge.
 
-- A file in the trash loses its points, so search cannot match it, but its
-  stored content stays: a restore indexes it again from what is kept.
+- A file in the trash keeps its points and its stored content until the purge
+  (search drops it through the access check).
 - A twin (same content, so the same virtual record) keeps its points and its
   stored content through the other copy's trash and purge.
-- Once every copy is in the trash the points go, and a new upload of the same
-  content finds no twin to copy a finished status from.
+- With every copy in the trash a new upload of the same content finds no twin
+  to copy a finished status from, and the purge takes the points.
 - A purge removes what the trash kept: the stored content of a virtual record no
   record uses any more.
 
@@ -59,8 +58,6 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.services.trash_purge import Outcome, TrashPurger
-from app.connectors.sources.localKB.handlers import kb_service as kb_service_module
-from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.models.entities import FileRecord, RecordType
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
@@ -70,7 +67,6 @@ from app.services.vector_db import membership as membership_module
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
-from app.services.vector_db.membership import remaining_record_keys
 from app.services.vector_db.models import CollectionConfig, VectorPoint
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
@@ -80,6 +76,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_soft_delete_e2e import _connect_arango, _connect_neo4j
 from tests.integration.test_trash_purge_e2e import _KV, DAY_MS, _Broker, _Lease
 from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.vector_db import make_config_service
 
 if TYPE_CHECKING:
@@ -119,7 +116,6 @@ class _World:
     pipeline: IndexingPipeline
     collection: str
     processor: DataSourceEntitiesProcessor
-    service: KnowledgeBaseService
     broker: _Broker
     blobs: _BlobStore
     org_id: str
@@ -150,20 +146,13 @@ class _World:
         return await self.graph.get_document(self.vrids[name], MAPPING) is not None
 
     async def trash(self, *names: str) -> None:
-        """A user's delete, then the indexing service's handling of the event it sends."""
-        before = len(self.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value))
+        """A user's delete: it sends indexing nothing, the points stay until the purge."""
         result = await self.processor.on_records_deleted_cascade(
             [self.ids[n] for n in names], self.kb_id,
             delete_source=DeleteSource.USER, deleted_by_user_id=self.user_key,
         )
         assert result["success"] is True and result["softDeleted"] is True, result
-        for event in self.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value)[before:]:
-            payload = event["payload"]
-            # As the softDeleteRecords handler calls it: the org is the event's own, no org is bound here.
-            outcome = await self.pipeline.bulk_delete_embeddings(
-                payload["virtualRecordIds"], org_id=payload.get("orgId") or None, keep_mapping=True,
-            )
-            assert outcome["success"] is True, outcome
+        assert self.broker.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
 
     async def purge(self) -> None:
         """A purge after the retention, then the indexing service's handling of its deleteRecord events."""
@@ -305,8 +294,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                 await graph.client.execute_query(statement)
             await graph.client.execute_query("CALL db.awaitIndexes(300)")
         flag = AsyncMock(return_value=True)
-        for module in (processor_module, kb_service_module):
-            monkeypatch.setattr(module, "is_soft_delete_enabled", flag)
+        monkeypatch.setattr(processor_module, "is_soft_delete_enabled", flag)
         monkeypatch.setattr(processor_module, "notify_kb_records_changed", AsyncMock())
 
         registry = CollectionRegistry(
@@ -326,17 +314,13 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             stored_content=StoredContentCleanup(logger, graph, blobs),
         )
         broker = _Broker()
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = broker
         processor.org_id = org_id
         monkeypatch.setattr(processor, "_get_storage_cleanup", lambda: None)
-        service = KnowledgeBaseService(
-            logger, graph, AsyncMock(), processor_for_kb=AsyncMock(return_value=processor),
-            config_service=MagicMock(),
-        )
         w = _World(
             graph=graph, qdrant=qdrant, pipeline=pipeline, collection=collection, processor=processor,
-            service=service, broker=broker, blobs=blobs, org_id=org_id, user_id=f"user-vec-{suffix}",
+            broker=broker, blobs=blobs, org_id=org_id, user_id=f"user-vec-{suffix}",
             user_key=f"ukey-vec-{suffix}", kb_id=f"kb-vec-{suffix}",
         )
         monkeypatch.setattr(TrashPurger, "_org_ids", AsyncMock(return_value=[org_id]))
@@ -348,26 +332,15 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 # ---------------------------------------------------------------------------
 
 
-async def test_the_trash_takes_the_points_and_keeps_what_a_restore_needs(world: _World) -> None:
+async def test_the_trash_keeps_the_points_and_the_stored_content(world: _World) -> None:
     assert await world.points("memo") == CHUNKS
 
     await world.trash("memo")
 
-    assert await world.points("memo") == 0, "search can no longer match it"
+    assert await world.points("memo") == CHUNKS, "kept until the purge"
     assert await world.mapping_kept("memo"), "the stored content stays for a restore"
     assert world.blobs.purged == []
     assert await world.points("report") == CHUNKS, "another record's points are untouched"
-
-    restored = await world.service.restore_record(world.ids["memo"], world.user_id, world.org_id)
-
-    assert restored["success"] is True, restored
-    reindex = [e["payload"] for e in world.broker.of_type(EventTypes.REINDEX_RECORD.value)]
-    assert [p["recordId"] for p in reindex] == [world.ids["memo"]]
-    # Indexing reads the record's virtual record id from the graph when the event has none.
-    assert (await world.graph.get_document(world.ids["memo"], RECORDS))["virtualRecordId"] == world.vrids["memo"]
-    assert await world.mapping_kept("memo"), "re-indexed from the content the trash kept"
-    live = await world.graph.get_records_by_virtual_record_id(world.vrids["memo"], raise_on_error=True)
-    assert remaining_record_keys(live) == [world.ids["memo"]], "indexing finds it live again"
 
 
 async def test_a_twin_keeps_its_points_and_content_through_the_other_copys_trash_and_purge(world: _World) -> None:
@@ -384,14 +357,14 @@ async def test_a_twin_keeps_its_points_and_content_through_the_other_copys_trash
     assert await world.mapping_kept("report_copy") and world.blobs.purged == [], "and its content stays"
 
 
-async def test_with_every_copy_in_the_trash_the_points_go_and_a_new_upload_finds_no_twin(world: _World) -> None:
+async def test_with_every_copy_in_the_trash_a_new_upload_finds_no_twin_and_the_purge_takes_the_points(world: _World) -> None:
     await world.trash("report", "report_copy")
 
-    assert await world.points("report") == 0
+    assert await world.points("report") == CHUNKS
     assert await world.mapping_kept("report"), "kept for the purge, or for a restore"
     md5 = (await world.graph.get_document(world.ids["report"], RECORDS))["md5Checksum"]
     assert await world.graph.find_duplicate_records("a-new-upload", md5, world.org_id) == [], (
-        "a new upload must index itself, not copy COMPLETED from a copy with no vectors"
+        "a new upload must index itself, not copy COMPLETED from a copy on its way to the purge"
     )
 
     await world.purge()
@@ -401,4 +374,5 @@ async def test_with_every_copy_in_the_trash_the_points_go_and_a_new_upload_finds
     # Each copy's deleteRecord asks; the second finds nothing left, which is harmless.
     assert set(world.blobs.purged) == {world.vrids["report"]}, "the purge releases the content no record uses"
     assert not await world.mapping_kept("report")
+    assert await world.points("report") == 0, "the purge takes the points"
     assert await world.points("memo") == CHUNKS

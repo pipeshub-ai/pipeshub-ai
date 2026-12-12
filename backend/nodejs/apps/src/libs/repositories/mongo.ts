@@ -12,7 +12,13 @@ import {
   mongoFenceArmed,
   mongoFenceInstalled,
 } from './fence';
-import { ServiceUnavailableError } from '../errors/http.errors';
+import {
+  GatewayTimeoutError,
+  InternalServerError,
+  ServiceUnavailableError,
+} from '../errors/http.errors';
+import { withCause } from '../errors/base.error';
+import { currentOrgContext } from '../context/orgContext';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -25,8 +31,32 @@ export const sessionOf = (tx?: Tx): ClientSession | undefined =>
   (tx as MongoTx | undefined)?.session;
 
 /**
+ * The org the call acts for, as PostgreSQL's unit of work takes it (`inUnit`): throws when no org or a system context
+ * is bound. A method that names no org filters by this one, so another org's id matches nothing.
+ */
+export const ambientOrgId = (): string => currentOrgContext().orgId as string;
+
+/** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
+export function ambientOrgAs(orgId?: string): string {
+  const ambient = ambientOrgId();
+  if (orgId !== undefined && orgId !== ambient)
+    throw new InternalServerError(
+      'the organisation of the call differs from the one the unit of work runs as',
+    );
+  return ambient;
+}
+
+/** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
+const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
+
+/**
  * Typed form of a Mongo driver error; anything else is returned unchanged.
  * Only the key names are kept for a duplicate, never the values (they can be emails).
+ *
+ * A timeout (`maxTimeMS`, a write concern wait, the driver's `timeoutMS`) is a 504, as PostgreSQL's statement timeout is,
+ * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or the
+ * driver's client-side `timeoutMS`, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
+ * retried on it.
  */
 export function mapMongoError(error: unknown): unknown {
   const e = error as
@@ -40,6 +70,12 @@ export function mapMongoError(error: unknown): unknown {
   }
   if (e?.name === 'VersionError') {
     return new VersionConflictError('Document was modified concurrently');
+  }
+  if (
+    (typeof e?.code === 'number' && MONGO_TIMEOUT_CODES.has(e.code)) ||
+    e?.name === 'MongoOperationTimeoutError'
+  ) {
+    return withCause(new GatewayTimeoutError('Database timed out'), error);
   }
   return error;
 }

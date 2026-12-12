@@ -40,8 +40,15 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string, vars?: Record<string, unknown>) => fill(lookup(key) ?? key, vars) }),
 }));
 
+let plan: CurrentPlan | undefined = 'community';
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => plan,
+}));
+
 import { EnterpriseOverviewPage } from '../enterprise-overview-page';
-import { COMMUNITY_PLAN_ITEMS, ENTERPRISE_OVERVIEW_GROUPS, ENTERPRISE_OVERVIEW_ITEMS } from '../enterprise-overview';
+import type { CurrentPlan } from '@/app/(main)/workspace/license/use-current-plan';
+import { COMMUNITY_PLAN_ITEMS, ENTERPRISE_OVERVIEW_GROUPS, ENTERPRISE_OVERVIEW_ITEMS, PRO_PLAN_ITEMS } from '../enterprise-overview';
 import { ENTERPRISE_FEATURES } from '../enterprise-feature-pages';
 import { enterpriseContactUrl } from '@/lib/constants/enterprise';
 
@@ -56,6 +63,7 @@ afterEach(() => {
   replace.mockClear();
   user = { isAdmin: true, isProfileInitialized: true };
   mobile = false;
+  plan = 'community';
 });
 
 function renderPage() {
@@ -92,6 +100,11 @@ describe('ENTERPRISE_OVERVIEW_GROUPS', () => {
     expect([...linked].sort()).toEqual(Object.keys(ENTERPRISE_FEATURES).sort());
   });
 
+  it('gives Pro permission sync and SAML sign-in, each also something Community covers in part', () => {
+    expect(PRO_PLAN_ITEMS.map((item) => item.key)).toEqual(['permissionSync', 'personalConnectors', 'samlSso']);
+    expect(PRO_PLAN_ITEMS.every((item) => item.inCommunity && !item.highlight && !item.feature)).toBe(true);
+  });
+
   it('puts a short list on the Enterprise card, not every feature', () => {
     const highlighted = ITEMS.filter((item) => item.highlight).length;
     expect(highlighted).toBeGreaterThanOrEqual(3);
@@ -100,11 +113,55 @@ describe('ENTERPRISE_OVERVIEW_GROUPS', () => {
 });
 
 describe('EnterpriseOverviewPage', () => {
-  it('says which edition this is', () => {
+  it.each([
+    ['community', OVERVIEW.plans.community.name],
+    ['pro', en.workspace.license.type.pro],
+    ['proTrial', en.workspace.license.type.trial],
+    ['proDevelopment', en.workspace.license.type.development],
+  ] as const)('says which plan this installation is on (%s)', (current, name) => {
+    plan = current;
     renderPage();
 
-    expect(screen.getByText(OVERVIEW.currentEdition)).toBeTruthy();
+    expect(screen.getByText(fill(OVERVIEW.currentEdition, { plan: name }))).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: OVERVIEW.title }).tagName).toBe('H1');
+  });
+
+  it('claims no plan before the license status is read', () => {
+    plan = undefined;
+    renderPage();
+
+    expect(screen.queryByText(new RegExp(fill(OVERVIEW.currentEdition, { plan: '' })))).toBeNull();
+    for (const name of [OVERVIEW.plans.community.name, OVERVIEW.plans.pro.name]) {
+      expect(within(screen.getByRole('region', { name })).queryByText(OVERVIEW.plans.community.yourPlan)).toBeNull();
+    }
+    expect(within(screen.getByRole('region', { name: OVERVIEW.plans.pro.name })).getByRole('link', { name: OVERVIEW.plans.pro.buy })).toBeTruthy();
+  });
+
+  it('offers Pro to a Community install, bought on the License page', () => {
+    renderPage();
+
+    const card = screen.getByRole('region', { name: OVERVIEW.plans.pro.name });
+    expect(within(card).getByText(OVERVIEW.plans.pro.lead)).toBeTruthy();
+    const listed = within(card).getAllByRole('listitem').map((li) => li.textContent);
+    expect(listed).toHaveLength(PRO_PLAN_ITEMS.length);
+    PRO_PLAN_ITEMS.forEach((item, i) => expect(listed[i]).toContain(itemName(item.key)));
+    expect(within(card).queryByText(OVERVIEW.plans.community.yourPlan)).toBeNull();
+    expect(route(within(card).getByRole('link', { name: OVERVIEW.plans.pro.buy }))).toBe('/workspace/license');
+  });
+
+  it('on Pro, marks Pro as the plan and leads to managing the license, not to buying it again', () => {
+    plan = 'pro';
+    renderPage();
+
+    const pro = screen.getByRole('region', { name: OVERVIEW.plans.pro.name });
+    expect(within(pro).getByText(OVERVIEW.plans.community.yourPlan)).toBeTruthy();
+    expect(within(pro).getByText(OVERVIEW.plans.pro.current)).toBeTruthy();
+    expect(within(pro).queryByRole('link', { name: OVERVIEW.plans.pro.buy })).toBeNull();
+    expect(route(within(pro).getByRole('link', { name: OVERVIEW.plans.pro.manage }))).toBe('/workspace/license');
+
+    const community = screen.getByRole('region', { name: OVERVIEW.plans.community.name });
+    expect(within(community).queryByText(OVERVIEW.plans.community.yourPlan)).toBeNull();
+    expect(within(community).queryByText(OVERVIEW.plans.community.current)).toBeNull();
   });
 
   it('shows the Community Edition as the admin’s plan, with what it has today and nothing to press', () => {
@@ -123,8 +180,9 @@ describe('EnterpriseOverviewPage', () => {
 
     const card = screen.getByRole('region', { name: OVERVIEW.plans.enterprise.name });
     expect(within(card).getByText(OVERVIEW.plans.enterprise.lead)).toBeTruthy();
+    expect(within(card).getByText(OVERVIEW.plans.enterprise.lead)).toBeTruthy();
     const listed = within(card).getAllByRole('listitem').map((li) => li.textContent);
-    const highlights = ITEMS.filter((item) => item.highlight);
+    const highlights = ITEMS.filter((item) => item.highlight && !item.inPro);
     expect(listed).toHaveLength(highlights.length);
     highlights.forEach((item, i) => expect(listed[i]).toContain(itemName(item.key)));
 
@@ -144,7 +202,7 @@ describe('EnterpriseOverviewPage', () => {
     expect(screen.getAllByRole('link', { name: en.workspace.enterprise.contact })).toHaveLength(1);
   });
 
-  it('compares every feature, grouped, with what Community has beside what Enterprise includes', () => {
+  it('compares every feature, grouped, with what Community and Pro have beside what Enterprise includes', () => {
     renderPage();
 
     const table = within(screen.getByRole('region', { name: OVERVIEW.compare.title })).getByRole('table');
@@ -157,10 +215,16 @@ describe('EnterpriseOverviewPage', () => {
       const row = rows[i];
       expect(within(row).getByRole('rowheader').textContent).toContain(itemName(item.key));
       const community = within(row).getByTestId('enterprise-compare-community').textContent;
-      expect(community, item.key).toBe(
-        item.inCommunity ? lookup(`workspace.enterprise.overview.compare.communityHas.${item.key}`) : `—${OVERVIEW.compare.notIncluded}`
-      );
-      expect(row.textContent).toContain(OVERVIEW.compare.included);
+      const communityHas = item.inCommunity
+        ? lookup(`workspace.enterprise.overview.compare.communityHas.${item.key}`)
+        : `—${OVERVIEW.compare.notIncluded}`;
+      expect(community, item.key).toBe(communityHas);
+      // Pro has what Community has, plus its own features.
+      const pro = within(row).getByTestId('enterprise-compare-pro').textContent;
+      expect(pro, item.key).toBe(item.inPro ? `check_circle${OVERVIEW.compare.included}` : communityHas);
+      // Cells after the row header: Community, Pro, Enterprise. Enterprise includes every feature.
+      const enterprise = within(row).getAllByRole('cell')[2];
+      expect(enterprise.textContent, item.key).toBe(`check_circle${OVERVIEW.compare.included}`);
     });
   });
 
@@ -172,7 +236,7 @@ describe('EnterpriseOverviewPage', () => {
     expect(within(table).queryByText(OVERVIEW.compare.pricing)).toBeNull();
     // The word is hidden from sight only; a screen reader still hears it in every row.
     for (const row of within(table).getAllByTestId('enterprise-compare-row')) {
-      expect(within(row).getByText(OVERVIEW.compare.included)).toBeTruthy();
+      expect(within(row).getAllByText(OVERVIEW.compare.included).length).toBeGreaterThan(0);
     }
   });
 
@@ -198,11 +262,14 @@ describe('EnterpriseOverviewPage', () => {
     const questions = within(screen.getByRole('region', { name: OVERVIEW.faq.title })).getAllByTestId('enterprise-question');
     expect(questions.map((q) => q.querySelector('summary')!.textContent)).toEqual([
       OVERVIEW.faq.free.question,
+      OVERVIEW.faq.proVsEnterprise.question,
+      OVERVIEW.faq.getPro.question,
       OVERVIEW.faq.preview.question,
       OVERVIEW.faq.get.question,
     ]);
-    expect(questions[1].textContent).toContain(`“${OVERVIEW.seePreview}”`);
-    expect(questions[2].textContent).toContain(en.workspace.enterprise.contact);
+    expect(questions[2].textContent).toContain(en.workspace.license.title);
+    expect(questions[3].textContent).toContain(`“${OVERVIEW.seePreview}”`);
+    expect(questions[4].textContent).toContain(en.workspace.enterprise.contact);
     expect(questions.map((q) => q.textContent).join('')).not.toContain('{{');
   });
 

@@ -56,6 +56,10 @@ from app.connectors.services.connector_intents import (
     exists_in_any_org,
     held_by_another_org,
 )
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+    settle_after_delete,
+)
 from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
@@ -2063,7 +2067,12 @@ class EventService:
             # shortcut: an indexing run already past the DELETING hold can still write its record's replay set
             # during the graph delete; that handful of keys lives out its 7-day TTL.
             paid_result_record_ids = await connector_record_ids(
-                self.graph_provider, config_service, self.logger, org_id, connector_id,
+                self.graph_provider, config_service, self.logger, org_id, connector_id, raise_on_error=True,
+            )
+            # Before the graph rows go, as the intents above: nothing can list the records after. Raises, which aborts
+            # the delete, when they cannot be recorded.
+            redaction_keys = await record_redaction_intent(
+                config_service, org_id=org_id, connector_id=connector_id, record_ids=paid_result_record_ids,
             )
 
             # Delete from graph DB
@@ -2075,6 +2084,8 @@ class EventService:
             finally:
                 # Whether or not it finished, the cascade may have removed the app's grants.
                 await notify_principals_changed(org_id)
+            # Whatever the outcome: only the records the graph no longer holds are redacted.
+            await settle_after_delete(config_service, self.graph_provider, self.logger, redaction_keys)
 
             if not result.get("success"):
                 # What this attempt did delete: the retry lists only what is left.

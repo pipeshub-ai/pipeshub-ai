@@ -20,11 +20,11 @@ import json
 import logging
 import os
 import re
+import time
 import types
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
 
 import gitlab.base
 import gitlab.utils
@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
@@ -57,6 +58,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -143,6 +145,12 @@ class ConfigService:
             self.kv[path] = json.loads(json.dumps(value))
         return True
 
+    async def compare_and_set_config(self, path: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        # The processor keeps per-connector state (which source account holds each address) by compare-and-set.
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
     async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
         if path in self.kv:
             return False
@@ -212,14 +220,16 @@ class World:
         self.logger.addHandler(self.logs)
         self.producer = Producer()
         self.store = GraphDataStore(self.logger, graph)
-        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, MagicMock())
+        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, InMemoryConfigService())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = self.producer
         self.users: dict[str, str] = {}  # email -> PipesHub userId
         self.config: dict[str, Any] = {}
         self.config_service: ConfigService | None = None
+        self.soft_delete = False  # the trash this world starts with (World.create sets it)
         self.connector: GitLabConnector | None = None
         self.sleeps: list[float] = []
+        self.check_offset_ms = 0           # the deletion check's wall clock runs this far ahead (sync_confirmed)
         self.scope: int | None = None  # the selected project id
         self.branch: str | None = None  # the branch filter; None = the project's default branch
         self.synced_once = False
@@ -232,9 +242,10 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     personal: bool = False, domain: str = "acme.com") -> "World":
+                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None) -> "World":
         graph = await graph_provider(backend, monkeypatch)
         world = cls(backend, graph, GitLab(behaviour), personal=personal, domain=domain)
+        world.soft_delete = bool(os.environ.get("GITLAB_SIM_TRASH")) if soft_delete is None else soft_delete
         world.server.start()
         world._patch(monkeypatch)
         now = get_epoch_timestamp_in_ms()
@@ -268,6 +279,7 @@ class World:
         aio = types.SimpleNamespace(**{n: getattr(asyncio, n) for n in dir(asyncio) if not n.startswith("__")})
         aio.sleep = _asleep
         monkeypatch.setattr(repos_module, "asyncio", aio)
+        monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + world.check_offset_ms)
 
         original = gitlab.base.RESTObject.__getattr__
 
@@ -357,13 +369,13 @@ class World:
 
     def trash(self, on: bool = True) -> None:
         assert self.config_service is not None
-        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}} if on else {}
+        # Written for both values: the flag is on by default (#7620), so a world with no entry has the trash on.
+        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}}
 
     async def start(self) -> GitLabConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            if os.environ.get("GITLAB_SIM_TRASH"):
-                self.trash(True)
+            self.trash(self.soft_delete)
             self.processor.config_service = self.config_service
         cls = GitLabPersonalConnector if self.personal else GitLabConnector
         connector = cls(self.logger, self.processor, self.store, self.config_service,
@@ -429,6 +441,13 @@ class World:
         if error is not None:
             raise error
         return None
+
+    async def sync_confirmed(self, **kw: Any) -> BaseException | None:  # noqa: ANN401
+        """Two syncs, the second 15 minutes later on the deletion check's clock: an item GitLab answers 404 for is
+        removed only by a second 404 at least 15 minutes after the first."""
+        await self.sync(**kw)
+        self.check_offset_ms += deletions.DELETION_LAG_S * 1000
+        return await self.sync(**kw)
 
     async def _drain(self) -> None:
         assert self.connector is not None

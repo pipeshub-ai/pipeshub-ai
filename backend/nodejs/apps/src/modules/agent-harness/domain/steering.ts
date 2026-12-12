@@ -282,6 +282,10 @@ export function workerRun(run: HarnessRun): HarnessRun {
     gates: _gates,
     // Node's conversation writer marks the answer from the stored run; the worker is given the earlier results as before.
     earlierResults: _earlierResults,
+    // Node's conversation writers store the host's fields on the turn's rows; the worker never reads them.
+    turnRows: _turnRows,
+    // Node's decision routes read who may see the run; the worker never reads it.
+    askerOnly: _askerOnly,
     ...rest
   } = run;
   // The fields an edition records are the model gateway's; the worker folds its own.

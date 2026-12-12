@@ -13,6 +13,7 @@ import pytest
 from app.core.db import DbConfig, KernelDB
 from app.models.permission import RETIRED_ROLES
 from app.services.graph_db.postgres import access as access_sql
+from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres import permissions as perm
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.permissions import _ROLE_RANK
@@ -39,8 +40,9 @@ class _Reference:
         async def exist(coll: str, ids: list[str]) -> set[str]:
             if not ids:
                 return set()
-            return {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_exist */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])",
-                                                    org, coll, ids)}
+            # a withdrawn SourceAccount links nobody (its links are kept for when it is listed again)
+            return {r["id"] for r in await tx.fetch("/* pipeshub:graph.access_exist */ SELECT id FROM graph.nodes WHERE org_id = $1 AND coll = $2 AND id = ANY($3::text[])"
+                                                    " AND coalesce(doc->>'state', '') <> 'withdrawn'", org, coll, ids)}
 
         via = await tx.fetch("""/* pipeshub:graph.access_grantee_edges */ SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
             AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')""", org, user_key)
@@ -54,10 +56,11 @@ class _Reference:
         grantees += sorted(await exist("organizations", [r["to_id"] for r in via if r["coll"] == "belongsTo" and r["to_coll"] == "organizations"]))
         if user_key not in grantees:
             return None
-        links = await tx.fetch("""/* pipeshub:graph.access_links */ SELECT e.to_id, e.doc->>'connectorId' AS cid FROM graph.edges e
-            WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = 'users'""", org, user_key)
-        live = await exist("users", [r["to_id"] for r in links])
-        links = [r for r in links if r["to_id"] in live]          # the source account must exist
+        links = await tx.fetch("""/* pipeshub:graph.access_links */ SELECT e.to_coll, e.to_id, e.doc->>'connectorId' AS cid FROM graph.edges e
+            WHERE e.org_id = $1 AND e.coll = 'authenticatedAs' AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = ANY($3::text[])""",
+                              org, user_key, list(access_sql.SOURCE_ACCOUNT_COLLS))
+        live = {(c, i) for c in access_sql.SOURCE_ACCOUNT_COLLS for i in await exist(c, [r["to_id"] for r in links if r["to_coll"] == c])}
+        links = [r for r in links if (r["to_coll"], r["to_id"]) in live]          # the source account must exist
         # A grant on a collection (an app of type KB) counts only with a role it recognises, as ``get_user_kb_permission`` reads it: a retired role is
         # READER, a role of OWNER, WRITER or READER is itself, a team's grant without a role takes the member's role in the team; any other role, or none,
         # is no grant. A connector's grant has no role to read.
@@ -73,16 +76,17 @@ class _Reference:
             AND a.doc->>'orgId' = $1 AND a.id = ANY($2::text[])""", org, sorted(app_ids))]
         return grantees, gated, links
 
-    async def linked(self, tx: Any, org: str, links: list, gated: list[str]) -> dict[str, list[str]]:  # noqa: ANN401
-        """Per gated connector, the source accounts the user authenticated it as and their groups, roles and teams: their grants count inside that connector only."""
-        out: dict[str, list[str]] = {}
+    async def linked(self, tx: Any, org: str, links: list, gated: list[str]) -> dict[str, list[tuple[str, str]]]:  # noqa: ANN401
+        """Per gated connector, the (collection, id) of the source accounts the user authenticated it as and of their groups, roles and teams: their grants
+        count inside that connector only."""
+        out: dict[str, list[tuple[str, str]]] = {}
         for lk in links:
             if not lk["cid"] or lk["cid"] not in gated:
                 continue
-            badges = [r["to_id"] for r in await tx.fetch("""/* pipeshub:graph.access_linked_groups */ SELECT b.to_id FROM graph.edges b WHERE b.org_id = $1
-                AND b.coll = 'permission' AND b.from_coll = 'users' AND b.from_id = $2 AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
-                AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)""", org, lk["to_id"])]
-            out.setdefault(lk["cid"], []).extend([lk["to_id"], *badges])
+            badges = [(r["to_coll"], r["to_id"]) for r in await tx.fetch("""/* pipeshub:graph.access_linked_groups */ SELECT b.to_coll, b.to_id FROM graph.edges b
+                WHERE b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = $3 AND b.from_id = $2 AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+                AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)""", org, lk["to_id"], lk["to_coll"])]
+            out.setdefault(lk["cid"], []).extend([(lk["to_coll"], lk["to_id"]), *badges])
         return out
 
 
@@ -118,6 +122,13 @@ async def _world(w: World) -> None:  # noqa: F811
     await w.edge("authenticatedAs", ("users", "u"), ("users", "src4"), connectorId="")
     await w.member("src1", "sg1")
     await w.member("src1", "nogroup")
+    # SourceAccounts: one listed, with a group of its own, that shares a User's id (src3); one withdrawn, which links nobody
+    await w.nodes("groups", {"_key": "sg2"})
+    await w.nodes("sourceAccounts", {"_key": "src3", "connectorId": "app3", "sourceUserId": "s3", "state": "listed", "createdAtTimestamp": 1, "updatedAtTimestamp": 1},
+                  {"_key": "sa_gone", "connectorId": "app2", "sourceUserId": "s9", "state": "withdrawn", "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.edge("authenticatedAs", ("users", "u"), ("sourceAccounts", "src3"), connectorId="app3")
+    await w.edge("authenticatedAs", ("users", "u"), ("sourceAccounts", "sa_gone"), connectorId="app2")
+    await w.edge("permission", ("sourceAccounts", "src3"), ("groups", "sg2"), type="USER")
     # rows of this partition whose own orgId names another org, or none, with u's links: they gate nothing (``__USER_OF_ORG__``)
     await w.nodes("users", {"_key": "stranger", "orgId": "0" * 24}, {"_key": "blank", "orgId": ""})
     for who in ("stranger", "blank"):
@@ -132,7 +143,7 @@ def _shape(gate: tuple | None) -> Any:  # noqa: ANN401
     if gate is None:
         return None
     grantees, gated, links = gate[:3]
-    return grantees, sorted(gated), sorted((lk["to_id"], lk["cid"]) for lk in links)
+    return grantees, sorted(gated), sorted((lk["to_coll"], lk["to_id"], lk["cid"]) for lk in links)
 
 
 @pytest.mark.parametrize("user", ["u", "other", "src1", "nobody", "stranger", "blank"])
@@ -150,7 +161,7 @@ async def test_the_one_statement_reads_the_gate_the_separate_reads_read(w: World
     assert _shape(mine) == _shape(old), (mine, old)
     if old is not None:
         assert mine[0] == old[0]            # the grantees in the same order
-        assert mine[3] == old_linked, (mine[3], old_linked)
+        assert {c: sorted(hs) for c, hs in mine[3].items()} == {c: sorted(hs) for c, hs in old_linked.items()}, (mine[3], old_linked)
     if user == "u":
         gated = set(mine[1])
         assert {"kb_owner", "kb_reader", "kb_others", "kb_commenter", "kb_team", "app2", "app3", APP} <= gated, gated      # OTHERS is a retired role, read as READER
@@ -163,7 +174,10 @@ async def test_a_checks_gate_is_one_statement(w: World, pg_db, org_ctx, monkeypa
     await _world(w)
     with statements(monkeypatch) as seen, org_ctx(w.org):
         gate = await pg_db.run(lambda tx: w.p._check_gate(tx, w.org, "u"), isolation="repeatable_read")
-    assert gate["linked"] == {"app2": ["src1", "sg1"], "app3": ["src3"]}, gate      # a source account gates its own connector
+    # a source account gates its own connector, by collection and id: the SourceAccount src3 and the User src3 are two holders, a withdrawn one none
+    assert {c: sorted(hs) for c, hs in gate["linked"].items()} == {
+        "app2": [("groups", "sg1"), ("users", "src1")],
+        "app3": [("groups", "sg2"), ("sourceAccounts", "src3"), ("users", "src3")]}, gate
     graph = {k: v for k, v in seen.items() if k.startswith("graph.")}
     assert graph == {"graph.access_gate_one": 1}, seen
 
@@ -179,9 +193,9 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
         async def plan(tx) -> tuple:
             await tx.fetchval("SELECT set_config('jit_above_cost', '0', true), set_config('jit_inline_above_cost', '0', true), set_config('jit_optimize_above_cost', '0', true)")
             if which == "gate":
-                sql, args = perm._GATE_SQL, (w.org, "u", access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+                sql, args = perm._GATE_SQL, (w.org, "u", access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS))
             else:
-                sql, args = access_sql.PREFETCH, (w.org, ["apps"], [APP], ["PARENT_CHILD", "ATTACHMENT"], ["u"], access_sql.PRINCIPALS, access_sql.PREFETCH_MAX + 1)
+                sql, args = access_sql.PREFETCH, (w.org, ["apps"], [APP], ["PARENT_CHILD", "ATTACHMENT"], ["u"], access_sql.HOLDER_COLLS, access_sql.PREFETCH_MAX + 1)
             got = await tx.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}", *args)
             return await tx.fetchval("SELECT current_setting('jit')"), json.loads(got) if isinstance(got, str) else got
 
@@ -201,7 +215,8 @@ async def _gate_plan(pg_db, org: str, user: str) -> list:
     """The gate statement's plan for ``user`` (EXPLAIN ANALYZE, BUFFERS, JSON), under the settings ``_gate_rows`` reads it with."""
     async def go(tx) -> list:
         async with seeks(tx):
-            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)],
+                                    list(access_sql.SOURCE_ACCOUNT_COLLS))
         return json.loads(got) if isinstance(got, str) else got
     return await pg_db.run(go, isolation="repeatable_read")
 
@@ -216,7 +231,8 @@ async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
     """The gate statement's buffers for ``user``, under the settings ``_gate_rows`` reads it with, and its reads of graph.edges that no grantee or user bounds."""
     async def go(tx) -> tuple[int, list[str]]:
         async with seeks(tx):
-            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)])
+            got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)],
+                                    list(access_sql.SOURCE_ACCOUNT_COLLS))
         plan = json.loads(got) if isinstance(got, str) else got
         top = plan[0]["Plan"]
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"], plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")
@@ -299,7 +315,7 @@ async def test_an_org_with_many_apps_reads_each_grantee_once_not_once_per_app(w:
 
 @pytest.mark.pg_table_lock           # analyses the shared edges and nodes tables
 async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder(w: World, pg_db, org_ctx) -> None:  # noqa: F811
-    """Every read of graph.edges in the apps arm is a seek of edges_app_by_holder by the grantee (graph_0032): the primary key's range of a grantee also holds
+    """Every read of graph.edges in the apps arm is a seek of edges_app_by_grantee by the grantee (graph_0033): the primary key's range of a grantee also holds
     its grants on records, and a read by target holds every grant on an app."""
     await _world(w)
     with org_ctx(w.org):
@@ -317,14 +333,14 @@ async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder(w: World, pg
     # the team rule's lookup of the user's own role in a team (``ut``) is its own read, by the team
     reads = [n for n in plan_gate.scans(ap, "edges") if "'teams'" not in f"{n.get('Index Cond', '')} {n.get('Filter', '')}"]
     assert reads, ap
-    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_holder\w*|edges_app_by_holder\w*") for n in reads), \
+    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_grantee\w*|edges_app_by_grantee\w*") for n in reads), \
         [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
 
 
 @pytest.mark.pg_table_lock           # writes and analyses the planner statistics of the shared edges table
 async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the_statistics_say(w: World, pg_db, org_ctx) -> None:  # noqa: F811
     """Rows written after the last analyse, and every edges leaf as its last analyse left it after a large delete was vacuumed (three rows on all of its pages):
-    the apps arm still reads graph.edges only by seeks of edges_app_by_holder by the grantee, whatever the planner believes of the leaf."""
+    the apps arm still reads graph.edges only by seeks of edges_app_by_grantee by the grantee, whatever the planner believes of the leaf."""
     await _world(w)
     with org_ctx(w.org):
         await _analyse()
@@ -349,5 +365,49 @@ async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the
     ap = next(n for n in plan_gate.nodes(plan) if n.get("Subplan Name") == "CTE ap")
     reads = [n for n in plan_gate.scans(ap, "edges") if "'teams'" not in f"{n.get('Index Cond', '')} {n.get('Filter', '')}"]
     assert reads, ap
-    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_holder\w*|edges_app_by_holder\w*") for n in reads), \
+    assert all(plan_gate.keyed(n, r"\bfrom_id = ", r"edges_h\d+_\w*app_by_grantee\w*|edges_app_by_grantee\w*") for n in reads), \
         [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
+
+
+
+# reads of an app's edges, or of every edge of a kind to apps, that state no holder: graph_0032's index served them with the org and the kind alone
+_BY_APP = {
+    "a connector's record groups": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'belongsTo' AND e.from_coll = 'recordGroups' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "a connector's user links": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "a collection's grants": "SELECT e.from_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.to_coll = 'apps' AND e.to_id = $2",
+    "the first user link": "SELECT e.from_id, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'userAppRelation' AND e.from_coll = 'users' AND e.to_coll = 'apps' "
+                           "ORDER BY e.from_id, e.to_id LIMIT 1",
+    "a connector's stats": connector_stats.SUBTREE,      # $2 the changed groups, $3 the changed apps
+}
+
+
+@pytest.mark.pg_table_lock           # drops an index of the shared edges table inside a transaction it rolls back
+async def test_a_read_that_leaves_the_holder_open_can_never_plan_on_the_gates_index(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """A partial index serves a statement only when the statement's conditions imply its predicate, and edges_app_by_grantee's holds ``from_id >= ''``: a read
+    of an app's edges, or of every edge of a kind to apps, that leaves the holder open cannot use it, whatever the statistics say. Here edges_by_target is dropped
+    in a transaction that is rolled back and sequential and bitmap scans are off, so the gate's index would be these reads' cheapest plan if it could serve them
+    at all (under graph_0032 it could: a connector's stats then read every edge to apps of their kind in the org)."""
+    await _world(w)
+    with org_ctx(w.org):
+        await pg_db.run(lambda tx: tx.execute("""INSERT INTO graph.edges (org_id, coll, from_coll, from_id, to_coll, to_id, doc)
+            SELECT $1, 'belongsTo', 'recordGroups', 'rg' || i, 'apps', $2, '{}'::jsonb FROM generate_series(0, 499) i""", w.org, APP), write=True)
+        admin = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+        used: dict[str, set[str]] = {}
+        try:
+            tr = admin.transaction()
+            await tr.start()
+            try:
+                await admin.execute("DROP INDEX graph.edges_by_target")
+                await admin.execute("SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off; SET LOCAL jit = off; SET LOCAL ROLE pipeshub_connectors")
+                await admin.fetchval("SELECT set_config('app.org_id', $1, true)", w.org)
+                for what, sql in _BY_APP.items():
+                    args = (w.org, [], [APP]) if "$3" in sql else (w.org, APP) if "$2" in sql else (w.org,)
+                    got = await admin.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args)
+                    plan = json.loads(got) if isinstance(got, str) else got
+                    used[what] = {n.get("Index Name", "") for n in plan_gate.nodes(plan)}
+            finally:
+                await tr.rollback()
+        finally:
+            await admin.close()
+            await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.edges WHERE org_id = $1 AND from_id LIKE 'rg%'", w.org), write=True)
+    assert used and all(not any("_app_by_" in i for i in names) for names in used.values()), used      # graph_0032's edges_app_by_holder or graph_0033's own

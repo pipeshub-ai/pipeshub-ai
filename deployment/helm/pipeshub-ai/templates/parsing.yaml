@@ -6,6 +6,54 @@ carry the label pipeshub.ai/workload=parsing, so other charts can select them by
 and nothing else.
 */ -}}
 {{- $name := include "pipeshub-ai.parsingName" . }}
+{{- /*
+The stop, in one order (see parsing.drain in values.yaml): not ready and serving for the delay, then the stop notice and
+uvicorn's shutdown with the in-flight bound, inside which a parse still running is answered "stopping, send it again" after
+the answer window, then the join of cut parses, then Docling's stop. The three times must fit the grace period; an extraEnv
+entry of the same name replaces the chart's value and is the one that is checked. Whole seconds only.
+*/ -}}
+{{- $settings := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
+{{- $grace := int .Values.parsing.terminationGracePeriodSeconds }}
+{{- $unwindJoin := 20 }}
+{{- $doclingStop := 10 }}
+{{- /* CANCEL_CLEANUP_WAIT_S (5) plus DRAIN_BOUND_MARGIN_SECONDS (5) of the service, kept inside the in-flight bound. */ -}}
+{{- $cancelCleanup := 10 }}
+{{- /* A drain entry with a blank value is "not set": it is neither checked nor rendered, so the chart's value stands. */}}
+{{- $overridden := $settings.overridden | default list }}
+{{- $drainNames := list "PARSING_DRAIN_DELAY_SECONDS" "PARSING_DRAIN_INFLIGHT_SECONDS" "PARSING_DRAIN_ANSWER_SECONDS" }}
+{{- $delayRaw := $settings.delay }}
+{{- /* An empty delay is "not set": the chart picks the time the Service may still route to the pod, or less when the
+grace period leaves no room for it (pipeshub-ai.parsingDrainSettings). */}}
+{{- if eq $delayRaw "" }}
+{{- $delayRaw = toString (int $settings.default) }}
+{{- else if not (regexMatch "^[0-9]+$" $delayRaw) }}
+{{- fail (printf "parsing.drain.delaySeconds (or the PARSING_DRAIN_DELAY_SECONDS entry of parsing.extraEnv) must be a whole number of seconds, 0 or more, or empty; got %q" $delayRaw) }}
+{{- end }}
+{{- $delay := int $delayRaw }}
+{{- /* An empty value means "computed". */}}
+{{- $inflightRaw := $settings.inflight }}
+{{- $answerRaw := $settings.answer }}
+{{- range $label, $raw := dict "parsing.drain.inflightSeconds" $inflightRaw "parsing.drain.answerSeconds" $answerRaw }}
+{{- if and (ne $raw "") (not (regexMatch "^[0-9]+$" $raw)) }}
+{{- fail (printf "%s must be a whole number of seconds, 0 or more, or empty; got %q" $label $raw) }}
+{{- end }}
+{{- end }}
+{{- /* Delay 0 keeps the earlier behaviour: no in-flight bound, the answer window is the grace period less 20 s. */}}
+{{- $legacy := and (eq $delay 0) (eq $inflightRaw "") }}
+{{- $inflight := 0 }}
+{{- $answer := 0 }}
+{{- if $legacy }}
+{{- $answer = ternary (int $answerRaw) (max 5 (sub $grace 20)) (ne $answerRaw "") }}
+{{- if and (ne $answerRaw "") (gt (add $answer 20) $grace) }}
+{{- fail (printf "the parse drain answer window (%d s) leaves less than 20 s before parsing.terminationGracePeriodSeconds (%d): the pod would be killed before a parse still running could be answered. Lower parsing.drain.answerSeconds (or the PARSING_DRAIN_ANSWER_SECONDS entry of parsing.extraEnv)" $answer $grace) }}
+{{- end }}
+{{- else }}
+{{- $inflight = ternary (int $inflightRaw) (sub (sub (sub $grace $delay) $unwindJoin) $doclingStop) (ne $inflightRaw "") }}
+{{- $answer = ternary (int $answerRaw) (sub $inflight $cancelCleanup) (ne $answerRaw "") }}
+{{- if or (lt $answer 5) (gt (add $answer $cancelCleanup) $inflight) (gt (add (add (add $delay $inflight) $unwindJoin) $doclingStop) $grace) }}
+{{- fail (printf "parsing.terminationGracePeriodSeconds (%d) is too short for the stop sequence: delay %d + in-flight bound %d + %d for the join of cut parses + %d for Docling's stop must fit it, and the answer window (%d, at least 5) plus %d must fit inside the in-flight bound. Raise the grace period or lower parsing.drain.delaySeconds" $grace $delay $inflight $unwindJoin $doclingStop $answer $cancelCleanup) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,12 +118,28 @@ spec:
             - name: PARSING_MAX_CONCURRENT
               value: {{ .Values.parsing.maxConcurrent | quote }}
             {{- end }}
+            {{- /* Hand-off at shutdown: one order, checked above. */}}
+            {{- if not (has "PARSING_DRAIN_DELAY_SECONDS" $overridden) }}
+            - name: PARSING_DRAIN_DELAY_SECONDS
+              value: {{ $delay | quote }}
+            {{- end }}
+            {{- if and (not $legacy) (not (has "PARSING_DRAIN_INFLIGHT_SECONDS" $overridden)) }}
+            - name: PARSING_DRAIN_INFLIGHT_SECONDS
+              value: {{ $inflight | quote }}
+            {{- end }}
+            {{- if not (has "PARSING_DRAIN_ANSWER_SECONDS" $overridden) }}
+            # A parse still running when the answer window ends is answered "stopping, send it again" instead of being
+            # cut when the pod is killed.
+            - name: PARSING_DRAIN_ANSWER_SECONDS
+              value: {{ $answer | quote }}
+            {{- end }}
             # One worker per pod: the admission count behind PARSING_MAX_CONCURRENT and the
             # saturation metrics is per process, so more workers would admit that many each.
             - name: PARSING_UVICORN_WORKERS
               value: "1"
             {{- range .Values.parsing.extraEnv }}
-            {{- if ne .name "PARSING_UVICORN_WORKERS" }}
+            {{- $v := toString .value }}
+            {{- if and (ne .name "PARSING_UVICORN_WORKERS") (not (and (has .name $drainNames) (hasKey . "value") (or (eq $v "") (eq $v "<nil>")))) }}
             {{- list . | toYaml | nindent 12 }}
             {{- end }}
             {{- end }}
@@ -123,7 +187,7 @@ spec:
             failureThreshold: {{ .Values.parsing.healthCheck.readinessProbe.failureThreshold }}
           livenessProbe:
             httpGet:
-              path: /health
+              path: {{ include "pipeshub-ai.parsingLivenessPath" . }}
               port: parsing
             periodSeconds: {{ .Values.parsing.healthCheck.livenessProbe.periodSeconds }}
             timeoutSeconds: {{ .Values.parsing.healthCheck.livenessProbe.timeoutSeconds }}
@@ -202,7 +266,13 @@ metadata:
     {{- include "pipeshub-ai.parsingLabels" . | nindent 4 }}
     pipeshub.ai/workload: parsing
 spec:
-  maxUnavailable: {{ .Values.parsing.podDisruptionBudget.maxUnavailable }}
+  {{- include "pipeshub-ai.pdbSpec" (dict
+        "pdb" .Values.parsing.podDisruptionBudget
+        "floor" .Values.parsing.replicas
+        "path" "parsing.podDisruptionBudget"
+        "floorText" "parsing.replicas"
+        "maxOnly" true
+        "advice" "Set parsing.podDisruptionBudget.maxUnavailable to 1, raise parsing.replicas, or set parsing.podDisruptionBudget.enabled=false.") | nindent 2 }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.parsingSelectorLabels" . | nindent 6 }}

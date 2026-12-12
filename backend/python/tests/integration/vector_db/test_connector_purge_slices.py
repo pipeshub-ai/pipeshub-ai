@@ -140,15 +140,19 @@ class _PurgeSlicesContract:
         released: list[str] = []
         pipeline._forget_virtual_record_mappings = AsyncMock(side_effect=lambda ids, **_: released.extend(ids) or [])
         sliced: list[list[str]] = []
+        slice_spans: list[tuple[float, float]] = []
         delete = svc.delete_points
 
         async def recording_delete(collection_name: str, filter: Any, refresh: bool = False) -> None:  # noqa: A002, ANN401
             ids = next((c.values for c in filter.must if c.key.endswith("virtualRecordId") and c.values), None)
             if ids is not None:
                 sliced.append(list(ids))
+            start = time.monotonic()
             await delete(collection_name=collection_name, filter=filter, refresh=refresh)
+            if ids is not None:
+                slice_spans.append((start, time.monotonic()))
 
-        latencies: list[float] = []
+        scrolls: list[tuple[float, float]] = []
         stop = asyncio.Event()
 
         async def reader() -> None:
@@ -157,7 +161,7 @@ class _PurgeSlicesContract:
             while not stop.is_set():
                 began = time.monotonic()
                 page = await svc.scroll(name, org_filter(org), limit=1_000, offset=offset, with_payload=["metadata.virtualRecordId"])
-                latencies.append(time.monotonic() - began)
+                scrolls.append((began, time.monotonic()))
                 offset = page.next_offset
                 await asyncio.sleep(0.01)
 
@@ -172,9 +176,14 @@ class _PurgeSlicesContract:
             await reading
             svc.delete_points = delete  # type: ignore[method-assign]
 
+        latencies = [end - start for start, end in scrolls]
+        longest_slice = max((end - start for start, end in slice_spans), default=0.0)
+        # The most slice deletes that ran whole inside one scroll: a reader let in between slices waits through at most one.
+        held_across = max((sum(s >= start and e <= end for s, e in slice_spans) for start, end in scrolls), default=0)
         print(  # the bench's output
-            f"\n{self.store}: purge of {sum(n for n, o in world.values() if o == [CONNECTOR])} points in {took:.1f} s, {len(sliced)} slices; "
-            f"reader scrolls {len(latencies)}, max {max(latencies):.3f} s"
+            f"\n{self.store}: purge of {sum(n for n, o in world.values() if o == [CONNECTOR])} points in {took:.1f} s, {len(sliced)} slices "
+            f"(longest delete {longest_slice:.3f} s); reader scrolls {len(latencies)}, max {max(latencies):.3f} s, "
+            f"slices inside one scroll {held_across}"
         )
         exclusive = {vrid for vrid, (_, owners) in world.items() if owners == [CONNECTOR]}
         shared = set(world) - exclusive
@@ -194,10 +203,13 @@ class _PurgeSlicesContract:
         assert all(len(s) <= run_mod.QDRANT_BULK_DELETE_BATCH_SIZE for s in sliced)
         assert ["vr-big"] in sliced
         assert max(len(s) for s in sliced) == run_mod.QDRANT_BULK_DELETE_BATCH_SIZE, "no slice reached the 100-record bound"
-        # (d) The control is the purge itself, timed in this run: one delete of every point holds the update lock for most of the purge
-        # (11.1 s of 15.6 s at 1M points on Qdrant), so a reader queued behind it waits a large part of the purge; slices leave it a small one.
+        # (d) A reader waits behind the one slice in flight, not behind the purge. One delete of every point holds Qdrant's update lock for
+        # most of the purge (11.1 s of 15.6 s at 1M points), so a reader queued behind it waits most of the purge; slices let it in between.
+        # No scroll may span two whole slice deletes: that reader was held across slices. The longest wait also stays under the longest
+        # slice's delete plus half of the rest of the purge (vr-big alone is about half the purge), which one delete of every point fails.
         assert len(latencies) >= 5, "the reader ran alongside the purge"
-        assert max(latencies) < took / 2, (max(latencies), took)
+        assert held_across <= 1, ("a scroll waited through several slices", held_across, len(slice_spans))
+        assert max(latencies) - longest_slice < (took - longest_slice) / 2, (max(latencies), longest_slice, took)
 
 
 @pytest.mark.asyncio(loop_scope="module")      # the store fixtures are module-scoped

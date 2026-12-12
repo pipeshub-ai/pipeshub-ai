@@ -1,0 +1,595 @@
+"""The Private-mode model set: what is pinned, what the fetch downloads, what the check reports, and the fix it names."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+import pytest
+
+from app.ai_mode import prefetch
+from app.config.constants.ai_models import (
+    DEFAULT_EMBEDDING_MODEL,
+    PRIVATE_MODE_EMBEDDING_MODEL,
+    PRIVATE_MODE_EMBEDDING_REVISION,
+)
+from app.modules.reranker.local_model import CPU_RERANKER_MODEL, CPU_RERANKER_REVISION
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SAVED_BGE_M3 = {"embedding": [
+    {"provider": "default", "isDefault": True, "configuration": {"model": PRIVATE_MODE_EMBEDDING_MODEL}},
+]}
+
+
+REAL_OCR_GAPS = prefetch.ocr_gaps
+
+
+@pytest.fixture(autouse=True)
+def ocr_models(monkeypatch) -> list[str]:
+    """The OCR model files ``ocr_gaps`` reports missing: none unless a test says otherwise."""
+    gaps: list[str] = []
+    monkeypatch.setattr(prefetch, "ocr_gaps", lambda: list(gaps))
+    return gaps
+
+
+@pytest.fixture(autouse=True)
+def saved_settings(monkeypatch) -> dict:
+    """The install's saved AI model settings as the prefetch reads them; bge-m3 saved unless a test says otherwise."""
+    box = {"settings": SAVED_BGE_M3}
+    monkeypatch.delenv(prefetch.NEW_INSTALL_ENV, raising=False)
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)  # cloud: the fallback the tests expect is the cloud one
+
+    def read() -> object:
+        if isinstance(box["settings"], BaseException):
+            raise box["settings"]
+        return box["settings"]
+
+    monkeypatch.setattr(prefetch, "_saved_settings", read)
+    return box
+
+
+@pytest.mark.parametrize("mode", ["cpu", " gpu_small ", "cpuu"])
+def test_a_private_mode_loads_the_pinned_revisions(monkeypatch, mode) -> None:
+    monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
+    assert prefetch.pinned_revision(PRIVATE_MODE_EMBEDDING_MODEL) == PRIVATE_MODE_EMBEDDING_REVISION
+    assert prefetch.pinned_revision(CPU_RERANKER_MODEL) == CPU_RERANKER_REVISION
+    assert prefetch.pinned_revision("BAAI/bge-large-en-v1.5") is None
+
+
+@pytest.mark.parametrize("mode", [None, "", "  ", "cloud"])
+def test_cloud_mode_pins_nothing(monkeypatch, mode) -> None:
+    if mode is None:
+        monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", mode)
+    assert prefetch.pinned_revision(PRIVATE_MODE_EMBEDDING_MODEL) is None
+
+
+def test_the_fetch_skips_the_same_files_as_the_servers_own_download() -> None:
+    from app import embedding_main
+
+    assert prefetch.IGNORE_PATTERNS == embedding_main.MODEL_DOWNLOAD_IGNORE_PATTERNS
+
+
+def test_the_message_names_the_command_and_adds_a_model_it_does_not_fetch_by_default() -> None:
+    assert prefetch.missing_model_message(PRIVATE_MODE_EMBEDDING_MODEL).endswith(prefetch.PREFETCH_COMMAND)
+    assert prefetch.missing_model_message("org/other").endswith(f"{prefetch.PREFETCH_COMMAND} org/other")
+    for repo in prefetch.DOCLING_REPOS:
+        assert prefetch.missing_model_message(repo).endswith(prefetch.PREFETCH_COMMAND)
+
+
+def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclings_models() -> None:
+    with (
+        patch("huggingface_hub.snapshot_download") as snapshot,
+        patch("huggingface_hub.hf_hub_download") as single,
+        patch("app.modules.parsers.pdf.docling_models.fetch") as docling,
+    ):
+        prefetch.fetch(("org/extra",))
+    assert [(c.args[0], c.kwargs["revision"]) for c in snapshot.call_args_list] == [
+        (PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION),
+        (CPU_RERANKER_MODEL, CPU_RERANKER_REVISION),
+        ("org/extra", None),
+    ]
+    assert all(c.kwargs["local_files_only"] is False for c in snapshot.call_args_list)
+    reranker = [c for c in single.call_args_list if c.args[0] == CPU_RERANKER_MODEL]
+    assert {c.args[1] for c in reranker} == set(prefetch._RERANKER_INT8)
+    assert all(c.kwargs["revision"] == CPU_RERANKER_REVISION for c in reranker)
+    # The extra model's snapshot holds no modules.json: asking for it alone records whether the repository has one.
+    assert [c.args for c in single.call_args_list if c.args[0] != CPU_RERANKER_MODEL] == [("org/extra", "modules.json")]
+    docling.assert_called_once_with()
+
+
+def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
+    from huggingface_hub.errors import EntryNotFoundError
+
+    def single(repo: str, name: str, **_k: object) -> str:
+        if name == "modules.json":
+            raise EntryNotFoundError("404")
+        return "path"
+
+    with (
+        patch("huggingface_hub.snapshot_download"),
+        patch("huggingface_hub.hf_hub_download", side_effect=single),
+        patch("app.modules.parsers.pdf.docling_models.fetch"),
+    ):
+        prefetch.fetch(("org/plain",))
+
+
+# A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.
+_MODULES = json.dumps([
+    {"path": "", "type": "sentence_transformers.models.Transformer"},
+    {"path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    {"path": "2_Normalize", "type": "sentence_transformers.models.Normalize"},
+])
+ST_FILES = (*prefetch._REQUIRED, "config.json", "model.safetensors", "tokenizer.json", "1_Pooling/config.json")
+
+
+def _cache(root: Path, repo: str, revision: str, files: tuple[str, ...], ref: str | None = None) -> None:
+    folder = root / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / revision
+    for name in files:
+        (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
+        (snapshot / name).write_text(_MODULES if name == "modules.json" else "{}")
+    if ref:
+        (folder / "refs").mkdir(exist_ok=True)
+        (folder / "refs" / ref).write_text(revision)
+
+
+@pytest.fixture
+def hub(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr("huggingface_hub.file_download.constants.HF_HUB_CACHE", str(tmp_path))
+    return tmp_path
+
+
+def _fill(hub: Path) -> None:
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION, ST_FILES)
+    _cache(hub, CPU_RERANKER_MODEL, CPU_RERANKER_REVISION, ST_FILES + prefetch._RERANKER_INT8)
+    for repo, (ref, files) in prefetch.DOCLING_FILES.items():
+        _cache(hub, repo, "a" * 40, files, ref=ref)
+
+
+def test_the_check_passes_on_a_full_cache_and_names_each_gap(hub, capsys) -> None:
+    _fill(hub)
+    assert prefetch.missing() == []
+    assert prefetch.main(["--check"]) == 0
+    (hub / f"models--{CPU_RERANKER_MODEL.replace('/', '--')}" / "snapshots" / CPU_RERANKER_REVISION
+     / prefetch._RERANKER_INT8[1]).unlink()
+    import shutil
+
+    shutil.rmtree(hub / "models--docling-project--docling-models")
+    assert prefetch.missing() == [CPU_RERANKER_MODEL, "docling-project/docling-models"]
+    assert prefetch.main(["--check"]) == 1
+    assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err
+
+
+def test_another_revision_in_the_cache_does_not_count(hub) -> None:
+    _fill(hub)
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40, ST_FILES)
+    import shutil
+
+    shutil.rmtree(hub / f"models--{PRIVATE_MODE_EMBEDDING_MODEL.replace('/', '--')}" / "snapshots"
+                  / PRIVATE_MODE_EMBEDDING_REVISION)
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+def _snapshot_dir(hub: Path, repo: str, revision: str) -> Path:
+    return hub / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+
+
+@pytest.mark.parametrize("gone", ["model.safetensors", "tokenizer.json", "1_Pooling/config.json"])
+def test_a_snapshot_cut_short_is_missing_though_its_metadata_is_there(hub, gone) -> None:
+    """An interrupted download keeps the small files it finished first: the weights, the tokenizer and each module's
+    files are what the offline load needs."""
+    _fill(hub)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / gone).unlink()
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+def test_the_rerankers_dense_and_layer_norm_modules_need_their_weights(hub) -> None:
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, CPU_RERANKER_MODEL, CPU_RERANKER_REVISION)
+    (snapshot / "modules.json").write_text(json.dumps([
+        {"path": "", "type": "sentence_transformers.base.modules.transformer.Transformer"},
+        {"path": "2_Dense", "type": "sentence_transformers.base.modules.dense.Dense"},
+        {"path": "3_LayerNorm", "type": "sentence_transformers.sentence_transformer.modules.layer_norm.LayerNorm"},
+    ]))
+    for name in ("2_Dense/config.json", "2_Dense/model.safetensors", "3_LayerNorm/config.json"):
+        (snapshot / name).parent.mkdir(exist_ok=True)
+        (snapshot / name).write_text("{}")
+    assert prefetch.missing() == [CPU_RERANKER_MODEL]
+    (snapshot / "3_LayerNorm" / "model.safetensors").write_text("{}")
+    assert prefetch.missing() == []
+
+
+@pytest.mark.parametrize("gone", [None, "0_WordEmbeddings/pytorch_model.bin",
+                                  "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json"])
+def test_a_word_embedding_model_is_checked_in_its_module_folders(hub, gone) -> None:
+    """Its modules.json names no module at the root, so the root holds no config or tokenizer (as the hub serves
+    sentence-transformers/average_word_embeddings_glove.6B.300d)."""
+    _fill(hub)
+    files = ("modules.json", "0_WordEmbeddings/wordembedding_config.json", "0_WordEmbeddings/pytorch_model.bin",
+             "0_WordEmbeddings/whitespacetokenizer_config.json", "1_Pooling/config.json")
+    _cache(hub, "org/glove", "d" * 40, files, ref="main")
+    snapshot = _snapshot_dir(hub, "org/glove", "d" * 40)
+    (snapshot / "modules.json").write_text(json.dumps([
+        {"idx": 0, "name": "0", "path": "0_WordEmbeddings", "type": "sentence_transformers.models.WordEmbeddings"},
+        {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+    ]))
+    if gone:
+        (snapshot / gone).unlink()
+    assert prefetch.missing("org/glove") == ([] if gone is None else ["org/glove"])
+
+
+def test_a_sharded_checkpoint_needs_every_shard(hub) -> None:
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    (snapshot / "model.safetensors").unlink()
+    shards = {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps({"weight_map": shards}))
+    (snapshot / shards["a"]).write_text("{}")
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+    (snapshot / shards["b"]).write_text("{}")
+    assert prefetch.missing() == []
+
+
+PLAIN_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+
+
+def _plain(hub: Path, files: tuple[str, ...] = PLAIN_FILES, *, no_modules_json: bool = True) -> Path:
+    """A plain Transformers checkpoint at main, and the cache's record that the repository has no modules.json."""
+    _cache(hub, "org/plain", "c" * 40, files, ref="main")
+    if no_modules_json:
+        marker = hub / "models--org--plain" / ".no_exist" / ("c" * 40) / "modules.json"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    return _snapshot_dir(hub, "org/plain", "c" * 40)
+
+
+def test_a_plain_transformers_checkpoint_loads_without_modules_json(hub) -> None:
+    """sentence-transformers builds a Transformer and pooling from config, weights and tokenizer when the repository
+    has no modules.json (SentenceTransformer._load_default_modules)."""
+    _fill(hub)
+    _plain(hub)
+    assert prefetch.missing("org/plain") == []
+
+
+@pytest.mark.parametrize("gone", PLAIN_FILES)
+def test_a_plain_checkpoint_cut_short_is_missing(hub, gone) -> None:
+    _fill(hub)
+    (_plain(hub) / gone).unlink()
+    assert prefetch.missing("org/plain") == ["org/plain"]
+
+
+def test_a_plain_checkpoint_needs_every_shard(hub) -> None:
+    _fill(hub)
+    snapshot = _plain(hub, ("config.json", "tokenizer.json"))
+    (snapshot / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-1.safetensors"}}))
+    assert prefetch.missing("org/plain") == ["org/plain"]
+    (snapshot / "model-1.safetensors").write_text("{}")
+    assert prefetch.missing("org/plain") == []
+
+
+def test_a_snapshot_without_modules_json_is_missing_unless_the_repository_has_none(hub) -> None:
+    """A download cut short before its modules.json would load with the wrong pooling: only a recorded absence counts."""
+    _fill(hub)
+    _plain(hub, no_modules_json=False)
+    assert prefetch.missing("org/plain") == ["org/plain"]
+
+
+def test_an_unreadable_modules_file_is_missing(hub) -> None:
+    _fill(hub)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "modules.json").write_text("{")
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+
+
+@pytest.mark.parametrize("repo", list(prefetch.DOCLING_FILES))
+def test_a_docling_repository_without_its_model_files_is_missing(hub, repo) -> None:
+    """A folder an interrupted download left, or files at a revision Docling does not ask for, do not count."""
+    _fill(hub)
+    ref, files = prefetch.DOCLING_FILES[repo]
+    (_snapshot_dir(hub, repo, "a" * 40) / files[-1]).unlink()
+    assert prefetch.missing() == [repo]
+    (hub / f"models--{repo.replace('/', '--')}" / "refs" / ref).unlink()
+    _cache(hub, repo, "b" * 40, files, ref="other")
+    assert prefetch.missing() == [repo]
+
+
+def test_the_docling_files_checked_are_the_ones_the_installed_docling_loads() -> None:
+    from docling.datamodel.pipeline_options import ThreadedPdfPipelineOptions
+    from docling.models.stages.table_structure.table_structure_model import (
+        TableStructureModel,
+    )
+
+    layout = ThreadedPdfPipelineOptions().layout_options.model_spec
+    assert prefetch.DOCLING_FILES[layout.repo_id][0] == layout.revision
+    with patch("docling.models.stages.table_structure.table_structure_model.download_hf_model") as download:
+        TableStructureModel.download_models()
+    assert prefetch.DOCLING_FILES[download.call_args.kwargs["repo_id"]][0] == download.call_args.kwargs["revision"]
+    assert set(prefetch.DOCLING_REPOS) == {layout.repo_id, download.call_args.kwargs["repo_id"]}
+
+
+def test_the_fetch_refuses_to_run_offline(monkeypatch, capsys) -> None:
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    with patch.object(prefetch, "fetch") as fetch:
+        assert prefetch.main([]) == 1
+    fetch.assert_not_called()
+    assert "HF_HUB_OFFLINE" in capsys.readouterr().err
+
+
+def test_a_failed_fetch_exits_1(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    with patch.object(prefetch, "fetch", side_effect=OSError("no route")):
+        assert prefetch.main([]) == 1
+    assert "OSError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("settings", "used"),
+    [
+        (SAVED_BGE_M3, PRIVATE_MODE_EMBEDDING_MODEL),
+        ({}, DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": []}, DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "default", "isDefault": True}]}, DEFAULT_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "sentenceTransformers", "configuration": {"model": "org/st"}}]}, "org/st"),
+        ({"embedding": [{"provider": "openAI", "isDefault": True, "configuration": {"model": "x"}}]}, None),
+        ({"embedding": [{"provider": "default", "configuration": {"model": " BAAI/bge-m3 "}}]}, PRIVATE_MODE_EMBEDDING_MODEL),
+        ({"embedding": [{"provider": "huggingFace", "configuration": {"model": "org/a,org/b"}}]}, "org/a"),
+    ],
+    ids=["saved-bge-m3", "none-saved", "empty", "entry-without-model", "sentence-transformers", "hosted",
+         "padded-name", "legacy-comma-list"],
+)
+def test_the_embedder_covered_is_the_one_the_app_resolves(saved_settings, settings, used) -> None:
+    """The prefetch follows the app's own rule: the saved entry, else the fallback the app embeds with when none is
+    saved."""
+    saved_settings["settings"] = settings
+    assert prefetch.embedder() == used
+
+
+@pytest.mark.parametrize("declared", ["true", None], ids=["new-install", "no-stack-ci-or-image-build"])
+def test_settings_that_cannot_be_read_count_as_none_saved_where_no_store_is_expected(
+    declared: str | None, saved_settings, monkeypatch
+) -> None:
+    saved_settings["settings"] = TimeoutError("no store")
+    if declared is not None:
+        monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, declared)
+    assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+
+
+def test_the_ci_and_image_build_download_needs_no_settings_store(saved_settings, monkeypatch) -> None:
+    """The workflow's `python -m app.ai_mode.prefetch`, with no stack and nothing declared, downloads and exits 0."""
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("no store in CI")
+    with patch.object(prefetch, "fetch"), patch.object(prefetch, "missing", return_value=[]):
+        assert prefetch.main([]) == 0
+
+
+def test_an_existing_install_needs_its_settings(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with pytest.raises(prefetch.UnresolvedSettings):
+        prefetch.embedder()
+
+
+def test_an_existing_install_whose_settings_cannot_be_read_is_not_certified(
+    hub, saved_settings, capsys, monkeypatch
+) -> None:
+    """Its saved embedder is unknown: the check covers the rest and exits 2, never 0, and a gap still exits 1."""
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    _fill(hub)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    assert prefetch.main(["--check"]) == prefetch.UNRESOLVED_EXIT
+    err = capsys.readouterr().err
+    assert "was not checked" in err and DEFAULT_EMBEDDING_MODEL not in err
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "tokenizer.json").unlink()
+    assert prefetch.main(["--check"]) == 1
+
+
+def test_the_fetch_on_unreadable_settings_fetches_the_rest_and_certifies_nothing(saved_settings, monkeypatch) -> None:
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "false")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    saved_settings["settings"] = TimeoutError("store stopped")
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
+        assert prefetch.main([]) == prefetch.UNRESOLVED_EXIT
+    fetch.assert_called_once_with(())
+    check.assert_called_once_with(None)
+
+
+def test_with_no_embedding_model_saved_the_check_needs_the_fallback_the_app_loads(hub, saved_settings, capsys) -> None:
+    _fill(hub)
+    saved_settings["settings"] = {}
+
+    assert prefetch.main(["--check"]) == 1
+    assert DEFAULT_EMBEDDING_MODEL in capsys.readouterr().err
+    _cache(hub, DEFAULT_EMBEDDING_MODEL, "f" * 40, ST_FILES, ref="main")
+    assert prefetch.main(["--check"]) == 0
+
+
+def test_with_no_embedding_model_saved_the_fetch_downloads_the_fallback_too(saved_settings, monkeypatch) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    saved_settings["settings"] = TimeoutError("store not started")
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]) as check:
+        assert prefetch.main(["org/extra"]) == 0
+    fetch.assert_called_once_with(("org/extra", DEFAULT_EMBEDDING_MODEL))
+    check.assert_called_once_with(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_the_pinned_embedder_is_fetched_once_at_its_pin(saved_settings, monkeypatch) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    with patch.object(prefetch, "fetch") as fetch, patch.object(prefetch, "missing", return_value=[]):
+        assert prefetch.main([]) == 0
+    fetch.assert_called_once_with(())
+
+
+def test_a_store_that_never_answers_counts_as_unreadable_within_the_timeout(monkeypatch) -> None:
+    import threading
+
+    monkeypatch.undo()  # the real reader, with its store held forever
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+    release = threading.Event()
+
+    class Hung:
+        def __init__(self, logger) -> None:
+            release.wait(30)
+            raise RuntimeError("never answered")
+
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", Hung)
+    monkeypatch.setattr(prefetch, "SETTINGS_READ_TIMEOUT_S", 0.05)
+    answer: list[str | None] = []
+    caller = threading.Thread(target=lambda: answer.append(prefetch.embedder()), daemon=True)
+    try:
+        caller.start()
+        caller.join(10)  # a hang backstop only: the answer comes after the 0.05 s read timeout
+        # Answered while the store still hangs: the reader thread is left behind, not waited for.
+        assert not caller.is_alive() and answer == [DEFAULT_EMBEDDING_MODEL]
+        assert not release.is_set()
+    finally:
+        release.set()
+
+
+def test_a_store_not_started_yet_logs_no_error_and_says_so_once(monkeypatch, capsys) -> None:
+    """A first install runs the prefetch before its store starts: expected, so no ERROR line reaches the operator."""
+    import logging
+    import sys
+
+    monkeypatch.undo()  # the real reader
+    monkeypatch.setenv(prefetch.NEW_INSTALL_ENV, "true")
+    monkeypatch.delenv("PIPESHUB_AI_MODE", raising=False)
+
+    class NotStarted:
+        def __init__(self, logger) -> None:
+            pass
+
+        async def get_key(self, *_a, **_k) -> object:
+            raise ConnectionError("connection refused")
+
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", NotStarted)
+    assert prefetch.embedder() == DEFAULT_EMBEDDING_MODEL
+
+    # The store's failure is logged to a logger of its own that reaches no handler the CLI prints.
+    quiet = logging.getLogger(f"{prefetch.__name__}.settings")
+    assert quiet.propagate is False
+    printing = [h for h in quiet.handlers if isinstance(h, logging.StreamHandler) and h.stream in (sys.stderr, sys.stdout)]
+    assert printing == [], quiet.handlers
+    err = capsys.readouterr().err
+    assert err.count("INFO no AI model settings can be read") == 1
+    assert "ERROR" not in err and "Failed to get config" not in err
+
+
+def test_the_logged_fetch_command_is_not_held_offline_by_the_containers_settings() -> None:
+    """The command the app tells an operator to run inside its container, where the hub clients are offline."""
+    import subprocess
+
+    command = prefetch.PREFETCH_COMMAND.replace(
+        "python -m app.ai_mode.prefetch", """sh -c 'echo "[$HF_HUB_OFFLINE|$TRANSFORMERS_OFFLINE]"'"""
+    )
+    command = command.replace("cd /app/python && ", "")
+    env = {"PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    assert subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, check=True).stdout == "[|]\n"
+
+
+def test_the_check_fails_and_names_the_fix_for_a_missing_or_altered_ocr_model(hub, ocr_models, capsys) -> None:
+    _fill(hub)
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert "crnn_mobilenet_v3_small-bded4d49.onnx" in err and "app.modules.ocr.models fetch" in err
+
+
+def test_the_fetch_fetches_missing_ocr_models_into_the_ocr_folder(hub, ocr_models, monkeypatch) -> None:
+    ocr_models.append("crnn_mobilenet_v3_small-bded4d49.onnx")
+    fetched: list[object] = []
+
+    def fetch_ocr(directory: object) -> list[object]:
+        fetched.append(directory)
+        ocr_models.clear()
+        return []
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("OCR_MODEL_DIR", str(hub / "ocr"))
+    monkeypatch.setattr("app.modules.ocr.models.fetch", fetch_ocr)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+
+    assert prefetch.main([]) == 0
+    assert [str(d) for d in fetched] == [str(hub / "ocr")]
+
+
+def test_without_ocr_model_dir_the_fetch_writes_under_the_user_s_cache_root(hub, tmp_path, monkeypatch) -> None:
+    """The CPU models CI job runs the prefetch as a user who is not root, with no OCR_MODEL_DIR: the OCR models go
+    to that user's cache root (XDG_CACHE_HOME, else ~/.cache), never to /root, and the app looks there too."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.delenv("OCR_MODEL_DIR", raising=False)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    written: list[Path] = []
+
+    def fetch_ocr(directory: Path) -> list[Path]:
+        directory.mkdir(parents=True)  # as the real fetch does: fails where the user cannot write
+        for model in models.SHIPPED:
+            (directory / model.name).write_bytes(b"x")
+            written.append(directory / model.name)
+        return written
+
+    def checked_path(model: models.ModelFile, directory: Path | None = None) -> Path:
+        path = (directory or models.model_dir()) / model.name
+        if not path.is_file():
+            raise models.ModelUnavailable(model.name)
+        return path
+
+    monkeypatch.setattr(models, "fetch", fetch_ocr)
+    monkeypatch.setattr(models, "checked_path", checked_path)
+
+    assert models.model_dir() == tmp_path / "cache" / "pipeshub-ocr"
+    assert prefetch.main([]) == 0
+    assert written and all(path.parent == tmp_path / "cache" / "pipeshub-ocr" for path in written)
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert models.model_dir() == tmp_path / "home" / ".cache" / "pipeshub-ocr"
+
+
+@pytest.mark.parametrize("args", [[], ["--check"]], ids=["fetch", "check"])
+def test_a_host_without_tesseract_or_its_hindi_model_passes(hub, monkeypatch, capsys, args) -> None:
+    """The CPU models CI job runs the prefetch where Tesseract is not installed: the Hindi model is the image's to
+    provide and is checked with the image, not by the prefetch, which owns only what it can fetch."""
+    from app.modules.ocr import models
+
+    monkeypatch.setattr(prefetch, "ocr_gaps", REAL_OCR_GAPS)
+    monkeypatch.setattr(models, "SHIPPED", ())  # OnnxTR's files present: only Tesseract is missing here
+    monkeypatch.setattr(models.shutil, "which", lambda name: None)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setattr(prefetch, "fetch", lambda extra: _fill(hub))
+    _fill(hub)
+
+    assert prefetch.main(args) == 0, capsys.readouterr().err
+
+
+def test_ocr_gaps_checks_every_pinned_ocr_model_by_its_hash(tmp_path, monkeypatch) -> None:
+    """The real check, not the fixture: OnnxTR's files by hash in OCR_MODEL_DIR; never Tesseract's Hindi model."""
+    import hashlib
+
+    from app.modules.ocr import models
+
+    monkeypatch.undo()
+    monkeypatch.setenv("OCR_MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(models, "hindi_problem", lambda: "missing")
+    assert set(prefetch.ocr_gaps()) == {m.name for m in models.SHIPPED}
+
+    good = models.ModelFile("m.onnx", "https://example.invalid/m.onnx", hashlib.sha256(b"m").hexdigest())
+    (tmp_path / "m.onnx").write_bytes(b"m")
+    (tmp_path / "bad.onnx").write_bytes(b"x")
+    monkeypatch.setattr(models, "SHIPPED", (good, models.ModelFile("bad.onnx", "https://example.invalid/b", "0" * 64)))
+    assert prefetch.ocr_gaps() == ["bad.onnx"]

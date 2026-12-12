@@ -217,7 +217,7 @@ class ForkOf(BaseModel):
             alias='workspaceId',
             description="The parent's workspace the fork was taken from, and that its changes merge back into.",
             max_length=512,
-            pattern='^ws:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     revision: Annotated[
@@ -241,7 +241,7 @@ class Workspace(BaseModel):
             alias='workspaceId',
             description="The child's own workspace: a fork of its parent's, the only workspace it may write.",
             max_length=512,
-            pattern='^ws:\\S+:fork:\\S+$',
+            pattern='^ws:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+:fork:[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     fork_of: Annotated[ForkOf, Field(alias='forkOf')]
@@ -292,10 +292,10 @@ class History(BaseModel):
         populate_by_name=True,
     )
     earlier_turns: Annotated[
-        Literal['answers'],
+        Literal['answers', 'pinned'],
         Field(
             alias='earlierTurns',
-            description="Each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole.",
+            description="answers: each earlier turn reaches the model as its question and its final answer's text: never its tool calls or their results (search results, fetched documents, tool outputs), the reference data its tools returned, or a compaction summary written before this run. A fact the answer states that no earlier answer said comes from this run's own tools, which cite it. The run's own turn reaches the model whole. pinned: the host chose the earlier turns this run's model is given and pinned them on the run's input (previousConversations); the model is given exactly those, then the run's own turn whole, and nothing else of the session's journal: no imported history, no other run's entries, and no compaction summary written before this run.",
         ),
     ]
 
@@ -373,7 +373,7 @@ class Repository(BaseModel):
         Field(
             description="The repository's https URL, without credentials (https://github.com/owner/name).",
             max_length=2048,
-            pattern='^https://[^/@?#\\s]+/[^?#@\\s]+$',
+            pattern='^https://[^/@?#\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+/[^?#@\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
     base_ref: Annotated[
@@ -423,10 +423,10 @@ class Deliverable1(BaseModel):
 
 
 class WorkerFeature(
-    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_labels', 'vendor_signin', 'workspace_forks']]
+    RootModel[Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks']]
 ):
     root: Annotated[
-        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_labels', 'vendor_signin', 'workspace_forks'],
+        Literal['agent_code', 'answers_only_history', 'approval_edits', 'assistant_agent', 'caller', 'chat', 'child_asks', 'child_models', 'child_runs', 'code_task_tool', 'command_input', 'compact_request', 'deep_mode', 'deliverable_pin', 'descriptor_pins', 'engine_inputs', 'environment_pin', 'executor_engine', 'governed_memory', 'inherited_grants', 'inherited_labels', 'keyword_search_budget', 'knowledge_selection', 'mcp_carried_pins', 'mcp_first_use', 'model_fallback', 'output_locale', 'pinned_history', 'region_aware', 'release_pin', 'resolved_config', 'run_gates', 'run_surface', 'sandbox_command', 'session_roles', 'steering', 'steering_by', 'steering_references', 'trace_content', 'trigger_context', 'turn_filters', 'turn_labels', 'vendor_signin', 'workspace_forks'],
         Field(
             description="Every worker feature Node knows (worker-capabilities features): the harness core's run shapes (approval_edits, child_runs, steering, steering_by, steering_references) and PipesHub's. A feature is added here once workers advertise it."
         ),
@@ -444,7 +444,7 @@ class EnvironmentCachePath(RootModel[StrictStr]):
         Field(
             max_length=256,
             min_length=2,
-            pattern='^/\\S+$',
+            pattern='^/[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
             title='EnvironmentCachePath',
         ),
     ]
@@ -710,7 +710,7 @@ class PipeshubRunSpecExtension(BaseModel):
     history: Annotated[
         History | None,
         Field(
-            description="How the run's model is given the session's earlier turns. Pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
+            description="How the run's model is given the session's earlier turns. answers: pinned by Node on a run admitted in a chat that people besides its asker read (shared with anyone, or open to its project), and only on a run that requires the worker feature answers_only_history. pinned: pinned by Node on a run whose host gave it its earlier turns, and only on a run that requires the worker feature pinned_history. Absent otherwise: the earlier turns reach the model as they were, tool results included."
         ),
     ] = None
     memory: Annotated[

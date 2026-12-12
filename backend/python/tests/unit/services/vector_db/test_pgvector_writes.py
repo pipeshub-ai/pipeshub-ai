@@ -76,6 +76,7 @@ async def test_a_metadata_key_merge_keeps_the_rest_of_the_metadata() -> None:
     deep, shallow = tx.sql
     assert "jsonb_set(pt.payload || ($3::jsonb - 'metadata'), '{metadata}'" in deep
     assert "pt.payload->'metadata'" in deep
+    assert "PROJECT" not in deep and "recordType" not in deep      # the value and the key travel in the bound document, never in the statement text
     assert "SET payload = pt.payload || $3::jsonb," in shallow
 
 
@@ -83,6 +84,8 @@ def test_a_payload_merge_cannot_move_a_point() -> None:
     with pytest.raises(PgVectorError, match="may not change"):
         writes._merge_args({"metadata": {"blockId": "other"}})
     assert writes._merge_args({"a": 1, "connectorIds": ["c"], "page_content": "t"}) == ('{"a":1}', "t")
+    with pytest.raises(PgVectorError, match="may not change"):      # a dotted key names the same field: the same refusal
+        writes._merge_args({"metadata.blockId": "other"})
 
 
 def test_the_only_string_built_statements_are_the_six_that_splice_a_compiled_filter() -> None:

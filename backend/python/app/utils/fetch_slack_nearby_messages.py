@@ -495,7 +495,14 @@ async def _user_can_read_channel(
         return False
     if scope_state is not None:
         from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
 
+        if turn_people_clauses(scope_state) is not None:
+            # The messages read next come live from Slack, not from records the turn's people can be checked
+            # against: under people none are read, as for a channel outside the turn.
+            return False
         if rg_id not in await ids_within_scope(scope_state, graph_provider, user_key, org_id, [rg_id]):
             return False
     from app.modules.agents.privacy.ledger import note_shown

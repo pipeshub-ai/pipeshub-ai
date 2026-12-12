@@ -91,6 +91,31 @@ class InMemoryStageStateStore:
         return sorted(matching, key=lambda s: s.updated_at_ms)[:limit]
 
 
+    async def followers_cas(
+        self,
+        key: str,
+        *,
+        expected_attempt: int,
+        expected_after_key: str | None,
+        after_key: str | None,
+        clear_due: bool,
+    ) -> bool:
+        await asyncio.sleep(0)
+        current = self.states.get(key)
+        if current is None or current.attempt != expected_attempt or current.followers_after_key != expected_after_key:
+            return False
+        update: dict[str, object] = {"followers_after_key": None if clear_due else after_key}
+        if clear_due:
+            update["followers_due"] = False
+        self.states[key] = current.model_copy(update=update)
+        return True
+
+    async def followers_due(self, *, updated_before_ms: int, limit: int) -> list[StageState]:
+        await asyncio.sleep(0)
+        matching = [s for s in self.states.values() if s.followers_due and s.updated_at_ms < updated_before_ms]
+        return sorted(matching, key=lambda s: s.updated_at_ms)[:limit]
+
+
 class RecordingHeadlines:
     def __init__(self) -> None:
         self.writes: list[tuple[tuple[str, ...], HeadlineField, ProgressStatus, str, str | None]] = []

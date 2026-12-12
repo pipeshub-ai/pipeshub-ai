@@ -5,6 +5,7 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
+import logging
 import os
 import threading
 import time
@@ -41,6 +42,7 @@ from qdrant_client.http.models import (  # type: ignore
     ProductQuantization,
     ProductQuantizationConfig,
     Range,
+    ReadConsistencyType,
     ScalarQuantization,
     ScalarQuantizationConfig,
     ScalarType,
@@ -72,10 +74,14 @@ from app.services.vector_db.filters import (
     forbid_org_in_payload,
     is_missing,
     keep_org_in_overwrite,
+    nested_payload_parts,
     require_filter_org,
     split_metadata_keys,
 )
-from app.services.vector_db.interface.vector_db import IVectorDBService
+from app.services.vector_db.interface.vector_db import (
+    IVectorDBService,
+    strong_reads_active,
+)
 from app.services.vector_db.layout_autotune.model import (
     BALANCED_HNSW_MEMORY,
     BALANCED_QUANTIZATION,
@@ -108,19 +114,29 @@ from app.services.vector_db.models import (
     VectorDBHealth,
     VectorDBMemoryReport,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.qdrant import layout_tuning
 from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
-from app.services.vector_db.qdrant.memory_sizing import assess_memory, parse_memory_size
+from app.services.vector_db.qdrant.memory_sizing import (
+    assess_memory,
+    named_dense_vectors,
+    parse_memory_size,
+)
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
     MAX_TIE_READ,
     QdrantUtils,
     env_number,
 )
+from app.services.vector_db.qdrant.write_status import checked_write
+from app.services.vector_db.wire_executor import vector_wire_executor
 from app.utils.env_config import env_choice
+from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_event
+from app.utils.threaded import settle_through_cancellation
 
 if TYPE_CHECKING:
     from app.services.vector_db.qdrant.record_index import QdrantRecordIndex
@@ -145,8 +161,39 @@ MAX_WAL_CAPACITY_MB = 1024
 # float16 (default) or float32 for the dense originals of collections created after it is set: Qdrant fixes a
 # vector's datatype at creation and cannot change it. float32 sends no datatype, the request as before.
 QDRANT_DENSE_DATATYPE_ENV = "QDRANT_DENSE_DATATYPE"
+# The largest segment the optimizer may build, in KB of vector data; 0 leaves it to Qdrant, which picks about 256 MB per
+# CPU. A merge reads every vector of the segments it joins, at random, while it builds the new graph. Under a 4 GiB
+# limit about 1.6 GiB is left for the page cache, so merges into 0.6-0.85 GiB segments evicted what they were about to
+# read: 15-23 GiB read back from disk per test run, against 0.1 GiB at 300000 (about 50k points at 3072-dim float16),
+# with the same search results (docs/deployment/qdrant-search-tuning.md). Reconcile moves older collections to it.
+QDRANT_MAX_SEGMENT_SIZE_KB_ENV = "QDRANT_MAX_SEGMENT_SIZE_KB"
+DEFAULT_MAX_SEGMENT_SIZE_KB = 300_000
+MAX_MAX_SEGMENT_SIZE_KB = 64 * 1024 * 1024
 _MEMORY_REPORT_CONCURRENCY = 8
 _QUANTIZATION_CACHE_SECONDS = 300.0
+_REPLICATION_CACHE_SECONDS = 60.0
+_REPLICATION_READ_ATTEMPTS = 3
+
+
+def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
+    """Per collection, the vectors each dense vector name holds on this node's local shards (``num_vectors_by_name``)."""
+    out: dict[str, dict[str, int]] = {}
+    for collection in ((telemetry.get("collections") or {}).get("collections") or []):
+        name = collection.get("id") if isinstance(collection, Mapping) else None
+        if name not in infos:
+            continue
+        params = (infos[name].get("config") or {}).get("params") or {}
+        counts: dict[str, int] = {}
+        for vector_name, _ in named_dense_vectors(params):
+            total = sum(
+                int((((shard or {}).get("local") or {}).get("num_vectors_by_name") or {}).get(vector_name) or 0)
+                for shard in collection.get("shards") or []
+            )
+            if total:
+                counts[vector_name] = total
+        if counts:
+            out[name] = counts
+    return out
 
 
 def _is_not_found_error(exc: Exception) -> bool:
@@ -222,6 +269,17 @@ def _with_store_default(config: CollectionConfig, version: Optional[tuple[int, i
         turbo_bits=BALANCED_QUANTIZATION.turbo_bits,
         tiers=replace(config.tiers, quantized=BALANCED_QUANTIZATION.memory, hnsw=BALANCED_HNSW_MEMORY),
     )
+
+
+def _max_segment_size_kb() -> int | None:
+    """The operator's segment cap in KB, or None to leave it to Qdrant."""
+    return int(env_number(QDRANT_MAX_SEGMENT_SIZE_KB_ENV, DEFAULT_MAX_SEGMENT_SIZE_KB, 0, MAX_MAX_SEGMENT_SIZE_KB, int)) or None
+
+
+def _wal_capacity_mb(config: CollectionConfig) -> int:
+    """The operator's WAL capacity, lowered to what the collection says it needs at most."""
+    configured = int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
+    return min(configured, config.wal_capacity_mb) if config.wal_capacity_mb is not None else configured
 
 
 # How long a read server release is trusted: long enough that collection creates do not each ask, short enough that an
@@ -567,15 +625,16 @@ def _pending_storage_patches(
 ) -> List[StoragePatch]:
     """List the storage-layout changes still needed, in the order they must run.
 
-    Ordering is deliberate: bounding optimizer concurrency comes first so every
-    later rebuild costs one segment of transient disk rather than many, and
+    Ordering is deliberate: bounding optimizer concurrency and segment size comes
+    first so every later rebuild costs one small segment of transient disk and
+    page cache rather than many large ones, and
     releasing the RAM-pinned quantized copy comes next so the heavier vector
     rewrite has headroom to work in.
 
     The whole desired state is compared with the whole current one, but only
     what ``config`` chose is enforced: see ``_quantization_patch`` and
-    ``_tier_change``. Payload index tiers are not reconciled: they apply to the
-    indexes of collections created after they are set.
+    ``_tier_change``. Payload index tiers and placement are not reconciled:
+    they apply to the indexes of collections created after they are set.
     """
     collection_config = getattr(info, "config", None)
     params = getattr(collection_config, "params", None)
@@ -588,6 +647,15 @@ def _pending_storage_patches(
             StoragePatch(
                 "optimizers.max_optimization_threads",
                 {"optimizers_config": OptimizersConfigDiff(max_optimization_threads=1)},
+            )
+        )
+    segment_cap = _max_segment_size_kb()
+    if segment_cap is not None and getattr(optimizer_config, "max_segment_size", None) != segment_cap:
+        # Takes effect for the merges that follow; existing larger segments are not split, they stop growing.
+        pending.append(
+            StoragePatch(
+                "optimizers.max_segment_size",
+                {"optimizers_config": OptimizersConfigDiff(max_segment_size=segment_cap)},
             )
         )
 
@@ -655,7 +723,9 @@ def payload_index_params(field_schema: dict) -> object:
     kind = field_schema.get("type")
     if kind == "keyword":
         if tier is None:
-            return KeywordIndexParams(type=KeywordIndexType.KEYWORD)
+            # ``on_disk`` without a tier: memory-mapped, as the indexes of a new collection are created (see
+            # CollectionRegistry). Absent, the index is created where Qdrant puts it by default (in memory).
+            return KeywordIndexParams(type=KeywordIndexType.KEYWORD, on_disk=True if field_schema.get("on_disk") else None)
         return KeywordIndexParams(
             type=KeywordIndexType.KEYWORD, on_disk=_on_disk(tier, legacy=False), memory=_memory(tier)  # type: ignore[arg-type]
         )
@@ -684,6 +754,15 @@ def _missing_sparse_idf(info: object, config: CollectionConfig) -> bool:
     return getattr(sparse, "modifier", None) != Modifier.IDF
 
 
+class PreparedGrpcPoints(list):
+    """The protos ``QdrantService.prepare_points`` built, with the points they were built from (for the fallback in
+    ``upsert_points``). A list to everything else."""
+
+    def __init__(self, protos: list, source: list[VectorPoint]) -> None:
+        super().__init__(protos)
+        self.source = source
+
+
 class QdrantService(IVectorDBService):
     """Fully-async Qdrant provider implementing IVectorDBService."""
 
@@ -709,6 +788,7 @@ class QdrantService(IVectorDBService):
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
+        self._reconcile_deferred_logged: set[str] = set()
 
     @property
     def client(self) -> Optional[AsyncQdrantClient]:
@@ -722,6 +802,16 @@ class QdrantService(IVectorDBService):
     @client.setter
     def client(self, value: Optional[AsyncQdrantClient]) -> None:
         self._client_override = value
+        self._drop_replication()  # another client may reach another server
+
+    def _swap_clients_for(self, client_kwargs: dict) -> list[AsyncQdrantClient]:
+        """The clients built for other connection settings, taken out of use (none when the settings are the same)."""
+        if self._client_kwargs == client_kwargs:
+            return []
+        with self._clients_lock:
+            old = list(self._clients.values())
+            self._clients.clear()
+        return old
 
     def _get_client_for_current_loop(self) -> AsyncQdrantClient:
         try:
@@ -782,6 +872,7 @@ class QdrantService(IVectorDBService):
                 raise ValueError("Qdrant configuration not found")
 
             cfg = QdrantConfig.from_dict(raw)
+            self._drop_replication()  # a new connection may reach another server, whose collections are laid out as it says
 
             client_kwargs: dict = dict(
                 host=cfg.host,
@@ -803,6 +894,7 @@ class QdrantService(IVectorDBService):
                     "grpc.keepalive_permit_without_calls": 1,
                 }
 
+            stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
             # A new client may reach another server (or the same one upgraded): its release is read again.
             self._version = None
@@ -810,6 +902,11 @@ class QdrantService(IVectorDBService):
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
             self._get_client_for_current_loop()
+            for old in stale:  # built for the settings this call replaced; their transport must not be sized for the new ones
+                try:
+                    await old.close()
+                except Exception as e:
+                    log_failure(logger, "qdrant.replaced_client_close_failed", e, level=logging.WARNING, include_error_text=False)
             logger.info(
                 f"Connected to Qdrant at {cfg.host}:{cfg.port} "
                 f"(grpc={cfg.prefer_grpc}, https={cfg.https})"
@@ -820,6 +917,7 @@ class QdrantService(IVectorDBService):
             raise
 
     async def disconnect(self) -> None:
+        self._drop_replication()
         with self._clients_lock:
             clients = list(self._clients.values())
             self._clients.clear()
@@ -950,10 +1048,16 @@ class QdrantService(IVectorDBService):
         infos = dict(zip(names, await asyncio.gather(*(_info(n) for n in names))))
 
         host_ram_bytes = None
+        cores = None
+        stored: dict[str, int] = {}
         try:
-            telemetry = await self._rest_get("/telemetry", params={"details_level": 1})
-            ram_kib = ((telemetry.get("app") or {}).get("system") or {}).get("ram_size")
+            # Level 3 adds each collection's shard counts: vectors stored per name, deleted-not-vacuumed included.
+            telemetry = await self._rest_get("/telemetry", params={"details_level": 3})
+            system = (telemetry.get("app") or {}).get("system") or {}
+            ram_kib = system.get("ram_size")
             host_ram_bytes = int(ram_kib) * 1024 if ram_kib else None
+            cores = int(system["cores"]) if system.get("cores") else None
+            stored = _stored_dense_vectors(telemetry, infos)
         except Exception as e:
             logger.debug("Qdrant telemetry unavailable for the memory report: %s", e)
 
@@ -979,6 +1083,8 @@ class QdrantService(IVectorDBService):
             host_ram_bytes=host_ram_bytes,
             nodes=nodes,
             reported_is_container_limit=version is not None and version >= _CONTAINER_AWARE_RAM_SIZE,
+            cores=cores,
+            stored_vectors=stored,
         )
 
     # ------------------------------------------------------------------
@@ -1030,7 +1136,12 @@ class QdrantService(IVectorDBService):
             if config.enable_sparse
             else None
         )
-        optimizers_config = OptimizersConfigDiff(default_segment_number=8)
+        # One optimization job per shard at a time: unlimited jobs on a big first load saturate the disk and stall
+        # every write. Segments capped so a merge's reads fit the page cache (QDRANT_MAX_SEGMENT_SIZE_KB). Reconcile
+        # moves older collections to the same values (_pending_storage_patches).
+        optimizers_config = OptimizersConfigDiff(
+            default_segment_number=8, max_optimization_threads=1, max_segment_size=_max_segment_size_kb()
+        )
 
         hnsw_kwargs: dict = {
             "on_disk": _on_disk(tiers.hnsw, legacy=config.on_disk_hnsw),
@@ -1054,9 +1165,7 @@ class QdrantService(IVectorDBService):
             sparse_vectors_config=sparse_vectors_config,
             optimizers_config=optimizers_config,
             hnsw_config=hnsw_config,
-            wal_config=WalConfigDiff(
-                wal_capacity_mb=int(env_number(QDRANT_WAL_CAPACITY_MB_ENV, DEFAULT_WAL_CAPACITY_MB, 1, MAX_WAL_CAPACITY_MB, int))
-            ),
+            wal_config=WalConfigDiff(wal_capacity_mb=_wal_capacity_mb(config)),
         )
         if quantization_config is not None:
             create_kwargs["quantization_config"] = quantization_config
@@ -1067,6 +1176,7 @@ class QdrantService(IVectorDBService):
 
         await self.client.create_collection(**create_kwargs)  # type: ignore
         self._forget_dense_quantization(collection_name)
+        self._forget_replication(collection_name)
         logger.info(f"Created Qdrant collection '{collection_name}'")
 
     async def reconcile_storage_layout(
@@ -1087,15 +1197,21 @@ class QdrantService(IVectorDBService):
 
         await self._require_server_for(config, collection_name)
         info = await self.client.get_collection(collection_name)  # type: ignore
-        if not _optimizers_idle(info):
-            logger.debug(
-                f"Deferring storage-layout reconcile for '{collection_name}' — "
-                "a rebuild is still in progress"
-            )
-            return None
-
         pending = _pending_storage_patches(info, config)
         if not pending:
+            self._reconcile_deferred_logged.discard(collection_name)
+            return None
+
+        if not _optimizers_idle(info):
+            # Once per collection per process: under steady indexing this defers on every call.
+            if collection_name not in self._reconcile_deferred_logged:
+                self._reconcile_deferred_logged.add(collection_name)
+                log_event(
+                    logger,
+                    "vector_db.storage_reconcile.deferred",
+                    collection=collection_name,
+                    pending=",".join(p.field for p in pending),
+                )
             return None
 
         pending_patch = pending[0]
@@ -1103,10 +1219,12 @@ class QdrantService(IVectorDBService):
             collection_name=collection_name, **pending_patch.kwargs
         )
         self._forget_dense_quantization(collection_name)
-        logger.debug(
-            f"Storage-layout reconcile on '{collection_name}': set {pending_patch.field}. "
-            f"Qdrant rewrites segments in the background; {len(pending) - 1} "
-            "change(s) still pending."
+        log_event(
+            logger,
+            "vector_db.storage_reconcile.applied",
+            collection=collection_name,
+            field=pending_patch.field,
+            remaining=len(pending) - 1,
         )
         return pending_patch.field
 
@@ -1152,6 +1270,95 @@ class QdrantService(IVectorDBService):
 
     def _forget_dense_quantization(self, collection_name: str) -> None:
         self._quantization_cache().pop(collection_name, None)
+
+    def _replication_cache(self) -> dict[str, tuple[float, int]]:
+        return self.__dict__.setdefault("_replication_factors", {})
+
+    def _replication_lock(self) -> threading.Lock:
+        return self.__dict__.setdefault("_replication_lock_", threading.Lock())
+
+    def _drop_replication(self) -> None:
+        """Forget every known factor. The cache is replaced, never edited, so a read already under way keeps the old one and cannot refill this."""
+        with self._replication_lock():
+            self.__dict__["_replication_factors"] = {}
+
+    def _forget_replication(self, collection_name: str) -> None:
+        with self._replication_lock():  # the copy and the swap are one step: a concurrent drop is not overwritten
+            self.__dict__["_replication_factors"] = {k: v for k, v in self._replication_cache().items() if k != collection_name}
+
+    async def _replication_factor(self, collection_name: str, client: AsyncQdrantClient | None = None) -> int:
+        """The collection's replication factor, kept for ``_REPLICATION_CACHE_SECONDS`` or until it is created or deleted through
+        this service (another process may change it, hence the expiry).
+
+        A failed read raises and is not cached, so a caller that needs the answer never reads as if there were one replica.
+        An answer read while the cache was dropped or the collection forgotten (a recreate, a new client) may describe the
+        old collection, so it is read again; if that keeps happening the read fails rather than guess.
+
+        ``client`` is the client the caller will send its request through: the factor is read through it, so the two agree.
+        If it is no longer the service's client when the answer arrives, the answer is right for that request and is not cached.
+        """
+        for _ in range(_REPLICATION_READ_ATTEMPTS):
+            cache = self._replication_cache()
+            known = cache.get(collection_name)
+            if known is not None and time.monotonic() < known[0]:
+                return known[1]
+            if client is None:
+                raw = await self.get_collection(collection_name)
+            else:
+                raw = await client.get_collection(collection_name)
+            factor = max(int(getattr(raw.config.params, "replication_factor", None) or 1), 1)  # type: ignore[attr-defined]
+            with self._replication_lock():
+                if client is not None and client is not self.client:
+                    return factor
+                if self._replication_cache() is cache:
+                    cache[collection_name] = (time.monotonic() + _REPLICATION_CACHE_SECONDS, factor)
+                    return factor
+        raise RuntimeError("the replication factor changed under the read; retry")
+
+    async def _read_options(self, collection_name: str, client: AsyncQdrantClient | None = None) -> dict:
+        """``consistency=ALL`` for an id read inside ``strong_reads()`` on a replicated collection; nothing otherwise, so a
+        read outside the block sends today's request byte for byte."""
+        if strong_reads_active() and await self._replication_factor(collection_name, client) > 1:
+            return {"consistency": ReadConsistencyType.ALL}
+        return {}
+
+    def _grpc_wire(self) -> bool:
+        """Whether upserts go over gRPC (the client's ``prefer_grpc``), which is when a write's protos are built up front."""
+        # An assigned client is the one that sends, so it decides (a stand-in that does not say, as a mock, defers to the configuration).
+        stated = getattr(getattr(self._client_override, "_client", None), "_prefer_grpc", None)  # the client's transport object holds it
+        if isinstance(stated, bool):
+            return stated
+        if self._client_kwargs is not None:
+            return bool(self._client_kwargs.get("prefer_grpc"))
+        return bool(getattr(self._client_override, "_prefer_grpc", False))
+
+    def wire_costs(self) -> WireCosts:
+        if self._grpc_wire():
+            # packed float32; sparse varint index <= 5 B + float 4 B; a Struct string costs <= 1.2x its JSON; a number up to 8 B
+            # more than its JSON, covered by per_point for up to 16 numeric scalars (the builders put no numeric array in a payload)
+            # Built protos (``prepare_points``) hold more than their wire bytes: measured with a resident-size probe on a 500-point flush,
+            # 3.3 / 6.6 / 8.6 / 14.3 / 25.3 KB per point at 128 / 384 / 768 / 1,536 / 3,072 dims for a ~500 B payload; the bound
+            # 2 KiB + 8 B per dim + 3 x (payload + text) is above all five.
+            return WireCosts(
+                per_point=192, dense_per_dim=4, sparse_per_nnz=9, payload_factor=1.25, per_key=0, text_escaped=False, per_flush=0,
+                built_per_point=2048, built_per_dim=8.0, built_payload_factor=3.0,
+            )
+        # a float's repr is <= 24 characters + ","; sparse index <= 10 digits + value <= 24 + two separators
+        return WireCosts(per_point=96, dense_per_dim=25, sparse_per_nnz=36, payload_factor=1.0, per_key=0, text_escaped=True, per_flush=0)
+
+    async def prepare_points(self, points: list[VectorPoint]) -> list:
+        """Over gRPC, the protos ``upsert_points`` sends, built on the ``vector-wire`` executor (a flush of 500 x 3,072 dims
+        takes about 40 ms of pure CPU, too long for the event loop and wrong inside the governed call). REST sends today's
+        ``Batch`` es, which cost less than a millisecond to build, so the points are returned as they are."""
+        if not self._grpc_wire() or not points:
+            return points
+        source = list(points)
+        loop = asyncio.get_running_loop()
+        job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        # The thread cannot be stopped and keeps building: on a cancellation it is waited for, so the wire bytes the caller holds
+        # over this call stay held until the memory is gone.
+        built = await settle_through_cancellation(job)
+        return PreparedGrpcPoints(built, source)
 
     async def _dense_quantization(self, collection_name: str) -> Optional[DenseQuantization]:
         """The collection's quantization as search tunes for it, cached for ``_QUANTIZATION_CACHE_SECONDS``.
@@ -1258,6 +1465,7 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         await self.client.delete_collection(collection_name)  # type: ignore
         self._forget_dense_quantization(collection_name)
+        self._forget_replication(collection_name)
         logger.info(f"Deleted Qdrant collection '{collection_name}'")
 
     async def create_index(
@@ -1408,11 +1616,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return []
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=True,
             with_vectors=False,
+            **options,
         )
         return [VectorPoint(id=str(p.id), payload=p.payload or {}) for p in raw_points]
 
@@ -1420,11 +1631,14 @@ class QdrantService(IVectorDBService):
         self._assert_connected()
         if not ids:
             return set()
-        raw_points = await self.client.retrieve(  # type: ignore
+        client = self.client  # the one that sends, and the one the replication factor is read through
+        options = await self._read_options(collection_name, client)
+        raw_points = await client.retrieve(  # type: ignore
             collection_name=collection_name,
             ids=list(ids),
             with_payload=False,
             with_vectors=False,
+            **options,
         )
         return {str(p.id) for p in raw_points}
 
@@ -1544,22 +1758,51 @@ class QdrantService(IVectorDBService):
             f"(batch_size={batch_size})"
         )
 
-        for i in range(0, len(points), batch_size):
-            # Batch, not a list of PointStruct: the client's per-point
-            # inference check is CPU on the indexing event loop, and at
-            # ~100 ms per 50-point upsert it was the largest single cost on
-            # that loop while large records were being embedded.
-            for batch in QdrantUtils.vector_points_to_batches(points[i : i + batch_size]):
-                await self.client.upsert(  # type: ignore
-                    collection_name=collection_name,
-                    points=batch,
-                )
+        if isinstance(points, PreparedGrpcPoints):
+            await self._upsert_prepared(collection_name, points, batch_size)
+        else:
+            await self._upsert_points_as_batches(collection_name, points, batch_size)
 
         elapsed = time.perf_counter() - start
         logger.debug(
             f"Upsert complete: {len(points)} points in {elapsed:.2f}s "
             f"({len(points)/elapsed:.0f} pts/s)"
         )
+
+    async def _upsert_points_as_batches(self, collection_name: str, points: list[VectorPoint], batch_size: int) -> None:
+        for i in range(0, len(points), batch_size):
+            # Batch, not a list of PointStruct: the client's per-point
+            # inference check is CPU on the indexing event loop, and at
+            # ~100 ms per 50-point upsert it was the largest single cost on
+            # that loop while large records were being embedded.
+            for batch in QdrantUtils.vector_points_to_batches(points[i : i + batch_size]):
+                await checked_write("upsert", self.client.upsert(  # type: ignore
+                    collection_name=collection_name,
+                    points=batch,
+                ))
+
+    async def _upsert_prepared(self, collection_name: str, prepared: "PreparedGrpcPoints", batch_size: int) -> None:
+        """Send the protos ``prepare_points`` built, as they are. The client reports once per process that gRPC points are
+        deprecated for ``upsert``; they are what we mean to send, and no warnings filter is changed for these calls.
+
+        If a client upgrade stops accepting them (a ``TypeError`` before anything was sent), the call is made again from
+        the points they were built from, as ``Batch`` es.
+        """
+        sent = False
+        try:
+            for i in range(0, len(prepared), batch_size):
+                # the client reports the deprecation of ``grpc.PointStruct`` once per process; no warnings filter is touched here, as a
+                # filter saved and restored around an await would undo what other tasks install meanwhile
+                await checked_write("upsert", self.client.upsert(  # type: ignore
+                    collection_name=collection_name,
+                    points=list(prepared[i : i + batch_size]),
+                ))
+                sent = True
+        except TypeError:
+            if sent:
+                raise
+            logger.warning("qdrant.prepared_points_refused", extra={"points": len(prepared)})
+            await self._upsert_points_as_batches(collection_name, prepared.source, batch_size)
 
     async def delete_points(
         self,
@@ -1585,11 +1828,11 @@ class QdrantService(IVectorDBService):
         # wait=True: callers sequence work after a delete (the connector cleanup
         # re-reads what survived, and mapping rows are dropped next), so an
         # unacknowledged delete would let them act on points still present.
-        await self.client.delete(  # type: ignore
+        await checked_write("delete", self.client.delete(  # type: ignore
             collection_name=collection_name,
             points_selector=FilterSelector(filter=qdrant_filter),
             wait=True,
-        )
+        ))
         logger.debug(f"Deleted points from Qdrant collection '{collection_name}'")
 
     async def overwrite_payload(
@@ -1610,11 +1853,11 @@ class QdrantService(IVectorDBService):
         keep_org_in_overwrite(payload, points)
         self._assert_connected()
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(points)
-        await self.client.overwrite_payload(  # type: ignore
+        await checked_write("overwrite_payload", self.client.overwrite_payload(  # type: ignore
             collection_name=collection_name,
             payload=payload,
             points=FilterSelector(filter=qdrant_filter),
-        )
+        ))
 
     async def set_payload(
         self,
@@ -1634,12 +1877,16 @@ class QdrantService(IVectorDBService):
         qdrant_filter = QdrantUtils.filter_expression_to_qdrant(filter)
         # wait=True for the same reason as delete_points: the connector cleanup
         # re-reads the matched set after each write to decide when it is done.
-        await self.client.set_payload(  # type: ignore
-            collection_name=collection_name,
-            payload=payload,
-            points=FilterSelector(filter=qdrant_filter),
-            wait=True,
-        )
+        # A dotted key ("metadata.unitKind") is a path, as on the other stores: it is merged into the object it names, not stored as a
+        # key with a dot in it (which no filter would find).
+        for parent, part in nested_payload_parts(payload):
+            await checked_write("set_payload", self.client.set_payload(  # type: ignore
+                collection_name=collection_name,
+                payload=part,
+                key=parent,
+                points=FilterSelector(filter=qdrant_filter),
+                wait=True,
+            ))
 
     async def update_payload_by_ids(
         self,
@@ -1663,14 +1910,14 @@ class QdrantService(IVectorDBService):
         ]))
         top, nested = split_metadata_keys(payload)
         if top:
-            await self.client.set_payload(  # type: ignore
+            await checked_write("set_payload", self.client.set_payload(  # type: ignore
                 collection_name=collection_name, payload=top, points=points, wait=True,
-            )
+            ))
         if nested:
             # Qdrant takes a dotted key literally; ``key`` merges into the nested object instead.
-            await self.client.set_payload(  # type: ignore
+            await checked_write("set_payload", self.client.set_payload(  # type: ignore
                 collection_name=collection_name, payload=nested, points=points, key="metadata", wait=True,
-            )
+            ))
 
     generation_fence = True
 
@@ -1694,7 +1941,7 @@ class QdrantService(IVectorDBService):
         # shortcut: a stored scopeFence that is not a number passes this filter (must_not on a Range matches a string), so it is overwritten;
         # only this path writes the field, so it is always a number. Upgrade if another writer may set it: read the points first and refuse.
         newer = QdrantFieldCondition(key=SCOPE_FENCE_FIELD, range=Range(gt=int(fence)))
-        await self.client.batch_update_points(  # type: ignore
+        await checked_write("batch_update_points", self.client.batch_update_points(  # type: ignore
             collection_name=collection_name,
             update_operations=[SetPayloadOperation(set_payload=SetPayload(
                 payload={**payload, SCOPE_FENCE_FIELD: int(fence)},
@@ -1702,7 +1949,7 @@ class QdrantService(IVectorDBService):
                                     QdrantFieldCondition(key="metadata.orgId", match=MatchValue(value=org_id))],
                               must_not=[newer]))) for point_id, payload in updates.items()],
             wait=True,
-        )
+        ))
 
     # ------------------------------------------------------------------
     # Internal helpers

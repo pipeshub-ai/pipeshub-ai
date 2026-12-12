@@ -68,3 +68,16 @@ describe('indexingReasonFor, with a reason that speaks to the uploader', () => {
     expect(indexingReasonFor(TO_YOU, t)).toBe(TO_YOU);
   });
 });
+
+describe('indexingReasonFor, with the wait for parsing capacity', () => {
+  const WAIT = 'Waiting for parsing capacity. Indexing continues automatically.';
+
+  it('reads in the reader\'s language, for every reader', () => {
+    expect(indexingReasonFor(WAIT, t)).toBe('t(kb.indexingStatus.waitingForParsingCapacity)');
+    expect(indexingReasonFor(`  ${WAIT}`, t, { readerIsUploader: true })).toBe('t(kb.indexingStatus.waitingForParsingCapacity)');
+  });
+
+  it('leaves other reasons as stored', () => {
+    expect(indexingReasonFor('Waiting for something else', t)).toBe('Waiting for something else');
+  });
+});

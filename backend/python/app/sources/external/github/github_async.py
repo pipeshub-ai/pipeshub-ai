@@ -65,9 +65,12 @@ _RESERVE_PERCENT_ENV = "GITHUB_RATE_LIMIT_RESERVE_PERCENT"
 # with 404 (verified against github.com). For a private repository it answers an
 # anonymous request with 404, and a personal access token that can read the
 # repository with the redirect. So the request goes out without the token, and only
-# a 404 from https://github.com itself is asked again with it. httpx drops the
-# Authorization header on the redirect, which leaves github.com, so signed storage
-# never sees the token.
+# a 404 from https://github.com itself is asked again with it, and only when the caller
+# says the citing repository is not public (``with_token``). A public repository's own
+# uploads need no token, so a 404 there is someone else's upload, and fetching it with
+# the token would show it to that repository's readers. httpx drops the Authorization
+# header on the redirect, which leaves github.com, so signed storage never sees the
+# token.
 _ATTACHMENT_HEADERS = {"Accept": "*/*"}
 _ATTACHMENT_HOST = "github.com"
 
@@ -556,6 +559,28 @@ class GitHubAsyncDataSource:
         basehead = f"{quote(base, safe='')}...{quote(head, safe='')}"
         return await self._get_wrapped(f"/repos/{owner}/{repo}/compare/{basehead}")
 
+    async def get_commit(self, owner: str, repo: str, sha: str) -> GitHubResponse:
+        """One commit by its full sha. 200 does not prove the commit is in THIS repository: GitHub keeps one object
+        store per fork network, so a commit of a fork answers here too (containment is checked by the caller)."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/commits/{quote(sha, safe='')}")
+
+    async def get_git_ref(self, owner: str, repo: str, ref: str) -> GitHubResponse:
+        """One ref by exact name, ``heads/<branch>`` or ``tags/<tag>`` (the singular endpoint: the plural one
+        prefix-matches ``v1`` to ``v1.0``). ``/`` in a nested name stays a ``/``. ``data.object`` has ``type`` and ``sha``."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/git/ref/{quote(ref, safe='/')}")
+
+    async def get_git_tag(self, owner: str, repo: str, sha: str) -> GitHubResponse:
+        """An annotated tag object, to peel it to the object it names."""
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/git/tags/{quote(sha, safe='')}")
+
+    async def compare_status(self, owner: str, repo: str, base: str, head: str) -> GitHubResponse:
+        """``compare/{base}...{head}`` for its ``status`` only (``per_page=1``: no file list, one commit).
+
+        ``ahead`` means base is an ancestor of head (head has commits base lacks and base none head lacks),
+        ``identical`` equal, ``behind`` head is an ancestor of base, ``diverged`` neither. Pass full shas."""
+        basehead = f"{quote(base, safe='')}...{quote(head, safe='')}"
+        return await self._get_wrapped(f"/repos/{owner}/{repo}/compare/{basehead}", params={"per_page": 1})
+
     async def list_commits_first_and_last(
         self, owner: str, repo: str, path: str | None = None, sha: str | None = None,
     ) -> GitHubResponse:
@@ -900,19 +925,21 @@ class GitHubAsyncDataSource:
     # Attachment / image streaming (direct downloads, not the REST API)
     # ------------------------------------------------------------------
 
-    async def get_img_bytes(self, image_url: str, max_bytes: int | None = None) -> GitHubResponse:
+    async def get_img_bytes(
+        self, image_url: str, max_bytes: int | None = None, *, with_token: bool = False,
+    ) -> GitHubResponse:
         """Download an image, refusing (success=False) one over ``max_bytes``.
 
         Streamed, so an oversized body is abandoned at the limit instead of being
         read whole into memory first: any upload can be embedded with image
         syntax, a 100 MB video included.
 
-        Sent with the token only when github.com refuses it without: see
-        ``_ATTACHMENT_HEADERS``.
+        Sent with the token only when ``with_token`` and github.com refuses it
+        without: see ``_ATTACHMENT_HEADERS``.
         """
         try:
             async with httpx.AsyncClient(follow_redirects=True, timeout=_TIMEOUT_SECONDS) as client:
-                async with self._open_attachment(client, image_url) as resp:
+                async with self._open_attachment(client, image_url, with_token=with_token) as resp:
                     resp.raise_for_status()
                     declared = resp.headers.get("Content-Length")
                     if max_bytes is not None and declared and declared.isdigit() and int(declared) > max_bytes:
@@ -938,7 +965,7 @@ class GitHubAsyncDataSource:
             )
 
     async def get_attachment_files_content(
-        self, weburl: str, max_bytes: int | None = None,
+        self, weburl: str, max_bytes: int | None = None, *, with_token: bool = False,
     ) -> AsyncGenerator[bytes, None]:
         """Stream raw bytes for an attachment from its web URL.
 
@@ -948,7 +975,7 @@ class GitHubAsyncDataSource:
         eager-first-chunk wrapper can surface it as a clean HTTP error.
         """
         async with httpx.AsyncClient(follow_redirects=True, timeout=_TIMEOUT_SECONDS) as client:
-            async with self._open_attachment(client, weburl) as response:
+            async with self._open_attachment(client, weburl, with_token=with_token) as response:
                 response.raise_for_status()
                 if max_bytes is not None:
                     declared = response.headers.get("Content-Length")
@@ -967,12 +994,13 @@ class GitHubAsyncDataSource:
 
     @asynccontextmanager
     async def _open_attachment(
-        self, client: httpx.AsyncClient, url: str,
+        self, client: httpx.AsyncClient, url: str, *, with_token: bool,
     ) -> AsyncIterator[httpx.Response]:
-        """Stream an attachment anonymously, then with the token if github.com answers 404."""
+        """Stream an attachment anonymously, then, if ``with_token``, with the token when github.com answers 404."""
         async with client.stream("GET", url, headers=dict(_ATTACHMENT_HEADERS)) as response:
             refused = (
-                response.status_code == HttpStatusCode.NOT_FOUND.value
+                with_token
+                and response.status_code == HttpStatusCode.NOT_FOUND.value
                 and response.url.scheme == "https"
                 and response.url.host == _ATTACHMENT_HOST
             )

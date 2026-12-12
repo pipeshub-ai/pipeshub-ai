@@ -386,6 +386,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -861,6 +863,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     ) -> None:
         self.logger.info("Stopping Redis Streams consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         if self._retention_task:
             self._retention_task.cancel()
@@ -1838,6 +1841,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         reason: str,
         attempts: int,
         ack: Callable[[], Awaitable[Any]],
+        user_reason: str | None = None,
     ) -> None:
         """Give up on a message: tell the sink, then acknowledge it.
 
@@ -1858,6 +1862,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             parsed_message,
             reason=reason,
             attempts=attempts,
+            user_reason=user_reason,
         )
         try:
             await ack()
@@ -4440,7 +4445,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             index_tier.value,
         )
 
-        async def give_up(reason: str, attempts: int) -> None:
+        async def give_up(reason: str, attempts: int, user_reason: str | None = None) -> None:
             nonlocal acked, abandoned
             # Our own record lease reads as a live holder, which keeps the
             # sink from failing a record left IN_PROGRESS.
@@ -4454,6 +4459,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     reason=reason,
                     attempts=attempts,
                     ack=lambda: self._ack_message(stream_name, message_id),
+                    user_reason=user_reason,
                 )
             except RedisAcknowledgementError:
                 # Left pending, its count intact: the next delivery decides again (noted for index.end).
@@ -4479,7 +4485,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted((stream_name, message_id))
             if waiter_token is not None:
@@ -4613,6 +4619,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             event.data.size_bytes if event.data else None,
                                             timeout=wait.remaining(),
                                             kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "download"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                 elif (
@@ -4650,6 +4657,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                             self, parse_tier, size_bytes,
                                             timeout=wait.remaining(), downloaded=True,
                                             current=memory_admission, kind=record_kind,
+                                            shape=concurrency.record_shape(parsed_message.payload, event.data, "parse"),
                                             **concurrency.class_kwargs(class_ctx),
                                         )
                                         parsing_admission = await concurrency.in_phase(
@@ -4849,6 +4857,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     step = _requeue_step(requeue_error)
                     timing.note(disposition="retry", reason=step)
                     log_failure(self.logger, f"index.{step}", requeue_error, level=logging.WARNING, include_error_text=False)
+            return False
+        except concurrency.RecordNeedsMoreMemory as e:
+            # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.
+            timing.note(reason="needs_more_memory", exc=e)
+            outcome = "failed"
+            await give_up(str(e), 1, user_reason=e.refusal.reason())
             return False
         except Exception as e:
             if acked:

@@ -3,7 +3,7 @@
 `get_chat_extension()` returns the hooks the running edition installs (see
 `app.edition_services.chat_extension`). `ChatExtension` itself is the default:
 every hook keeps the behaviour of a chat that belongs to one user, so an
-edition only overrides what it changes.
+override only replaces what it changes.
 
 Imports here stay lazy: `app.edition_services` imports this module early.
 """
@@ -173,6 +173,22 @@ class ChatExtension:
     def install_egress_hooks(self, hooks: HookRegistry, context: AgentContext, *, query: str = "") -> None:
         """Hooks on every run, ahead of the approval gate, that decide whether a call may send what
         the run has read out of PipesHub; `query` is the message the run answers. Default: none."""
+
+    async def not_approvable(
+        self,
+        context: AgentContext,
+        *,
+        tool_path: str,
+        tool_input: dict[str, Any],
+        tags: tuple[Any, ...],
+        tool: Any,  # noqa: ANN401 - the registered Tool, or None
+        name: str,
+    ) -> str | None:
+        """Why the hooks `install_egress_hooks` installed refuse this call even once a person approves it on
+        an approval card of the run's own (a durable run's): one of the contract's `NOT_APPROVABLE_REASONS`, so
+        the card offers no Allow that can't succeed, or None when they let it run. Read before the call is asked
+        about; the hooks still judge it when it runs. Default: none refuses."""
+        return None
 
     def completion_events(self) -> frozenset[str]:
         """Custom events a non-streaming chat route returns with the answer (`collect_stream_outcome`)."""

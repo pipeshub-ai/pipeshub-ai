@@ -204,6 +204,15 @@ class _Job:
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
+# The parse workers now running a job: their memory is not free for another (``busy_worker_pids``).
+_busy: set[int] = set()
+
+
+def busy_worker_pids() -> frozenset[int]:
+    """The process ids of the parse workers now running a job, in this process's pools."""
+    return frozenset(_busy)
+
+
 class _Worker:
     """One parse worker process and the two pipes to it."""
 
@@ -242,14 +251,21 @@ class _Worker:
     def send(self, obj: object) -> None:
         # Blocks until the worker has read it, which it is always doing here: a
         # worker is sent a job only while it waits for one.
-        parse_worker.write_frame(self._requests, obj)
+        header, payload = parse_worker.encode_frame(obj)  # one that cannot be pickled sends nothing, marks nothing busy
+        _busy.add(self.process.pid)
+        self._requests.write(header)
+        self._requests.write(payload)
+        self._requests.flush()
 
     def reply_ready(self, timeout: float) -> bool:
         """True once a reply (or the end of a dead worker's pipe) can be read."""
         return bool(self._reply_poller.poll(timeout * 1000))
 
     def receive(self) -> object:
-        return pickle.loads(parse_worker.read_frame(self._replies))
+        try:
+            return pickle.loads(parse_worker.read_frame(self._replies))
+        finally:
+            _busy.discard(self.process.pid)
 
     def alive(self) -> bool:
         return self.process.poll() is None
@@ -258,6 +274,7 @@ class _Worker:
         # SIGKILL skips the worker's atexit, so a process pool it started would
         # live on orphaned, holding its memory. The group outlives a worker that
         # already died, so this also reaches the children of a crashed one.
+        _busy.discard(self.process.pid)
         with suppress(OSError):
             os.killpg(self.process.pid, signal.SIGKILL)
         with suppress(OSError):

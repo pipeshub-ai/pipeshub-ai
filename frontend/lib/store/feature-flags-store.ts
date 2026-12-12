@@ -250,9 +250,6 @@ export const selectPromptLibraryEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_PROMPT_LIBRARY === true;
 /** Skills default to enabled (Beta); admins opt out from Labs. */
 export const selectSkillsEnabled = (s: FeatureFlagsStore) => s.flags?.ENABLE_SKILLS !== false;
-/** The trash ("Move Deleted Records to the Trash") defaults to disabled; admins opt in from Labs. */
-export const selectSoftDeleteEnabled = (s: FeatureFlagsStore) =>
-  s.flags?.ENABLE_SOFT_DELETE === true;
 /** User/org prompt context defaults to enabled; admins opt out from Labs. */
 export const selectUserContextEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_USER_CONTEXT !== false;
@@ -301,6 +298,10 @@ export const selectDataExplorerEnabled = (s: Pick<FeatureFlagsState, 'dataExplor
 /** Reusing previewed record content defaults to enabled; admins opt out from Labs. */
 export const selectRecordPreviewCacheEnabled = (s: FeatureFlagsStore) =>
   s.flags?.ENABLE_RECORD_PREVIEW_CACHE !== false;
+
+/** The knowledge graph is off until an admin turns it on in Labs; "not yet loaded" reads as off. */
+export const selectKnowledgeGraphEnabled = (s: Pick<FeatureFlagsState, 'flags'>) =>
+  s.flags?.ENABLE_KNOWLEDGE_GRAPH_VIEW === true;
 
 export type FeatureFlagGate =
   | 'mcp'

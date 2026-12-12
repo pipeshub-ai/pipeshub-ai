@@ -52,7 +52,7 @@ D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_servi
   remove_legacy_socket_proxies migrate_sandbox_to_broker gvisor_arch runsc_runtime_args runsc_runtime_path runsc_filters_syscalls
   gvisor_plan gvisor_sha512 runsc_release fetch_gvisor install_gvisor refresh_gvisor harden_gvisor ensure_gvisor
   sandbox_isolation_label prepare_sandbox_plane)
-for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var get_existing_val gen_secret; do
+for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val gen_secret; do
   body="$(extract_fn "$fn" "$INSTALLER")"
   if [[ -z "$body" ]]; then fail "install.sh defines $fn"; continue; fi
   eval "$body"
@@ -473,6 +473,7 @@ contains "an absent key reads as __unset__" "$inner" 'sandbox_plan "${DEPLOY_TYP
 contains "--skip-gvisor is parsed" "$inner" "--skip-gvisor)       FLAG_SKIP_GVISOR=true ;;"
 contains "the sandbox plane is prepared before the prebuilt start" "$inner" '  prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch; fi
+  prefetch_private_models
   info "Starting containers..."'
 eq "isolation label on runc says reduced" "$(sandbox_isolation_label broker skip:docker_desktop)" "hardened Docker (runc) via the sandbox broker: reduced isolation, shared host kernel"
 eq "isolation label with gVisor" "$(sandbox_isolation_label migrate present)" "gVisor (runsc) via the sandbox broker"

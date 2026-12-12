@@ -3,6 +3,7 @@ import type { Container } from 'inversify';
 import type { Logger } from '../services/logger.service';
 import type { TopicDefinition } from '../types/messaging.types';
 import { noopSeatGuard, type SeatGuard } from './seat-guard';
+import { noopSignInGate, type SignInGate } from './sign-in-gate';
 import type { AppConfig } from '../../modules/tokens_manager/config/config';
 import type { ConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
 import type {
@@ -22,6 +23,8 @@ export interface EditionCspSources {
 export interface EditionContainers {
   entityManager?: Container;
   auth?: Container;
+  /** OAuth apps, personal access tokens and service tokens. */
+  oauthProvider?: Container;
   mcpServers?: Container;
   skills?: Container;
 }
@@ -37,6 +40,8 @@ export interface EditionBoot {
   cspSources: EditionCspSources;
   /** How many people the install may add; app.ts installs it at start-up. */
   seatGuard: SeatGuard;
+  /** Which sign-in methods are held back now; app.ts installs it at start-up. */
+  signInGate: SignInGate;
   /** The edition's consent and decision pages: never framed, like the sign-in pages (UNFRAMEABLE_PAGE_PATHS). */
   unframeablePaths: string[];
   initialize(
@@ -63,6 +68,7 @@ export const noopEditionBoot: EditionBoot = {
   topics: [],
   cspSources: { connectSrc: [], scriptSrc: [], frameSrc: [] },
   seatGuard: noopSeatGuard,
+  signInGate: noopSignInGate,
   unframeablePaths: [],
   initialize: async () => {},
   mountRawRoutes: () => {},

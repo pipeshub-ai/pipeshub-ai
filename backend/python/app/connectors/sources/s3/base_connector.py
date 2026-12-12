@@ -1419,7 +1419,9 @@ class S3CompatibleBaseConnector(BaseConnector):
         """The personal connector's creator. Raises if the lookup fails or finds no user with an email."""
         if self._creator is None:
             user = (
-                await self.data_entities_processor.get_user_by_user_id(self.created_by, raise_on_error=True)
+                await self.data_entities_processor.get_user_by_user_id(
+                    self.created_by, raise_on_error=True, org_id=self.data_entities_processor.org_id
+                )
                 if self.created_by else None
             )
             if not user or not getattr(user, "email", None):

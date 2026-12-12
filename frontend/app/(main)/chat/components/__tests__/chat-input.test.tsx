@@ -196,7 +196,7 @@ import { ChatInput } from '../chat-input';
 import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { applyConversationModelInfoToStore } from '@/chat/utils/apply-conversation-model-info';
 import { useCommandStore } from '@/lib/store/command-store';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toast, useToastStore } from '@/lib/store/toast-store';
 import { useCommandCatalog } from '@/chat/commands';
 import { useWorkspaceHeads } from '@/chat/builtin-results';
 import { chatSlots, useAuthStore } from '@/config';
@@ -813,9 +813,60 @@ describe('ChatInput — typing and sending', () => {
     );
     expect(composer().value).toBe('Summarise my week');
   });
+  it('commits once per keystroke, so fast typing stays under React\'s nested-update limit', () => {
+    let commits = 0;
+    render(
+      <Theme>
+        <React.Profiler id="composer" onRender={() => { commits += 1; }}>
+          <ChatInput onSend={vi.fn()} />
+        </React.Profiler>
+      </Theme>,
+    );
+    const word = 'rivers and cities';
+    for (let i = 1; i <= word.length; i += 1) type(word.slice(0, i));
+    commits = 0;
+    for (let i = 1; i <= 10; i += 1) type(`${word} ${'x'.repeat(i)}`);
+
+    // A keystroke that also queued a state update the box did not need committed twice; under fast typing every
+    // commit then left work behind and React threw "Maximum update depth exceeded" (#185).
+    expect(commits).toBe(10);
+  });
 });
 
 describe('ChatInput — attachments', () => {
+  /** The hint toasts in the store that have not left: shown or waiting their turn. */
+  const hints = () =>
+    useToastStore.getState().toasts.filter((t) => t.title === 'Waiting for the upload to finish…' && !t.isExiting);
+
+  it('says it again when its hint was closed while the file still uploads, however soon Enter is pressed', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    act(() => toast.dismiss(hints()[0]!.id));
+    expect(hints()).toHaveLength(0);
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints()).toHaveLength(1);
+    await act(async () => upload.resolve(ref('rec-1')));
+  });
+
+  it('a hint waiting behind an action toast is dropped once the upload is done, never shown late or twice', async () => {
+    const upload = deferred<AttachmentRef>();
+    renderInput({ onUploadFile: vi.fn(() => upload.promise) });
+    pick(pdf());
+    type('Summarise the attached report');
+    act(() => {
+      toast.info('Chat archived', { action: { label: 'Undo', onClick: () => undefined } });
+    });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(hints().map((t) => t.isWaiting)).toEqual([true]);
+    await act(async () => upload.resolve(ref('rec-1')));
+    expect(hints()).toHaveLength(0);
+  });
+
   it('uploads a picked file straight away and sends its reference with the message', async () => {
     const upload = deferred<AttachmentRef>();
     const onUploadFile = vi.fn(() => upload.promise);
@@ -829,6 +880,9 @@ describe('ChatInput — attachments', () => {
     expect(sendButton().getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(composer(), { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
+    // Enter says why nothing was sent, once however often it is pressed (round 3, L3 P17).
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+    expect(toastTitles()).toEqual(['Waiting for the upload to finish…']);
 
     await act(async () => upload.resolve(ref('rec-1')));
     expect(screen.queryByLabelText('Uploading report.pdf')).toBeNull();
@@ -1167,6 +1221,66 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(screen.queryByText('Regenerate response')).toBeNull();
   });
 
+  it('regenerates with the Author the question was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Pricing?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }],
+        },
+      });
+    });
+    fireEvent.click(sendButton());
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-7',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+    );
+  });
+
+  it('an edited question keeps the Author it was first asked with', () => {
+    const slotId = openActiveConversation();
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showEditQuery', {
+        messageId: 'msg-3',
+        text: 'Original question',
+        appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'], labels: ['Arjun Rao'] }] },
+      });
+    });
+    type('Edited question');
+    fireEvent.keyDown(composer(), { key: 'Enter' });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+      slotId,
+      'msg-3',
+      undefined,
+      { apps: [], kb: [], people: [{ roles: ['author'], ids: ['p-arjun'] }] },
+      { query: 'Edited question' },
+    );
+  });
+
+  it('hides the composer chips while regenerating, since the turn resends its own filters', async () => {
+    const slotId = openActiveConversation();
+    // Only a reply that holds a question card opens the bar; a plain one re-runs at once.
+    holdQuestionCard(slotId);
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-arjun', name: 'Arjun Rao' }]);
+    renderInput();
+    expect(screen.queryByTestId('composer-filters-row')).not.toBeNull();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', { messageId: 'msg-7', text: 'Pricing?' });
+    });
+    expect(screen.queryByTestId('composer-filters-row')).toBeNull();
+  });
+
   it("re-runs a question card's reply with the answers picked again on the card", () => {
     const store = useChatStore.getState();
     const slotId = store.createSlot('conv-1');
@@ -1221,6 +1335,30 @@ describe('ChatInput — regenerate and edit a previous message', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByText('Regenerate response')).toBeNull();
     expect(composer().value).toBe('');
+  });
+
+  it('re-runs a plain answer at once with its own Author, not the composer\'s', async () => {
+    const slotId = openActiveConversation();
+    const { useComposerFiltersStore } = await import('@/chat/stores/composer-filters-store');
+    useComposerFiltersStore.getState().setPeople(slotId, [{ id: 'p-now', name: 'Someone Else' }]);
+    renderInput();
+    act(() => {
+      useCommandStore.getState().dispatch('showRegenBar', {
+        messageId: 'msg-7',
+        text: 'Which vendors renewed?',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['p-asked'], labels: ['Asked Person'] }],
+        },
+      });
+    });
+
+    expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+    const args = vi.mocked(streaming.streamRegenerateForSlot).mock.calls[0];
+    expect(args.slice(0, 3)).toEqual([slotId, 'msg-7', undefined]);
+    expect(args[3]).toMatchObject({ people: [{ roles: ['author'], ids: ['p-asked'] }] });
+    expect(JSON.stringify(args[3])).not.toContain('p-now');
   });
 
   it('does not start a second run while the answer is still being written', () => {
@@ -2440,6 +2578,20 @@ describe('ChatInput — model, voice and search view', () => {
     expect(mic.disabled).toBe(true);
   });
 
+  it('hides the composer filters in the search view, which has its own filter row', () => {
+    const newChat = vi.fn();
+    useCommandStore.getState().register('newChat', newChat);
+    renderInput();
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to search view' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to chat' }));
+    expect(screen.queryByRole('button', { name: 'Filters' })).not.toBeNull();
+    useCommandStore.getState().unregister('newChat');
+  });
+
   it('switches to the search view and back to chat', () => {
     const newChat = vi.fn();
     useCommandStore.getState().register('newChat', newChat);
@@ -2554,7 +2706,7 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     expect(surface(card(dock.container))).toEqual(chatSurface);
   });
 
-  it('has the same toolbar as the chat composer, apps button included', () => {
+  it('has the chat composer\'s toolbar, apps button included, without the Filters button: Author stays in the chat\'s own composer', () => {
     const chat = renderInput();
     const chatButtons = within(card(chat.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
     cleanup();
@@ -2562,7 +2714,10 @@ describe('ChatInput — the Collections and All records dock, once open, is the 
     const dock = openDock();
     const dockButtons = within(card(dock.container)).getAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
-    expect(dockButtons).toEqual(chatButtons);
+    // "Answer only from" (Author) belongs to the chat's own composer; the dock scopes with its sources.
+    const filtersButton = (label: string | null) => /^Filters\b/.test(label ?? '');
+    expect(chatButtons.filter(filtersButton)).toHaveLength(1);
+    expect(dockButtons).toEqual(chatButtons.filter((label) => !filtersButton(label)));
     expect(appsButton()).toBeTruthy();
   });
 
@@ -2779,6 +2934,63 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
     expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
   });
 
+  for (const phone of [false, true]) {
+    it(`is absent where a build says the chat always runs on the classic chat, with every harness-only row${phone ? ', on a phone' : ''}`, () => {
+      useFeatureFlagsStore.setState({ agentHarness: ON });
+      // Agent mode: a new chat's first message goes to the harness, so the repository and run-gate rows are offered.
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      device.isMobile = phone;
+      // On a phone the + opens its sheet on a tap.
+      const openMenu = () =>
+        phone ? fireEvent.click(screen.getByRole('button', { name: 'Attach files and capabilities' })) : openPlusMenu();
+      const harnessRows = () => [
+        harnessSwitch() !== null,
+        screen.queryByText('Work on a repository') !== null,
+        screen.queryByText('Dry run') !== null,
+        screen.queryByText('Approve plan first') !== null,
+        screen.queryByText('Check the result') !== null,
+      ];
+      // A new chat the harness will run offers them all, as a positive control.
+      const view = renderInput();
+      openMenu();
+      expect(harnessRows()).toEqual([true, true, true, true, true]);
+      view.unmount();
+      const plain = chatSlots.useComposerInput;
+      const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: true }));
+      try {
+        renderInput();
+        openMenu();
+        expect(screen.getByText('Attach files')).toBeTruthy();
+        expect(harnessRows()).toEqual([false, false, false, false, false]);
+      } finally {
+        input.mockRestore();
+        device.isMobile = false;
+      }
+    });
+  }
+
+  it('is present in a shared chat when the build does not say it always runs on the classic chat', () => {
+    useFeatureFlagsStore.setState({ agentHarness: ON });
+    const store = useChatStore.getState();
+    const slotId = store.createSlot('conv-shared');
+    store.updateSlot(slotId, {
+      isInitialized: true,
+      messages: [],
+      isOwner: true,
+      access: { role: 'owner', isOwner: true, accessLevel: 'owner', canSend: true, canManage: true, canInvite: true, isCollaborative: true } as never,
+    });
+    store.setActiveSlot(slotId);
+    const plain = chatSlots.useComposerInput;
+    const input = vi.spyOn(chatSlots, 'useComposerInput').mockImplementation((opts) => ({ ...plain(opts), classicOnly: false }));
+    try {
+      renderInput();
+      openPlusMenu();
+      expect(harnessSwitch()).not.toBeNull();
+    } finally {
+      input.mockRestore();
+    }
+  });
+
   for (const answer of ['killSwitch', 'infraNotReady'] as const) {
     it(`${answer} + Labs on: stays, off and disabled, and says new runs are paused (ADR-OPS-08)`, () => {
       useFeatureFlagsStore.setState({ agentHarness: HARNESS_ORG_ANSWERS[answer] });
@@ -2791,6 +3003,107 @@ describe('CTL-7: the "New agent harness" switch in the + menu', () => {
       expect(screen.queryByTestId('harness-switch-hint')).toBeNull();
     });
   }
+});
+
+// A new agent chat's first turn runs on the harness when the switch is on (the client sends no `harness` field and
+// the server routes it there) or when the agent needs it. The gate rows follow that, before the first message.
+describe('GATE-1: the harness gate rows in a new agent chat', () => {
+  const ON = { useHarness: true, harnessMajor: 2, reason: 'enabled', resumeInFlightRuns: true, harnessOn: true };
+  // The file's own opener: the + menu opens the same way it does everywhere else here.
+  const openMenu = openPlusMenu;
+  // Work on a repository, Dry run, Approve plan first, Check the result.
+  const gateRows = () => [
+    screen.queryByText('Work on a repository') !== null,
+    screen.queryByText('Dry run') !== null,
+    screen.queryByText('Approve plan first') !== null,
+    screen.queryByText('Check the result') !== null,
+  ];
+  const SHOWN = [true, true, true, true];
+  const HIDDEN = [false, false, false, false];
+  const set = (over: { newHarness: boolean; queryMode?: 'chat' | 'agent'; agentNeedsHarness?: boolean }) =>
+    useChatStore.setState({
+      agentNeedsHarness: over.agentNeedsHarness ?? false,
+      settings: {
+        ...useChatStore.getState().settings,
+        newHarness: over.newHarness,
+        ...(over.queryMode ? { queryMode: over.queryMode } : {}),
+      },
+    });
+
+  beforeEach(() => useFeatureFlagsStore.setState({ agentHarness: ON }));
+  afterEach(() => useFeatureFlagsStore.setState({ agentHarness: null }));
+
+  it('GATE-1a: shows them with the switch on, before the first message', () => {
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByRole('switch', { name: 'New agent harness' }).getAttribute('aria-checked')).toBe('true');
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1b: hides them with the switch off: the turn goes to the classic chat', () => {
+    set({ newHarness: false });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1c: shows them for an agent that needs the harness, even with the switch off', () => {
+    set({ newHarness: false, agentNeedsHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+  });
+
+  it('GATE-1d: hides them while the org\'s harness is off, switch or not', () => {
+    useFeatureFlagsStore.setState({
+      agentHarness: { ...ON, useHarness: false, reason: 'org_disabled', resumeInFlightRuns: false, harnessOn: false },
+    });
+    set({ newHarness: true });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1e: hides them in a project, which the server keeps on the classic chat', () => {
+    set({ newHarness: true });
+    useChatStore.setState({
+      projectScope: {
+        projectId: 'p1',
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [], kb: [] },
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+    });
+    renderInput({ isAgentChat: true, agentId: 'agent-1' });
+    openMenu();
+    expect(screen.getByText('Attach files')).toBeTruthy();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
+
+  it('GATE-1f: a normal new chat is unchanged: shown in agent mode, hidden in chat mode or with the switch off', () => {
+    set({ newHarness: true, queryMode: 'agent' });
+    const agentMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(SHOWN);
+    agentMode.unmount();
+
+    set({ newHarness: true, queryMode: 'chat' });
+    const chatMode = renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+    chatMode.unmount();
+
+    set({ newHarness: false, queryMode: 'agent' });
+    renderInput();
+    openMenu();
+    expect(gateRows()).toEqual(HIDDEN);
+  });
 });
 
 describe('ChatInput — SLASH1 /commands', () => {

@@ -276,6 +276,9 @@ class SyncFilterKey(str, Enum):
     EXCLUDE_PATHS = "exclude_paths"
     # Code repositories: the branch whose files are synced; unset = default branch
     BRANCH = "branch"
+    # Code repositories: per-repository entries `owner/repo#id@revision[~ref]` and `owner/repo#id:spec`
+    PINNED_REVISIONS = "pinned_revisions"
+    INCLUDE_PATHS = "include_paths"
 
     # Content filters
     CONTENT_STATUS = "content_status"
@@ -291,6 +294,7 @@ class SyncFilterKey(str, Enum):
     CREATED_BY = "created_by"
     USERS = "users"
     GROUPS = "groups"
+    SHARED_MAILBOXES = "shared_mailboxes"
 
     # SQL Connectors
     TABLES = "tables"

@@ -18,7 +18,7 @@ def _config(**overrides) -> RedisConnectionConfig:
 
 @pytest.fixture
 def mock_cluster_cls():
-    with patch("app.services.redis.cluster_provider.RedisCluster") as mock_cls:
+    with patch("app.services.redis.cluster_provider._InitializedCluster") as mock_cls:
         mock_cls.side_effect = lambda **kwargs: MagicMock(**{"aclose": AsyncMock()})
         yield mock_cls
 
@@ -83,14 +83,15 @@ class TestCreateClient:
         kwargs = mock_cluster_cls.call_args.kwargs
         assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 1)
 
-    def test_never_fewer_than_one_attempt_because_cluster_pipelines_need_one(
+    def test_the_pipeline_loop_needs_one_attempt_but_zero_retries_are_honoured(
         self, mock_cluster_cls
     ) -> None:
         provider = ClusterRedisProvider(_config())
         provider.create_client(ClientOptions(retry_attempts=0))
 
         kwargs = mock_cluster_cls.call_args.kwargs
-        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 1)
+        # The pipeline's loop count stays at one (with none it never sends); the connection retry is the zero that was asked for.
+        assert (kwargs["cluster_error_retry_attempts"], kwargs["retry"]._retries) == (1, 0)
 
     @pytest.mark.parametrize("attempts", [0, 1, 3])
     def test_the_real_cluster_client_accepts_these_options(self, attempts: int) -> None:
@@ -106,7 +107,7 @@ class TestCreateClient:
         client = RedisCluster(**kwargs)
 
         assert client.retry is kwargs["retry"]
-        assert client.retry._retries == max(1, attempts)
+        assert client.retry._retries == attempts
 
     def test_every_option_is_one_the_installed_redis_cluster_takes(self) -> None:
         import inspect
@@ -415,3 +416,30 @@ class TestModeAndCluster:
     def test_mode_is_cluster(self, mock_cluster_cls):
         provider = ClusterRedisProvider(_config())
         assert provider.mode == "cluster"
+
+
+class TestClientsLoadTheTopologyFirst:
+    async def test_a_command_waits_for_the_topology_before_it_is_routed(self, monkeypatch) -> None:
+        """redis-py routes a command before it initializes; on a cold client concurrent first commands were sent
+        unkeyed, and the reload after their MOVED closed connections in use (a won SET NX was re-sent and lost)."""
+        from redis.asyncio.cluster import RedisCluster
+
+        from app.services.redis import cluster_provider
+
+        order: list[str] = []
+
+        async def initialize(self, *args, **kwargs) -> object:
+            order.append("initialize")
+            return self
+
+        async def execute_command(self, *args, **kwargs) -> bool:
+            order.append(f"route {args[0]}")
+            return True
+
+        monkeypatch.setattr(RedisCluster, "initialize", initialize)
+        monkeypatch.setattr(RedisCluster, "execute_command", execute_command)
+        client = ClusterRedisProvider(_config(cluster_endpoints=["n1:7000"])).create_client()
+
+        assert isinstance(client, cluster_provider._InitializedCluster)
+        assert await client.execute_command("SET", "k", "v", nx=True) is True
+        assert order == ["initialize", "route SET"]

@@ -54,6 +54,15 @@ describe('resolveConnectorType', () => {
     expect(resolveConnectorType('drive')).toBe('google-drive');
   });
 
+  it('maps the bare Meet, Forms and Slides connector names, but not names containing them', () => {
+    expect(resolveConnectorType('Meet')).toBe('google-meet');
+    expect(resolveConnectorType('Forms')).toBe('google-forms');
+    expect(resolveConnectorType('Slides')).toBe('google-slides');
+    expect(resolveConnectorType('Platforms')).toBe('generic');
+    expect(resolveConnectorType('Zoho Forms')).toBe('generic');
+    expect(resolveConnectorType('Microsoft Forms')).toBe('sharepoint');
+  });
+
   it('maps Vercel MCP servers to the Vercel logo', () => {
     expect(resolveConnectorType('vercel')).toBe('vercel');
     expect(resolveConnectorType('Vercel MCP')).toBe('vercel');

@@ -16,6 +16,7 @@ import {
   dueReminder,
   GRACE_REMINDERS_KEY,
   graceReminderSubject,
+  keyEndReminderSubject,
   reminderOutcome,
   resetGraceReminderLog,
   sendGraceReminder,
@@ -24,6 +25,7 @@ import {
 } from '../../../../src/ee/modules/license/license-grace-reminders';
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
+  DEFAULT_GRACE_DAYS,
   PERMISSION_SYNC_FEATURE,
   UPGRADE_GRACE_DAYS,
 } from '../../../../src/ee/modules/license/license-policy';
@@ -80,6 +82,7 @@ interface Sent {
   key: string;
   keyDate: string | null;
   keyIncludesSync: boolean;
+  keyEnd?: { keyType: string; keyEnded: boolean };
 }
 
 describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => {
@@ -247,7 +250,11 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
         false,
       ],
       [
-        { endDate: new Date(UPGRADED.getTime() + DAY_MS).toISOString() },
+        // A short grace of its own, so the key and its grace are over by the reminder.
+        {
+          endDate: new Date(UPGRADED.getTime() + DAY_MS).toISOString(),
+          graceDays: 3,
+        },
         'ended',
         new Date(UPGRADED.getTime() + DAY_MS).toISOString(),
         false,
@@ -470,5 +477,94 @@ describe('license grace reminders: admins mailed at 14, 7, 3 and 1 days', () => 
       'ended on <strong>December 1, 2026</strong>; a new one is required',
     );
     expect(ended).to.not.contain('No license key is in force');
+  });
+  describe('a key running out, outside the upgrade grace', () => {
+    // Enforcement off (no upgrade record): a 14-day trial, whose default grace keeps permission sync on until STOP.
+    const TRIAL_END = new Date(UPGRADED.getTime() + 14 * DAY_MS);
+    const STOP = new Date(TRIAL_END.getTime() + DEFAULT_GRACE_DAYS * DAY_MS);
+    beforeEach(() => {
+      kv = new MemoryKv();
+    });
+
+    it('mails at 14, 7, 3 and 1 days before permission sync stops, once each, saying which key ended', async () => {
+      await install({ endDate: TRIAL_END.toISOString() });
+      const one = replica();
+      const sentAt: number[] = [];
+      for (let t = UPGRADED.getTime(); t < STOP.getTime(); t += DAY_MS / 4) {
+        for (let check = 0; check < 2; check += 1) {
+          const days = await sendGraceReminder(one, new Date(t));
+          if (days !== null) sentAt.push(days);
+        }
+      }
+      expect(sentAt).to.deep.equal([14, 7, 3, 1]);
+      expect(sent[0]).to.deep.include({
+        endsAt: STOP.toISOString(),
+        keyDate: TRIAL_END.toISOString(),
+        keyEnd: { keyType: 'trial', keyEnded: true },
+      });
+      for (const days of [14, 7, 3, 1]) {
+        expect(
+          kv.data.has(
+            `${GRACE_REMINDERS_KEY}/keyEnd/${String(STOP.getTime())}/${String(days)}`,
+          ),
+        ).to.equal(true);
+        // The upgrade grace's own reminders stay unclaimed, for when enforcement starts.
+        expect(kv.data.has(`${GRACE_REMINDERS_KEY}/${String(days)}`)).to.equal(
+          false,
+        );
+      }
+    });
+
+    it('nothing while the key has longer to run, or once sync has stopped', async () => {
+      await install({ endDate: TRIAL_END.toISOString() });
+      expect(
+        await sendGraceReminder(
+          replica(),
+          new Date(STOP.getTime() - 15 * DAY_MS),
+        ),
+      ).to.equal(null);
+      expect(
+        await sendGraceReminder(replica(), new Date(STOP.getTime() + 60_000)),
+      ).to.equal(null);
+      expect(sent).to.deep.equal([]);
+    });
+
+    it('the subject says permission sync stops, and which key', () => {
+      expect(keyEndReminderSubject('trial', true, 14)).to.equal(
+        'Permission sync stops in 14 days: your trial has ended',
+      );
+      expect(keyEndReminderSubject('development', false, 1)).to.equal(
+        'Permission sync stops in 1 day: your development key is ending',
+      );
+      expect(keyEndReminderSubject('pro', true, 7)).to.equal(
+        'Permission sync stops in 7 days: your license key has ended',
+      );
+    });
+
+    it('the mail names the key and its end, not the upgrade grace', () => {
+      const text = (data: Record<string, unknown>): string =>
+        getEmailContent('licenseGraceReminder', {
+          daysLeft: 7,
+          oneDay: false,
+          endsOn: 'December 13, 2026',
+          link: 'y',
+          keyOn: 'November 29, 2026',
+          keyEnd: true,
+          keyName: 'trial',
+          ...data,
+        }).replace(/\s+/g, ' ');
+      const ended = text({ keyEndEnded: true });
+      expect(ended).to.contain('Permission sync stops on December 13, 2026');
+      expect(ended).to.contain('The trial on this');
+      expect(ended).to.contain('ended on <strong>November 29, 2026</strong>');
+      expect(ended).to.contain(
+        'until a key that includes copying access from sources is in force. Nothing is deleted.',
+      );
+      expect(ended).to.contain('Buy or install a license key');
+      expect(ended).to.not.contain('upgrade grace');
+      expect(text({ keyEndEnded: false })).to.contain(
+        'ends on <strong>November 29, 2026</strong>',
+      );
+    });
   });
 });

@@ -77,7 +77,7 @@ class KbMixin(PgBase):
                     'createdAtTimestamp', r.doc->'createdAtTimestamp', 'webUrl', r.doc->'webUrl') ORDER BY r.id COLLATE "C"), '[]'::jsonb)
                   FROM (SELECT n.id, n.doc FROM graph.edges be JOIN graph.nodes n ON n.org_id = be.org_id AND n.coll = 'records' AND n.id = be.from_id
                         WHERE be.org_id = $1 AND be.coll = 'belongsTo' AND be.from_coll = 'records' AND be.to_coll = 'apps' AND be.to_id = f.id
-                          AND n.doc->>'mimeType' = ANY($14::text[])
+                          AND n.doc->>'mimeType' = ANY($14::text[]) AND coalesce((n.doc->>'isDeleted')::boolean, false) = false
                         GROUP BY n.id, n.doc ORDER BY n.id COLLATE "C" LIMIT $15) r) AS folders
                 FROM kept f
                 ORDER BY (CASE WHEN $10::int = 1 AND $13::boolean THEN f.doc->>'name' END) COLLATE "C" ASC, (CASE WHEN $10::int = 1 AND NOT $13::boolean THEN f.doc->>'name' END) COLLATE "C" DESC,
@@ -370,7 +370,7 @@ class KbMixin(PgBase):
 
     async def _kb_writer(self, kb_id: str, user_id: str) -> dict:
         """The user and their role when they may write to the knowledge base, else the refusal. A user with no role at all reads as 404 (existence is hidden)."""
-        user = await self.get_user_by_user_id(user_id=user_id)
+        user = await self.get_user_by_user_id(user_id=user_id, org_id=current_org_id())
         if not user:
             return {"valid": False, "success": False, "code": 404, "reason": f"User not found: {user_id}"}
         user_key = user.get("id") or user.get("_key")

@@ -43,9 +43,11 @@ const MESSAGES: Record<LicenseErrorReason, string> = {
   NEVER_IN_FORCE:
     'This license would never take effect: licenses issued after it already cover its entire term.',
   ADDRESS_REQUIRED:
-    'This Pro license does not name the web address it is for. Ask PipesHub for a license issued for the address your users open.',
+    'This license does not name the web address it is for. Ask PipesHub for a license issued for the address your users open.',
   WRONG_ADDRESS:
     "This license is for a different web address than this server's",
+  WRONG_INSTALL:
+    'This license is bound to an installation, and this installation has no install ID yet or a different one. Use the license PipesHub issued for this installation.',
 };
 
 /** A 400 whose code (`HTTP_LICENSE_<REASON>`) names the reason, so a client can word it in its own language. */
@@ -157,7 +159,10 @@ export function parseLicenseInput(input: unknown): SignedLicense {
   };
 }
 
-/** Any trusted key may match (`keyId` is only the issuer's label); a garbled signature is a mismatch, never a throw. */
+/**
+ * Any trusted key may match (`keyId` is only the issuer's label); a garbled signature is a mismatch, never a throw.
+ * Ed25519 only, whatever key reaches here: with a null algorithm Node would verify RSA or ECDSA signatures too.
+ */
 export function verifyLicenseSignature(
   file: SignedLicense,
 ): 'ok' | 'NO_TRUSTED_KEY' | 'BAD_SIGNATURE' {
@@ -168,7 +173,10 @@ export function verifyLicenseSignature(
   const signature = Buffer.from(file.signature, 'base64url');
   const matches = (key: KeyObject): boolean => {
     try {
-      return verify(null, input, key, signature);
+      return (
+        key.asymmetricKeyType === 'ed25519' &&
+        verify(null, input, key, signature)
+      );
     } catch {
       return false;
     }

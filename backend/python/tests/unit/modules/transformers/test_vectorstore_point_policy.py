@@ -142,7 +142,7 @@ async def test_model_window_asks_the_server_only_for_texts_that_may_not_fit(monk
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_none_without_a_limit_and_known_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
     class NoLimit:
         async def max_input_tokens(self) -> None:
             return None
@@ -157,8 +157,9 @@ async def test_model_window_is_none_without_a_limit_and_under_policy_a(monkeypat
     monkeypatch.setenv("EMBED_POINT_POLICY", "C")
     assert await vs._model_window(NoLimit()) is None
     assert await vs._model_window(object()) is None
+    # A repository's docs take B under any policy, so the window is known under A too.
     monkeypatch.setenv("EMBED_POINT_POLICY", "A")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_rows_group_five_to_a_point_per_table(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -699,7 +700,7 @@ def test_w_ignores_the_model_window_and_rows_stay_one_per_point(monkeypatch: pyt
 
 
 @pytest.mark.asyncio
-async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_model_window_is_known_under_policy_w(monkeypatch: pytest.MonkeyPatch) -> None:
     class Local:
         async def max_input_tokens(self) -> int:
             return 512
@@ -708,7 +709,7 @@ async def test_model_window_is_none_under_policy_w(monkeypatch: pytest.MonkeyPat
             return [1 for _ in texts]
 
     monkeypatch.setenv("EMBED_POINT_POLICY", "W")
-    assert await vs._model_window(Local()) is None
+    assert (await vs._model_window(Local())).limit == 512
 
 
 def test_embed_key_of_other_policies_ignores_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -929,6 +930,91 @@ def test_the_heading_is_the_file_change_path_else_a_group_name_else_the_record()
     }
 
 
+# ── A repository file read as its own lines (#7071's route) ──
+
+# Short lines with no URL: every line fits a piece whole (so the bound and the line check hold), and no link target is
+# dropped from the embedded text (anchor_text_only).
+_LOCALE_JSON = "{\n" + "\n".join(
+    f'  "settings.section_{i}.label": "Value number {i} for the settings page",' for i in range(300)
+) + "\n}\n"
+_LOCALE_HEADING = "en-US.json — frontend/lib/i18n/locales/en-US.json"
+
+
+@pytest.fixture
+def lines_route_knobs(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The knobs a point count depends on, pinned so a developer's shell cannot change it."""
+    for name, value in {"EMBED_POINT_POLICY": "A", "EMBED_SENTENCE_MIN_ALNUM": "5", "EMBED_SENTENCE_MIN_WORDS": "100",
+                        "EMBED_SENTENCE_POINTS_CAP": "256", "PIPESHUB_EMBED_TOKEN_LIMIT": "8191"}.items():
+        monkeypatch.setenv(name, value)
+    return monkeypatch
+
+
+def _lines_route_documents(data_format: DataFormat) -> tuple[list, list[Document]]:
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+
+    blocks = plain_text_to_blocks(_LOCALE_JSON, data_format).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    headings = vs.code_text_headings(blocks, [], _LOCALE_HEADING)
+    return blocks, vs._build_text_documents(blocks, "v", "o", "en", None, headings)
+
+
+@pytest.mark.parametrize("policy", ["A", "W"])
+def test_a_repository_data_file_read_as_lines_is_packed_by_line_not_a_point_per_line(
+    policy: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    lines_route_knobs.setenv("EMBED_POINT_POLICY", policy)
+    blocks, docs = _lines_route_documents(DataFormat.CODE)
+
+    assert len(blocks) > 1
+    room = 256 - vs._token_len(_LOCALE_HEADING) - 1
+    bound = 0
+    for block in blocks:
+        costs = [vs._token_len(line) + 1 for line in block.data.split("\n")]
+        bound += math.ceil(sum(costs) / (room - max(costs))) + 1
+    assert len(docs) <= bound
+    assert all(d.page_content.startswith(_LOCALE_HEADING + "\n") for d in docs)
+    assert all(vs._token_len(d.page_content) <= 256 for d in docs)
+    lines = {line for d in docs for line in d.page_content.split("\n")}
+    assert [line for line in _LOCALE_JSON.split("\n") if line.strip() and line not in lines] == []
+
+
+def test_a_repository_data_file_read_as_lines_has_a_tenth_of_the_points_it_had_as_prose(
+    lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    _, as_prose = _lines_route_documents(DataFormat.TXT)
+    _, as_lines = _lines_route_documents(DataFormat.CODE)
+
+    assert len(as_prose) > 300  # the defect: a sentence point per line, plus each block's own point
+    assert len(as_lines) * 10 < len(as_prose)
+
+
+_MARKUP_LINES = {
+    "index.html": "\n".join(f'  <li class="item">Release note number {i} for the settings page</li>' for i in range(300)),
+    "LICENSE": "\n".join(f"Clause {i}: the licensee may copy and share this work freely" for i in range(300)),
+    "deploy.sh": "\n".join(f'echo "deploying service number {i} to the staging cluster"' for i in range(300)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_MARKUP_LINES))
+def test_markup_and_scripts_read_as_lines_keep_a_sentence_point_per_line(
+    name: str, lines_route_knobs: pytest.MonkeyPatch,
+) -> None:
+    """Exact lookups of an HTML, licence or script line found it by its own point; packing cost them 26 points of hit@1."""
+    from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+    from app.modules.parsers.text.source_text import packs_source_lines
+
+    text = _MARKUP_LINES[name]
+    blocks = plain_text_to_blocks(text, DataFormat.CODE if packs_source_lines(name) else DataFormat.TXT).blocks
+    for block in blocks:
+        block.id = f"b{block.index}"
+    docs = vs._build_text_documents(blocks, "v", "o", "en", None, vs.code_text_headings(blocks, [], name))
+
+    assert {b.format for b in blocks} == {DataFormat.TXT}
+    sentences = {d.page_content.strip() for d in docs if not d.metadata["isBlock"]}
+    assert all(line.strip() in sentences for line in text.split("\n"))
+
+
 def _github_file_change(diff: str) -> BlockGroup:
     from app.models.blocks import FileChangeMetadata, GroupSubType
     from app.utils.markdown_code import fenced_code
@@ -1016,3 +1102,90 @@ def test_code_pieces_fit_a_lower_configured_embedding_limit(limit: str, monkeypa
     assert all(vs._token_len(d.page_content) <= int(limit) for d in docs)
     lines = {line for d in docs for line in d.page_content.split("\n")}
     assert all(line in lines for line in text.split("\n"))
+
+
+def test_a_store_whose_client_was_never_built_is_classified_without_a_limit() -> None:
+    """``embedding_rate_limit`` has a class default, so a store that never built a client (or was made without ``__init__``)
+    classifies as unlimited instead of raising AttributeError."""
+    from app.modules.transformers.vectorstore import VectorStore
+
+    store = object.__new__(VectorStore)
+    store.embedding_provider, store.embedding_endpoint = "openAICompatible", "http://10.0.0.5:8000/v1"
+    assert store._is_local_cpu_embedding() is True
+
+
+def _repo_record(name: str, path: str, connector: str = "LOCAL REPOSITORY", record_type: str = "FILE") -> NS:
+    return NS(connector_name=NS(value=connector), record_type=NS(value=record_type), record_name=name,
+              external_record_id=path, semantic_metadata=None, block_containers=None)
+
+
+async def _index_text(store: "_Store", record: NS, *, is_reconciliation: bool = False) -> None:
+    container = BlocksContainer(blocks=[Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG)],
+                                block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=record, is_reconciliation=is_reconciliation)
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_one_point_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    assert [p.payload["page_content"] for p in store.points.values()] == [LONG]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_doc_file_is_cut_to_the_local_models_window_under_policy_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Local:
+        async def max_input_tokens(self) -> int:
+            return 64
+
+        def count_tokens(self, texts: list[str]) -> list[int]:
+            return [len(t) // 4 for t in texts]
+
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    store.vs.model_window = await vs._model_window(Local())
+    await _index_text(store, _repo_record("README.rst", "README.rst"))
+    pieces = [p.payload["page_content"] for p in store.points.values()]
+    assert len(pieces) > 1 and all(len(p) // 4 <= 64 for p in pieces)
+
+
+@pytest.mark.asyncio
+async def test_other_connectors_keep_sentence_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBED_POINT_POLICY", raising=False)
+    store = _Store()
+    await _index_text(store, _repo_record("README.rst", "README.rst", connector="DRIVE"))
+    assert len(store.points) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("name", "path"), [
+    ("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"),
+    ("django.mo", "django.mo"),
+    ("Helvetica.afm", "fonts/Helvetica.afm"),
+    ("formats.py.txt", "django/conf/locale/de/formats.txt"),
+])
+async def test_repo_catalogs_and_font_metrics_get_no_points(name: str, path: str) -> None:
+    store = _Store()
+    await _index_text(store, _repo_record(name, path))
+    assert store.points == {}
+
+
+@pytest.mark.asyncio
+async def test_a_reindexed_catalog_loses_the_points_an_earlier_index_wrote() -> None:
+    store = _Store()
+    old = _repo_record("django.po", "locale/django.po", connector="DRIVE")
+    await _index_text(store, old)
+    assert store.points
+    await _index_text(store, _repo_record("django.po", "locale/django.po"), is_reconciliation=True)
+    assert store.points == {}
+
+
+def test_only_repo_files_of_record_type_file_are_skipped() -> None:
+    from app.modules.code_graph.connectors import is_repo_file_without_points as skip
+
+    assert skip("GITHUB", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "CODE_FILE", "x.po", "")
+    assert not skip("DRIVE", "FILE", "x.po", "")
+    assert not skip("LOCAL REPOSITORY", "FILE", "notes.txt", "docs/notes.txt")
+    assert skip("LOCAL REPOSITORY", "FILE", "x.txt", "locale\\de\\x.txt")

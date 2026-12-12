@@ -11,7 +11,7 @@ import { turnDeps } from '../helpers/turn-deps'
 import { settle } from './chat-test-harness'
 import { NOT_ALLOWED_TEXT, notAllowed, testAdminRefusals } from '../helpers/admin-refusals'
 import { useAdminRefusals } from '../../../../src/modules/enterprise_search/utils/ai-stream'
-import { ORG, OWNER, RUN, appConfig, delta, finalAnswer, startStream as startFlow, type Flow, type StreamHandler } from './streaming-flows'
+import { ORG, OWNER, RUN, appConfig, delta, finalAnswer, startStream as startFlow, type Flow, type StreamHandler, asOwnerRequest } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -366,7 +366,7 @@ describe('es_controller editing the last question', () => {
     await settle()
     run.res.disconnect()
     await settle(10)
-    clock.tick(DETACHED_RUN_MAX_MS + 1)
+    asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
     await settle(20)
 
     expect(run.answer()?.content).to.equal('Two ')
@@ -386,7 +386,7 @@ describe('es_controller editing the last question', () => {
     await settle()
     run.res.disconnect()
     await settle(10)
-    clock.tick(DETACHED_RUN_MAX_MS + 1)
+    asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
     await settle(20)
 
     expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
@@ -401,7 +401,7 @@ describe('es_controller editing the last question', () => {
 
     run.res.disconnect()
     await settle(10)
-    clock.tick(DETACHED_RUN_MAX_MS + 1)
+    asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
     await settle(20)
 
     expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
@@ -764,7 +764,7 @@ describe('es_controller editing the last question', () => {
       await settle()
       run.res.disconnect()
       await settle(10)
-      clock.tick(DETACHED_RUN_MAX_MS + 1)
+      asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
       await settle(20)
 
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-b'])
@@ -880,7 +880,7 @@ describe('es_controller editing the last question', () => {
       await settle()
       run.res.disconnect()
       await settle(10)
-      clock.tick(DETACHED_RUN_MAX_MS + 1)
+      asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
       await settle(20)
 
       expect(rowsOf(run)).to.deep.equal(['user_query: What changed in v2?', 'bot_response: Two '])
@@ -896,7 +896,7 @@ describe('es_controller editing the last question', () => {
       await settle()
       run.res.disconnect()
       await settle(10)
-      clock.tick(DETACHED_RUN_MAX_MS + 1)
+      asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
       await settle(20)
 
       const after = rowsOf(run)
@@ -911,7 +911,7 @@ describe('es_controller editing the last question', () => {
 
       run.res.disconnect()
       await settle(10)
-      clock.tick(DETACHED_RUN_MAX_MS + 1)
+      asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
       await settle(20)
 
       expect(rowsOf(run).slice(0, 4)).to.deep.equal(before.slice(0, 4))

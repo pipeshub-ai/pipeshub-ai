@@ -100,6 +100,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
@@ -126,6 +127,7 @@ from app.services.vector_db.redis.utils import (
     within_values_count,
 )
 from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.env_config import env_positive_int
 from app.utils.logger import create_logger
 from app.utils.loop_local import LoopLocal
 from redis.exceptions import ResponseError
@@ -173,9 +175,9 @@ _BACKFILL_WAIT_ENV = "REDIS_VECTOR_BACKFILL_WAIT_SECONDS"
 _DEFAULT_BACKFILL_WAIT_SECONDS = 600.0
 _BACKFILL_POLL_SECONDS = 1.0
 # Fields a read may not use while the index is still filling them. A read is not held back in general (a search over a filling index sees
-# the documents reached so far, as for any field), but a filter on one of these narrows by *exclusion* (``codeVectorScope: summary``
-# keeps only the points that carry the field), so a partial back-fill would silently drop matches. Such a read is refused, not answered.
-_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_blockType"})
+# the documents reached so far, as for any field), but a filter on one of these works by *exclusion* (``codeVectorScope: summary`` leaves
+# out the points that carry the field), so a partial back-fill would silently let the points not reached yet through. Such a read is refused.
+_READ_NEEDS_COMPLETE_FIELDS = frozenset({"metadata_unitKind"})
 # The set holds the run id of the server that recorded it: a restart that replays FT.CREATE or FT.ALTER from the AOF rebuilds the
 # index in the background while the server answers, and the set, persisted with the data, must not vouch for that rebuild.
 _THIS_RUN = "local run = 'run:' .. string.match(redis.call('INFO', 'server'), 'run_id:(%x+)')\n"
@@ -224,6 +226,11 @@ _SCROLL_CURSORS_KEPT = 8
 
 # Fallback for when the service was built without a parsed config.
 _DEFAULT_MAX_CONCURRENT_SEARCHES = 8
+# Searches one event loop runs at once, across every request it serves (a process with
+# several loops runs this many on each). The per-request fan-out bound alone let N
+# concurrent chats run 8*N searches on the one shared Redis.
+_INFLIGHT_SEARCHES_ENV = "REDIS_VECTOR_MAX_INFLIGHT_SEARCHES"
+_DEFAULT_INFLIGHT_SEARCHES = 32
 
 # Minimum Redis version required for FT.HYBRID
 _MIN_REDIS_MAJOR = 8
@@ -282,6 +289,11 @@ class RedisVectorService(IVectorDBService):
         # (index, query) -> (position, cursor id) of the cursor the last past-the-window page left open
         self._scroll_cursors: dict[tuple[str, str], tuple[int, int]] = {}
         self._max_concurrent_searches: int = _DEFAULT_MAX_CONCURRENT_SEARCHES
+        self._inflight_searches = env_positive_int(_INFLIGHT_SEARCHES_ENV, _DEFAULT_INFLIGHT_SEARCHES)
+        # Per loop: an asyncio.Semaphore binds to the loop that first waits on it.
+        self._search_slots: LoopLocal[asyncio.Semaphore] = LoopLocal(
+            lambda: asyncio.Semaphore(self._inflight_searches)
+        )
 
     # ------------------------------------------------------------------
     # Factory
@@ -329,6 +341,11 @@ class RedisVectorService(IVectorDBService):
                         decode_responses=False,  # we handle bytes ourselves for vectors
                         socket_timeout_seconds=cfg.timeout,
                         socket_connect_timeout_seconds=cfg.timeout,
+                        # Queues for a connection, waiting as long as a command may take.
+                        # Room for every search slot and the writes and scrolls beside them.
+                        blocking=True,
+                        max_connections=max(100, 2 * self._inflight_searches),
+                        pool_timeout_seconds=cfg.timeout,
                     ),
                 )
             )
@@ -415,6 +432,12 @@ class RedisVectorService(IVectorDBService):
     # ------------------------------------------------------------------
     # Capabilities and health
     # ------------------------------------------------------------------
+
+    def wire_costs(self) -> WireCosts:
+        # a raw blob (2 B per dimension at FLOAT16); arrays go comma-joined, at most their JSON; per_key covers each field's
+        # `metadata_` prefix and RESP framing, per_point the key with a 64-character collection name and HSET framing
+        per_dim = 2 if self._dense_dtype.upper() == "FLOAT16" else 4
+        return WireCosts(per_point=320, dense_per_dim=per_dim, sparse_per_nnz=0, payload_factor=1.0, per_key=24, text_escaped=False, per_flush=0)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _REDIS_CAPABILITIES
@@ -1477,9 +1500,10 @@ class RedisVectorService(IVectorDBService):
         # Bound the fan-out: one request per agent source means a wide query
         # would otherwise issue unbounded concurrent FT.HYBRID commands.
         semaphore = asyncio.Semaphore(self._max_concurrent_searches)
+        slots = self._search_slots.get()
 
         async def _bounded(req: HybridSearchRequest) -> list[SearchResult]:
-            async with semaphore:
+            async with semaphore, slots:
                 return await self._run_single_hybrid_query(idx, collection_name, req)
 
         return list(await asyncio.gather(*[_bounded(r) for r in requests]))

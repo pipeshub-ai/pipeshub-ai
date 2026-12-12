@@ -15,6 +15,7 @@ import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { AGENT_DELETE_CONFIRM_AFTER_MS } from '../../../src/modules/agent-harness/domain/session-erasure';
 import { MEMORY_ORG, memoryFixture } from '../agent-harness/support/memory-store-contract';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { useConversationExtensions } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { MongoScheduleStore } from '../../../src/libs/repositories/agent-harness/schedules/mongo';
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config';
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
@@ -230,7 +231,7 @@ describe('deleting an agent deletes its chats', () => {
     const res = response();
     await deleteAgent(appConfig, await seeded())(request(), res, sinon.stub<unknown[]>());
     expect(res.status.calledWith(200)).to.equal(true);
-    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', 'user-1')).to.equal(true);
+    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', 'user-1', undefined, [])).to.equal(true);
   });
 
   for (const statusCode of [403, 404, 500]) {
@@ -268,9 +269,93 @@ describe('deleting an agent deletes its chats', () => {
       next,
     );
     expect(next.called).to.equal(false);
-    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', null)).to.equal(true);
+    expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', null, undefined, [])).to.equal(true);
     expect(purge.calledOnceWithExactly(ORG, 'agent-x')).to.equal(true);
     expect(res.json.calledWith({ deleted: 4, schedules: 2, slackBots: 0 })).to.equal(true);
+  });
+
+  describe('chats a build keeps', () => {
+    afterEach(() => useConversationExtensions(undefined));
+
+    const keeping = (
+      ready: () => Promise<readonly string[]>,
+      over: { deleting?: sinon.SinonStub; keptChats?: sinon.SinonStub } = {},
+    ) => {
+      const deleting = over.deleting ?? sinon.stub().resolves(ready);
+      const keptChats = over.keptChats ?? sinon.stub().resolves([]);
+      useConversationExtensions({ agents: { changed: () => undefined, deleting, keptChats } });
+      return { deleting, keptChats };
+    };
+
+    it('asks the build before the query service deletes the agent, and keeps what it names once the agent is gone', async () => {
+      const execute = sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any);
+      const ready = sinon.stub().resolves(['c1', 'c2']);
+      const { deleting } = keeping(ready);
+      const softDelete = withChats(sinon.stub().resolves(1));
+      const res = response();
+      await deleteAgent(appConfig, await seeded())(request(), res, sinon.stub<unknown[]>());
+      expect(res.status.calledWith(200)).to.equal(true);
+      expect(deleting.calledOnce).to.equal(true);
+      expect(deleting.firstCall.args[1]).to.equal('agent-x');
+      expect(deleting.calledBefore(execute)).to.equal(true);
+      expect(ready.calledAfter(execute)).to.equal(true);
+      expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', 'user-1', undefined, ['c1', 'c2'])).to.equal(true);
+    });
+
+    it('a refused delete never keeps anything', async () => {
+      sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 403, data: {} } as any);
+      const ready = sinon.stub().resolves(['c1']);
+      keeping(ready);
+      const softDelete = withChats(sinon.stub().resolves(0));
+      const next = sinon.stub();
+      await deleteAgent(appConfig, await seeded())(request(), response(), next);
+      expect(next.called).to.equal(true);
+      expect(ready.called).to.equal(false);
+      expect(softDelete.called).to.equal(false);
+    });
+
+    for (const [what, over] of [
+      ['getting ready fails', { deleting: sinon.stub().rejects(new Error('directory down')) }],
+      ['telling the kept chats fails', {}],
+    ] as const) {
+      it(`when ${what}, every chat goes with the agent, as before`, async () => {
+        sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 200, data: {} } as any);
+        keeping(() => Promise.reject(new Error('store down')), over as never);
+        const softDelete = withChats(sinon.stub().resolves(2));
+        const res = response();
+        await deleteAgent(appConfig, await seeded())(request(), res, sinon.stub<unknown[]>());
+        expect(res.status.calledWith(200)).to.equal(true);
+        expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', 'user-1', undefined, [])).to.equal(true);
+      });
+    }
+
+    it('the purge keeps the chats the delete kept', async () => {
+      const { keptChats } = keeping(() => Promise.resolve([]), { keptChats: sinon.stub().resolves(['c1']) });
+      const softDelete = withChats(sinon.stub().resolves(1));
+      sinon.stub(MongoScheduleStore.prototype, 'purgeAgent').resolves(0);
+      const next = sinon.stub();
+      await deleteAgentChatsInternal()(
+        { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+        response(),
+        next,
+      );
+      expect(next.called).to.equal(false);
+      expect(keptChats.calledOnceWithExactly(ORG, 'agent-x')).to.equal(true);
+      expect(softDelete.calledOnceWithExactly(ORG, 'agent-x', null, undefined, ['c1'])).to.equal(true);
+    });
+
+    it('a purge that cannot tell the kept chats deletes nothing and fails, so it runs again', async () => {
+      keeping(() => Promise.resolve([]), { keptChats: sinon.stub().rejects(new Error('store down')) });
+      const softDelete = withChats(sinon.stub().resolves(1));
+      const next = sinon.stub();
+      await deleteAgentChatsInternal()(
+        { tokenPayload: { orgId: ORG }, params: { agentKey: 'agent-x' } } as any,
+        response(),
+        next,
+      );
+      expect(next.calledOnce).to.equal(true);
+      expect(softDelete.called).to.equal(false);
+    });
   });
 
   it('the internal route refuses a token without an org', async () => {

@@ -734,6 +734,7 @@ class Agent:
         budget = ContextBudget.for_model(
             spec.model.model, context_window=spec.model.context_window,
             reserved_prompt_tokens=count_text_tokens(system_prompt or "") + count_schema_tokens(tool_schemas),
+            reserved_output_tokens=spec.model.reserved_output_tokens,
         )
         try:
             messages = await hooks.dispatch_pre_model(

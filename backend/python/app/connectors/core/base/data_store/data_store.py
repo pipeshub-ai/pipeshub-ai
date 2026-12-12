@@ -172,7 +172,6 @@ class BaseDataStore(ABC):
         connector_id: str,
         status_filters: list[str],
         limit: Optional[int] = None,
-        offset: int = 0,
         record_group_id: Optional[str] = None,
         is_placeholder: Optional[bool] = None,
         after_key: Optional[str] = None,
@@ -243,7 +242,7 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def get_users_by_emails(
-        self, emails: list[str], *, raise_on_error: bool = False, org_id: str | None = None,
+        self, emails: list[str], *, raise_on_error: bool = False, org_id: str,
     ) -> dict[str, User]:
         pass
 
@@ -255,7 +254,9 @@ class BaseDataStore(ABC):
         pass
 
     @abstractmethod
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> Optional[User]:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> Optional[User]:
         pass
 
     @abstractmethod
@@ -480,6 +481,11 @@ class BaseDataStore(ABC):
     async def update_sync_point(self, sync_point_key: str, sync_point_data: dict) -> None:
         pass
 
+    async def update_sync_point_if(self, sync_point_key: str, expected: dict, sync_point_data: dict) -> bool:
+        """Update an existing sync point only if every ``expected`` field still holds its value (``None`` matches a
+        missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
+
     @abstractmethod
     async def get_edges_from_node(
         self, from_node_id: str, edge_collection: str, *, raise_on_error: bool = False,
@@ -578,9 +584,14 @@ class BaseDataStore(ABC):
 
     @abstractmethod
     async def upsert_authenticated_as(
-        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str
+        self, creator_key: str, source_user_key: str, connector_id: str, org_id: str, *, target_collection: str = "users"
     ) -> None:
         """Link the connector creator to the source-account user it authenticated as (one per connector)."""
+        pass
+
+    @abstractmethod
+    async def set_directory_link(self, user_key: str, connector_id: str, email: str, org_id: str) -> None:
+        """The user's only directory link in the connector goes to the one live account with ``email``, or none; other links stay."""
         pass
 
     @abstractmethod

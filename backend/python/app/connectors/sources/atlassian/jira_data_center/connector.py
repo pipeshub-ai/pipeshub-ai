@@ -889,7 +889,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             if self.created_by:
                 try:
-                    creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
                 except Exception as e:
@@ -1603,8 +1603,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
                 if response.status != HttpStatusCode.OK.value:
                     self.logger.warning(
-                        "⚠️ Failed to fetch DC auditing events (HTTP %s): %s",
-                        response.status, response.text(),
+                        "Failed to fetch DC auditing events (HTTP %s)",
+                        response.status,
                     )
                     return None
 
@@ -1963,7 +1963,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                             ),
                         )
                     return users
-                raise Exception(f"Failed to fetch users via /user/list: {response.text()}")
+                raise Exception(f"Failed to fetch users via /user/list: HTTP {response.status}")
 
             payload = self._safe_json_parse(response, "users list")
             if payload is None:
@@ -2042,7 +2042,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                             ),
                         )
                     return users
-                raise Exception(f"Failed to fetch users: {response.text()}")
+                raise Exception(f"Failed to fetch users: HTTP {response.status}")
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
@@ -2443,9 +2443,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
                 if response.status != HttpStatusCode.OK.value:
                     self.logger.warning(
-                        "⚠️ Failed to fetch members for group %s: %s",
+                        "Failed to fetch members for group %s: HTTP %s",
                         group_name,
-                        response.text()[:500],
+                        response.status,
                     )
                     self._note_unread(response.status, ("user_group", group_id))
                     return None
@@ -2506,7 +2506,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             expand=["description", "url", "issueTypes", "lead"],
         )
         if response.status != HttpStatusCode.OK.value:
-            raise Exception(f"Failed to fetch projects: {response.text()}")
+            raise Exception(f"Failed to fetch projects: HTTP {response.status}")
         raw = self._safe_json_parse(response, "project list DC")
         if raw is None:
             raise Exception("Failed to parse project list response")
@@ -3236,7 +3236,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info(f"🔍 JQL Query for {project_key}: {jql}")
+        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         start_at = 0
@@ -3257,7 +3257,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    raise JiraReadError(response.status, f"Failed to fetch issues: {response.text()}")
+                    raise JiraReadError(response.status, f"Failed to fetch issues: HTTP {response.status}")
 
                 issues_batch_response = self._safe_json_parse(response, f"issues fetch for {project_key}")
                 if issues_batch_response is None:
@@ -5448,8 +5448,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         )
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
-                "Failed to fetch issue %s for streaming: HTTP %s — %s",
-                issue_id, response.status, response.text(),
+                "Failed to fetch issue %s for streaming: HTTP %s",
+                issue_id, response.status,
             )
             raise map_source_status(response.status, connector=self.display_name)
 
@@ -5640,12 +5640,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if content_response.status != HttpStatusCode.OK.value:
                 self.logger.warning(
                     "Failed to fetch attachment content for inline media: "
-                    "attachment_id=%s issue_id=%s filename=%s status=%s response=%s",
+                    "attachment_id=%s issue_id=%s filename=%s status=%s",
                     attachment_id,
                     issue_id,
                     filename,
                     content_response.status,
-                    content_response.text()[:500],
                 )
                 return None
 
@@ -6058,7 +6057,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
 
                 if response.status != HttpStatusCode.OK.value:
-                    error_body = response.text()
                     if response.status == HttpStatusCode.NOT_FOUND.value:
                         self.logger.warning(
                             f"Attachment {attachment_id} not found at source "
@@ -6067,12 +6065,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     else:
                         self.logger.error(
                             "Failed to fetch Jira attachment content for stream_record: "
-                            "attachment_id=%s record_id=%s filename=%s status=%s response=%s",
+                            "attachment_id=%s record_id=%s filename=%s status=%s",
                             attachment_id,
                             record.id,
                             filename,
                             response.status,
-                            error_body[:500],
                         )
                     raise map_source_status(response.status, connector=self.display_name)
 

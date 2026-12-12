@@ -271,6 +271,12 @@ export const HARNESS_IGNORED: IgnoredCollection[] = [
     tables: t('workspace_writers'),
   },
   {
+    collection: 'agentJournalRecordRefs',
+    reason:
+      "the journal's record index, rebuilt after the move: the stream counters are carried without their indexed mark, so the deleted-record sweep indexes every stream again",
+    tables: t('journal_record_refs'),
+  },
+  {
     collection: 'agentHarnessProbes',
     reason:
       'the journal durability probe writes one scratch document; PostgreSQL needs none',

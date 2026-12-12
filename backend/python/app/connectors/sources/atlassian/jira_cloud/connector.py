@@ -220,7 +220,6 @@ from app.utils.time_conversion import (
     get_epoch_timestamp_in_ms,
     resolve_zone,
 )
-from app.utils.url_redaction import redact_urls_in_text
 
 # API URLs
 AUTHORIZE_URL = "https://auth.atlassian.com/authorize"
@@ -819,6 +818,22 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
     # ============================================================================
     # Initialization & Configuration
     # ============================================================================
+
+    @classmethod
+    def auth_save_problem(
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+    ) -> str | None:
+        """The site check ``init`` makes for a client that sends credentials to the site URL itself."""
+        if str(auth_config.get("authType") or "").strip().upper() not in ("API_TOKEN", "BASIC_AUTH"):
+            return None
+        site = auth_config.get("baseUrl")
+        if not isinstance(site, str) or not site.strip():
+            return None
+        try:
+            atlassian_cloud_site_root(site)
+        except ValueError as e:
+            return str(e)
+        return None
 
     async def _build_jira_client(self):
         """EE override point: swap to EE JiraClient for org-scoped OAuth inheritance."""
@@ -2045,7 +2060,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Every record of the project is in a chunk; following PARENT_CHILD would also take
             # stories in other, still-synced projects stored under one of its epics.
             result = await self.data_entities_processor.on_records_deleted_cascade(
-                chunk, self.connector_id, cascade_children=False,
+                chunk, self.connector_id, cascade_children=False, include_trashed_roots=True,
             )
             if not isinstance(result, dict) or not result.get("success", True) or result.get("failed_count"):
                 self.logger.warning("Could not delete the records of project %s; retrying next sync: %s", project_key, result)
@@ -2170,7 +2185,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
                 if response.status != HttpStatusCode.OK.value:
                     body = response.text()
-                    self.logger.warning(f"⚠️ Failed to fetch audit records: {body}")
+                    self.logger.warning("Failed to fetch audit records: HTTP %s", response.status)
                     # Only a 403 is a refusal worth telling the admin about. A 401 is an auth/token
                     # failure (reported by the connection/sync-failed notification) and 5xx/429
                     # are transient.
@@ -2770,7 +2785,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                             ),
                         )
                     return users
-                raise Exception(f"Failed to fetch users: {response.text()}")
+                raise Exception(f"Failed to fetch users: HTTP {response.status}")
 
             users_batch = self._safe_json_parse(response, "users fetch")
             if users_batch is None:
@@ -3713,7 +3728,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
 
             if response.status != HttpStatusCode.OK.value:
-                raise Exception(f"Failed to fetch projects: {response.text()}")
+                raise Exception(f"Failed to fetch projects: HTTP {response.status}")
 
             projects_batch = self._safe_json_parse(response, "project search")
             if projects_batch is None:
@@ -4594,7 +4609,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Build final JQL (ORDER BY required for consistent pagination)
         # Add id ASC as secondary sort for stable ordering when timestamps are equal
         jql = " AND ".join(jql_conditions) + " ORDER BY updated ASC, id ASC"
-        self.logger.info(f"🔍 JQL Query for {project_key}: {jql}")
+        self.logger.info("JQL query for %s: %d characters", project_key, len(jql))
 
         page_count = 0
         next_page_token = None
@@ -4631,7 +4646,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     continue
 
                 if response.status != HttpStatusCode.OK.value:
-                    raise JiraReadError(response.status, f"Failed to fetch issues: {response.text()}")
+                    raise JiraReadError(response.status, f"Failed to fetch issues: HTTP {response.status}")
 
                 issues_batch_response = self._safe_json_parse(response, f"issues fetch for {project_key}")
                 if issues_batch_response is None:
@@ -4691,7 +4706,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # PARENT_CHILD or ATTACHMENT edges, so only the files themselves are deleted.
             if delete_ids:
                 result = await self.data_entities_processor.on_records_deleted_cascade(
-                    delete_ids, self.connector_id, cascade_children=False,
+                    delete_ids, self.connector_id, cascade_children=False, include_trashed_roots=True,
                 )
                 if not isinstance(result, dict) or not result.get("success", True) or result.get("failed_count"):
                     # A stale restricted comment left behind would still be read by its old audience: this batch is not
@@ -4801,8 +4816,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
-                "Could not read the Jira field list (HTTP %s); sprints and story points use the last ids read: %s",
-                response.status, redact_urls_in_text(str(response.text())[:300]),
+                "Could not read the Jira field list (HTTP %s); sprints and story points use the last ids read",
+                response.status,
             )
             return
         fields_list = self._safe_json_parse(response, "GET /field")
@@ -6812,8 +6827,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
         if response.status != HttpStatusCode.OK.value:
             self.logger.warning(
-                "Failed to fetch issue %s for streaming: HTTP %s — %s",
-                issue_id, response.status, response.text(),
+                "Failed to fetch issue %s for streaming: HTTP %s",
+                issue_id, response.status,
             )
             raise map_source_status(response.status, connector=self.display_name)
 

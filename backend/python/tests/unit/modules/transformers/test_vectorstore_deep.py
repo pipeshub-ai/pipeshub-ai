@@ -32,6 +32,7 @@ from tests.support.eventually import until
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
@@ -50,7 +51,7 @@ def _make_vectorstore(supports_sparse=False):
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -253,6 +254,55 @@ class TestEmbedDocumentsWithRetry:
                 await vs._embed_documents_with_retry(["hello"], "rec-1")
 
             assert coordinator.paused_services == frozenset({"openAI"})
+        finally:
+            set_default_backpressure_coordinator(None)
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_under_a_batch_timeout_signals_backpressure(self) -> None:
+        """A batch that times out after one of its sends was answered with a 429 still pauses the consumer."""
+        from botocore.exceptions import ClientError
+
+        from app.services.messaging.backpressure import (
+            BackpressureCoordinator,
+            set_default_backpressure_coordinator,
+        )
+
+        # Bedrock's throttle as botocore raises it from a Cohere send.
+        throttle = ClientError(
+            {
+                "Error": {"Code": "ThrottlingException", "Message": "slow down"},
+                "ResponseMetadata": {"HTTPStatusCode": 429, "HTTPHeaders": {"retry-after": "7"}},
+            },
+            "InvokeModel",
+        )
+
+        calls: list[list[str]] = []
+
+        async def hang_after_a_throttle_then_answer(texts: list[str]) -> list[list[float]]:
+            calls.append(texts)
+            if len(calls) > 1:
+                return [[0.1] * 3]
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as cancelled:
+                cancelled.__cause__ = throttle
+                raise
+
+        coordinator = BackpressureCoordinator()
+        set_default_backpressure_coordinator(coordinator)
+        try:
+            vs = _make_vectorstore()
+            vs.embedding_provider = "bedrock"
+            vs.dense_embeddings = MagicMock()
+            vs.dense_embeddings.aembed_documents = hang_after_a_throttle_then_answer
+
+            with patch("app.modules.transformers.vectorstore._REMOTE_EMBEDDING_BATCH_TIMEOUT_S", 0.05), patch(
+                "app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()
+            ):
+                result = await vs._embed_documents_with_retry(["hello"], "rec-1")
+
+            assert result == [[0.1] * 3]
+            assert coordinator.paused_services == frozenset({"bedrock"})
         finally:
             set_default_backpressure_coordinator(None)
 
@@ -1468,7 +1518,7 @@ def _make_vectorstore_p1(supports_sparse=False):
     """Full-featured VectorStore with all async DB calls mocked."""
     from app.modules.transformers.vectorstore import VectorStore
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -1505,7 +1555,8 @@ def _make_vectorstore_p1(supports_sparse=False):
 
     # Dense embeddings pre-configured
     dense = MagicMock()
-    dense.aembed_documents = AsyncMock(return_value=[[0.1] * 1024])
+    # One vector per text, as a provider answers: a short answer is now refused (re-embedded one text at a time).
+    dense.aembed_documents = AsyncMock(side_effect=lambda texts, **_: [[0.1] * 1024 for _ in texts])
     dense.aembed_query = AsyncMock(return_value=[0.1] * 1024)
     vs.dense_embeddings = dense
     vs.embedding_provider = None
@@ -1668,9 +1719,8 @@ class TestOrphanCleanup:
 
         containers = _make_blocks_container(blocks=[], block_groups=[])
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs.index_documents(
                 block_containers=containers,

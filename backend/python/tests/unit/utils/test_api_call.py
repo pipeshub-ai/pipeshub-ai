@@ -288,3 +288,34 @@ class TestRateLimits:
 
         assert session.get.call_count == 1
         assert exc_info.value.retry_after_seconds == 3600.0
+
+
+async def test_a_stream_that_fails_midway_is_an_error_to_the_indexers_download_not_a_partial_body(monkeypatch) -> None:
+    """The connectors service fails a snapshot read at the end of a damaged file, after earlier chunks went out: the response ends without its terminal
+    chunk. The indexing service's download must raise, so nothing is parsed or embedded and the record is not marked indexed."""
+    from aiohttp import web
+
+    from app.utils import api_call
+
+    async def handler(request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await resp.prepare(request)
+        await resp.write(b"first chunk of a file that turns out damaged")
+        request.transport.close()  # what a failed streaming body does: the connection ends with no terminal chunk
+        return resp
+
+    app = web.Application()
+    app.router.add_get("/api/v1/internal/stream/record/r1", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        route = f"http://127.0.0.1:{port}/api/v1/internal/stream/record/r1"
+        for limit in (None, 10_000_000):  # both read paths of the download (whole, and held to a size)
+            with pytest.raises(Exception) as exc:
+                await api_call.make_api_call(route, "t", max_bytes=limit)
+            assert "payload" in type(exc.value).__name__.lower() or "payload" in str(exc.value).lower() or "transfer" in str(exc.value).lower()
+    finally:
+        await runner.cleanup()

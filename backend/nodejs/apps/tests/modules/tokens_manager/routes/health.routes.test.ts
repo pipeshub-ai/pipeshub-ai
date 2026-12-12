@@ -1550,7 +1550,8 @@ describe('tokens_manager/routes/health.routes', () => {
       const pending = pendingRes.json.firstCall.args[0]
       expect(pending.status).to.equal('unhealthy')
       expect(pending.services.publishedSettings).to.equal('unhealthy')
-      expect(pending.services.optional).to.equal('unhealthy')
+      // Not critical: never in GET /services, so no probe or health gate reads it.
+      expect(pending.services.optional).to.equal(undefined)
       expect(pending.details).to.deep.equal({ publishedSettings: 'still publishing' })
       status = 'ok'
       const res = mockRes()
@@ -2131,6 +2132,52 @@ describe('tokens_manager/routes/health.routes', () => {
         expect(jsonArg.services.parsing).to.equal('unknown')
         expect(jsonArg.services.extraction).to.equal('unknown')
       })
+    })
+  })
+
+  describe('GET /services/extra - added checks for an admin', () => {
+    afterEach(() => {
+      clearServiceHealthChecks()
+    })
+
+    function extraRoute() {
+      return router.stack.find(
+        (l: any) => l.route && l.route.path === '/services/extra' && l.route.methods.get,
+      ).route
+    }
+
+    it('authenticates, checks scope and the instance-admin guard before the handler', () => {
+      const stack = extraRoute().stack
+      expect(stack).to.have.length(4)
+      expect(stack[2].handle).to.equal(platformAdminCheck)
+    })
+
+    it('refuses a caller with no account before any check is read', async () => {
+      const view = sinon.stub().returns({ status: 'degraded' })
+      addServiceHealthCheck({ name: 'optional', critical: false, view })
+      const next = sinon.stub()
+      await extraRoute().stack[2].handle({ headers: {} }, { ...mockRes(), setHeader: sinon.stub() }, next)
+      expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+      expect(view.called).to.be.false
+    })
+
+    it('reports each check that is not critical, with its detail, and no critical one', async () => {
+      addServiceHealthCheck({ name: 'optional', critical: false, view: () => ({ status: 'degraded', detail: 'not seen lately' }) })
+      addServiceHealthCheck({ name: 'quiet', critical: false, view: () => ({ status: 'ok' }) })
+      addServiceHealthCheck({ name: 'publishedSettings', critical: true, view: () => ({ status: 'ok' }) })
+      const res = { ...mockRes(), setHeader: sinon.stub() }
+      extraRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        services: { optional: 'unhealthy', quiet: 'healthy' },
+        details: { optional: 'not seen lately' },
+      })
+      expect(res.setHeader.calledWith('Cache-Control', 'no-store')).to.be.true
+    })
+
+    it('answers an empty list when nothing was added', () => {
+      const res = { ...mockRes(), setHeader: sinon.stub() }
+      extraRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(res.json.firstCall.args[0]).to.deep.equal({ services: {} })
     })
   })
 

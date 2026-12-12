@@ -207,7 +207,7 @@ class LLMSkillExtractor(SkillExtractor):
                 continue
 
             name = candidate.get("name", "")
-            if not isinstance(name, str) or not _NAME_RE.match(name):
+            if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
                 errors.append(
                     f"index {idx}: 'name' must be lowercase-kebab-case (got {name!r})"
                 )

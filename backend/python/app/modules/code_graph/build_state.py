@@ -55,6 +55,9 @@ REQUEST_IN_FLIGHT_MS = 60_000
 # A repo whose files are still indexing is asked about again by the request its
 # last file makes; the reconciler only needs to look back now and then.
 _DEFER_MS = 30 * 60_000
+# A repo refused as too large is checked again this long after: the limit is a
+# setting, and the repo shrinks or the setting rises without a request to build.
+_TOO_LARGE_RECHECK_MS = 24 * 3600_000
 _SETTLE_ATTEMPTS = 3
 
 
@@ -102,6 +105,8 @@ class BuildState(NamedTuple):
     last_full_build: int | None = None
     # EDGE_RULES_VERSION of the last full build; another means rebuild in full.
     build_version: str | None = None
+    # The request a build refused as too large was counting: another one since is served without the daily wait.
+    counted_request_id: str | None = None
 
 
 class PendingBuild(NamedTuple):
@@ -209,6 +214,11 @@ def is_due(state: BuildState, now_ms: int) -> bool:
     """
     if not request_is_stale(state, now_ms) or state.outcome == BuildOutcome.FAILED.value:
         return False
+    if state.outcome == BuildOutcome.TOO_LARGE.value and state.counted_request_id is not None \
+            and state.request_id != state.counted_request_id:
+        # Asked again since it was counted (a deletion may have shrunk it): not held to the daily recheck.
+        # By request id, not time: the request's clock is the indexing service's.
+        return True
     return state.next_attempt_at is None or state.next_attempt_at <= now_ms
 
 
@@ -235,6 +245,7 @@ _STATE_FIELDS = (
     "lastEdgeBuildAt", "edgeBuildPending", "edgeBuildRequestedAt", "edgeBuildRequestId",
     "edgeBuildFullRequestId", "edgeBuildStatus", "edgeBuildAttempts", "edgeBuildNextAttemptAt",
     "edgeBuildLastError", "edgeBuildLeaseToken", "lastFullEdgeBuildAt", "edgeBuildVersion",
+    "edgeBuildCountedRequestId",
 )
 
 
@@ -260,6 +271,7 @@ def _state_from_row(row: dict[str, Any]) -> BuildState:
         _str_or_none(row.get("edgeBuildLeaseToken")),
         _ms_or_none(row.get("lastFullEdgeBuildAt")),
         _str_or_none(row.get("edgeBuildVersion")),
+        _str_or_none(row.get("edgeBuildCountedRequestId")),
     )
 
 
@@ -399,12 +411,17 @@ class BuildStateStore:
 
     async def settle_too_large(self, org_id: str, record_group_id: str, *, lease_token: str,
                                start: BuildState, started_at_ms: int, reason: str) -> bool:
-        """The repo is past the size a build may load; retrying would not change that."""
+        """The repo is past the size a build may load. It stays owed and is counted
+        again a day later: cleared, it was never built after the limit was raised
+        until a file of it changed (torvalds/linux)."""
         return await self._settle(org_id, record_group_id, lease_token, lambda now: {
             "edgeBuildStatus": BuildOutcome.TOO_LARGE.value,
-            "edgeBuildPending": still_owed(now, started_at_ms, start.request_id),
-            "edgeBuildNextAttemptAt": None,
+            "edgeBuildPending": True,
+            # A request made while it was counted (a deletion may have shrunk it) is served at once.
+            "edgeBuildNextAttemptAt": None if still_owed(now, started_at_ms, start.request_id)
+            else started_at_ms + _TOO_LARGE_RECHECK_MS,
             "edgeBuildLastError": reason[:500],
+            "edgeBuildCountedRequestId": start.request_id,
         })
 
     # -- internals ---------------------------------------------------------

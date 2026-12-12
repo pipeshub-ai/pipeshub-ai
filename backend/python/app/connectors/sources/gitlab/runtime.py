@@ -15,9 +15,13 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from gitlab.exceptions import GitlabAuthenticationError
@@ -37,7 +41,39 @@ from .constants import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from app.connectors.sources.gitlab.connector import GitLabConnector
+
+
+class CallsStopped(BaseException):
+    """Raised instead of a call made under a ``CallPolicy`` whose ``stop`` gives a reason. A ``BaseException``, as a
+    cancellation is, so the record builders' ``except Exception`` cannot turn it into one failed item and go on."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
+@dataclass(frozen=True)
+class CallPolicy:
+    """Rules for every call made inside ``call_policy``: at most ``timeout`` seconds an attempt, the run's
+    rate-limit mark left alone, and no call once ``stop()`` gives a reason."""
+
+    timeout: float
+    stop: Callable[[], str | None]
+
+
+_CALL_POLICY: ContextVar[CallPolicy | None] = ContextVar("gitlab_call_policy", default=None)
+
+
+@contextmanager
+def call_policy(policy: CallPolicy) -> Iterator[None]:
+    token = _CALL_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _CALL_POLICY.reset(token)
 
 
 class RuntimeHelper:
@@ -260,7 +296,9 @@ class RuntimeHelper:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
 
-    async def _note_rejected_credentials(self, response: GitLabResponse, why: str | None) -> None:
+    async def _note_rejected_credentials(
+        self, response: GitLabResponse, why: str | None, *, flag_rate_limit: bool = True,
+    ) -> None:
         """Mark the run as signed out, once a second call is refused too: one endpoint's 401 is
         not enough to stop a sync. GitLab does not say whether a token was revoked or is wrong."""
         c = self.c
@@ -270,7 +308,8 @@ class RuntimeHelper:
         confirm = await self._execute_gitlab_op(lambda: c.data_source.get_user(), op_label="confirm credentials")
         if confirm.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             # The caller gets the original 401, which does not show the limit that cut the check short.
-            c.run_state.rate_limited = True
+            if flag_rate_limit:
+                c.run_state.rate_limited = True
             return
         if not self._is_auth_error(confirm):
             return
@@ -313,6 +352,12 @@ class RuntimeHelper:
         python-gitlab's per-request timeout; we cannot cancel it.
         """
         budget = timeout if timeout is not None else _GITLAB_OP_DEFAULT_TIMEOUT_SECONDS
+        policy = _CALL_POLICY.get()
+        if policy is not None:          # every attempt: the first, the one after a refresh, the credential check
+            cause = policy.stop()
+            if cause:
+                raise CallsStopped(cause)
+            budget = min(budget, policy.timeout)
         label = op_label or getattr(op, "__name__", "<gitlab op>")
 
         if inspect.iscoroutinefunction(op):
@@ -321,6 +366,10 @@ class RuntimeHelper:
             coro: Awaitable[GitLabResponse] = _async_op()
         else:
             def _invoke_sync_op() -> GitLabResponse:
+                # Checked again where the op starts: it may have waited in the executor's queue past the deadline.
+                cause = policy.stop() if policy is not None else None
+                if cause:
+                    raise CallsStopped(cause)
                 outcome = op()
                 if inspect.isawaitable(outcome):
                     raise RuntimeError(
@@ -328,7 +377,8 @@ class RuntimeHelper:
                     )
                 return outcome  # type: ignore[return-value]
             loop = asyncio.get_running_loop()
-            coro = loop.run_in_executor(self._executor, _invoke_sync_op)
+            # Runs in a copy of this task's context, so a line logged in the worker keeps the bound ids.
+            coro = loop.run_in_executor(self._executor, contextvars.copy_context().run, _invoke_sync_op)
 
         try:
             return await asyncio.wait_for(coro, timeout=budget)
@@ -353,6 +403,7 @@ class RuntimeHelper:
         *,
         timeout: float | None = None,
         op_label: str | None = None,
+        flag_rate_limit: bool = True,
     ) -> GitLabResponse:
         """Run a GitLab data-source op; on a 401-style failure, refresh the OAuth
         token once and retry.
@@ -360,9 +411,14 @@ class RuntimeHelper:
         ``timeout`` applies independently to each attempt — a stuck first call
         that triggers a refresh-and-retry still gets the full budget on retry.
         A 429 marks the run rate-limited, so it sends no notice for what the limit cut off.
+        ``flag_rate_limit=False`` leaves that mark alone: the deleted-item check handles a 429 itself
+        and must not silence the run's notices.
+        Inside ``call_policy`` the mark is left alone, and each attempt keeps the policy's budget and stop rule.
         """
-        response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label)
-        if response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
+        if _CALL_POLICY.get() is not None:
+            flag_rate_limit = False
+        response = await self._call_with_auth_retry(op, timeout=timeout, op_label=op_label, flag_rate_limit=flag_rate_limit)
+        if flag_rate_limit and response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
             self.c.run_state.rate_limited = True
         return response
 
@@ -372,6 +428,7 @@ class RuntimeHelper:
         *,
         timeout: float | None,
         op_label: str | None,
+        flag_rate_limit: bool = True,
     ) -> GitLabResponse:
         token_sent = self._current_token()
         response = await self._execute_gitlab_op(op, timeout=timeout, op_label=op_label)
@@ -385,11 +442,11 @@ class RuntimeHelper:
 
         self.logger.info("GitLab API returned auth error; refreshing OAuth token and retrying once.")
         if not await self.force_refresh_oauth_token():
-            await self._note_rejected_credentials(response, self._cannot_refresh)
+            await self._note_rejected_credentials(response, self._cannot_refresh, flag_rate_limit=flag_rate_limit)
             return response
         response = await self._execute_gitlab_op(op, timeout=timeout, op_label=op_label)
         if self._is_auth_error(response):
-            await self._note_rejected_credentials(response, "also after a token refresh")
+            await self._note_rejected_credentials(response, "also after a token refresh", flag_rate_limit=flag_rate_limit)
         return response
 
     def _current_token(self) -> str | None:
@@ -402,6 +459,7 @@ class RuntimeHelper:
         /,
         *args: Any,
         _gitlab_timeout: float | None = None,
+        _flag_rate_limit: bool = True,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run a synchronous ``GitLabDataSource`` method with OAuth retry on 401.
@@ -409,7 +467,7 @@ class RuntimeHelper:
         ``_gitlab_timeout`` lets callers override the default wall-clock budget
         for a single logical call (e.g. give a large membership sweep more
         headroom than a simple ``get_user`` lookup).  Underscore prefix avoids
-        collision with python-gitlab kwargs.
+        collision with python-gitlab kwargs. ``_flag_rate_limit=False``: see ``call_with_auth_retry``.
         """
         def op() -> GitLabResponse:
             return method(*args, **kwargs)
@@ -418,6 +476,7 @@ class RuntimeHelper:
             op,
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
+            flag_rate_limit=_flag_rate_limit,
         )
 
     async def ds_call_async(
@@ -426,6 +485,7 @@ class RuntimeHelper:
         /,
         *args: Any,
         _gitlab_timeout: float | None = None,
+        _flag_rate_limit: bool = True,
         **kwargs: Any,
     ) -> GitLabResponse:
         """Run an async ``GitLabDataSource`` method (e.g. GraphQL) with OAuth retry."""
@@ -436,6 +496,7 @@ class RuntimeHelper:
             op,
             timeout=_gitlab_timeout,
             op_label=getattr(method, "__name__", None),
+            flag_rate_limit=_flag_rate_limit,
         )
 
     async def paged_list(
@@ -485,7 +546,9 @@ class RuntimeHelper:
         while True:
             try:
                 batch, done, err = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, _drain, paged_iter, progress_every),
+                    loop.run_in_executor(
+                        self._executor, contextvars.copy_context().run, _drain, paged_iter, progress_every
+                    ),
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:

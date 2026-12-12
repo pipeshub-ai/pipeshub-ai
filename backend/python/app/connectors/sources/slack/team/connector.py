@@ -998,109 +998,137 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
         cursor: Optional[str] = None
         synced = skipped = bots_cached = 0
+        unusable: set[str] = set()
         empty_pages = 0
 
-        while True:
-            await self.rate_limiter.acquire(Tier.T2)
-            ds = await self._fresh_datasource()
-            resp = await ds.users_list(limit=PAGE_SIZE_USERS, cursor=cursor)
+        try:
+            while True:
+                await self.rate_limiter.acquire(Tier.T2)
+                ds = await self._fresh_datasource()
+                resp = await ds.users_list(limit=PAGE_SIZE_USERS, cursor=cursor)
 
-            if not resp or not resp.success:
-                await self._fail_if_token_refused(resp)
-                # The workspace_member role is written from these pages: with one
-                # missing it is left out or short, and must not be unlinked as unseen.
-                self._full_sync_read_failed = True
-                self._users_read_failed = True
-                listing.cut(f"users.list failed: {getattr(resp, 'error', 'no response')}")
-                self.logger.error(f"❌ users.list failed: {getattr(resp, 'error', 'no response')}")
-                break
-
-            members = resp.data.get("members") if isinstance(resp.data, dict) else None
-            if not isinstance(members, list):
-                # Not a page of users: it says nothing about whether more follow.
-                self._full_sync_read_failed = True
-                self._users_read_failed = True
-                listing.cut("a user page had no members list")
-                self.logger.error("users.list returned a page with no members list")
-                break
-            if not members:
-                next_cursor = (resp.data.get("response_metadata") or {}).get("next_cursor")
-                empty_pages += 1
-                if next_cursor and next_cursor != cursor and empty_pages <= MAX_EMPTY_USER_PAGES:
-                    # Slack can answer a page with no members and still point further: read on.
-                    cursor = next_cursor
-                    continue
-                if next_cursor:
-                    # It keeps pointing further with nothing on the way: what was read is short, so the
-                    # workspace_member role is left as stored, as on a failed page.
+                if not resp or not resp.success:
+                    await self._fail_if_token_refused(resp)
+                    # The workspace_member role is written from these pages: with one
+                    # missing it is left out or short, and must not be unlinked as unseen.
                     self._full_sync_read_failed = True
                     self._users_read_failed = True
-                    listing.cut("empty user pages that keep pointing further")
-                    self.logger.error("users.list kept answering empty pages that point further")
-                else:
-                    listing.finish()
-                break
-            empty_pages = 0
+                    listing.cut(f"users.list failed: {getattr(resp, 'error', 'no response')}")
+                    self.logger.error(f"❌ users.list failed: {getattr(resp, 'error', 'no response')}")
+                    break
 
-            batch: list[AppUser] = []
-            for m in members:
-                uid = m.get("id")
-                is_bot = bool(m.get("is_bot"))
-                profile = m.get("profile", {}) or {}
-                email = (profile.get("email") or "").strip()
-
-                # Cache display name BEFORE any skip so mentions of users we
-                # won't materialise as AppUsers (no email, deactivated, etc.)
-                # still resolve to a name instead of a raw Slack ID.
-                # `*_normalized` are ASCII-stripped duplicates and add no value.
-                display_name = (
-                    profile.get("real_name")
-                    or profile.get("display_name")
-                    or m.get("name")
-                )
-                if uid and display_name:
-                    self.user_id_to_name_cache[uid] = display_name
-
-                if not email and not is_bot:
-                    self.logger.debug(f"Skipping {m.get('name')}: no email")
-                    skipped += 1
-                    if uid != SLACKBOT_USER_ID:
-                        # A person whose email Slack did not show may be the authenticator.
-                        listing.add_row(None, uid)
-                    continue
-
-                if is_bot:
-                    bots_cached += 1
-                    continue
-
-                # Deactivated and guest accounts are listed members too, though they
-                # get no workspace grants.
-                listing.add_row(email, uid)
-                app_user = self._to_app_user(m)
-                if not app_user:
-                    listing.row_failed(f"member {uid} could not be read")
-                if app_user:
-                    batch.append(app_user)
-                    if m.get("deleted"):
+                members = resp.data.get("members") if isinstance(resp.data, dict) else None
+                if not isinstance(members, list):
+                    # Not a page of users: it says nothing about whether more follow.
+                    self._full_sync_read_failed = True
+                    self._users_read_failed = True
+                    listing.cut("a user page had no members list")
+                    self.logger.error("users.list returned a page with no members list")
+                    break
+                if not members:
+                    next_cursor = (resp.data.get("response_metadata") or {}).get("next_cursor")
+                    empty_pages += 1
+                    if next_cursor and next_cursor != cursor and empty_pages <= MAX_EMPTY_USER_PAGES:
+                        # Slack can answer a page with no members and still point further: read on.
+                        cursor = next_cursor
                         continue
-                    self.user_id_to_email_cache[m["id"]] = email
-                    is_guest = m.get("is_restricted", False) or m.get("is_ultra_restricted", False)
-                    if is_guest:
-                        self._guest_user_ids.add(m["id"])
+                    if next_cursor:
+                        # It keeps pointing further with nothing on the way: what was read is short, so the
+                        # workspace_member role is left as stored, as on a failed page.
+                        self._full_sync_read_failed = True
+                        self._users_read_failed = True
+                        listing.cut("empty user pages that keep pointing further")
+                        self.logger.error("users.list kept answering empty pages that point further")
                     else:
-                        self._non_guest_app_users.append(app_user)
+                        listing.finish()
+                    break
+                empty_pages = 0
 
-            if batch:
-                await self.data_entities_processor.on_new_app_users(batch)
-                synced += len(batch)
+                batch: list[AppUser] = []
+                for m in members:
+                    uid = m.get("id")
+                    is_bot = bool(m.get("is_bot"))
+                    profile = m.get("profile", {}) or {}
+                    email = (profile.get("email") or "").strip()
 
-            cursor = resp.data.get("response_metadata", {}).get("next_cursor", "")
-            if not cursor:
-                listing.finish()
-                break
+                    # Cache display name BEFORE any skip so mentions of users we
+                    # won't materialise as AppUsers (no email, deactivated, etc.)
+                    # still resolve to a name instead of a raw Slack ID.
+                    # `*_normalized` are ASCII-stripped duplicates and add no value.
+                    display_name = (
+                        profile.get("real_name")
+                        or profile.get("display_name")
+                        or m.get("name")
+                    )
+                    if uid and display_name:
+                        self.user_id_to_name_cache[uid] = display_name
+
+                    # users.list "includes both invited users and deleted/deactivated users"
+                    # (https://docs.slack.dev/reference/methods/users.list/). Neither can use Slack, so neither is
+                    # linked, and one linked before is withdrawn below: linked, one sharing an active member's
+                    # address reads as that address changing hands. Reactivated or signed in, the member is linked
+                    # when it is listed again. Checked before the email, which such a member may no longer show.
+                    if m.get("deleted") or m.get("is_invited_user"):
+                        if uid:
+                            unusable.add(uid)
+                        if not is_bot and uid != SLACKBOT_USER_ID:
+                            # Still a listed account: the listing names members whatever their state.
+                            listing.add_row(email or None, uid)
+                        continue
+
+                    if not email and not is_bot:
+                        self.logger.debug(f"Skipping {m.get('name')}: no email")
+                        skipped += 1
+                        if uid != SLACKBOT_USER_ID:
+                            # A person whose email Slack did not show may be the authenticator.
+                            listing.add_row(None, uid)
+                        continue
+
+                    if is_bot:
+                        bots_cached += 1
+                        continue
+
+                    # Guest accounts are listed members too, though they get no workspace grants.
+                    listing.add_row(email, uid)
+                    app_user = self._to_app_user(m)
+                    if not app_user:
+                        listing.row_failed(f"member {uid} could not be read")
+                    if app_user:
+                        batch.append(app_user)
+                        self.user_id_to_email_cache[m["id"]] = email
+                        is_guest = m.get("is_restricted", False) or m.get("is_ultra_restricted", False)
+                        if is_guest:
+                            self._guest_user_ids.add(m["id"])
+                        else:
+                            self._non_guest_app_users.append(app_user)
+
+                if batch:
+                    await self.data_entities_processor.on_new_app_users(batch)
+                    synced += len(batch)
+
+                cursor = resp.data.get("response_metadata", {}).get("next_cursor", "")
+                if not cursor:
+                    listing.finish()
+                    break
+        finally:
+            # Also when linking raised part-way: the members a read page reported unusable are withdrawn all the same.
+            # A short list still withdraws the members its pages reported deactivated or invited: that is stated, not
+            # inferred from absence, and the role rewrite that would also leave them out is skipped on a short list.
+            if unusable:
+                # A failed withdrawal must not stop the role rewrite after it, which already leaves these members out.
+                try:
+                    gone = [
+                        u for u in await self.data_entities_processor.get_app_user_links(self.connector_id)
+                        if u.source_user_id in unusable
+                    ]
+                    if gone:
+                        await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
+                except Exception as e:
+                    self.logger.error(f"Withdrawing deactivated or invited members failed; tried again next sync: {e}",
+                                      exc_info=True)
 
         # After all pages, build the internal-ID cache for fast mention resolution
-        await self._build_user_id_caches()
+        await self._build_user_id_caches(unusable)
 
         self.logger.info(
             f"✅ Users — synced: {synced}, skipped: {skipped}, "
@@ -1140,7 +1168,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             self.logger.error(f"_to_app_user failed for {uid}: {exc}")
             return None
 
-    async def _build_user_id_caches(self) -> None:
+    async def _build_user_id_caches(self, unusable: set[str] = frozenset()) -> None:
         """
         Query the DB for all synced AppUsers and build user_id_to_internal_id_cache.
 
@@ -1156,8 +1184,12 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
             for u in all_users:
                 if u.source_user_id and u.id:
                     self.user_id_to_internal_id_cache[u.source_user_id] = u.id
-                    self._source_id_to_app_user[u.source_user_id] = u
-                    if u.source_user_id not in self.user_id_to_email_cache and u.email and u.is_active is not False:
+                    # ``unusable``: listed deactivated or invited this run, so no grant or group membership goes to
+                    # its stored row. Mentions still resolve through the internal-id cache.
+                    if u.source_user_id not in unusable:
+                        self._source_id_to_app_user[u.source_user_id] = u
+                    if (u.source_user_id not in self.user_id_to_email_cache and u.source_user_id not in unusable
+                            and u.email and u.is_active is not False):
                         self.user_id_to_email_cache[u.source_user_id] = u.email
                     # Populate name cache if not already set
                     if u.source_user_id not in self.user_id_to_name_cache and u.full_name:

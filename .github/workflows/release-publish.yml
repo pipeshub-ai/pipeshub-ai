@@ -116,7 +116,7 @@ jobs:
   build:
     name: Build ${{ matrix.variant }}
     needs: resolve
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
     strategy:
       fail-fast: false
       matrix:
@@ -169,6 +169,15 @@ jobs:
             fi
           done
 
+      # The licence public keys the image trusts (PEM blocks; several while a key is rotated), from the repository
+      # variable. A build argument holds one line, so the PEM lines are joined with spaces. When this is empty the
+      # build fails once the licence is enforced (LICENSE_ENFORCED), and until then builds as before with a warning.
+      - name: Licence public keys
+        id: licence
+        env:
+          KEYS: ${{ vars.PIPESHUB_LICENSE_PUBLIC_KEYS }}
+        run: echo "keys=$(printf '%s' "$KEYS" | tr '\r\n' '  ')" >> "$GITHUB_OUTPUT"
+
       - name: Build and push candidate
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -183,6 +192,8 @@ jobs:
             RUNTIME_BASE_IMAGE=${{ steps.bases.outputs.runtime }}
             APP_VERSION=${{ needs.resolve.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
+            PIPESHUB_LICENSE_PUBLIC_KEYS=${{ steps.licence.outputs.keys }}
+            PIPESHUB_LICENSE_KEYS_REQUIRED=true
           tags: |
             ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.variant == 'slim' && '-slim' || '' }}
           cache-from: type=gha,scope=${{ matrix.variant }}
@@ -196,7 +207,7 @@ jobs:
   build-sandbox:
     name: Build sandbox
     needs: resolve
-    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/volume=200gb
+    runs-on: runs-on=${{ github.run_id }}/runner=8cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=200gb
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -244,11 +255,11 @@ jobs:
           - deploy: slim
             suffix: '-slim'
             arch: amd64
-            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
           - deploy: full
             suffix: ''
             arch: amd64
-            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
           - deploy: slim
             suffix: '-slim'
             arch: arm64
@@ -264,7 +275,7 @@ jobs:
             suffix: '-slim'
             arch: amd64
             graph: arango
-            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+            runner: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -296,6 +307,16 @@ jobs:
             echo "expected ${{ matrix.arch }} — this job would silently re-test the wrong image"
             exit 1
           }
+
+      # The candidate carries Docling's PDF models: every pinned file is present and read-only, and a PDF parses with no
+      # network at all. Before the smoke, so an image without them is never installed.
+      - name: Docling PDF models in the candidate image
+        env:
+          CANDIDATE_IMAGE: ${{ env.IMAGE }}:${{ needs.resolve.outputs.candidate }}${{ matrix.suffix }}
+        run: |
+          set -euo pipefail
+          docker pull "$CANDIDATE_IMAGE"
+          bash deployment/docker-compose/tests/docling_offline_first_parse.sh "$CANDIDATE_IMAGE" image_files offline
 
       - name: First-run smoke against the candidate image
         env:
@@ -719,7 +740,7 @@ jobs:
     name: Offline bundle (${{ matrix.arch }})
     needs: [resolve, sign, promote]
     if: github.ref_type == 'tag' && (vars.RELEASE_SIGNING == 'keyless' || vars.RELEASE_SIGNING == 'key')
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     environment: release-signing
     permissions:
       contents: write

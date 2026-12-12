@@ -37,7 +37,10 @@ import {
   ScheduleReconcileInput,
 } from '../../crawling_manager/services/connector_schedule_orchestrator';
 import { ConnectorSyncBlock } from '../../crawling_manager/utils/schedule_config_mapper';
+import { fetchScheduledConnectorsPage } from '../../crawling_manager/utils/scheduled_connectors_client';
 import { RecordRelationService } from '../../knowledge_base/services/kb.relation.service';
+import { isMcpRelay, relayKey } from '../../../libs/middlewares/mcp-relay';
+import { rewriteGuidance } from '../../mcp/entity.tools';
 import { auditSettingsChange } from '../../configuration_manager/utils/config-audit';
 
 const logger = Logger.getInstance({
@@ -163,12 +166,19 @@ interface ConnectorSnapshot {
   sync: ConnectorSyncBlock | null;
 }
 
-type SnapshotFailure = 'non_2xx' | 'no_envelope' | 'no_type' | 'request_failed';
+type SnapshotFailure =
+  | 'non_2xx'
+  | 'no_envelope'
+  | 'no_type'
+  | 'not_readable'
+  | 'other_org'
+  | 'request_failed';
 
 /**
  * One failed read of the settings a reconcile needs. A read the service refused, or that timed
- * out, already has its WARN call line, so it is DEBUG here; a 2xx without the expected body, or
- * our own bug, has no other line and is ERROR. The connector comes from the request context.
+ * out, already has its WARN call line, and a connector it could not read, or that is gone, its own
+ * line there; so they are DEBUG here. A 2xx without the connector, one of another org, or our own
+ * bug, has no other line and is ERROR. The connector comes from the request context.
  */
 const logSnapshotFailure = (
   reason: SnapshotFailure,
@@ -177,6 +187,7 @@ const logSnapshotFailure = (
   const ours =
     reason === 'no_envelope' ||
     reason === 'no_type' ||
+    reason === 'other_org' ||
     (reason === 'request_failed' && classifyError(fields.error) === 'internal');
   logger[ours ? 'error' : 'debug'](RECONCILE_LOG_MESSAGE, {
     outcome: 'failure',
@@ -186,71 +197,59 @@ const logSnapshotFailure = (
 };
 
 /**
- * Pull the post-mutation snapshot of a connector instance from the Python
- * backend so we can read `isActive`, `type`, and `config.sync` after a
- * toggle/update.
- *
- * We call only GET /connectors/:id/config (etcd config endpoint) because it
- * returns everything we need in a single response:
- *   { success, config: { type, isActive, createdBy, config: { sync, auth, filters } } }
- *
- * Crucially, the `sync` block here is read from etcd — the source of truth for
- * sync strategy. The plain GET /connectors/:id endpoint returns the ArangoDB
- * document whose `config.sync.selectedStrategy` is never updated after creation
- * (the filters-sync endpoint writes only to etcd), so it would silently return
- * the stale initial strategy (e.g. "MANUAL") even after the user changes it.
+ * Read the post-mutation `type`, `isActive`, owner and etcd `sync` block of a connector instance,
+ * through the service-token by-id listing the hourly repair also uses. The caller's own token is
+ * not used: a toggle (connector:sync) or a settings save (connector:write) does not carry
+ * connector:read, and GET /connectors/:id/config, which needs it, also returns credentials.
  */
-/** Timeout (ms) for the background connector snapshot GET used by reconcile. */
+/** Timeout (ms) for the background connector snapshot read used by reconcile. */
 const RECONCILE_SNAPSHOT_TIMEOUT_MS = 10_000;
 
 const fetchConnectorSnapshot = async (
   req: AuthenticatedUserRequest,
   connectorId: string,
   appConfig: AppConfig,
+  orgId: string,
 ): Promise<ConnectorSnapshot | null> => {
   try {
-    const headers = buildProxyHeaders(req);
-
-    const resp = await executeConnectorCommand(
-      `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}/config`,
-      HttpMethod.GET,
-      headers,
-      undefined,
-      // Aborted, not just abandoned: a hung backend must not pile up reads across the retries.
-      { timeoutMs: RECONCILE_SNAPSHOT_TIMEOUT_MS },
+    // Aborted, not just abandoned: a hung backend must not pile up reads across the retries.
+    const { items } = await fetchScheduledConnectorsPage(
+      appConfig,
+      1,
+      [connectorId],
+      RECONCILE_SNAPSHOT_TIMEOUT_MS,
     );
-    if (!resp || resp.statusCode < 200 || resp.statusCode >= 300) {
-      logSnapshotFailure('non_2xx', { status: resp.statusCode });
-      return null;
-    }
-
-    // Response envelope: { success, config: <envelope> }
-    // Envelope fields:   { type, isActive, createdBy, config: { sync, auth, filters } }
-    const data = resp.data as Record<string, any> | null;
-    const envelope = data?.config as Record<string, any> | undefined;
-    if (!envelope || typeof envelope !== 'object') {
+    const item = items.find((i) => i.connectorId === connectorId);
+    if (!item) {
       logSnapshotFailure('no_envelope');
       return null;
     }
-
-    const type = String(envelope.type ?? '');
-    if (!type) {
+    if (item.missing || item.deleting || item.unreadable) {
+      logSnapshotFailure('not_readable');
+      return null;
+    }
+    // The by-id listing reads across every org.
+    if (item.orgId !== orgId) {
+      logSnapshotFailure('other_org');
+      return null;
+    }
+    if (!item.type) {
       logSnapshotFailure('no_type');
       return null;
     }
-
-    // Inner `config` key holds the etcd payload: sync / auth / filters.
-    const etcdConfig = envelope.config as Record<string, any> | undefined;
-    const sync = (etcdConfig?.sync ?? null) as ConnectorSyncBlock | null;
-
     return {
-      type,
-      isActive: !!envelope.isActive,
-      ownerUserId: String(envelope.createdBy ?? req.user?.userId ?? ''),
-      sync,
+      type: item.type,
+      isActive: item.isActive,
+      ownerUserId: String(item.ownerUserId ?? req.user?.userId ?? ''),
+      sync: item.sync ?? null,
     };
   } catch (error) {
-    logSnapshotFailure('request_failed', { error });
+    const status = (error as { status?: unknown } | null)?.status;
+    if (typeof status === 'number') {
+      logSnapshotFailure('non_2xx', { status });
+    } else {
+      logSnapshotFailure('request_failed', { error });
+    }
     return null;
   }
 };
@@ -296,7 +295,12 @@ const fireConnectorScheduleReconcile = (
       let snapshot: ConnectorSnapshot | null = null;
       for (const wait of RECONCILE_RETRY_WAITS_MS) {
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-        snapshot = await fetchConnectorSnapshot(req, connectorId, appConfig);
+        snapshot = await fetchConnectorSnapshot(
+          req,
+          connectorId,
+          appConfig,
+          String(orgId),
+        );
         if (snapshot) break;
       }
       if (!snapshot) {
@@ -1079,13 +1083,17 @@ export const handleOAuthCallback =
 
       // Handle JSON responses with redirect URL
       if (connectorResponse && connectorResponse.data) {
-        const responseData = connectorResponse.data as any;
-        const redirectUrlFromJson = responseData.redirect_url as
-          | string
-          | undefined;
+        const responseData = connectorResponse.data as {
+          redirect_url?: string;
+          success?: boolean;
+          error?: string;
+          error_message?: string;
+        };
+        const redirectUrlFromJson = responseData.redirect_url;
 
         if (redirectUrlFromJson) {
           const result: Record<string, unknown> = { redirectUrl: redirectUrlFromJson };
+          let status = 200;
           if (responseData.success === true) {
             result.success = true;
           } else if (responseData.success === false) {
@@ -1096,8 +1104,15 @@ export const handleOAuthCallback =
             if (responseData.error_message) {
               result.errorMessage = responseData.error_message;
             }
+            // A failed sign-in must not look like a success to monitors and API clients.
+            // `server_error` also covers a provider refusing the code, so it is not answered as a 5xx.
+            status = responseData.error === 'temporarily_unavailable' ? 503 : 400;
+            // The web client reads `message` from error bodies.
+            result.message =
+              responseData.error_message ??
+              'Authentication failed. Please try again or contact your administrator.';
           }
-          res.status(200).json(result);
+          res.status(status).json(result);
           return;
         }
       }
@@ -2024,6 +2039,23 @@ export const getRecordContent =
     }
   };
 
+/**
+ * The `text` of a navigate or lookup answer names the in-product agent's tools. For a call /mcp
+ * relays it is rewritten to the /mcp tool that does the same; a REST caller gets it unchanged.
+ */
+const mcpGuidance = (
+  req: AuthenticatedUserRequest,
+  appConfig: AppConfig,
+): ((data: unknown) => unknown) | undefined =>
+  isMcpRelay(req, relayKey(appConfig.scopedJwtSecret))
+    ? (data) => {
+        const { text } = (data ?? {}) as { text?: unknown };
+        return typeof text === 'string'
+          ? { ...(data as object), text: rewriteGuidance(text, req.query) }
+          : data;
+      }
+    : undefined;
+
 export const navigateKnowledgeGraph =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
@@ -2082,6 +2114,7 @@ export const navigateKnowledgeGraph =
         res,
         'Navigating knowledge graph',
         'Navigation result not found',
+        mcpGuidance(req, appConfig),
       );
     } catch (error: any) {
       const handleError = handleBackendError(error, 'navigate knowledge graph');
@@ -2129,6 +2162,7 @@ export const lookupRecord =
         res,
         'Looking up records',
         'Lookup result not found',
+        mcpGuidance(req, appConfig),
       );
     } catch (error: any) {
       const handleError = handleBackendError(error, 'look up records');

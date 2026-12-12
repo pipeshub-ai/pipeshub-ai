@@ -20,15 +20,30 @@ blocks the event loop.
 from __future__ import annotations
 
 import asyncio
-from typing import List, Optional
+import unicodedata
+from typing import TYPE_CHECKING, List, Optional
 
 from app.services.vector_db.models import SparseVector, to_generic_sparse_vector
 from app.utils.env_utils import hf_hub_offline
 from app.utils.logger import create_logger
+from app.utils.threaded import to_thread_in
+
+if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor
 
 logger = create_logger("sparse_embeddings")
 
 _MODEL_NAME = "Qdrant/bm25"
+
+
+def bm25_form(text: str) -> str:
+    """``text`` as BM25 sees it. In a Private mode it is NFC: BM25 compares tokens as code points, so one word in two
+    Unicode forms (a precomposed Devanagari nukta letter such as U+095B against ज + nukta, a precomposed accent against
+    a combining one) would be two tokens. Cloud keeps the vectors its indexes were built with (a re-index question).
+    """
+    from app.ai_mode.prefetch import private_mode
+
+    return unicodedata.normalize("NFC", text) if private_mode() else text
 
 
 class SparseEmbedder:
@@ -108,21 +123,25 @@ class SparseEmbedder:
         Uses ``query_embed`` for query-optimised BM25 scoring.
         """
         model = await self._ensure_initialized()
+        text = bm25_form(text)
         raw = await asyncio.to_thread(
             lambda: next(iter(model.query_embed(text)))  # type: ignore[attr-defined]
         )
         return to_generic_sparse_vector(raw)
 
-    async def embed_documents(self, texts: List[str]) -> List[SparseVector]:
+    async def embed_documents(self, texts: List[str], *, executor: ThreadPoolExecutor | None = None) -> List[SparseVector]:
         """Embed a list of texts and return generic ``SparseVector`` instances.
 
-        Uses ``embed`` (batched passage embedding).
+        Uses ``embed`` (batched passage embedding). BM25 is pure-Python work that holds the GIL, so a
+        caller with many batches in flight passes a small thread ``executor`` (None: the loop's default one).
+        A process pool is not supported: the model lives in this process and the call is not picklable.
         """
         if not texts:
             return []
         model = await self._ensure_initialized()
-        raw_list = await asyncio.to_thread(
-            lambda: list(model.embed(texts))  # type: ignore[attr-defined]
+        texts = [bm25_form(t) for t in texts]
+        raw_list = await to_thread_in(
+            executor, lambda: list(model.embed(texts))  # type: ignore[attr-defined]
         )
         return [to_generic_sparse_vector(r) for r in raw_list]
 

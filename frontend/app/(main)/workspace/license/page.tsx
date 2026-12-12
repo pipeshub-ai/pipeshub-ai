@@ -1,20 +1,23 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { Trans, useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Badge, Box, Button, Callout, Flex, Heading, Link, Text, TextArea } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useToastStore } from '@/lib/store/toast-store';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { useFrontendPublicUrl } from '@/lib/hooks/use-frontend-public-url';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
 import { SettingsSection } from '@/app/(main)/workspace/components/settings-section';
-import { LicenseApi, licenseErrorReason, procurementLink, PROCUREMENT_PATHS } from './api';
-import type { LicenseStatusView, LicenseView } from './types';
+import { LicenseApi, licenseErrorReason } from './api';
+import type { InstallResult, LicenseStatusView, LicenseView } from './types';
+import { BuyFlow, CheckoutReturn, DevelopmentFlow, SubscriptionPanel, TrialFlow } from './procurement-flows';
 import { installErrorMessage, STATUS_COLOR, statusLabel, typeLabel, upgradeGraceEnd } from './license-text';
+
+/** Where an admin asks for more time on a key: sales can issue one for any term. */
+const SALES_EMAIL = 'sales@pipeshub.com';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -65,7 +68,6 @@ export default function LicensePage() {
   const addToast = useToastStore((s) => s.addToast);
   const isAdmin = useUserStore(selectIsAdmin);
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
-  const publicUrl = useFrontendPublicUrl();
   const fileInput = useRef<HTMLInputElement>(null);
 
   const [view, setView] = useState<LicenseStatusView | null>(null);
@@ -73,6 +75,8 @@ export default function LicensePage() {
   const [keyText, setKeyText] = useState('');
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  // Set by the subscription panel: the key whose subscription it read as ended, so Buy can come back in that key's grace.
+  const [endedLicenseId, setEndedLicenseId] = useState<string | null>(null);
   // Bumped by every edit and file pick, so a file read that finishes late never replaces newer input.
   const inputGeneration = useRef(0);
 
@@ -80,18 +84,48 @@ export default function LicensePage() {
     if (isProfileInitialized && isAdmin === false) router.replace('/workspace/general');
   }, [isProfileInitialized, isAdmin, router]);
 
+  // Bumped by every status read and install, so only the newest answer is shown.
+  const shown = useRef(0);
+  // Installs answered on this page: two can answer out of order.
+  const installs = useRef(0);
   const load = useCallback(async () => {
+    const asked = ++shown.current;
     try {
-      setView(await LicenseApi.getStatus());
+      const status = await LicenseApi.getStatus();
+      if (asked !== shown.current) return;
+      setView(status);
       setLoadFailed(false);
     } catch {
-      setLoadFailed(true);
+      if (asked === shown.current) setLoadFailed(true);
     }
   }, []);
 
   useEffect(() => {
     if (isProfileInitialized && isAdmin === true) void load();
   }, [isProfileInitialized, isAdmin, load]);
+
+  // The banners, connector notices and the plan named in the sidebar and General settings change with the key.
+  const keyChanged = () => {
+    revalidateSwrNamespace(SWR_NS.licenseNotice);
+    revalidateSwrNamespace(SWR_NS.licenseStatus);
+  };
+
+  const installed = (result: InstallResult, title: string) => {
+    shown.current += 1;
+    setView(result.status);
+    // A key is in: a first load that failed no longer applies.
+    setLoadFailed(false);
+    // From the second install on, an earlier one may have answered last: ask the server what is in force now.
+    if (++installs.current > 1) void load();
+    keyChanged();
+    addToast({ variant: 'success', title });
+  };
+
+  // Reading the subscription installed a newer key (a renewal or a seat change made elsewhere).
+  const renewed = () => {
+    void load();
+    keyChanged();
+  };
 
   const install = async () => {
     setInstallError(null);
@@ -105,17 +139,11 @@ export default function LicensePage() {
     setInstalling(true);
     try {
       const result = await LicenseApi.install(parsed);
-      setView(result.status);
-      setLoadFailed(false);
       setKeyText('');
-      // The banners and connector notices change with the key.
-      revalidateSwrNamespace(SWR_NS.licenseNotice);
-      addToast({
-        variant: 'success',
-        title: result.alreadyInstalled
-          ? t('workspace.license.toasts.alreadyInstalled')
-          : t('workspace.license.toasts.installed'),
-      });
+      installed(
+        result,
+        result.alreadyInstalled ? t('workspace.license.toasts.alreadyInstalled') : t('workspace.license.toasts.installed'),
+      );
     } catch (error) {
       setInstallError(
         installErrorMessage(t, licenseErrorReason(error), (error as { message?: string })?.message ?? ''),
@@ -155,8 +183,13 @@ export default function LicensePage() {
   const inForce = !!view && (view.status === 'active' || view.status === 'expiring' || view.status === 'grace');
   // No key in force and none waiting to start: none installed, or the last one ended.
   const noKey = !!view && !inForce && !view.upcoming;
+  // A trial is for an install that has never had a key: none valid, none ignored.
+  const neverHadKey = !!view && view.status === 'none' && !view.license && !view.upcoming && view.ignored === 0;
   const keyLacksSync = inForce && !view.license?.features.includes('permissionSync');
-  const address = publicUrl ?? undefined;
+  // A purchased key, in force or lapsed: its subscription can still be read, changed or settled.
+  const purchased = view?.license?.type === 'pro';
+  // A development key is one-time, and never for an install that has paid (a production install): billing refuses both.
+  const noDevelopmentKey = !!view?.hadDevelopmentKey || !!view?.hadPurchasedKey;
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
@@ -193,6 +226,8 @@ export default function LicensePage() {
             </Callout.Root>
           )}
 
+          <CheckoutReturn onInstalled={installed} />
+
           {view && (
             <SettingsSection
               title={t('workspace.license.statusTitle')}
@@ -213,8 +248,33 @@ export default function LicensePage() {
               {!view.permissionSync && (
                 <Text size="1" style={{ color: 'var(--slate-11)' }}>{t('workspace.license.notEnforced')}</Text>
               )}
+              {(view.status === 'expiring' || view.status === 'grace' || view.status === 'expired') && (
+                <Text size="2" style={{ color: 'var(--slate-11)' }}>
+                  <Trans
+                    i18nKey="workspace.license.needMoreTime"
+                    values={{ email: SALES_EMAIL }}
+                    components={{ mail: <Link href={`mailto:${SALES_EMAIL}`} /> }}
+                  />
+                </Text>
+              )}
             </SettingsSection>
           )}
+
+          {purchased && (
+            <SubscriptionPanel
+              key={view?.license?.licenseId}
+              onInstalled={installed}
+              onKeyUpdated={renewed}
+              onEnded={(ended) => setEndedLicenseId(ended ? (view?.license?.licenseId ?? null) : null)}
+            />
+          )}
+
+          {neverHadKey && <TrialFlow onInstalled={installed} />}
+
+          {/* Hidden while a bought key runs; back in its grace once the subscription is read as ended, not while it may renew. */}
+          {view && !(inForce && purchased && !(view.status === 'grace' && !!view.license && endedLicenseId === view.license.licenseId)) && <BuyFlow />}
+
+          {view && !noDevelopmentKey && <DevelopmentFlow onInstalled={installed} />}
 
           <SettingsSection title={t('workspace.license.installTitle')} description={t('workspace.license.installDescription')}>
             <Flex direction="column" gap="3">
@@ -254,24 +314,6 @@ export default function LicensePage() {
               </Flex>
             </Flex>
           </SettingsSection>
-
-          <Flex gap="4" wrap="wrap">
-            {noKey && (
-              <Link href={procurementLink(PROCUREMENT_PATHS.trial, { url: address })} target="_blank" rel="noopener noreferrer" size="2">
-                {t('workspace.license.getTrial')}
-              </Link>
-            )}
-            {graceEnd && (
-              <Link
-                href={procurementLink(PROCUREMENT_PATHS.extension, { url: address, graceEndsAt: graceEnd })}
-                target="_blank"
-                rel="noopener noreferrer"
-                size="2"
-              >
-                {t('workspace.license.requestExtension')}
-              </Link>
-            )}
-          </Flex>
         </Flex>
       </SettingsPageContainer>
     </Box>
