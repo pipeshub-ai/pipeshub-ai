@@ -277,7 +277,7 @@ async def test_a_long_flattened_listing_costs_one_page_query_per_page(w, monkeyp
     monkeypatch.setattr(w.g, "get_knowledge_hub_connector_page_v3", counted)
     items, pages, _ = await nodes(w, w.app, "app", flattened=True, depth=3, limit=1000)
     assert pages > 3 and len(items) > 6000, (pages, len(items))
-    assert len(calls) <= 2 * pages, (len(calls), pages)
+    assert pages <= len(calls) <= 2 * pages, (len(calls), pages)      # both sides: a hook that never fires would pass an upper bound alone
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
