@@ -15,6 +15,7 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -376,7 +377,8 @@ class RuntimeHelper:
                     )
                 return outcome  # type: ignore[return-value]
             loop = asyncio.get_running_loop()
-            coro = loop.run_in_executor(self._executor, _invoke_sync_op)
+            # Runs in a copy of this task's context, so a line logged in the worker keeps the bound ids.
+            coro = loop.run_in_executor(self._executor, contextvars.copy_context().run, _invoke_sync_op)
 
         try:
             return await asyncio.wait_for(coro, timeout=budget)
@@ -544,7 +546,9 @@ class RuntimeHelper:
         while True:
             try:
                 batch, done, err = await asyncio.wait_for(
-                    loop.run_in_executor(self._executor, _drain, paged_iter, progress_every),
+                    loop.run_in_executor(
+                        self._executor, contextvars.copy_context().run, _drain, paged_iter, progress_every
+                    ),
                     timeout=_GITLAB_PAGE_BATCH_TIMEOUT_SECONDS,
                 )
             except asyncio.TimeoutError:

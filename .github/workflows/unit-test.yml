@@ -213,7 +213,8 @@ jobs:
     name: python-unit (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.python_unit == 'true'
-    runs-on: ubuntu-latest
+    # Pinned: the OCR memory-limit step relies on this image's systemd scopes and swap set-up.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       # One fixed place for the fastembed model files, so the cache step, the
@@ -504,13 +505,29 @@ jobs:
           PIPESHUB_REQUIRE_OCR_TOOLS: '1'
         run: |
           pytest -p no:cacheprovider tests/unit/modules/ocr/real_tools --timeout=600 --junitxml=junit-ocr.xml
-          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 74 \
+          python3 ../../scripts/assert_no_skips.py junit-ocr.xml --min-tests 82 \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_real_tools=12' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_scripts_real=36' \
-            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=12' \
+            --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_engines_real=20' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_hindi_real=6' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_view_real_tools=1' \
             --expect-suite 'tests.unit.modules.ocr.real_tools.test_ocr_images_real=7'
+
+      # Bomb pages among scans through the whole OCR path inside a real 1.5 GB memory limit (a systemd scope), with
+      # an engine reading: nothing may be killed for memory. Without the limit these could not fail.
+      - name: OCR under a memory limit
+        if: ${{ matrix.shard == 'modules' }}
+        working-directory: backend/python
+        run: |
+          python -m tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit "$RUNNER_TEMP/ocr-memory-docs"
+          # A systemd scope (MemoryMax, no swap) as this user; the script refuses to run unless the limit, the swap
+          # cap and the uid hold inside it, and the kernel kills an allocation past the limit first.
+          PIPESHUB_OCR_MEMORY_LIMIT_MB=1500 PIPESHUB_OCR_MEMORY_DOCS="$RUNNER_TEMP/ocr-memory-docs" \
+            PIPESHUB_REQUIRE_OCR_TOOLS=1 ../../scripts/run_in_memory_limit.sh 1500 \
+            python -m pytest --noconftest -p no:cacheprovider tests/unit/modules/ocr/memory_limit \
+            --timeout=1200 --junitxml=junit-ocr-memory.xml
+          python3 ../../scripts/assert_no_skips.py junit-ocr-memory.xml --min-tests 10 \
+            --expect-suite 'tests.unit.modules.ocr.memory_limit.test_ocr_under_a_memory_limit=10'
 
       # upload-artifact skips dotfiles unless told otherwise, and every coverage
       # data file is one. Not named python-coverage-report-*: weekly-coverage.yml

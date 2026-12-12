@@ -173,3 +173,20 @@ async def test_a_failed_write_after_the_delete_propagates_and_is_reported(caplog
     groups = [SimpleNamespace(file_change_metadata=CHANGES[0])]
     assert await link_changed_files(processor, PR, groups, _ext) is None
     assert "Could not link pull request pr-1" in caplog.text
+
+
+async def test_files_a_connector_left_out_of_its_blocks_are_still_linked() -> None:
+    from app.connectors.core.base.data_processor.pr_links import (
+        Linked,
+        link_changed_files,
+    )
+    from app.models.blocks import BlockGroup, GroupSubType, GroupType
+
+    processor = MagicMock()
+    processor.on_pr_file_changes = AsyncMock(return_value=Linked(3, 0))
+    groups = [BlockGroup(index=0, type=GroupType.TEXT_SECTION, sub_type=GroupSubType.PR_FILE_CHANGE, data="x",
+                         file_change_metadata=CHANGES[0])]
+
+    await link_changed_files(processor, PR, groups, _ext, also_changed=CHANGES[1:])
+
+    assert list(processor.on_pr_file_changes.await_args.args[1]) == list(CHANGES)

@@ -177,6 +177,7 @@ class SeenRequest:
     headers: dict[str, str]
     body: bytes
     host: str = ""
+    thread: str = ""        # name of the thread that made the request ("gitlab-*" = the connector's worker pool)
 
     @property
     def token(self) -> str | None:
@@ -363,7 +364,8 @@ class FakeGitLab:
                 params["iids"] = ",".join(parsed["iids[]"])  # an array parameter arrives repeated; handlers read the joined list
             segs = [unquote(s) for s in raw_path.split("/") if s]
             path = "/" + "/".join(segs)
-            seen = SeenRequest(method.upper(), path, params, {k.lower(): v for k, v in headers.items()}, body or b"", host)
+            seen = SeenRequest(method.upper(), path, params, {k.lower(): v for k, v in headers.items()}, body or b"", host,
+                               threading.current_thread().name)
             self.requests.append(seen)
             for fault in self._faults:
                 if fault.method != seen.method or not fault.pattern.search(path):
@@ -615,6 +617,8 @@ class FakeGitLab:
             return self._offset_page(project.notes.get((kind, iid), []), req, raw_path)
         if tail[2] == "changes":
             return _json({**_public(item), "changes": item["_changes"]})
+        if tail[2] == "diffs":
+            return self._offset_page(item["_changes"], req, raw_path)
         if tail[2] == "commits":
             return self._offset_page(item["_commits"], req, raw_path)
         return _not_found()
