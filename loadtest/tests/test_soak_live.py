@@ -17,6 +17,7 @@ Every planted process is one the agent labels (a `python -m app.<service>_main` 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -187,7 +188,16 @@ def test_planted_faults(stack, tmp_path: Path) -> None:
     mains = sorted(
         (p.service, k[1], len(p.rows)) for k, p in soak_report.load(out).procs.items() if p.container == n4 and p.main
     )
+    seen_rows: dict = {}
+    for line in (out / "samples.jsonl").read_text().splitlines():
+        row = json.loads(line)
+        if row.get("container") == n4:
+            key = row["type"] + (
+                ":" + str(row.get("reason", row.get("line", "")))[:80] if row["type"] in ("gap", "agent_stderr") else ""
+            )
+            seen_rows[key] = seen_rows.get(key, 0) + 1
     assert by_name["restarts"].status == "fail" and "parsing" in by_name["restarts"].detail, (
+        f"rows from the planted container by type: {seen_rows}",
         by_name["restarts"].detail,
         f"mains seen in the planted container (service, pid, rows): {mains}",
     )
