@@ -3,7 +3,8 @@
 The graph keeps only metadata (path, document id, size, sha256, content type; see
 `graph_store.py`). A changed file is a new document, so every version of a skill keeps
 reading the documents it named. Documents are purged only when the versions that name
-them are erased.
+them are erased. A stored file whose content a built-in pack ships is read from the pack instead (`bundled_files.py`),
+so built-in skills do not depend on what storage holds (local storage keeps files on one replica's own disk).
 
 One `SkillResourceBlobs` per process, set at start-up (`configure_skill_resource_blobs`)
 by each service that reads or writes skills: the stores are built in many places that
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import posixpath
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
@@ -42,6 +44,8 @@ logger = logging.getLogger(__name__)
 # A resource written as text: read back as `str`. Anything else is read back as bytes.
 TEXT_CONTENT_TYPE = "text/plain; charset=utf-8"
 _FETCH_CONCURRENCY = 8
+# Whether the files `fetch_many` reads are a seeded built-in's, for the not-found line (`StorageSkillResourceBlobs.get`).
+_reading_builtin: ContextVar[bool] = ContextVar("skill_files_reading_builtin", default=False)
 
 
 class SkillResourcesUnavailable(Exception):
@@ -112,6 +116,7 @@ class StorageSkillResourceBlobs:
         from app.modules.transformers.blob_storage import BlobStorage
 
         self._blobs = BlobStorage(logger, config_service)
+        self._config_service = config_service
 
     async def put(self, org_id: str, skill_key: str, path: str, data: bytes, content_type: str) -> str:
         # Stored under a name of its own, not the skill's path: the storage service admits only the extensions it
@@ -132,14 +137,39 @@ class StorageSkillResourceBlobs:
         try:
             return await self._blobs.read_binary_from_storage(org_id, document_id)
         except StorageDocumentNotFoundError as exc:
-            # Named here: the caller's error says only that a file is damaged, and it must be found to be fixed.
-            logger.warning("skill file document %s of org %s is gone from storage", document_id, org_id)
+            # Named here: the caller's error says only that a file is damaged, and it must be found to be fixed. On
+            # local storage the usual cause is the disk itself: another replica stored the file, or the disk was not
+            # kept across a restart. The line says so; the fix is shared storage (S3, Azure) or one replica on a
+            # persistent volume, then uploading the file again.
+            storage_type = await self._storage_type()
+            logger.warning(
+                "skill_file.gone_from_storage",
+                extra={
+                    "document_id": document_id, "org_id": org_id, "storage_type": storage_type,
+                    "likely_cause": "local_storage_not_shared_or_not_persistent" if storage_type == "local" else None,
+                    # A built-in's file is served from its pack unless an older pack shipped it (an org edited the
+                    # built-in before an upgrade): then resetting the built-in brings the current files back.
+                    "builtin": _reading_builtin.get(),
+                },
+            )
             raise SkillResourcesDamaged("a skill file is gone from storage") from exc
         except Exception as exc:
             raise SkillResourcesUnavailable("a skill file could not be read from storage") from exc
 
     async def purge(self, org_id: str, document_id: str) -> None:
         await self._blobs.purge_document(org_id, document_id)
+
+    async def _storage_type(self) -> str | None:
+        """The configured storage type, for the not-found line only: None when the setting can't be read."""
+        from app.config.constants.service import config_node_constants
+
+        try:
+            storage = await self._config_service.get_config(config_node_constants.STORAGE.value, use_cache=True)
+        except Exception:
+            return None
+        # No type saved means local, as the storage service and `BlobStorage` read it.
+        value = storage.get("storageType") if isinstance(storage, dict) else None
+        return value if isinstance(value, str) and value else "local"
 
 
 _blobs: SkillResourceBlobs | None = None
@@ -156,10 +186,22 @@ def skill_resource_blobs() -> SkillResourceBlobs:
     return _blobs
 
 
-async def fetch_many(org_id: str, document_ids: Mapping[str, str]) -> dict[str, bytes]:
-    """``{path: document_id}`` -> ``{path: bytes}``, a few reads at a time."""
+async def fetch_many(
+    org_id: str, document_ids: Mapping[str, str], digests: Mapping[str, str] | None = None, *, builtin: bool = False,
+) -> dict[str, bytes]:
+    """``{path: document_id}`` -> ``{path: bytes}``, a few reads at a time. A path whose ``digests`` entry (the sha256
+    stored for it) is the digest of a file a built-in pack ships is served from the pack, not from storage
+    (`bundled_files`): a built-in skill then works whatever blob storage holds. Callers still check every file
+    against its stored hash. ``builtin`` says the files are a seeded built-in's, for the not-found line."""
     if not document_ids:
         return {}
+    from app.agents.agent_loop.skills.bundled_files import bundled_files
+
+    shipped = await bundled_files() if digests else {}
+    found = {p: shipped[d] for p in document_ids if (d := (digests or {}).get(p)) is not None and d in shipped}
+    paths = [p for p in document_ids if p not in found]
+    if not paths:
+        return found
     blobs = skill_resource_blobs()
     gate = asyncio.Semaphore(_FETCH_CONCURRENCY)
 
@@ -167,9 +209,12 @@ async def fetch_many(org_id: str, document_ids: Mapping[str, str]) -> dict[str, 
         async with gate:
             return await blobs.get(org_id, document_id)
 
-    paths = list(document_ids)
-    contents = await asyncio.gather(*(one(document_ids[p]) for p in paths))
-    return dict(zip(paths, contents, strict=True))
+    token = _reading_builtin.set(builtin)  # the reads below run in tasks, which copy it
+    try:
+        contents = await asyncio.gather(*(one(document_ids[p]) for p in paths))
+    finally:
+        _reading_builtin.reset(token)
+    return {**found, **dict(zip(paths, contents, strict=True))}
 
 
 async def purge_many(org_id: str, document_ids: Iterable[str]) -> None:
