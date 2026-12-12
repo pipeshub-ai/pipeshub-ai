@@ -262,6 +262,11 @@ def test_a_module_is_unparsed_once_however_many_constants_its_statements_name(tm
 @pytest.mark.parametrize("name", ["parameter_every_caller_passes_a_constant", "a_same_named_method_of_another_class_is_no_call"])
 @pytest.mark.parametrize("shift", [1, 40])
 def test_a_pure_line_shift_does_not_change_the_verdict(name: str, shift: int, tmp_path: Path) -> None:
-    assert _violations_of("\n" * shift + CLOSED[name], tmp_path) == _violations_of(CLOSED[name], tmp_path) == []
+    def verdict(source: str, where: str) -> bool:
+        folder = tmp_path / where
+        folder.mkdir()
+        return bool(_violations_of(source, folder))
+
+    assert not verdict("\n" * shift + CLOSED[name], "closed-shifted") and not verdict(CLOSED[name], "closed")
     grown = GROWING["a_caller_passes_a_value"]
-    assert bool(_violations_of("\n" * shift + grown, tmp_path)) is bool(_violations_of(grown, tmp_path)) is True
+    assert verdict("\n" * shift + grown, "grown-shifted") and verdict(grown, "grown")
