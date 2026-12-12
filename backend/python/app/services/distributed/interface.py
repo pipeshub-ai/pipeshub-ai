@@ -138,7 +138,7 @@ class IRetryTracker(ABC):
         tracker weights them by the company the record kept when the process died (``attempt_charge``)."""
         return await self.unfinished_attempts(work_key) * ATTEMPT_UNIT
 
-    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+    async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
         """Mark an attempt at *work_key* as started by the process *epoch*; returns ``unfinished_score`` before it.
 
         The tracker remembers which records each epoch is running, so that a crash is charged by who was running when the
@@ -146,6 +146,6 @@ class IRetryTracker(ABC):
         """
         return await self.start_attempt(work_key) * ATTEMPT_UNIT
 
-    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         """Mark the attempt ``start_charged_attempt`` began as finished; the epoch is no longer running it."""
         await self.finish_attempt(work_key, settled=settled)

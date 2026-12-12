@@ -33,7 +33,6 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
-from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging import record_budget
 from app.services.messaging.backpressure import BackpressureEpisode
@@ -3642,6 +3641,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         message_id = f"{topic}-{partition}-{offset}"
 
         suspect_held = False
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         # Set once settlement starts: what it raises is already noted, so it propagates and is never settled again.
@@ -3814,11 +3814,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             # for a permit or for its lease was not its doing.
             # What a crash charges it is settled when the next process meets the attempt: by who this process was running
             # when it died, not by who was running when this record started.
-            unfinished = await concurrency.start_charged_attempt(self, record_lock_id)
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
             if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
-                earlier = max(1, unfinished // ATTEMPT_UNIT)
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
                     f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
@@ -4206,7 +4208,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 # a crash leaves it counted.
                 if attempt_started:
                     await concurrency.finish_charged_attempt(
-                        self, record_lock_id, settled=success or abandoned
+                        self, record_lock_id, settled=success or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that

@@ -698,7 +698,7 @@ class _GatedTracker:
         self.entered, self.gate = asyncio.Event(), asyncio.Event()
         self.finished: list[tuple[str, bool]] = []
 
-    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         self.entered.set()
         await self.gate.wait()
         self.finished.append((work_key, settled))

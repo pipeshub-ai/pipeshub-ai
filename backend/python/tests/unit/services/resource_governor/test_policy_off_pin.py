@@ -130,7 +130,7 @@ EDITED = {
         # Crash bookkeeping, no gate, permit or memory charge: an attempt's unfinished count is read and written through its process's
         # epoch (``unfinished_score``, ``start_charged_attempt``, ``finish_charged_attempt``) in place of the three plain wrappers
         # (``unfinished_attempts``, ``start_attempt``, ``finish_attempt``), and a crash is charged by the records that process was running.
-        "unfinished_attempts", "start_attempt", "unfinished_score", "start_charged_attempt", "finish_charged_attempt", "_finish_charged_attempt",
+        "start_attempt", "unfinished_score", "new_attempt_token", "start_charged_attempt", "finish_charged_attempt", "_finish_charged_attempt",
         "process_epoch", "class _Epoch", "_Epoch.pid", "_Epoch.name", "_Epoch:Expr", "assign:UNFINISHED_LIMIT",
         # A wait for capacity wrapped by a reader's own error is found again at the handler boundary and handed back,
         # not failed as a bad file: a read of an exception's cause chain, and the existing wording as a name. No gate,

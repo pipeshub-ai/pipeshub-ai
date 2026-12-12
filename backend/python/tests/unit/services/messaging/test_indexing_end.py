@@ -88,10 +88,10 @@ class _Tracker(_Counts):
     async def unfinished_score(self, work_key: str) -> int:
         return 0
 
-    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+    async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
         return 0
 
-    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str) -> None:
+    async def finish_charged_attempt(self, work_key: str, *, settled: bool, epoch: str, token: str = "") -> None:
         return None
 
 
@@ -837,7 +837,7 @@ class _CrashLooping(_ChargeCounter):
     async def start_attempt(self, work_key: str) -> int:
         return concurrency.MAX_UNFINISHED_ATTEMPTS
 
-    async def start_charged_attempt(self, work_key: str, epoch: str) -> int:
+    async def start_charged_attempt(self, work_key: str, epoch: str, token: str = "") -> int:
         return concurrency.UNFINISHED_LIMIT
 
 

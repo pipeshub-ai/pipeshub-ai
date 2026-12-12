@@ -112,7 +112,7 @@ class TestCharge:
         await tracker.start_charged_attempt("r1", "p1")
         await tracker.finish_charged_attempt("r1", settled=False, epoch="p1")
         assert await tracker.unfinished_score("r1") == before
-        assert await tracker._client().scard(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
+        assert await tracker._client().hlen(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
         await tracker.finish_charged_attempt("r1", settled=True, epoch="p1")
         assert await tracker.unfinished_score("r1") == 0
 
@@ -248,6 +248,7 @@ class TestTrackerContract:
         assert await concurrency.start_charged_attempt(host, "k") == 0
 
     def test_a_forked_process_is_another_epoch(self, monkeypatch) -> None:
+        monkeypatch.setattr(concurrency._Epoch, "pid", None)  # restored with the test: no epoch leaks into the next one
         first = concurrency.process_epoch()
         assert concurrency.process_epoch() == first
         monkeypatch.setattr(concurrency.os, "getpid", lambda: -1)
@@ -294,7 +295,7 @@ class TestRedisConsumer:
 
         await asyncio.gather(*(consumer._process_message_wrapper("t", f"{i}-0", _fields(f"f{i}")) for i in range(3)))
 
-        assert await tracker._client().scard(tracker._build_key(epoch, prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
+        assert await tracker._client().hlen(tracker._build_key(epoch, prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
         assert [await tracker.unfinished_score(f"f{i}") for i in range(3)] == [0, 0, 0]
 
 
@@ -323,15 +324,74 @@ class TestKafkaConsumer:
 
 
 class TestCompanyOutlivesItsEntry:
-    async def test_the_set_of_a_dead_process_lives_as_long_as_an_entry_that_names_it(self) -> None:
+    async def test_the_set_of_a_dead_process_lives_as_long_as_an_entry_that_names_it(self, tracker) -> None:
         """QA-S3P-12: a record's hash is refreshed by every later attempt, so an older process's running set must be too, or the
-        crash that process left is charged as if the record had been alone."""
-        tracker = RetryManager(LOGGER, redis_client=FakeRedis(), ttl_seconds=2)
+        crash that process left is charged as if the record had been alone. The time is the key's own TTL, not a wait."""
         for record in ("r", "a", "b", "c", "d", "e"):
             await tracker.start_charged_attempt(record, "p1")  # p1 dies with six records running
-        await asyncio.sleep(1.2)
-        await tracker.start_charged_attempt("r", "p2")  # refreshes r's entries (p2 dies too, alone)
-        await asyncio.sleep(1.2)  # p1's own keys (last written 2.4 s ago) are gone; r's hash and the set it names are not
-        assert await tracker._client().exists(tracker._build_key("a", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX)) == 0
-        assert await tracker._client().scard(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 6
+        running = tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)
+        await tracker._client().expire(running, 5)  # the day has almost passed for p1's own keys
+        await tracker.start_charged_attempt("r", "p2")  # a later attempt of r refreshes its hash, and the sets it names
+        assert await tracker._client().ttl(running) > 5
         assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + attempt_charge(0, first=False)
+
+
+class TestReviewPoints:
+    async def test_the_epoch_after_an_unmatched_legacy_attempt_is_charged_at_the_later_floor(self, tracker) -> None:
+        await tracker.start_attempt("r1")  # an image without epochs: one unfinished attempt, no entry
+        for crash in range(2):
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+        assert await tracker.unfinished_score("r1") == ATTEMPT_UNIT + 2 * LATER_CHARGE_FLOOR == LIMIT
+
+    async def test_epochs_are_ordered_by_the_records_own_sequence_not_by_a_clock(self, tracker, monkeypatch) -> None:
+        """Company sizes 6, 1, 6 charge 1200 + 6000 + 3000 whatever the writers' clocks said (a failover to a host with an earlier
+        clock must not put the solo crash first)."""
+        import itertools
+        import time as time_module
+
+        clock = itertools.count(0, -1000)  # every writer reads an earlier time than the one before it
+        monkeypatch.setattr(time_module, "time", lambda: 1_000_000.0 + next(clock))
+        await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p0")
+        await _die_running(tracker, ["r"], "p1")
+        await _die_running(tracker, ["r", "a", "b", "c", "d", "e"], "p2")
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + ATTEMPT_UNIT + LATER_CHARGE_FLOOR
+
+    async def test_an_old_finish_does_not_take_back_a_newer_attempts_entries(self, tracker) -> None:
+        """Distributed concurrency off: a delivery of the same record starts in the same epoch while the previous one is still
+        cleaning up. The old finish compares its token and leaves the newer registration and the newer count alone."""
+        await tracker.start_charged_attempt("r", "p1", "old")
+        await tracker.start_charged_attempt("r", "p1", "new")  # a second delivery, same epoch
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="old")  # the old one ends, even settled
+        assert await tracker.unfinished_attempts("r") == 1  # the newer attempt is still counted
+        entry = await tracker._client().hget(tracker._build_key("r", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX), "p1")
+        assert entry is not None and entry.decode().endswith(":new")
+        assert await tracker._client().hget(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "r") == b"new"
+        await tracker.finish_charged_attempt("r", settled=True, epoch="p1", token="new")
+        assert await tracker.unfinished_attempts("r") == 0 and await tracker.unfinished_score("r") == 0
+
+    async def test_a_finish_with_its_own_token_takes_back_its_entries(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "p1", "t1")
+        await tracker.finish_charged_attempt("r", settled=False, epoch="p1", token="t1")
+        assert await tracker.unfinished_attempts("r") == 0
+        assert await tracker._client().hlen(tracker._build_key("p1", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)) == 0
+        assert await tracker._client().hlen(tracker._build_key("r", prefix=RetryManager.UNFINISHED_EPOCHS_KEY_PREFIX)) == 0
+
+    async def test_a_running_set_that_is_gone_charges_the_floor_not_a_whole_attempt(self, tracker) -> None:
+        for crash in range(2):
+            await tracker.start_charged_attempt("r", f"p{crash}")
+            await tracker._client().delete(tracker._build_key(f"p{crash}", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX))
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR + LATER_CHARGE_FLOOR
+        assert await tracker.unfinished_score("r") < LIMIT
+
+    async def test_the_give_up_reports_the_real_number_of_unfinished_attempts(self, tracker) -> None:
+        sink, indexer = Sink(), Indexer(tracker)
+        consumer = _consumer(tracker, sink, indexer)
+        for crash in range(5):
+            await _die_running(tracker, ["r1", "a", "b", "c", "d", "e"], f"p{crash}")
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is False
+        assert sink.abandoned == [("r1", 5)]
+        kafka_sink, kafka_indexer = Sink(), Indexer(tracker)
+        for crash in range(5):
+            await _die_running(tracker, ["r2", "a", "b", "c", "d", "e"], f"q{crash}")
+        assert await _run(_kafka_consumer(tracker, kafka_sink, kafka_indexer), "r2") is False
+        assert kafka_sink.abandoned == [("r2", 5)]
