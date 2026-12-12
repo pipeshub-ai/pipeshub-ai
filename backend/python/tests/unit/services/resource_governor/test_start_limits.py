@@ -14,8 +14,18 @@ from dataclasses import replace
 
 import pytest
 
-from app.services.resource_governor.controller import STARTUP_BRAKE_STEPS, ResourceGovernor
-from app.services.resource_governor.models import ControllerState, Limits, Pool, PoolDemand, ResourceSnapshot
+from app.services.resource_governor.controller import (
+    STARTUP_BRAKE_STEPS,
+    ResourceGovernor,
+)
+from app.services.resource_governor.models import (
+    Ceilings,
+    ControllerState,
+    Limits,
+    Pool,
+    PoolDemand,
+    ResourceSnapshot,
+)
 from app.services.resource_governor.policy import (
     MEM_HARD,
     MEM_SOFT,
@@ -42,7 +52,7 @@ def _snap(pressure: float | None, *, cpus: float = 4.0, limit_gib: float = 6.5) 
     )
 
 
-def _ceilings(snap: ResourceSnapshot):
+def _ceilings(snap: ResourceSnapshot) -> Ceilings:
     return resolve_ceilings(snap, None, None, reserve_embedding_cpus=True)
 
 
@@ -90,7 +100,7 @@ def test_a_hot_start_on_a_big_host_commits_two_heavy_index_records_not_fourteen(
 
 class TestStartupBrake:
     @staticmethod
-    def _brake(current, snap, ceilings):
+    def _brake(current: Limits, snap: ResourceSnapshot, ceilings: Ceilings) -> Limits:
         return startup_brake(current, snap, ceilings, now=5.0, interval=15.0)
 
     def test_it_never_raises_a_pool(self) -> None:
