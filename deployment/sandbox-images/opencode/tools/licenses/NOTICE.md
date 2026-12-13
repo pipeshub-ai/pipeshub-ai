@@ -95,10 +95,9 @@ and simdutf under Apache-2.0 OR MIT). npm itself is not installed.
 | pdf-lib | 1.17.1 | MIT |
 
 Their dependencies (`node/package-lock.json`, every one in `components.json`) are under MIT, ISC, BSD-2-Clause,
-BSD-3-Clause, Apache-2.0, BlueOak-1.0.0 or Unlicense, with these exceptions: jszip is dual licensed MIT OR
-GPL-3.0-or-later and is used under MIT; pako is MIT AND Zlib; buffers 0.1.1 (through exceljs's unzipper)
-declares no licence (approved as found, `scripts/engines/licence_allowlist.json`); png-js 2.0.0 names no licence in
-its package.json and ships the MIT License. pdfkit carries Adobe's metrics of the 14 standard PDF fonts
+BSD-3-Clause, Apache-2.0 or BlueOak-1.0.0, with these exceptions: jszip is dual licensed MIT OR
+GPL-3.0-or-later and is used under MIT; pako is MIT AND Zlib; png-js 2.0.0 names no licence in its package.json
+and ships the MIT License. pdfkit carries Adobe's metrics of the 14 standard PDF fonts
 (`pdfkit/js/data/*.afm`, APAFML).
 
 Whether shipping this image is distribution under these licences, and the D29 decision on weak-copyleft
