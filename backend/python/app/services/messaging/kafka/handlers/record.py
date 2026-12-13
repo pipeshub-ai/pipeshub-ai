@@ -28,6 +28,9 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    manual_indexing_on,
+)
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
@@ -1766,6 +1769,21 @@ class RecordEventHandler(BaseEventService):
             record_group_id,
         )
 
+    async def _parked_while_off_on_manual(self, record: dict) -> bool:
+        """Whether a record parked while its connector was off belongs to a connector with manual indexing on. Unknown
+        is not "auto": the stranded sweep sends the record again once the mode reads."""
+        connector_id = gating_connector_id(record)
+        if (
+            record.get("reason") != CONNECTOR_OFF or connector_id is None
+            or record.get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
+        ):
+            return False
+        try:
+            return await manual_indexing_on(self.config_service, connector_id)
+        except Exception as e:
+            self.logger.warning("Could not read the indexing mode of connector %s: %s", connector_id, e)
+            return True
+
     async def _trigger_next_queued_duplicate(
         self, record_id: str, virtual_record_id, *, fail_copies_on_error: bool = True,
     ) -> None:
@@ -3267,10 +3285,18 @@ class RecordEventHandler(BaseEventService):
             asked_for = refresh_run is not None and (refresh_run.refresh or refresh_run.seen or refresh_run.intent_id)
             if (
                 not parse_now and not asked_for and record.get("recordType") not in FIELDS_ONLY_RECORD_TYPES
-                and auto_indexing_turned_off(event_type, payload, record)
+                and auto_indexing_turned_off(
+                    event_type, payload, record, held_for_manual=await self._parked_while_off_on_manual(record),
+                )
             ):
                 self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
                 note(outcome="skipped", reason="auto_index_off")
+                # The finally block releases no copies from AUTO_INDEX_OFF: a copy on a connector that indexes gets its
+                # own turn, as after a refusal.
+                await self._trigger_next_queued_duplicate(
+                    record_id, record.get("virtualRecordId"),
+                    fail_copies_on_error=messaging_env.stranded_record_republish_after_seconds <= 0,
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return

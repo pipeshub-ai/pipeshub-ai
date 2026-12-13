@@ -3054,8 +3054,15 @@ class TestConnectorActiveCheck:
         assert len(events) == 2
         gp.update_node.assert_awaited()
 
-    async def _run_on_active_connector(self, record_fields: dict) -> MagicMock:
+    async def _run_on_active_connector(self, record_fields: dict, connector_config: object = None) -> MagicMock:
         handler = _make_handler()
+        # The connector's saved config; an exception is a failed read.
+        handler.config_service.get_config = AsyncMock(
+            side_effect=connector_config if isinstance(connector_config, Exception) else None,
+            return_value=connector_config or {},
+        )
+        handler._trigger_next_queued_duplicate = AsyncMock()
+        self.trigger_next = handler._trigger_next_queued_duplicate
         gp = handler.event_processor.graph_provider
         record = {
             "_key": "r1",
@@ -3084,6 +3091,8 @@ class TestConnectorActiveCheck:
     async def test_a_queued_event_is_not_indexed_after_automatic_indexing_was_turned_off(self) -> None:
         on_event = await self._run_on_active_connector({"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
         on_event.assert_not_called()
+        # Its queued copies get their own turn: the finally block releases none from AUTO_INDEX_OFF.
+        self.trigger_next.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_a_record_parked_while_its_connector_was_off_is_still_indexed(self) -> None:
@@ -3091,6 +3100,21 @@ class TestConnectorActiveCheck:
             {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
         )
         on_event.assert_called_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("connector_config", [
+        {"filters": {"indexing": {"values": {"enable_manual_sync": {
+            "key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True,
+        }}}}},
+        RuntimeError("config store down"),
+    ], ids=["manual", "unreadable"])
+    async def test_a_record_parked_while_off_is_not_indexed_while_its_connector_waits_for_manual_indexing(
+        self, connector_config: object,
+    ) -> None:
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, connector_config,
+        )
+        on_event.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_connector_active_proceeds_normally(self):

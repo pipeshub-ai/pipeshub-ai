@@ -819,3 +819,9 @@ _OFF = ProgressStatus.AUTO_INDEX_OFF.value
 )
 def test_auto_indexing_turned_off(event_type: str, payload: dict, record: dict, skipped: bool) -> None:
     assert auto_indexing_turned_off(event_type, payload, record) is skipped
+
+
+def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manual_indexing() -> None:
+    record = {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}
+    assert auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {}, record, held_for_manual=True)
+    assert not auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {"forceReindex": True}, record, held_for_manual=True)

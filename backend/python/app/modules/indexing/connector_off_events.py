@@ -160,12 +160,15 @@ def already_indexed(event_type: str, payload: Mapping[str, Any], record: Mapping
     )
 
 
-def auto_indexing_turned_off(event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+def auto_indexing_turned_off(
+    event_type: str, payload: Mapping[str, Any], record: Mapping[str, Any], *, held_for_manual: bool = False,
+) -> bool:
     """A newRecord or updateRecord published while the record was queued, read after a save turned automatic
     indexing off for it (manual indexing, an indexing filter): running it indexes, and bills, what nobody asked for.
 
-    Not a record parked while its connector was off (reason CONNECTOR_OFF): the turn-on re-queue and the stranded
-    sweep send those as they stand. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
+    A record parked while its connector was off (reason CONNECTOR_OFF) only when ``held_for_manual``: otherwise the
+    turn-on re-queue and the stranded sweep send those as they stand, and with manual indexing on its release may not
+    have reached it yet. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
     event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild.
     """
     return (
@@ -174,7 +177,7 @@ def auto_indexing_turned_off(event_type: str, payload: Mapping[str, Any], record
         and not payload.get("firstUse")
         and not payload.get("vectorDbOnly")
         and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
-        and record.get("reason") != CONNECTOR_OFF
+        and (record.get("reason") != CONNECTOR_OFF or held_for_manual)
     )
 
 
