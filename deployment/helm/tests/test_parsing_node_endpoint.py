@@ -130,6 +130,16 @@ class ParsingNodeEndpoint(unittest.TestCase):
                 _, env = parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, *extra))
                 self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
 
+    def test_a_trusted_path_list_with_no_path_is_refused_not_dropped(self) -> None:
+        """Only commas and spaces: rendering nothing would read as "every internal route" to the guard, and rendering it
+        empty as "no path"; the operator meant neither, so the render stops."""
+        for value in (",", " , , ", ",,"):
+            for parsing in (ON, ()):
+                for mode in (self.DENY, ()):
+                    with self.subTest(value=value, parsing=bool(parsing), mode=mode):
+                        err = render_error(*parsing, *sets(*mode, self.CIDR, self.NP), "--set-json", f"config.internalRoutesTrustedPaths={value!r}".replace("'", '"'))
+                        self.assertIn("lists no path", err)
+
     def test_without_parsing_trusted_cidrs_keep_every_internal_route_as_before(self) -> None:
         """No parsing pods, nothing to narrow for: the variable is not rendered, so a deny install with trusted CIDRs keeps
         the reach it had (the guard reads an unset list as every internal route and warns at start). A list the operator

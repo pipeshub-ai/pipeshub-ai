@@ -1499,6 +1499,9 @@ not rendered, so a trusted-CIDR peer keeps every internal route as before (the g
 {{- $out = append $out $p -}}
 {{- end -}}
 {{- end -}}
+{{- if and $raw (not $out) -}}
+{{- fail (printf "config.internalRoutesTrustedPaths is %q, which lists no path: the Node guard reads a set but empty list as \"trust no path\" and an unset one as \"every internal route\", so the chart refuses to pick either. Leave it empty for the default, or list the paths." (.Values.config.internalRoutesTrustedPaths | toString)) -}}
+{{- end -}}
 {{- join "," $out -}}
 {{- end -}}
 
