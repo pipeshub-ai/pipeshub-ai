@@ -9,14 +9,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import time
 from typing import TYPE_CHECKING, Any, Protocol
 from uuid import uuid4
+
+from redis.exceptions import OutOfMemoryError, ResponseError
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.constants import ConnectorStateKeys
 from app.core.org_context import for_org, system
 from app.services.messaging.config import RedisConfig, messaging_env
 from app.services.messaging.utils import MessagingUtils
+from app.services.redis.lease_outcome import LeaseOutcome
 from app.services.vector_db.org_metrics import ORG_SKIPPED
 
 if TYPE_CHECKING:
@@ -68,6 +72,18 @@ _LEASE_RENEW_EVERY_N_VRIDS = 10
 # competing with it: each failed tick doubles the wait, each clean tick resets.
 _BACKOFF_FACTOR = 2
 _MAX_BACKOFF_MULTIPLIER = 16
+
+
+# The lease is tried every tick by every task, and Redis stays full until something is trimmed: say so once per
+# period per lease key, not on every try.
+_MEMORY_CAP_LOG_EVERY_SECONDS = 600.0
+_memory_cap_logged_at: dict[str, float] = {}
+
+
+def _is_memory_cap(error: ResponseError) -> bool:
+    """Redis refused the script for memory. Before Redis 7 the error from a command inside a script is rewrapped
+    as a plain ``ResponseError`` that only carries the ``-OOM`` text, so the class alone is not enough."""
+    return isinstance(error, OutOfMemoryError) or "-OOM command not allowed" in str(error)
 
 
 class LeaderLock(Protocol):
@@ -131,22 +147,43 @@ class VectorMembershipBackfillLeaderLock:
         return client
 
     async def try_acquire(self) -> bool:
+        return await self.acquire() is LeaseOutcome.HELD
+
+    async def acquire(self) -> LeaseOutcome:
+        """Take or renew the lease. ``MEMORY_CAPPED`` only when Redis is full and the key is absent."""
         if self._pg is not None:
-            return await self._pg_call(self._pg.try_acquire)
+            held = await self._pg_call(self._pg.try_acquire)
+            return LeaseOutcome.HELD if held else LeaseOutcome.NOT_HELD
         try:
             client = await self._client()
             if client is None:
-                return False
-            return bool(await client.eval(
+                return LeaseOutcome.NOT_HELD
+            held = bool(await client.eval(
                 _ACQUIRE_OR_RENEW_LUA, 1, self.key, self.owner, self.ttl_seconds,
             ))
+            return LeaseOutcome.HELD if held else LeaseOutcome.NOT_HELD
+        except ResponseError as e:
+            if not _is_memory_cap(e):
+                return await self._lease_failed(e)
+            # Redis answered, so the connection is good; renewing a held lease still works at the cap, creating one does not.
+            now = time.monotonic()
+            if now - _memory_cap_logged_at.get(self.key, -_MEMORY_CAP_LOG_EVERY_SECONDS) >= _MEMORY_CAP_LOG_EVERY_SECONDS:
+                _memory_cap_logged_at[self.key] = now
+                self.logger.warning(
+                    "Leader lock %s skipped this tick; Redis is at its memory limit: %s",
+                    self.key, e,
+                )
+            return LeaseOutcome.MEMORY_CAPPED
         except Exception as e:
-            self.logger.warning(
-                "Leader lock %s skipped this tick; Redis lock failed: %s",
-                self.key, e,
-            )
-            await self.close()
-            return False
+            return await self._lease_failed(e)
+
+    async def _lease_failed(self, e: Exception) -> LeaseOutcome:
+        self.logger.warning(
+            "Leader lock %s skipped this tick; Redis lock failed: %s",
+            self.key, e,
+        )
+        await self.close()
+        return LeaseOutcome.NOT_HELD
 
     async def _pg_call(self, fn):  # noqa: ANN001, ANN202
         try:
