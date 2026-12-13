@@ -2441,7 +2441,7 @@
         "removeUserErases": "Le sue chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori vengono cancellati. L'operazione non può essere annullata.",
         "removeUserSharedChats": "Le chat che ha condiviso con altri non vengono cancellate. Passano a un amministratore, così le persone con cui erano condivise le conservano.",
         "removeUserDeleteData": "Elimina anche i suoi dati",
-        "removeUserDeleteDataHint": "Knowledge base, agenti, modelli, skill e progetti accessibili solo a questo utente vengono eliminati quando l'account viene eliminato definitivamente, invece di passare a te. Tutto ciò che è condiviso con altri passa comunque a un amministratore.",
+        "removeUserDeleteDataHint": "Raccolte, agenti, modelli, skill e progetti accessibili solo a questo utente vengono eliminati quando l'account viene eliminato definitivamente, invece di passare a te. Tutto ciò che è condiviso con altri passa comunque a un amministratore.",
         "removeButton": "Rimuovi",
         "cancelButton": "Annulla",
         "removeSuccess": "Utente rimosso",
