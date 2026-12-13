@@ -213,4 +213,53 @@ describe('MarkdownEditor keeps what the author did not change', () => {
     expect(onChange.mock.lastCall?.[0]).toContain('Intro');
     expect(container.querySelector('textarea')).not.toBeNull();
   });
+
+  it('splits the bold around such a paste instead of carrying it over the paste', async () => {
+    const { container, onChange } = renderEditor('**foobar**');
+    const editor = await getEditor(container);
+    act(() => {
+      editor.commands.setTextSelection(4); // after "foo"
+    });
+
+    const text = '![x](https://example.com/x.png)\n\nmore';
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(`**foo**${text}**bar**`));
+  });
+
+  it('puts the caret in the source box right after such a paste', async () => {
+    const onChange = vi.fn();
+    const { container, rerender } = renderEditor('Intro', onChange);
+    const editor = await getEditor(container);
+    act(() => {
+      editor.commands.setTextSelection(6); // after "Intro"
+    });
+
+    const text = ' ![logo](https://example.com/logo.png)';
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    const pasted = onChange.mock.lastCall?.[0] as string;
+    rerender(h(Theme, null, h(MarkdownEditor, { value: pasted, onChange })));
+
+    const source = await waitFor(() => {
+      const el = container.querySelector('textarea');
+      expect(el).not.toBeNull();
+      return el as HTMLTextAreaElement;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(source));
+    expect(source.selectionStart).toBe(pasted.indexOf(text) + text.length);
+  });
+
+  it('saves a space typed at the end of the body', async () => {
+    const { container, onChange } = renderEditor('hello');
+    const editor = await getEditor(container);
+
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText(' ', 6));
+    });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('hello '));
+  });
 });

@@ -91,33 +91,46 @@ async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one()
     assert linked == [], "another creation, whatever the clocks say"
 
 
-@pytest.mark.parametrize(("linked_at", "kept"), [(11, True), (10, False), (9, False)])
-async def test_a_link_from_before_generations_is_kept_only_when_made_after_the_creation(linked_at: int, kept: bool) -> None:
-    """A link with no generation is told by time alone; one made in the same millisecond as the creation is checked."""
-    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "createdAtTimestamp": 10}}
+@pytest.mark.parametrize(
+    ("earlier", "kept"),
+    [
+        ({"generation": "g-1", "createdAtTimestamp": 0}, True),
+        ({"generation": None, "createdAtTimestamp": 0}, False),
+        (None, False),
+    ],
+    ids=["same-creation", "another-creation", "not-read"],
+)
+async def test_a_link_from_before_generations_is_kept_only_while_one_creation_held_the_name(earlier: dict | None, kept: bool) -> None:
+    """A link with no generation is kept only when the creation read before the link was read is the one there now.
+    The link's time is not compared: one stamped far later than the creation, by a clock that is ahead, is checked."""
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-1", "createdAtTimestamp": 10}}
     provider = _provider(docs)
     provider.batch_create_edges = AsyncMock(return_value=True)
     with bind(_caller_in("org-1")):
         linked = await _create_skill_edges(
             "agent-1", ["theirs"], "user-a-key", provider, _LOG,
-            already_linked={"theirs": {"createdAtTimestamp": linked_at}},
+            already_linked={"theirs": {"createdAtTimestamp": 10**15}},
+            earlier_creations={} if earlier is None else {"theirs": earlier},
         )
     assert linked == (["theirs"] if kept else [])
 
 
-async def test_a_skill_created_during_the_save_is_checked_even_when_a_clock_behind_makes_the_old_link_look_later() -> None:
-    """The owner deleted the skill and a co-worker created a private one of its name while the save ran, on a host
-    whose clock is behind: the old link (no generation) looks newer than the creation, but the creation is fresh."""
-    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+async def test_a_skill_created_again_while_the_save_reads_its_links_is_checked_as_a_new_one() -> None:
+    """The owner deleted the skill and a co-worker created a private one of its name between the save's reads: the
+    name's creation read before the links differs from the one read after, so the old link keeps nothing."""
+    from app.modules.agents.service.builders import _skill_creations
 
-    now = get_epoch_timestamp_in_ms()
-    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-new", "createdAtTimestamp": now - 5_000}}
+    docs = {"org-1_theirs": {**_doc("theirs"), "generation": "g-1"}}
     provider = _provider(docs)
-    provider.batch_create_edges = AsyncMock(return_value=True)
     with bind(_caller_in("org-1")):
+        earlier = await _skill_creations(["theirs"], "user-a-key", provider)
+        docs["org-1_theirs"] = {**_doc("theirs", created_by="user-b-key"), "generation": "g-2"}
+        provider.batch_create_edges = AsyncMock(return_value=True)
         linked = await _create_skill_edges(
-            "agent-1", ["theirs"], "user-a-key", provider, _LOG, already_linked={"theirs": {"createdAtTimestamp": now}},
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"createdAtTimestamp": 10**15}}, earlier_creations=earlier,
         )
+    assert earlier == {"theirs": {"generation": "g-1", "createdAtTimestamp": 0}}
     assert linked == []
 
 

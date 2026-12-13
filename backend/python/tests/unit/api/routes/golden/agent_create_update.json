@@ -2363,6 +2363,30 @@
    [
     "get_document",
     [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
      "org-1_ghost",
      "agentSkills"
     ],
@@ -8356,6 +8380,14 @@
     [
      "agentInstances/private",
      "agentHasSkill"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
     ],
     {}
    ],
@@ -14813,6 +14845,30 @@
    [
     "get_document",
     [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_ghost",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
      "org-1_ghost",
      "agentSkills"
     ],
@@ -15132,6 +15188,24 @@
     }
    ],
    [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
+    ],
+    {}
+   ],
+   [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
@@ -15408,6 +15482,14 @@
     [
      "agentInstances/private",
      "agentHasSkill"
+    ],
+    {}
+   ],
+   [
+    "get_document",
+    [
+     "org-1_mine",
+     "agentSkills"
     ],
     {}
    ],

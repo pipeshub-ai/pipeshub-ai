@@ -1327,18 +1327,27 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
-# A skill created this recently may be one created under the name during the save, on a host whose clock is behind.
-_LEGACY_LINK_SETTLE_MS = 15 * 60 * 1000
+async def _skill_creations(
+    names: list[str], user_key: str, graph_provider: IGraphDBProvider, transaction: str | None = None,
+) -> dict[str, Mapping[str, Any] | None]:
+    """The creation of the skill under each name now (`GraphSkillStore.creation`)."""
+    from app.core.org_context import current_org_id
+    from app.edition_services import skill_store
+
+    store = skill_store(graph_provider, current_org_id(), user_key)
+    return {name: await store.creation(name, transaction=transaction) for name in names}
 
 
-def _links_creation(link: Mapping[str, Any], creation: Mapping[str, Any], now_ms: int) -> bool:
+def _links_creation(
+    link: Mapping[str, Any], creation: Mapping[str, Any], earlier: Mapping[str, Any] | None,
+) -> bool:
     """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
-    links carried the generation has only clocks to go by: it counts when made after that creation and the creation
-    is settled (older than any save's window and clock skew); otherwise the name is checked like a new one."""
+    links carried the generation counts when `earlier`, the creation read before the read that found the link, is this
+    same one: a skill's delete takes its links with it, so a link found while one creation held the name throughout
+    was made to it. No clock is compared."""
     if link.get("toGeneration"):
         return link["toGeneration"] == creation.get("generation")
-    created = creation["createdAtTimestamp"]
-    return int(link.get("createdAtTimestamp") or 0) > created and created < now_ms - _LEGACY_LINK_SETTLE_MS
+    return earlier is not None and earlier.get("generation") == creation.get("generation")
 
 
 async def _create_skill_edges(
@@ -1349,6 +1358,7 @@ async def _create_skill_edges(
     logger: Logger,
     transaction: str | None = None,
     already_linked: Mapping[str | None, Mapping[str, Any]] | None = None,
+    earlier_creations: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1364,11 +1374,13 @@ async def _create_skill_edges(
     A name in `already_linked` (the agent's links before this save, by name) is linked again without those checks
     while it names the same creation of the skill: a save keeps what the agent has, so a skill switched off,
     deprecated or owned by someone else stays assigned, and the run decides whether to use it (`skills.offer`). A
-    skill created under that name since is another skill, and is checked like any new name.
+    skill created under that name since is another skill, and is checked like any new name. A link without a
+    generation needs its name's creation in `earlier_creations`, read before the link was (`_links_creation`).
     """
     if not skill_names:
         return []
     already_linked = already_linked or {}
+    earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
     from app.core.org_context import current_org_id
@@ -1385,7 +1397,7 @@ async def _create_skill_edges(
         creation = await store.creation(name, transaction=transaction)
         prior = already_linked.get(name)
         status, kept_at = None, None
-        if prior is not None and creation is not None and _links_creation(prior, creation, time):
+        if prior is not None and creation is not None and _links_creation(prior, creation, earlier_creations.get(name)):
             status, kept_at = SkillStatus.ACTIVE.value, int(prior.get("createdAtTimestamp") or 0)
         if status is None:
             status = await store.get_status(name, transaction=transaction)

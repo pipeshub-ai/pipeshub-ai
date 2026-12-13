@@ -39,6 +39,9 @@ const markdownOf = (editor: Editor): string => editor.storage.markdown.getMarkdo
 const roundTrips = (editor: Editor, markdown: string): boolean =>
   markdownOf(editor).trimEnd() === markdown.trimEnd();
 
+/** `markdown` without the blank lines and line breaks at its end; spaces on its last line stay. */
+const withoutTrailingLines = (markdown: string): string => markdown.replace(/[ \t]*(\n[ \t]*)+$/, '');
+
 const extensionsFor = (placeholder?: string) => [
   StarterKit.configure({
     heading: { levels: [1, 2, 3] },
@@ -106,6 +109,9 @@ export function MarkdownEditor({
   const sourceModeRef = useRef(false);
 
   const editorRef = useRef<Editor | null>(null);
+  // After a paste moved the body to source mode, typing goes on in the source box right after the paste.
+  const caretAfterPaste = useRef<number | null>(null);
+  const sourceRef = useRef<HTMLTextAreaElement>(null);
 
   const editor = useEditor({
     extensions: extensionsFor(placeholder),
@@ -118,10 +124,14 @@ export function MarkdownEditor({
         // The body goes to source mode with the paste as it was, where the cursor was.
         const marker = `pastedtext${Date.now()}marker`;
         sourceModeRef.current = true;
-        current.commands.insertContent(marker);
+        // Without the marks around the cursor: inside `**foobar**` the paste splits the bold, it does not take it.
+        const { state } = current;
+        current.view.dispatch(state.tr.replaceSelectionWith(state.schema.text(marker), false));
+        const withMarker = markdownOf(current);
         // A function, so a `$&` or `$$` in the paste is not read as a replacement pattern.
-        const markdown = markdownOf(current).replace(marker, () => text);
+        const markdown = withMarker.replace(marker, () => text);
         lastEmitted.current = markdown;
+        caretAfterPaste.current = withMarker.indexOf(marker) + text.length;
         setSourceMode(true);
         onChange(markdown);
         return true;
@@ -136,7 +146,8 @@ export function MarkdownEditor({
       if (!checked.current || sourceModeRef.current) return;
       const markdown = markdownOf(e);
       // A transaction the author did not make (e.g. a trailing paragraph added on load) leaves the text as it was.
-      if (markdown.trimEnd() === lastEmitted.current.trimEnd()) return;
+      // Only trailing lines are ignored: a space typed at the end is the author's.
+      if (withoutTrailingLines(markdown) === withoutTrailingLines(lastEmitted.current)) return;
       lastEmitted.current = markdown;
       onChange(markdown);
     },
@@ -155,6 +166,15 @@ export function MarkdownEditor({
   }, [value, editor]);
 
   useEffect(() => {
+    const at = caretAfterPaste.current;
+    const source = sourceRef.current;
+    if (!sourceMode || at === null || !source) return;
+    caretAfterPaste.current = null;
+    source.focus();
+    source.setSelectionRange(at, at);
+  }, [sourceMode, value]);
+
+  useEffect(() => {
     editor?.setEditable(editable);
     editorRef.current = editor;
   }, [editable, editor]);
@@ -168,6 +188,7 @@ export function MarkdownEditor({
           {t('workspace.skills.editorPanel.bodySourceMode')}
         </Text>
         <TextArea
+          ref={sourceRef}
           aria-label={placeholder ?? t('workspace.skills.editorPanel.bodySourceMode')}
           value={value}
           readOnly={!editable}
