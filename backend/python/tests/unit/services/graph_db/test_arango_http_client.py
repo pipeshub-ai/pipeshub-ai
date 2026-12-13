@@ -1883,7 +1883,7 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
     async def test_a_read_that_outlasts_the_timeout_sends_no_put(self, client) -> None:
         # A caller's timeout bounds its whole wait (a lease may run out after it): the read counts, and no write starts late.
         class StalledRead(MockResponse):
-            async def __aenter__(self):
+            async def __aenter__(self) -> MockResponse:
                 await asyncio.Event().wait()  # never answers
                 return self
 
@@ -1902,7 +1902,7 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         monkeypatch.setattr(loop, "time", lambda: now[0])
 
         class SlowRead(MockResponse):
-            async def __aenter__(self):
+            async def __aenter__(self) -> MockResponse:
                 now[0] += 0.25
                 return self
 
@@ -1920,7 +1920,7 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         monkeypatch.setattr(loop, "time", lambda: now[0])
 
         class SpentRead(MockResponse):
-            async def __aenter__(self):
+            async def __aenter__(self) -> MockResponse:
                 now[0] += 1.0
                 return self
 
