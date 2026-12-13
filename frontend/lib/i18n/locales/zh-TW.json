@@ -7774,6 +7774,7 @@
       "samlSignInFailedTitle": "登入失敗",
       "samlSignInFailedDescription": "SAML SSO 無法完成。請再試一次。",
       "samlAccountChangedDescription": "您登入的帳號與您輸入的電子郵件不一致。請使用相符的帳號登入，或返回並輸入該帳號的電子郵件。",
+      "samlIdpInitiatedUnavailableDescription": "您的組織需從 PipesHub 登入頁面登入，而非從身分識別提供者的應用程式清單登入。請從登入頁面開始。",
       "orgEmailVerifiedTitle": "組織已驗證",
       "orgEmailVerifiedDescription": "您的組織現已啟用。請登入以繼續。",
       "orgEmailVerifyFailedTitle": "驗證失敗",

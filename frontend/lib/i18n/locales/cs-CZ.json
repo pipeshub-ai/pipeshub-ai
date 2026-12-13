@@ -8071,6 +8071,7 @@
       "samlSignInFailedTitle": "Přihlášení se nezdařilo",
       "samlSignInFailedDescription": "SAML SSO se nepodařilo dokončit. Zkuste to prosím znovu.",
       "samlAccountChangedDescription": "Přihlásili jste se jiným účtem, než odpovídá zadanému e-mailu. Přihlaste se odpovídajícím účtem, nebo se vraťte a zadejte e-mail tohoto účtu.",
+      "samlIdpInitiatedUnavailableDescription": "Vaše organizace se přihlašuje přes přihlašovací stránku PipesHub, ne ze seznamu aplikací vašeho poskytovatele identity. Začněte na přihlašovací stránce.",
       "orgEmailVerifiedTitle": "Organizace ověřena",
       "orgEmailVerifiedDescription": "Vaše organizace je nyní aktivní. Pokračujte přihlášením.",
       "orgEmailVerifyFailedTitle": "Ověření se nezdařilo",

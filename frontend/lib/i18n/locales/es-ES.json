@@ -7895,6 +7895,7 @@
       "samlSignInFailedTitle": "Error al iniciar sesión",
       "samlSignInFailedDescription": "SAML SSO no pudo completarse. Por favor, inténtalo de nuevo.",
       "samlAccountChangedDescription": "Has iniciado sesión con una cuenta distinta del correo que introdujiste. Inicia sesión con la cuenta correspondiente o vuelve atrás e introduce el correo de esa cuenta.",
+      "samlIdpInitiatedUnavailableDescription": "Tu organización inicia sesión desde la página de inicio de sesión de PipesHub, no desde la lista de aplicaciones de tu proveedor de identidad. Empieza desde la página de inicio de sesión.",
       "orgEmailVerifiedTitle": "Organización verificada",
       "orgEmailVerifiedDescription": "Tu organización ya está activa. Inicia sesión para continuar.",
       "orgEmailVerifyFailedTitle": "Verificación fallida",
