@@ -155,7 +155,7 @@ async def test_authenticate_refuses_the_placeholder() -> None:
          patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
          patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=[INSTANCE]):
         with pytest.raises(HTTPException) as exc:
-            await authenticate_agent_toolset("a1", "i1", _request({"auth": {"apiToken": REDACTED_PLACEHOLDER}}), config_service=cs)
+            await authenticate_agent_toolset("a1", "i1", _request_with_schema({"auth": {"apiToken": REDACTED_PLACEHOLDER}}), config_service=cs)
     assert exc.value.status_code == 400
     assert cs.values == {}
 
@@ -178,3 +178,19 @@ async def test_the_agent_toolsets_route_asks_for_masked_credentials() -> None:
 
     assert captured["expose_non_oauth_auth"] is True
     assert captured["mask_non_oauth_auth"] is True
+
+
+@pytest.mark.asyncio
+async def test_authenticate_answers_400_for_an_auth_that_is_not_an_object() -> None:
+    from fastapi import HTTPException
+
+    from app.api.routes.toolsets import authenticate_agent_toolset
+
+    cs = _store()
+    with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock), \
+         patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
+         patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=[INSTANCE]):
+        with pytest.raises(HTTPException) as exc:
+            await authenticate_agent_toolset("a1", "i1", _request_with_schema({"auth": ["x"]}), config_service=cs)
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "auth must be an object."

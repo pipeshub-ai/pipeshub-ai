@@ -3846,9 +3846,9 @@ async def authenticate_agent_toolset(
 
     if not auth:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
+    _refuse_undeclared_auth_fields(request, instance, auth)
     if any(is_redacted_placeholder(v) for v in auth.values()):
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="A masked value cannot be saved. Enter the value again.")
-    _refuse_undeclared_auth_fields(request, instance, auth)
     _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
     # Validate required fields per auth type — mirrors the user authenticate endpoint

@@ -885,6 +885,14 @@ def test_credential_names_are_found_whatever_their_spelling(name: str) -> None:
     assert is_credential_name(name) is True
 
 
+def test_a_very_long_upper_case_name_is_split_in_linear_time() -> None:
+    import time
+
+    started = time.perf_counter()
+    assert is_credential_name("A" * 100_000) is False
+    assert time.perf_counter() - started < 1.0
+
+
 @pytest.mark.parametrize("name", ["account", "accountId", "serviceAccountEmail", "jsonBody", "connection", "keyCount"])
 def test_names_that_only_look_like_credentials_stay_readable(name: str) -> None:
     assert is_credential_name(name) is False

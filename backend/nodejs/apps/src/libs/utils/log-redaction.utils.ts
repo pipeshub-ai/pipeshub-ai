@@ -154,7 +154,7 @@ const keyWords = (key: string): string[] =>
   key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     // An acronym before a capitalised word (`AWSAccessKey`, `SMTPPassphrase`).
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== '');
@@ -831,10 +831,12 @@ function redactContainer(
   for (const [key, value] of Object.entries(meta)) {
     let next: unknown;
     if (
-      (SECRET_HEADERS.has(key.toLowerCase()) || isCredentialFieldName(key)) &&
       value != null &&
-      typeof value !== 'number' &&
-      typeof value !== 'boolean'
+      (SECRET_HEADERS.has(key.toLowerCase()) ||
+        // A count or a flag under a credential-like name is not a credential.
+        (isCredentialFieldName(key) &&
+          typeof value !== 'number' &&
+          typeof value !== 'boolean'))
     ) {
       next = REDACTED;
     } else if (

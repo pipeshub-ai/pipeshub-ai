@@ -700,6 +700,25 @@ describe('log-redaction.utils', () => {
       expect(out).to.not.contain('FAKE');
     });
 
+    it('masks a numeric or boolean value under a secret header name, but not under a credential-like field name', () => {
+      const out = redactLogMetadata({
+        authorization: 12345,
+        cookie: true,
+        tokenCount: 3,
+        apiKeyCount: 2,
+      }) as Record<string, unknown>;
+      expect(out.authorization).to.equal('[REDACTED]');
+      expect(out.cookie).to.equal('[REDACTED]');
+      expect(out.tokenCount).to.equal(3);
+      expect(out.apiKeyCount).to.equal(2);
+    });
+
+    it('splits a very long upper-case name in linear time', () => {
+      const started = Date.now();
+      redactLogMetadata({ ['A'.repeat(200000)]: 'x' });
+      expect(Date.now() - started).to.be.lessThan(1000);
+    });
+
     it('masks credential-named fields at any depth and keeps the rest', () => {
       const out = redactLogMetadata({
         provider: 'openai',

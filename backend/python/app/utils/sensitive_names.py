@@ -63,14 +63,14 @@ OAUTH_CLIENT_SECRET_FIELDS = frozenset({"clientSecret", "client_secret", "client
 
 _CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
 # An acronym before a capitalised word: `AWSAccessKey`, `SMTPPassphrase`.
-_ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_ACRONYM_BOUNDARY = re.compile(r"([A-Z])(?=[A-Z][a-z])")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
 _EXCEPTION_SUFFIXES = ("error", "exception", "warning")
 
 
 def name_words(name: str) -> list[str]:
     """`clientSecret`, `client_secret` and `CLIENT-SECRET` all give ["client", "secret"]."""
-    return [w for w in _NON_ALNUM.split(_ACRONYM_BOUNDARY.sub(r"\1 \2", _CAMEL_BOUNDARY.sub(r"\1 \2", name)).lower()) if w]
+    return [w for w in _NON_ALNUM.split(_ACRONYM_BOUNDARY.sub(r"\1 ", _CAMEL_BOUNDARY.sub(r"\1 \2", name)).lower()) if w]
 
 
 def is_credential_name(name: str) -> bool:
