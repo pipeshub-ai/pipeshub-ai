@@ -100,6 +100,12 @@ class ScopedSkillManager:
             raise RegistryError(f"Skill {name!r} is not assigned to this agent")
         return await self._manager.activate_skill(name, session_id)
 
+    async def create(self, *args: Any, **kwargs: Any) -> "SkillMetadata":  # noqa: ANN401
+        """A skill this run made is the run's to use and edit for the rest of it, whatever it was assigned."""
+        metadata = await self._manager.create(*args, **kwargs)
+        self._allowed.add(metadata.name)
+        return metadata
+
     async def load_resource(self, name: str, path: str) -> str | bytes:
         from app.agent_loop_lib.core.exceptions import RegistryError
 

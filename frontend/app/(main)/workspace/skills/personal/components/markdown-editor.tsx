@@ -119,7 +119,8 @@ export function MarkdownEditor({
         const marker = `pastedtext${Date.now()}marker`;
         sourceModeRef.current = true;
         current.commands.insertContent(marker);
-        const markdown = markdownOf(current).replace(marker, text);
+        // A function, so a `$&` or `$$` in the paste is not read as a replacement pattern.
+        const markdown = markdownOf(current).replace(marker, () => text);
         lastEmitted.current = markdown;
         setSourceMode(true);
         onChange(markdown);

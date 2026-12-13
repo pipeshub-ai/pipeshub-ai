@@ -1002,18 +1002,21 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             raise RegistryError("Skills can't be changed in this run: your account could not be identified.")
         return self._provenance() if self._provenance is not None else None
 
-    async def _get_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
-        doc = await self._get_unscoped_org_doc(name, transaction=transaction)
+    async def _get_org_doc(self, name: str, *, transaction: str | None = None, raise_on_error: bool = False) -> dict | None:
+        doc = await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=raise_on_error)
         if doc is None or not self._sees(doc):
             return None
         self._seen(doc)
         return doc
 
-    async def _get_unscoped_org_doc(self, name: str, *, transaction: str | None = None) -> dict | None:
+    async def _get_unscoped_org_doc(
+        self, name: str, *, transaction: str | None = None, raise_on_error: bool = False
+    ) -> dict | None:
         """The org's doc for `name` whoever created it, before the visibility check `_get_org_doc` adds. Creates
         and deletes decide on this, never on the visibility-scoped view: a skill the caller cannot see still holds
         the key."""
-        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction)
+        read = {"raise_on_error": True} if raise_on_error else {}
+        doc = await self._graph.get_document(self._key(name), _SKILLS, transaction=transaction, **read)
         if doc is None or org_of(doc) != self._org_id:
             return None
         return doc
@@ -1169,9 +1172,10 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
 
     async def created_at(self, name: str, *, transaction: str | None = None) -> int | None:
         """When the org's skill of this name was created, whoever may see it, or None when there is none: an
-        agent's save tells the skill it linked from one created under that name since."""
-        doc = await self._get_org_doc(name, transaction=transaction) or await self._get_unscoped_org_doc(
-            name, transaction=transaction
+        agent's save tells the skill it linked from one created under that name since. A read that fails raises, so
+        the save rolls back rather than drop a link it could not check."""
+        doc = await self._get_org_doc(name, transaction=transaction, raise_on_error=True) or (
+            await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=True)
         )
         return int(doc.get("createdAtTimestamp") or 0) if doc is not None else None
 

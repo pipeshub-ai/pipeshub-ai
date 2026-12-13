@@ -105,9 +105,9 @@ async def test_d9_pinned_skills_that_cannot_be_loaded_are_capability_lost() -> N
     assert lost.value.missing == ("skill:xlsx",)
 
 
-async def test_a_run_whose_pinned_skill_is_gone_fails_after_a_minute_of_rechecks() -> None:
+async def test_a_run_whose_pinned_skill_is_gone_fails_after_short_rechecks() -> None:
     """A skill is read from PipesHub's own store, so one that is gone does not come back by waiting: the run is
-    re-checked for a minute (time for a short storage outage), then fails, instead of waiting 30 s + 2 min + 8 min."""
+    re-checked for two minutes (time for a short storage outage), then fails, instead of waiting 30 s + 2 min + 8 min."""
     from harness_core.kernel.durable.capability import SKILL_RECHECK_S
 
     clock = ManualClock()

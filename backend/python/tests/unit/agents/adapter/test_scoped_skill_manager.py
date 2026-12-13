@@ -167,14 +167,25 @@ class TestLoadResource:
 class TestTransparentDelegation:
     @pytest.mark.asyncio
     async def test_unscoped_methods_pass_through_via_getattr(self) -> None:
-        """create/update/delete/versions/etc. aren't overridden — the wrapper
+        """update/delete/versions/etc. aren't overridden — the wrapper
         must forward them untouched to the underlying manager."""
         manager = MagicMock()
-        manager.create = AsyncMock(return_value="created")
+        manager.update = AsyncMock(return_value="updated")
         scoped = ScopedSkillManager(manager, {"pdf-extractor"})
-        result = await scoped.create(name="new-skill")
-        manager.create.assert_awaited_once_with(name="new-skill")
-        assert result == "created"
+        result = await scoped.update(name="pdf-extractor")
+        manager.update.assert_awaited_once_with(name="pdf-extractor")
+        assert result == "updated"
+
+    @pytest.mark.asyncio
+    async def test_a_skill_the_run_creates_is_the_runs_to_use(self) -> None:
+        """Even a run offered no skills edits and loads the one it just made."""
+        manager = MagicMock()
+        manager.create = AsyncMock(return_value=_metadata("new-skill"))
+        manager.get_skill = AsyncMock(return_value=SimpleNamespace(metadata=_metadata("new-skill")))
+        scoped = ScopedSkillManager(manager, set())
+        await scoped.create("new-skill", "content")
+        manager.create.assert_awaited_once_with("new-skill", "content")
+        assert (await scoped.get_skill("new-skill")).metadata.name == "new-skill"
 
     def test_attribute_access_delegates(self) -> None:
         manager = MagicMock()

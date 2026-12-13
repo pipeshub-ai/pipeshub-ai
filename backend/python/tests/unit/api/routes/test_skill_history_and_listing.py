@@ -129,7 +129,7 @@ class TestListingReadsEachBundleOnce:
         from app.api.routes import skills as routes
 
         running = peak = 0
-        full = asyncio.Event()  # held until the bound's worth of reviews run at once
+        full, release = asyncio.Event(), asyncio.Event()
 
         async def bundle(_graph: object, _org: str, name: str) -> tuple[str, dict[str, bytes]]:
             nonlocal running, peak
@@ -137,7 +137,7 @@ class TestListingReadsEachBundleOnce:
             peak = max(peak, running)
             if running == routes._REVIEW_READS:
                 full.set()
-            await full.wait()
+            await release.wait()
             running -= 1
             return f"sha256:{name}", {"SKILL.md": b"x"}
 
@@ -149,8 +149,13 @@ class TestListingReadsEachBundleOnce:
             patch(f"{MODULE}.SkillTrust", return_value=trust),
             patch(f"{MODULE}.current_org_id", return_value="org-1"),
         ):
+            reviews = asyncio.ensure_future(routes._review_standings(MagicMock(), {"graph_provider": None}, names))
             # Reviews run one at a time would never fill the bound: the wait ends instead of hanging.
-            out = await asyncio.wait_for(routes._review_standings(MagicMock(), {"graph_provider": None}, names), 10)
+            await asyncio.wait_for(full.wait(), 10)
+            for _ in range(len(names)):
+                await asyncio.sleep(0)  # every other review gets a turn to try to start past the bound
+            release.set()
+            out = await asyncio.wait_for(reviews, 10)
         assert out == {n: {"state": "trusted", "digest": f"sha256:{n}"} for n in names}
         assert peak == routes._REVIEW_READS
         assert trust.standing.await_count == len(names)

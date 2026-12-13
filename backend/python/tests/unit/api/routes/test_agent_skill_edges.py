@@ -74,6 +74,7 @@ async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_stat
     assert linked == ["off", "old", "theirs"], "a name the agent did not have is still checked"
     (edges, _collection), _kwargs = provider.batch_create_edges.await_args
     assert [e["_to"] for e in edges] == ["agentSkills/org-1_off", "agentSkills/org-1_old", "agentSkills/org-1_theirs"]
+    assert {e["createdAtTimestamp"] for e in edges} == {10}, "a link kept keeps when it was made"
 
 
 async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one() -> None:
@@ -130,7 +131,7 @@ _ENTRY = {
 
 def _provider(docs: dict[str, dict]) -> MagicMock:
     provider = MagicMock()
-    provider.get_document = AsyncMock(side_effect=lambda key, _collection, transaction=None: docs.get(key))
+    provider.get_document = AsyncMock(side_effect=lambda key, _collection, transaction=None, **_kw: docs.get(key))
     provider.get_user_team_roles = AsyncMock(return_value=[{"teamId": "team-1", "role": "READER"}])
     return provider
 

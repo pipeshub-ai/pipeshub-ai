@@ -1368,11 +1368,11 @@ async def _create_skill_edges(
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = None
+        status, kept_at = None, None
         if name in already_linked:
             born = await store.created_at(name, transaction=transaction)
             if born is not None and born <= already_linked[name]:
-                status = SkillStatus.ACTIVE.value
+                status, kept_at = SkillStatus.ACTIVE.value, already_linked[name]
         if status is None:
             status = await store.get_status(name, transaction=transaction)
         if status is None:
@@ -1389,7 +1389,8 @@ async def _create_skill_edges(
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
             "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
-            "createdAtTimestamp": time,
+            # A link kept keeps when it was first made: that, not this worker's clock, is what the next save checks.
+            "createdAtTimestamp": kept_at if kept_at is not None else time,
             "updatedAtTimestamp": time,
         })
         linked_names.append(name)

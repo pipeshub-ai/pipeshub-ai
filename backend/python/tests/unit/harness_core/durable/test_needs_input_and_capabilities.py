@@ -181,6 +181,8 @@ async def test_td2_slot_updates_from_a_batch_are_journaled_last_finisher_wins() 
 
 def test_a_loss_of_skills_alone_gets_a_minute_and_anything_else_the_full_schedule() -> None:
     assert capability_schedule(["skill:xlsx", "skill:notes"]) == SKILL_RECHECK_S
-    assert 30 <= sum(SKILL_RECHECK_S) <= 120, "covers a short storage outage, not ten minutes"
+    assert 30 <= sum(SKILL_RECHECK_S) <= 180, "covers a short storage outage, not ten minutes"
+    # Waits are counted per run, not per schedule: a skill loss after two waits for a server still gets its third.
+    assert len(SKILL_RECHECK_S) == len(CAPABILITY_RECHECK_S)
     assert capability_schedule(["skill:xlsx", "mcp:jira"]) == CAPABILITY_RECHECK_S
     assert capability_schedule([]) == CAPABILITY_RECHECK_S
