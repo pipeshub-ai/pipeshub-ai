@@ -147,7 +147,6 @@ async def get_initialized_container() -> ConnectorAppContainer:
                 "app.connectors.sources.localKB.api.kb_router",
                 "app.connectors.sources.localKB.api.knowledge_hub_router",
                 "app.api.routes.entity",
-                "app.connectors.api.middleware",
                 "app.core.signed_url",
             ]
         )
@@ -1574,14 +1573,12 @@ app = FastAPI(
 configure_app(app, "connectors")
 
 # List of paths to exclude from authentication (public endpoints)
-# All other paths will require authentication by default
+# All other paths will require authentication by default. Each entry must be a path a route
+# serves (tests/unit/test_auth_exempt_paths_have_routes.py).
 EXCLUDE_PATHS = [
     "/health",          # Basic health check endpoint
     "/health/graph-db", # Graph DB connectivity probe (called by Node.js health route)
     "/health/vector-db", # Vector DB connectivity probe (called by Node.js health route)
-    "/drive/webhook",   # Google Drive webhook (has its own WebhookAuthVerifier)
-    "/gmail/webhook",   # Gmail webhook (uses Google Pub/Sub authentication)
-    "/admin/webhook",   # Admin webhook (has its own WebhookAuthVerifier)
     # Connect links from an email: the link token is the credential (user_access_router).
     "/api/v1/connectors/user-access/link/info",
     "/api/v1/connectors/user-access/link/authorize",

@@ -647,15 +647,19 @@ Every store starts only with its credential, and the app refuses to start agains
 
 | Store | Credential | Notes |
 |---|---|---|
-| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Redis | `REDIS_PASSWORD` | `--requirepass` when the password is set; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
 | Qdrant | `QDRANT_API_KEY` | |
 | MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
-`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
-of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn.
+
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
+`docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
+refuses to start against it unless `STORE_AUTH_CHECK=warn`; on the compatibility profile it starts and logs each
+finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` refuse to render with an empty
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
@@ -680,7 +684,7 @@ so any tool that can populate the container environment will work.
 
 ### Internal routes and public access
 
-`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` (the default) records them and lets them through. `deny` answers 404.
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` records them and lets them through. `deny` answers 404. Left blank (the default), it follows the security profile: `deny` when `PIPESHUB_HARDENED=true`, `log` otherwise. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
@@ -691,7 +695,7 @@ A request counts as internal only when its source address is loopback (`127.0.0.
 
 A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
 
-The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so it follows the profile: a typo denies on a hardened install.
 
 These routes also require their scoped token.
 

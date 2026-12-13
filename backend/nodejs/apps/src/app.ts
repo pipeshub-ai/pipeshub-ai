@@ -862,7 +862,8 @@ export class Application {
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.
-    // Default `log`; `deny` (any case) refuses public requests; an unknown value warns at boot.
+    // `deny` (any case) refuses public requests, `log` records them; unset follows the security profile;
+    // an unknown value warns at boot.
     this.app.use(
       createInternalRouteGuard(
         this.logger,
