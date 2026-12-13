@@ -505,6 +505,28 @@ async def test_orgless_call_omits_org_claim() -> None:
     assert "orgId" not in claims
 
 
+class _ClaimingClient(_ConcreteClient):
+    def _extra_claims(self) -> dict[str, Any]:
+        return {"note": "from-subclass", "scopes": ["other:scope"], "orgId": "other-org"}
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_adds_claims_but_never_replaces_scope_or_org() -> None:
+    assert _ConcreteClient()._extra_claims() == {}
+    client = _ClaimingClient(
+        config_service=_SecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE
+    )
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with patch.object(client, "_make_client", return_value=mock_httpx):
+        await client._post_json("/test", {}, org_id="org-1")
+
+    claims = _sent_claims(mock_httpx)
+    assert claims["note"] == "from-subclass"
+    assert claims["scopes"] == ["document:parse"]
+    assert claims["orgId"] == "org-1"
+
+
 @pytest.mark.asyncio
 async def test_scoped_client_without_config_service_raises_before_any_request() -> None:
     client = _ConcreteClient(service_scope=TokenScopes.DOCUMENT_PARSE)
