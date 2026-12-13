@@ -631,3 +631,27 @@ def test_a_failed_commit_logs_no_path_driver_text_or_org_and_user_id(tmp_path, m
     assert any("commit_failed" in r.getMessage() for r in caplog.records), "the failure was not logged"
     for text in (caplog.text, *(str(r.exc_text) for r in caplog.records)):
         assert "secret-query" not in text and "org-secret-id" not in text and "user-secret-id" not in text, text
+
+
+def test_a_status_read_while_the_build_ends_does_not_start_a_second_build(repo, monkeypatch):
+    # The run ends (its failure recorded, then done) while the status reads the stored state, which still says "queued".
+    db = repo._db(create=True)
+    with db.tx() as conn:
+        store.ManifestDB.set_meta(conn, "commit_epoch", 1)
+        store.ManifestDB.set_meta(conn, "committed_epoch", 0)
+        store.ManifestDB.set_meta(conn, "commit_state", "queued")
+    run = store._Build()
+    monkeypatch.setitem(store._builds, str(repo.dir), run)
+    real_get = store.ManifestDB.get_meta
+
+    def get_meta(conn, key, default=None):
+        value = real_get(conn, key, default)
+        if key == "commit_state":
+            run.done.set()
+        return value
+
+    monkeypatch.setattr(store.ManifestDB, "get_meta", staticmethod(get_meta))
+    started = []
+    monkeypatch.setattr(store.Repo, "_start_build", lambda self: started.append(1))
+    assert repo.commit_status()["state"] == "queued"
+    assert started == []  # the run was alive when the status began; a stale "queued" must not start another
