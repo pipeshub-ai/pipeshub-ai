@@ -25,6 +25,8 @@ export function safeRecordUrl(value: unknown): string | undefined {
     if (absolute.username || absolute.password) return undefined;
     return absolute.href;
   }
+  // Text that names a scheme but is no valid URL (`https:`, `https:/`) is not a path either.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(link)) return undefined;
   const path = parse(link, BASE);
   if (!path || path.origin !== BASE.origin || path.pathname.startsWith('//')) return undefined;
   return `${path.pathname}${path.search}${path.hash}`;
