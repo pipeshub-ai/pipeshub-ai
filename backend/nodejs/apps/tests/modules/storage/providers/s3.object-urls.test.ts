@@ -153,6 +153,29 @@ describe('AmazonS3Adapter stored object URLs', () => {
       expect(warn.callCount).to.equal(1)
     })
 
+    it('reads a virtual-hosted URL signed with one extra slash after the base path', () => {
+      // The SDK signed <base>//<key> when AWS_ENDPOINT_URL_S3 ended in a slash; documents saved then keep that form.
+      const adapter = adapterFor({ endpoint: 'http://store.example.com/base/' })
+      expect(keyOf(adapter, 'http://pipeshub.store.example.com/base//org/file%20name.txt')).to.equal('org/file name.txt')
+      expect(keyOf(adapter, 'http://pipeshub.store.example.com/base/org/file%20name.txt')).to.equal('org/file name.txt')
+      expect(warn.called).to.equal(false)
+    })
+
+    it('saves and reads the amazonaws.com.cn form in a China region', () => {
+      delete process.env.AWS_ENDPOINT_URL_S3
+      delete process.env.AWS_S3_FORCE_PATH_STYLE
+      const adapter = new AmazonS3Adapter({
+        accessKeyId: 'AKIAIOSFODNN7EXAMPLE',
+        secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        region: 'cn-north-1',
+        bucket: 'pipeshub',
+      })
+      expect(adapter.getObjectUrl(KEY)).to.equal(`https://pipeshub.s3.cn-north-1.amazonaws.com.cn/${KEY}`)
+      expect(keyOf(adapter, `https://pipeshub.s3.cn-north-1.amazonaws.com.cn/${KEY}`)).to.equal(KEY)
+      expect(keyOf(adapter, `https://s3.cn-north-1.amazonaws.com.cn/pipeshub/${KEY}`)).to.equal(KEY)
+      expect(warn.called).to.equal(false)
+    })
+
     it('decodes the key of an endpoint URL as the SDK escapes it', () => {
       const adapter = adapterFor({ endpoint: ENDPOINT, pathStyle: true })
       expect(keyOf(adapter, `${ENDPOINT}/pipeshub/o1/My%20Docs/a%21%27%28%29%2Ab/x.md`)).to.equal("o1/My Docs/a!'()*b/x.md")

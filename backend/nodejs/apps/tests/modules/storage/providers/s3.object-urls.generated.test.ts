@@ -107,12 +107,12 @@ describe(`AmazonS3Adapter saved URLs on generated keys and endpoints (S3_URL_SEE
     for (const endpoint of ENDPOINTS)
       for (const pathStyle of [true, false])
         for (const bucket of BUCKETS)
-          for (const region of ['us-east-1', 'eu-west-1'])
+          for (const region of ['us-east-1', 'eu-west-1', 'cn-north-1'])
             for (let i = 0; i < 6; i++) {
               cases++
               problems.push(...(await check({ endpoint, pathStyle, bucket, region, key: key() })))
             }
-    expect(cases).to.equal(1440)
+    expect(cases).to.equal(2160)
     expect(problems.slice(0, 10), `${problems.length} problems`).to.deep.equal([])
   })
 

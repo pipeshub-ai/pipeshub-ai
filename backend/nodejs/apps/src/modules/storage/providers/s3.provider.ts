@@ -1408,11 +1408,13 @@ class AmazonS3Adapter implements StorageServiceInterface {
 
   /**
    * The URL shapes this adapter saves for a document of this bucket, each anchored at the start:
-   * - AWS, virtual-hosted: `https://<bucket>.s3[.<region>].amazonaws.com/<key>` (what this adapter wrote
-   *   before it followed the configured endpoint);
-   * - AWS, path-style: `https://s3[.<region>].amazonaws.com/<bucket>/<key>`;
+   * - AWS, virtual-hosted: `https://<bucket>.s3[.<region>].amazonaws.com[.cn]/<key>` (what this adapter wrote
+   *   before it followed the configured endpoint; `.cn` in the China regions);
+   * - AWS, path-style: `https://s3[.<region>].amazonaws.com[.cn]/<bucket>/<key>`;
    * - with `AWS_ENDPOINT_URL_S3`, the endpoint path-style (`<endpoint>/<bucket>/<key>`) and
    *   virtual-hosted (`<scheme>://<bucket>.<endpoint host>/<key>`), whichever path style is set now.
+   *   The virtual-hosted form may have one extra slash after a base path: the SDK signed
+   *   `<base>//<key>` when the variable ended in a slash, before that slash was stripped.
    * Group 1 is the encoded key, without a query or fragment.
    */
   private buildStoredUrlPatterns(): RegExp[] {
@@ -1420,10 +1422,10 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const region = escapeRegExp(this.region);
     const patterns = [
       new RegExp(
-        `^https?://${bucket}\\.s3\\.(?:${region}\\.)?amazonaws\\.com/([^?#]+)`,
+        `^https?://${bucket}\\.s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/([^?#]+)`,
       ),
       new RegExp(
-        `^https?://s3\\.(?:${region}\\.)?amazonaws\\.com/${bucket}/([^?#]+)`,
+        `^https?://s3\\.(?:${region}\\.)?amazonaws\\.com(?:\\.cn)?/${bucket}/([^?#]+)`,
       ),
     ];
     if (this.endpoint !== undefined) {
@@ -1436,7 +1438,9 @@ class AmazonS3Adapter implements StorageServiceInterface {
       const path = escapeRegExp(this.endpoint.pathname.replace(/\/+$/, ''));
       patterns.push(
         new RegExp(`^https?://${host}${port}${path}/${bucket}/([^?#]+)`),
-        new RegExp(`^https?://${bucket}\\.${host}${port}${path}/([^?#]+)`),
+        new RegExp(
+          `^https?://${bucket}\\.${host}${port}${path}/${path === '' ? '' : '/?'}([^?#]+)`,
+        ),
       );
     }
     return patterns;
@@ -1575,9 +1579,13 @@ class AmazonS3Adapter implements StorageServiceInterface {
     const virtualHost =
       !this.forcePathStyle && VIRTUAL_HOSTABLE_BUCKET.test(bucket);
     if (this.endpoint === undefined) {
+      // The SDK's aws-cn partition: the China regions are served under amazonaws.com.cn.
+      const domain = this.region.startsWith('cn-')
+        ? 'amazonaws.com.cn'
+        : 'amazonaws.com';
       return virtualHost
-        ? `https://${bucket}.s3.${this.region}.amazonaws.com`
-        : `https://s3.${this.region}.amazonaws.com/${bucket}`;
+        ? `https://${bucket}.s3.${this.region}.${domain}`
+        : `https://s3.${this.region}.${domain}/${bucket}`;
     }
     const { protocol, host, hostname, pathname } = this.endpoint;
     const path = pathname.replace(/\/+$/, '');
