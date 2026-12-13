@@ -294,8 +294,8 @@ class AgentContext(BaseModel):
     # Populated by `PipesHubToolLoader.load()`: toolset registry name ->
     # `"not_authenticated"` (configured, `ToolsetAuthError`/auth-flavored
     # `ValueError` from `ToolInstanceCreator`) | `"misconfigured"`
-    # (`ToolsetMisconfiguredError`: settings only an admin can fix, its
-    # message in `toolset_misconfigurations`) | `"error"` (any other load
+    # (`ClientConfigError`, e.g. `ToolsetMisconfiguredError`: settings a retry
+    # cannot fix, its message in `toolset_misconfigurations`) | `"error"` (any other load
     # failure). Read by `PipesHubGlobalCatalogFallback` (auth-aware
     # `search_tools` reasons) and `capability_summary.py` (proactive
     # "needs authentication" flagging) — see `tool_loader.py`'s per-toolset
@@ -307,6 +307,9 @@ class AgentContext(BaseModel):
     # Toolset registry name -> the admin-facing fix, for each `"misconfigured"`
     # entry above. Mirrored onto `tool_state` the same way.
     toolset_misconfigurations: dict[str, str] = Field(default_factory=dict)
+    # Toolset registry name -> `ClientConfigError.fix` (code-written words for the person) for each
+    # `"misconfigured"` entry that has one: what a run that cannot start without the toolset tells them.
+    toolset_config_fixes: dict[str, str] = Field(default_factory=dict)
 
     # Populated by `MCPToolProvider.load_into()` (`mcp_tool_loader.py`): one
     # entry per attached MCP instance whose runtime discovery/registration

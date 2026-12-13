@@ -440,7 +440,12 @@ def test_ls17_the_policy_records_the_2026_10_04_approval_without_widening_the_li
     entries += [m for versions in POLICY["reviewed_markers"].values() for ms in versions.values() for m in ms]
     assert len(entries) == 12 + 2 + 22 + 1 + 3 + 10 + 1
     first = [e for e in entries if e["approval"]["date"] == "2026-10-04"]
-    assert len(first) == 12 + 2 + 22 + 1 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    assert len(first) == 12 + 2 + 22 + 1 - 9 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    # The 2026-12-12 approval moves Pillow and the eight libraries its wheel bundles from 12.3.0 to 13.0.0, and nothing else.
+    pillow = {k: e for k, e in POLICY["reviewed_shared"].items() if e["approval"]["date"] == "2026-12-12"}
+    libs = ("freetype", "harfbuzz", "libbsd", "libjpeg-turbo", "libmd", "libpng16", "libtiff", "libxcb")
+    assert set(pillow) == {"pillow@13.0.0"} | {f"{lib}@pillow.libs" for lib in libs}
+    assert all(e.get("bundled_in", ["pillow@13.0.0"]) == ["pillow@13.0.0"] for e in pillow.values())
     # SKILLPACKS: the 2026-10-30 approvals cover exactly what scipy, the Node office libraries and the pdf and pptx
     # packs' libraries bring that the lists do not pass.
     # WP-78: the recorded 2026-11-03 approval of the Goose licences is the one later engine entry (LS-21).
@@ -485,7 +490,7 @@ def test_ls18_an_npm_bundle_engine_is_scanned_only_as_an_image_layer(tmp_path: P
 def test_ls17_the_tools_layer_manifest_passes_and_an_upgrade_does_not(tmp_path: Path) -> None:
     components = json.loads(TOOLS_MANIFEST.read_text())["components"]
     report = _layer(tmp_path, {"x": b"x"}, components)
-    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 220)
+    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 221)
     assert sum(1 for n in report.notices if "approval" in n) == 22 + 3 + 10
     bumped = [{**c, "version": "12.4.0"} if c["name"] == "pillow" else c for c in components]
     blocked = {b["package"] for b in _layer(tmp_path, {"x": b"x"}, bumped).blocked}

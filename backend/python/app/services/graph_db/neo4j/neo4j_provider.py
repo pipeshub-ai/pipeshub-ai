@@ -1284,6 +1284,10 @@ def _checked_names(*names: str | None) -> None:
             raise ValueError(f"not a property or label name: {name!r}")
 
 
+# What a paged read may be ordered by, as Neo4j names it: ORDER BY is statement text, so any other field is refused.
+_PAGED_SORT_FIELDS = {"_key": "id", "externalRecordId": "externalRecordId"}
+
+
 def waiting_split_query(kind: str, *, hinted: bool, branch: str = "") -> str:
     label, props, _index, predicate, clock, order = _SPLIT_SEEKS[kind]
     if kind != "upload":
@@ -3156,6 +3160,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if after_key is not None and sort_field != "_key":
             raise ValueError("after_key needs sort_field='_key'")
         _checked_names(collection_to_label(collection), sort_field, *(filters or ()), *(return_fields or ()))      # refused before the read, not answered as an empty page
+        if sort_field is not None and sort_field not in _PAGED_SORT_FIELDS:
+            raise ValueError(f"not a sort field of a paged read: {sort_field!r}")
         try:
             label = collection_to_label(collection)
             order_filters = filters
@@ -3183,7 +3189,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             where_cypher = (
                 "WHERE " + " AND ".join(where_clauses) if where_clauses else ""
             )
-            neo4j_sort_field = "id" if sort_field == "_key" else sort_field
+            neo4j_sort_field = _PAGED_SORT_FIELDS[sort_field] if sort_field else None
             order_cypher = (
                 f"ORDER BY n.{neo4j_sort_field} ASC"
                 if neo4j_sort_field
@@ -3219,7 +3225,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
             }
             SKIP $skip LIMIT $limit
-            RETURN {return_expr}
+            RETURN {return_expr  # vocabulary: closed (return_expr is 'n', or 'n.<field> AS <field>' for each return field; every name matched _PAGED_NAME above, every call site passes a literal list or a module constant, and an override of this method only forwards its own argument)
+            }
             """
 
             seek = _KEYSET_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
@@ -12721,7 +12728,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         collection: str,
     ) -> bool:
         """Compare-and-set update of a sync point; see the interface."""
-        label = collection_to_label(collection)
+        # The label is statement text: only the sync point collection is accepted (every caller passes it).
+        if collection != CollectionNames.SYNC_POINTS.value:
+            raise ValueError(f"not the sync point collection: {collection!r}")
+        label = collection_to_label(CollectionNames.SYNC_POINTS.value)
         conditions = []
         parameters: dict[str, Any] = {"key": sync_point_key}
         for i, (field, value) in enumerate(expected.items()):
@@ -19875,7 +19885,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     @override
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         # Sorted, so two calls over overlapping records take their locks in one order.
         keys = sorted({rid for rid in record_ids if rid})
@@ -19883,6 +19898,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return []
         self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
         fields = _owned(fields)
+        if_searchable = _owned(if_searchable or {})
+        if if_searchable:
+            self.validator.validate_node_update(CollectionNames.RECORDS.value, if_searchable)
         if "indexingStatus" in fields:
             # COMPLETED sets hasIndexedCopy and EMPTY clears it, as every indexingStatus write does.
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
@@ -19902,10 +19920,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE n.contentRev = $rev
             {run_with}
             SET n += {run_patch}, n += $fields
+            FOREACH (_ IN CASE WHEN n.indexingStatus = $searchable THEN [1] ELSE [] END | SET n += $if_searchable)
             {_cypher_kh_node_state("n")}
             RETURN n.id AS id
             """,
-            {"keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"), "now": get_epoch_timestamp_in_ms()},
+            {
+                "keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"),
+                "now": get_epoch_timestamp_in_ms(), "if_searchable": if_searchable, "searchable": ProgressStatus.COMPLETED.value,
+            },
         )
         return [row["id"] for row in rows if row.get("id")]
 

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
+import { validationErrorOf } from '../../../helpers/validation-error';
 
 describe('user_management/schema/org.schema', () => {
   it('should export the Org model backed by the "org" collection', () => {
@@ -75,30 +76,30 @@ describe('user_management/schema/org.schema', () => {
       contactEmail: 'admin@example.com',
     };
 
-    it('should require domain', () => {
+    it('should require domain', async () => {
       const org = new Org({
         contactEmail: 'admin@example.com',
         accountType: 'individual',
       });
-      const err = org.validateSync();
+      const err = await validationErrorOf(org);
       expect(err?.errors.domain).to.exist;
     });
 
-    it('should require contactEmail', () => {
+    it('should require contactEmail', async () => {
       const org = new Org({ domain: 'example.com', accountType: 'individual' });
-      const err = org.validateSync();
+      const err = await validationErrorOf(org);
       expect(err?.errors.contactEmail).to.exist;
     });
 
-    it('should require accountType', () => {
+    it('should require accountType', async () => {
       const org = new Org({ ...baseFields });
-      const err = org.validateSync();
+      const err = await validationErrorOf(org);
       expect(err?.errors.accountType).to.exist;
     });
 
-    it('should reject an accountType outside the enum', () => {
+    it('should reject an accountType outside the enum', async () => {
       const org = new Org({ ...baseFields, accountType: 'enterprise' as any });
-      const err = org.validateSync();
+      const err = await validationErrorOf(org);
       expect(err?.errors.accountType).to.exist;
     });
 
@@ -116,13 +117,13 @@ describe('user_management/schema/org.schema', () => {
       expect(org.isDeleted).to.equal(false);
     });
 
-    it('should reject an onBoardingStatus outside the enum', () => {
+    it('should reject an onBoardingStatus outside the enum', async () => {
       const org = new Org({
         ...baseFields,
         accountType: 'individual',
         onBoardingStatus: 'invalid-status' as any,
       });
-      const err = org.validateSync();
+      const err = await validationErrorOf(org);
       expect(err?.errors.onBoardingStatus).to.exist;
     });
 
@@ -132,42 +133,42 @@ describe('user_management/schema/org.schema', () => {
       // but not an omitted field (that gap is closed upstream by the
       // OrgCreationBody Zod schema in org.routes.ts, which does require
       // registeredName for business accounts before an Org is constructed).
-      it('should reject an empty registeredName for business accounts', () => {
+      it('should reject an empty registeredName for business accounts', async () => {
         const org = new Org({
           ...baseFields,
           accountType: 'business',
           registeredName: '',
         });
-        const err = org.validateSync();
+        const err = await validationErrorOf(org);
         expect(err?.errors.registeredName).to.exist;
         expect(err?.errors.registeredName?.message).to.equal(
           'Registered Name is required for business accounts',
         );
       });
 
-      it('should accept an empty registeredName for individual accounts', () => {
+      it('should accept an empty registeredName for individual accounts', async () => {
         const org = new Org({
           ...baseFields,
           accountType: 'individual',
           registeredName: '',
         });
-        const err = org.validateSync();
+        const err = await validationErrorOf(org);
         expect(err?.errors.registeredName).to.not.exist;
       });
 
-      it('should not require registeredName when accountType is individual', () => {
+      it('should not require registeredName when accountType is individual', async () => {
         const org = new Org({ ...baseFields, accountType: 'individual' });
-        const err = org.validateSync();
+        const err = await validationErrorOf(org);
         expect(err?.errors.registeredName).to.not.exist;
       });
 
-      it('should pass validation when registeredName is provided for a business account', () => {
+      it('should pass validation when registeredName is provided for a business account', async () => {
         const org = new Org({
           ...baseFields,
           accountType: 'business',
           registeredName: 'Acme Corp',
         });
-        const err = org.validateSync();
+        const err = await validationErrorOf(org);
         expect(err?.errors.registeredName).to.not.exist;
       });
     });
