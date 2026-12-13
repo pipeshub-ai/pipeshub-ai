@@ -72,8 +72,11 @@ _IMAGE_SWAP_KEYS = {"image", "pull_policy", "build", "platform"}
 
 def _swaps_image_only(service: dict[str, Any]) -> bool:
     build = service.get("build")
-    dockerfile = build.get("dockerfile") if isinstance(build, dict) else None  # `build: ./dir` is a context alone
-    return set(service) <= _IMAGE_SWAP_KEYS and not dockerfile
+    # `build: ./dir` is a context alone, and a build that names its own context or Dockerfile is a different image:
+    # only a build that changes nothing but its arguments swaps the base file's image.
+    if isinstance(build, str) or (isinstance(build, dict) and {"context", "dockerfile"} & build.keys()):
+        return False
+    return set(service) <= _IMAGE_SWAP_KEYS
 
 
 def _is_overlay_file(services: dict[str, dict[str, Any]]) -> bool:

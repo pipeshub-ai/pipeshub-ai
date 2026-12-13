@@ -6,6 +6,8 @@ from __future__ import annotations
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from tests.cohesion import compose_files as cf
 
 APP = "pipeshub-ai"
@@ -43,13 +45,27 @@ def test_a_standalone_file_with_a_pull_only_helper_does_not_inherit_the_base_app
     assert cf.effective_service(path, APP).get("stop_grace_period") is None
 
 
-def test_a_string_build_is_read_as_a_context(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "build",
+    ["./app", "{context: ./app}", "{dockerfile: Dockerfile.dev}", "{context: ./app, args: {X: '1'}}"],
+)
+def test_a_build_that_names_a_context_or_dockerfile_is_a_standalone_service(tmp_path: Path, build: str) -> None:
+    # Only the app service, so the file is an overlay exactly when this build is read as an image swap.
+    path = _write(tmp_path, f"""
+        services:
+          {APP}:
+            image: org/app:latest
+            build: {build}
+    """)
+    assert cf.effective_service(path, APP).get("stop_grace_period") is None
+
+
+def test_a_string_build_beside_an_image_only_app_keeps_the_file_standalone(tmp_path: Path) -> None:
     path = _write(tmp_path, f"""
         services:
           helper:
             build: ./helper
           {APP}:
             image: org/app:latest
-            stop_grace_period: 60s
     """)
-    assert cf.effective_service(path, APP)["stop_grace_period"] == "60s"
+    assert cf.effective_service(path, APP).get("stop_grace_period") is None
