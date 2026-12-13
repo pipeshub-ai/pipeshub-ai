@@ -49,6 +49,7 @@ from app.services.messaging.kafka.handlers.record import (
 )
 from app.services.vector_db.rebuild_state import PHASE_FAILED, PHASE_READY
 from app.utils import indexing_timing, user_errors
+from app.utils.user_errors import CONNECTOR_OFF
 from tests.support.record_handler import make_record_handler
 from tests.support.settle import settle
 from tests.unit.attempt_start import attempt_start_via
@@ -3052,6 +3053,44 @@ class TestConnectorActiveCheck:
 
         assert len(events) == 2
         gp.update_node.assert_awaited()
+
+    async def _run_on_active_connector(self, record_fields: dict) -> MagicMock:
+        handler = _make_handler()
+        gp = handler.event_processor.graph_provider
+        record = {
+            "_key": "r1",
+            "virtualRecordId": "vr1",
+            "connectorId": "conn-1",
+            "origin": OriginTypes.CONNECTOR.value,
+            "mimeType": "application/pdf",
+            **record_fields,
+        }
+        connector_instance = {"_key": "conn-1", "isActive": True}
+        gp.get_document = AsyncMock(side_effect=lambda *a, **k: record if a[1] == CollectionNames.RECORDS.value else connector_instance)
+        gp.update_queued_duplicates_status = AsyncMock(return_value=0)
+        ep = handler.event_processor
+        ep.on_event = MagicMock(return_value=_async_gen_events([
+            {"event": "parsing_complete", "data": {"record_id": "r1"}},
+            {"event": "indexing_complete", "data": {"record_id": "r1"}},
+        ]))
+        payload = {"recordId": "r1", "orgId": "org-1", "mimeType": "application/pdf", "extension": "pdf",
+                   "signedUrl": "https://example.com/file.pdf"}
+        with patch.object(handler, "_download_from_signed_url", new_callable=AsyncMock, return_value=b"file content"):
+            events = await _collect_events(handler, EventTypes.NEW_RECORD.value, payload)
+        assert [e.event for e in events] == ["parsing_complete", "indexing_complete"]
+        return ep.on_event
+
+    @pytest.mark.asyncio
+    async def test_a_queued_event_is_not_indexed_after_automatic_indexing_was_turned_off(self) -> None:
+        on_event = await self._run_on_active_connector({"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value})
+        on_event.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_record_parked_while_its_connector_was_off_is_still_indexed(self) -> None:
+        on_event = await self._run_on_active_connector(
+            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}
+        )
+        on_event.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_connector_active_proceeds_normally(self):

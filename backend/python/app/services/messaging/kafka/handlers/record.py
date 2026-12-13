@@ -74,6 +74,7 @@ from app.modules.indexing.connector_off_events import (
     RecordHeldForDelete,
     SameBytesSkipPending,
     already_indexed,
+    auto_indexing_turned_off,
     connector_gated_event,
     connector_state,
     gating_connector_id,
@@ -3260,6 +3261,15 @@ class RecordEventHandler(BaseEventService):
                         return
 
 
+
+            # A Force reindex the event is, or the record holds, was asked for and runs.
+            asked_for = refresh_run is not None and (refresh_run.refresh or refresh_run.seen or refresh_run.intent_id)
+            if not parse_now and not asked_for and auto_indexing_turned_off(event_type, payload, record):
+                self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
+                note(outcome="skipped", reason="auto_index_off")
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
 
             if parse_now:
                 refusal = await self._parse_now_refusal(record, payload)
