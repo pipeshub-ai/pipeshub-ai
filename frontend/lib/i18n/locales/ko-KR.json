@@ -207,6 +207,7 @@
     "sandboxWait": "사용 가능한 샌드박스를 기다리는 중…",
     "engineVersionWait": "일시 중지됨: 호환되는 코딩 엔진 버전을 기다리는 중…",
     "storeWait": "파일 저장소가 응답하지 않습니다. 다시 연결되면 작업이 계속됩니다…",
+    "capabilityWait": "이 에이전트가 사용하는 연결된 앱 또는 도구를 사용할 수 있게 되기를 기다리는 중…",
     "remoteImageBlocked": "외부 이미지가 로드되지 않았습니다",
     "remoteImageFrom": "{{host}}에서",
     "remoteImageLoad": "이미지 불러오기",

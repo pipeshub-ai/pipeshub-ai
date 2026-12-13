@@ -207,6 +207,7 @@
     "sandboxWait": "正在等待可用的沙箱…",
     "engineVersionWait": "已暫停：正在等待相容的程式碼引擎版本…",
     "storeWait": "檔案儲存空間暫無回應；恢復後任務會繼續…",
+    "capabilityWait": "正在等待此代理程式使用的已連線應用程式或工具恢復可用…",
     "remoteImageBlocked": "未載入外部圖片",
     "remoteImageFrom": "來自 {{host}}",
     "remoteImageLoad": "載入圖片",
