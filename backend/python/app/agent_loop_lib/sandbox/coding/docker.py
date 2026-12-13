@@ -1065,7 +1065,9 @@ class DockerCodingSandbox(CodingSandboxBackend):
                 return InstallResult(success=False, stderr=f"package {name!r} is denylisted")
             if self._allowlist is not None and not matches_package_set(name, self._allowlist, language):
                 return InstallResult(success=False, stderr=f"package {name!r} is not in the configured allowlist")
-            if canonical_package_key(name, language) not in self._installed[language]:
+            # Keyed by the whole spec: a bare name the image already had is skipped without installing,
+            # so it must not count as a later `name@version` request being met.
+            if canonical_package_key(spec, language) not in self._installed[language]:
                 to_install.append(spec)
 
         if not to_install:
@@ -1084,7 +1086,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
 
         if success:
             for spec in to_install:
-                self._installed[language].add(canonical_package_key(package_name(spec, language), language))
+                self._installed[language].add(canonical_package_key(spec, language))
         return InstallResult(
             success=success,
             installed=[package_name(s, language) for s in to_install] if success else [],

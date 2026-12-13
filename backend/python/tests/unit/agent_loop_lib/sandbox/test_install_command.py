@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 from app.agent_loop_lib.sandbox.coding.docker import DockerCodingSandbox
 
@@ -143,3 +144,20 @@ def test_npm_without_an_image_tree_everything_is_installed(tmp_path: Path) -> No
 def test_npm_the_registry_credential_flag_is_one_word(tmp_path: Path) -> None:
     code, calls = _npm(["exceljs", "left-pad"], tmp_path, proxied=_Proxied())
     assert (code, calls) == (0, [NPM_ARGS.format(tmp_path) + " --//npm.example/:_auth=dTpw+/= left-pad"])
+
+
+async def test_npm_a_version_request_after_the_bare_name_still_reaches_npm(tmp_path: Path) -> None:
+    # The bare request may have been met by the image's copy without npm running, so it says nothing of the pin.
+    sandbox = DockerCodingSandbox(working_dir=str(tmp_path / "wd"), image="img")
+    sandbox._provisioned = True  # pyright: ignore[reportPrivateUsage]
+    sent: list[list[str]] = []
+
+    async def install(specs: list[str], _language: str, _network: str) -> tuple[bool, str, str]:
+        sent.append(specs)
+        return True, "", ""
+
+    sandbox._prepare_container = AsyncMock(return_value="egress")  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    sandbox._install_in_sandbox = install  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    for specs in (["exceljs"], ["exceljs@4.4.0"], ["exceljs@4.4.0"], ["exceljs"]):
+        assert (await sandbox.install_packages(specs, "typescript")).success
+    assert sent == [["exceljs"], ["exceljs@4.4.0"]]
