@@ -543,3 +543,30 @@ async def test_a_lookup_the_resolver_failed_for_now_is_not_a_wrong_name(text: st
     message = body["message"]
     assert "could not be looked up" in message
     assert "did not resolve" not in message and "spelling" not in message and "firewall" not in message
+
+
+async def test_the_real_ollama_check_answers_a_connect_that_never_completes_with_the_firewall_sentence(monkeypatch) -> None:
+    """End to end through the real Ollama client: its own timeout is None, so only the wire hook's connect cap
+    (app.services.llm_gateway.wire) turns a dropped connection into a ConnectTimeout before the check's own wait."""
+    import functools
+    import logging
+
+    import anyio
+
+    from app.api.routes import health
+    from app.services.llm_gateway import wire
+
+    async def never_answers(*_args, **_kwargs) -> None:  # a firewall that drops the SYN
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(anyio, "connect_tcp", never_answers)
+    monkeypatch.setattr(wire, "cap_connect_timeout", functools.partial(wire.cap_connect_timeout, cap=0.2))
+    # Without the cap the check would wait this long and answer 504 health_check_timeout instead.
+    monkeypatch.setattr(health, "_LLM_HEALTH_TIMEOUT_S", 3.0)
+    config = {"provider": "ollama", "configuration": {"model": "qwen3.5:2b", "endpoint": "http://10.255.255.1:11434"}}
+
+    response = await health.perform_llm_health_check(config, logging.getLogger("test"))
+
+    body = json.loads(response.body)
+    assert (response.status_code, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "got no reply at all" in body["message"] and "firewall" in body["message"]
