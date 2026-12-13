@@ -165,6 +165,7 @@ from app.connectors.core.registry.connector_registry import (
 from app.connectors.core.registry.filters import (
     FilterOptionsResponse,
     SyncFilterKey,
+    sync_filter_operator_problems,
     sync_filter_selection_problems,
 )
 from app.connectors.core.registry.folder_scope import (
@@ -1820,8 +1821,9 @@ async def _validate_sync_filter_selections(
 
     With ``new_folder_rules`` (the save routes) folder values that are not in
     ``stored_sync_values`` (the sync filter values read before the merge) are
-    also held to the newer folder rules. A saved value keeps working as before,
-    so it never blocks a save that keeps it, nor enabling the connector.
+    also held to the newer folder rules, and each filter's rule to the ones its
+    field offers. A saved value or rule keeps working as before, so it never
+    blocks a save that keeps it, nor enabling the connector.
 
     ``connector_type`` must be the instance's ``type`` verbatim: registry lookup is
     exact-match on the registered name ("GitHub Teams"), so an upper- or lower-cased
@@ -1877,6 +1879,8 @@ async def _validate_sync_filter_selections(
         new_rules=new_folder_rules and folder_field is not None,
     )
     problems += path_problems
+    if new_folder_rules:
+        problems += sync_filter_operator_problems(schema_fields, sync_values, stored_sync_values)
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is not None:
         problems += connector_cls.sync_filter_problems(sync_values)
@@ -3600,7 +3604,7 @@ async def reindex_single_record(
                 "depth": depth
             }
         else:
-            logger.error("❌ Failed to reindex record %s: %s", record_id, result.get("reason"))
+            # Logged once, by the request line: INFO for a refusal (4xx), ERROR for a failure (5xx).
             await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
             status_code, detail = provider_failure(result, "reindex this file")
             raise HTTPException(status_code=status_code, detail=detail)
@@ -3680,7 +3684,6 @@ async def reindex_record_group(
         )
 
         if not result["success"]:
-            logger.error("❌ Failed to reindex record group %s: %s", record_group_id, result.get("reason"))
             status_code, detail = provider_failure(result, "reindex these files")
             raise HTTPException(status_code=status_code, detail=detail)
 

@@ -587,7 +587,10 @@
     "applyFilters": "Apply filters",
     "sort": "Sort",
     "sortAscending": "Ascending",
-    "sortDescending": "Descending"
+    "sortDescending": "Descending",
+    "otherMembers": "Other members",
+    "otherMembersNote": "Nothing recent by them is in what you can access here.",
+    "authorsMore": "Showing the first {{count}} people. Type a name to find others."
   },
   "form": {
     "leaveBlankToKeep": "Leave blank to keep the existing value.",
@@ -961,7 +964,8 @@
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",
     "uploadExtrasNotice": "Index these files first",
     "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
-    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one."
+    "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
+    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2319,7 +2323,10 @@
       "clearedDescription": "Your next question is no longer limited by author.",
       "removeChip": "Remove {{name}}",
       "selectedCount_one": "{{count}} selected",
-      "selectedCount_other": "{{count}} selected"
+      "selectedCount_other": "{{count}} selected",
+      "groupOtherMembers": "Other members",
+      "otherMembersNote": "Nothing recent by them is in what you can access here.",
+      "peopleMore": "Showing the first {{count}} people. Type a name to find others."
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -4508,6 +4515,7 @@
         },
         "methodLabel": "Authentication method",
         "methodPlaceholder": "Select auth type...",
+        "instanceNamePlaceholder": "e.g. Production {{name}}",
         "credentialsHeading": "{{name}} credentials",
         "credentialsSubtext": "Enter your {{name}} authentication details",
         "oauthCreateHelperAdmin": "If saved OAuth apps exist, pick one above, or choose Create new OAuth app and enter client credentials below. Register this redirect/callback URL in your IdP first.",
@@ -8777,10 +8785,6 @@
       "apps": "Start from an app",
       "none": "Nothing you can read matches.",
       "searchFailed": "Search could not be completed.",
-      "related": "Related",
-      "relatedLoading": "Looking up neighbours…",
-      "relatedFailed": "Neighbours could not be loaded.",
-      "relatedEmpty": "Nothing else you can read is one step away.",
       "open": "Open in graph",
       "group": {
         "in": "Links in",
@@ -8806,8 +8810,7 @@
         "team": "team",
         "group": "group",
         "role": "role"
-      },
-      "retry": "Try again"
+      }
     }
   },
   "accessNotice": {

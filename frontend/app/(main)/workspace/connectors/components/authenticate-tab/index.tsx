@@ -542,7 +542,7 @@ export function AuthenticateTab() {
                   whenPressEnds(() => setInstanceNameError(t('workspace.actions.errors.instanceNameRequired')));
                 }
               }}
-              placeholder={t('workspace.actions.instanceNamePlaceholder', { name: connectorTypeName })}
+              placeholder={t('workspace.connectors.authTab.instanceNamePlaceholder', { name: connectorTypeName })}
               aria-invalid={instanceNameError ? true : undefined}
               style={{
                 height: 32,

@@ -607,7 +607,10 @@
     "applyFilters": "Použít filtry",
     "sort": "Řazení",
     "sortAscending": "Vzestupně",
-    "sortDescending": "Sestupně"
+    "sortDescending": "Sestupně",
+    "otherMembers": "Další členové",
+    "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+    "authorsMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
   },
   "form": {
     "leaveBlankToKeep": "Ponechte prázdné, chcete-li zachovat stávající hodnotu.",
@@ -995,7 +998,8 @@
     "selectionActionsNoticeEnterprise": "Výběr, které vybrané položky se indexují jako první, je součástí edice Enterprise.",
     "uploadExtrasNotice": "Indexovat tyto soubory jako první",
     "uploadExtrasNoticeEnterprise": "Výběr, které nahrané soubory se indexují jako první, je součástí edice Enterprise.",
-    "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte."
+    "replaceFileWrongType": "Vyberte soubor .{{extension}}, kterým tento soubor nahradíte.",
+    "authorFilterEmptyHint": "Nic od vybraných autorů neodpovídá těmto filtrům. Vyberte jiné autory nebo zrušte filtry."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2411,7 +2415,10 @@
       "selectedCount_one": "{{count}} vybrán",
       "selectedCount_few": "{{count}} vybráni",
       "selectedCount_many": "{{count}} vybraných",
-      "selectedCount_other": "{{count}} vybraných"
+      "selectedCount_other": "{{count}} vybraných",
+      "groupOtherMembers": "Další členové",
+      "otherMembersNote": "V nedávném obsahu, ke kterému máte přístup, od nich nic není.",
+      "peopleMore": "Zobrazuje se prvních {{count}} lidí. Další najdete zadáním jména."
     },
     "quickFilters": {
       "tab": "Rychlé filtry",
@@ -4636,6 +4643,7 @@
         },
         "methodLabel": "Metoda ověřování",
         "methodPlaceholder": "Vyberte typ ověřování...",
+        "instanceNamePlaceholder": "např. Produkční {{name}}",
         "credentialsHeading": "Přihlašovací údaje {{name}}",
         "credentialsSubtext": "Zadejte své ověřovací údaje pro {{name}}",
         "oauthCreateHelperAdmin": "Pokud existují uložené OAuth aplikace, vyberte jednu výše, nebo zvolte Vytvořit novou OAuth aplikaci a níže zadejte přihlašovací údaje klienta. Nejprve zaregistrujte tuto URL přesměrování/zpětného volání u svého poskytovatele identity.",
@@ -8909,10 +8917,6 @@
       "apps": "Začít v aplikaci",
       "none": "Nic, co smíte číst, neodpovídá.",
       "searchFailed": "Hledání se nepodařilo dokončit.",
-      "related": "Související",
-      "relatedLoading": "Vyhledávání sousedů…",
-      "relatedFailed": "Sousedy se nepodařilo načíst.",
-      "relatedEmpty": "Nic dalšího, co smíte číst, není na jeden krok.",
       "open": "Otevřít v grafu",
       "group": {
         "in": "Příchozí vazby",
@@ -8938,8 +8942,7 @@
         "team": "tým",
         "group": "skupina",
         "role": "role"
-      },
-      "retry": "Zkusit znovu"
+      }
     }
   },
   "accessNotice": {
