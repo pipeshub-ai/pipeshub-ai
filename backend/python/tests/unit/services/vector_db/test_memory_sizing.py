@@ -211,14 +211,34 @@ class TestAssessMemory:
         )
         assert report.status == STATUS_OK
 
-    def test_tiny_index_never_warns_even_under_a_tiny_limit(self) -> None:
+    def test_tiny_index_does_not_warn_when_the_limit_covers_the_base(self) -> None:
         report = assess_memory(
             {"records": _collection(50_000, 1024)},
-            configured_limit_bytes=1 * GIB,
+            configured_limit_bytes=3 * GIB,
             host_ram_bytes=8 * GIB,
         )
         assert report.index_bytes < MIN_INDEX_BYTES_TO_WARN
-        assert report.needed_bytes > report.available_bytes
+        assert report.status == STATUS_OK
+
+    @pytest.mark.parametrize("limit", [1 * GIB, int(1.5 * GIB), 2 * GIB - 1])
+    def test_a_limit_below_the_base_is_never_ok_however_small_the_index(self, limit) -> None:
+        # Run 9d: 1.5 GiB limit, 86 MB index, 2.08 GiB needed; it reported ok and Qdrant was OOM-killed.
+        report = assess_memory(
+            {"records": _collection(50_000, 1024)},
+            configured_limit_bytes=limit,
+            host_ram_bytes=8 * GIB,
+        )
+        assert report.index_bytes < MIN_INDEX_BYTES_TO_WARN
+        assert report.available_bytes < report.base_bytes
+        assert report.status == STATUS_INSUFFICIENT
+        assert report.write_status == STATUS_INSUFFICIENT
+
+    def test_a_limit_at_the_base_with_a_tiny_index_stays_quiet(self) -> None:
+        report = assess_memory(
+            {"records": _collection(50_000, 1024)},
+            configured_limit_bytes=2 * GIB,
+            host_ram_bytes=8 * GIB,
+        )
         assert report.status == STATUS_OK
 
     def test_threshold_is_the_available_memory(self) -> None:
@@ -613,3 +633,40 @@ class TestPayloadIndexTiers:
         cooled = collection_footprint("r", info).payload_index_bytes
         assert cooled < hot
         assert cooled == pytest.approx(hot * (5082506 + 5082556 + 150000) / (5082506 + 3 * 5082556 + 150000), rel=1e-6)
+
+
+def _turbo_info(points: int, dim: int, quantization: dict | None) -> dict:
+    info = _collection(points, dim, quantization)
+    if quantization is None:
+        info["config"].pop("quantization_config")
+    return info
+
+
+class TestQuantizationFollowsTheCollection:
+    def test_a_new_collection_is_sized_the_way_the_app_creates_it(self) -> None:
+        from app.services.vector_db.qdrant.memory_sizing import collection_footprint
+
+        fp = collection_footprint("records", _turbo_info(0, 384, None))
+        assert fp.quantization == "turbo"
+        assert fp.always_ram is True
+        # 2-bit pinned: 96 bytes per point at 384 dimensions, not the 4-bit 192.
+        grown = collection_footprint("records", _turbo_info(0, 384, None), {"dense": 1000})
+        assert grown.quantization == "none"  # points are held: it exists, so it is sized from its own config
+
+    @pytest.mark.parametrize(
+        "quantization,kind,per_point",
+        [
+            ({"turbo": {"bits": "bits4"}}, "turbo", 192),
+            ({"turbo": {"bits": "bits2"}}, "turbo", 96),
+            ({"scalar": {"type": "int8"}}, "scalar", 388),
+            ({"binary": {}}, "binary", 48),
+            (None, "none", None),
+        ],
+    )
+    def test_an_existing_collection_keeps_the_sizing_of_its_own_config(self, quantization, kind, per_point) -> None:
+        from app.services.vector_db.qdrant.memory_sizing import collection_footprint
+
+        fp = collection_footprint("records", _turbo_info(10_000, 384, quantization))
+        assert fp.quantization == kind
+        if per_point is not None:
+            assert fp.quantized_vectors_bytes == 10_000 * per_point
