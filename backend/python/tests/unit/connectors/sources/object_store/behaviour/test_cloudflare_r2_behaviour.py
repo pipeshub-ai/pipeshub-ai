@@ -225,6 +225,32 @@ class TestTokens:
         assert "arn:aws" not in str(refused.value)
 
     @pytest.mark.asyncio
+    async def test_a_bucket_the_token_cannot_read_next_to_a_readable_one_is_warned_with_its_code(
+        self, connector, source, monkeypatch,
+    ) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.add_bucket("other")
+        source.denied.add("other")
+        monkeypatch.setattr(
+            "app.connectors.sources.s3.base_connector.included_names", lambda filters, key: [BUCKET, "other"]
+        )
+
+        assert await connector.test_connection_and_access() is True
+
+        assert "other (AccessDenied)" in connector.notify.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_token_refused_everywhere_logs_its_code(self, connector, source, caplog) -> None:
+        source.denied.add(BUCKET)
+
+        with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
+            await connector.test_connection_and_access()
+
+        line = next(r for r in caplog.records if r.getMessage() == "connector.connection_test_failed")
+        assert line.error_code == "AccessDenied"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("code", ["SignatureDoesNotMatch", "InvalidAccessKeyId"])
     async def test_a_wrong_key_is_not_told_to_change_the_token_permissions(self, connector, source, code) -> None:
         """R2 answered SignatureDoesNotMatch with a 403 when a real run used a wrong secret."""

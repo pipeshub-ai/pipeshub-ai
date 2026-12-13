@@ -154,7 +154,11 @@ class TestRenameAcrossChosenFolders:
 
         store.rename("legal/a.txt", "reports/b.txt")
         store.fail_prefix = "reports/"
-        await sync_with_failed_listing(connector)
+        if isinstance(connector, S3CompatibleBaseConnector):
+            # One folder of the bucket still lists, so the failed folder is skipped and the run ends partial.
+            await connector.run_incremental_sync()
+        else:
+            await sync_with_failed_listing(connector)
 
         assert db.deleted == []
         assert path("legal/a.txt") in db.paths()

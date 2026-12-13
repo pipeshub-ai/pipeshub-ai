@@ -22,6 +22,7 @@ from object_store_behaviour_fakes import (
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.services.notification.types import NotificationSeverity
+from tests.support.log_capture import assert_text_free
 
 DENIED = ["logs-1", "logs-2"]
 
@@ -294,7 +295,7 @@ async def test_listing_logs_carry_the_status_and_the_vendor_reason(caplog) -> No
 
     line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_list_failed")
     assert (line.levelno, line.status, line.error_code) == (logging.ERROR, 503, "SlowDown")
-    assert "Please reduce your request rate" not in caplog.text
+    assert_text_free(caplog.records, "Please reduce your request rate")
 
 
 class TestStaleListingPosition:

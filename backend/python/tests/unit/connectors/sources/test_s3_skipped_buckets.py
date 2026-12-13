@@ -6,9 +6,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
-from app.connectors.core.registry.filters import Filter, FilterCollection, FilterType
-from app.connectors.sources.s3.base_connector import _error_code, _reason, _scrubbed
+from app.connectors.core.registry.filters import (
+    Filter,
+    FilterCollection,
+    FilterType,
+    ListOperator,
+)
+from app.connectors.sources.s3.base_connector import (
+    _AccessProblem,
+    _error_code,
+    _reason,
+    _scrubbed,
+)
 from app.services.notification.types import NotificationSeverity
+from tests.support.log_capture import assert_text_free
 from tests.unit.connectors.sources.test_s3_base_connector import (  # noqa: F401 - fixtures
     _make_response,
     mock_config_service,
@@ -147,14 +158,12 @@ class TestRunSkipsBuckets:
             return _make_response(True, data={})
 
         s3_connector.data_source.list_objects_v2 = AsyncMock(side_effect=listing)
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.DEBUG):
             await _run_buckets(s3_connector, names)
-        text = " ".join(
-            [str(c.kwargs) for c in s3_connector.notify.await_args_list]
-            + [str(getattr(r, "bucket", "")) + str(getattr(r, "error_code", ""))
-               for r in caplog.records if r.getMessage() == "connector.bucket_skipped"]
-        )
-        assert SECRET not in text and "internal.example" not in text and "arn:aws" not in text
+        notices = " ".join(str(c.kwargs) for c in s3_connector.notify.await_args_list)
+        assert SECRET not in notices and "internal.example" not in notices and "arn:aws" not in notices
+        # Every line, its fields and its stack: the listing error of bucket b is logged without its text.
+        assert_text_free(caplog.records, SECRET, "internal.example", "arn:aws")
 
     @pytest.mark.asyncio
     async def test_error_while_listing_bucket_two_does_not_stop_one_and_three(self, s3_connector) -> None:  # noqa: F811
@@ -303,3 +312,219 @@ class TestCredentialText:
         with pytest.raises(ConnectorInitError) as err:
             await s3_connector.test_connection_and_access()
         assert "InvalidAccessKeyId" in str(err.value) and "s3:ListBucket" not in str(err.value)
+
+
+def _two_folders(connector, bucket="a", folders=("open/", "closed/")) -> None:
+    connector.sync_filters = FilterCollection(
+        filters=[
+            Filter(key="buckets", value=[bucket], type=FilterType.MULTISELECT, operator="in"),
+            Filter(key="folder_paths", value=list(folders), type=FilterType.LIST, operator=ListOperator.IN),
+        ]
+    )
+
+
+class TestADeniedFolderNextToAReadableOne:
+    """A folder the key cannot list is skipped on its own; it fails the run only if every folder of every bucket failed."""
+
+    @staticmethod
+    def _source(denied_prefixes) -> MagicMock:
+        source = _source()
+
+        async def listing(Bucket, Prefix=None, **_kwargs) -> MagicMock:
+            if Prefix in denied_prefixes:
+                return _make_response(False, error=DENIED, status_code=403)
+            return _make_response(True, data={})
+
+        source.list_objects_v2 = AsyncMock(side_effect=listing)
+        return source
+
+    async def _run(self, connector, names, caplog) -> None:
+        connector.notify = AsyncMock()
+        with caplog.at_level(logging.WARNING), \
+             patch("app.connectors.sources.s3.base_connector.recorded_ids", new=AsyncMock(return_value=set())), \
+             patch("app.connectors.sources.s3.base_connector.remove_records_not_listed", new=AsyncMock()), \
+             patch("app.connectors.sources.s3.base_connector.clean_up_scope", new=AsyncMock()):
+            await connector._sync_buckets(names)
+            await connector._report_bucket_problems(names, chosen=True)
+
+    @pytest.mark.asyncio
+    async def test_one_bucket_with_a_denied_folder_and_a_readable_one_does_not_fail(self, s3_connector, caplog) -> None:  # noqa: F811
+        _prepare_run(s3_connector, self._source({"closed/"}), ["a"])
+        _two_folders(s3_connector)
+        await self._run(s3_connector, ["a"], caplog)  # no raise: the open folder synced
+        assert s3_connector._unreadable_buckets == {} and s3_connector._unlisted_buckets == {}
+        assert s3_connector._folder_problems == {"a/closed/": ("access_denied", "AccessDenied")}
+        s3_connector.notify.assert_awaited_once()
+        kw = s3_connector.notify.await_args.kwargs
+        assert kw["severity"] == NotificationSeverity.WARNING
+        assert "a/closed/ (AccessDenied)" in kw["message"] and "arn:aws" not in kw["message"]
+        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        assert (line.bucket, line.reason, line.error_code) == ("a/closed/", "access_denied", "AccessDenied")
+
+    @pytest.mark.asyncio
+    async def test_every_folder_denied_fails_the_run_as_a_bucket(self, s3_connector, caplog) -> None:  # noqa: F811
+        _prepare_run(s3_connector, self._source({"open/", "closed/"}), ["a"])
+        _two_folders(s3_connector)
+        with pytest.raises(RuntimeError, match=r"sync failed for bucket\(s\): a \(AccessDenied\)"):
+            await self._run(s3_connector, ["a"], caplog)
+        assert s3_connector._folder_problems == {}
+
+    @pytest.mark.asyncio
+    async def test_the_incremental_sync_ends_partial_too(self, s3_connector, caplog) -> None:  # noqa: F811
+        s3_connector.data_source = self._source({"closed/"})
+        s3_connector.notify = AsyncMock()
+        s3_connector.record_sync_point = MagicMock()
+        s3_connector.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        s3_connector.record_sync_point.update_sync_point = AsyncMock()
+        s3_connector._get_bucket_region = AsyncMock(return_value="us-east-1")
+        _two_folders(s3_connector)
+        filters = s3_connector.sync_filters
+        with patch("app.connectors.sources.s3.base_connector.load_connector_filters",
+                   new=AsyncMock(return_value=(filters, FilterCollection()))), \
+             patch("app.connectors.sources.s3.base_connector.remove_deselected_containers", new=AsyncMock()), \
+             patch("app.connectors.sources.s3.base_connector.recorded_ids", new=AsyncMock(return_value=set())), \
+             patch("app.connectors.sources.s3.base_connector.remove_records_not_listed", new=AsyncMock()), \
+             patch("app.connectors.sources.s3.base_connector.clean_up_scope", new=AsyncMock()):
+            await s3_connector.run_incremental_sync()  # no raise
+        assert "a/closed/ (AccessDenied)" in s3_connector.notify.await_args.kwargs["message"]
+
+
+class TestOnlyAccessDeniedGetsAPolicyHint:
+    """A 403 that a bucket policy does not fix (clock skew, expired token, unknown key) gets no policy advice."""
+
+    SKEW = "RequestTimeTooSkewed: the clocks of PipesHub and the MinIO server differ by more than 15 minutes (The difference is too large)"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing", ["list", "head"])
+    async def test_a_skewed_clock_keeps_its_own_words_and_no_policy_hint(self, s3_connector, failing) -> None:  # noqa: F811
+        _select(s3_connector, ["a"])
+        source = _source()
+        if failing == "list":
+            source.list_objects_v2 = AsyncMock(return_value=_make_response(False, error=self.SKEW, status_code=403))
+        else:
+            source.list_objects_v2 = AsyncMock(return_value=_make_response(True, data={"Contents": [{"Key": "k"}]}))
+            source.head_object = AsyncMock(return_value=_make_response(False, error=self.SKEW, status_code=403))
+        s3_connector.data_source = source
+        s3_connector.notify = AsyncMock()
+        with pytest.raises(ConnectorInitError) as err:
+            await s3_connector.test_connection_and_access()
+        assert "clocks of PipesHub and the MinIO server differ" in str(err.value)
+        assert "s3:ListBucket" not in str(err.value) and "s3:GetObject" not in str(err.value)
+
+    @pytest.mark.asyncio
+    async def test_an_expired_token_has_no_policy_hint(self, s3_connector) -> None:  # noqa: F811
+        _select(s3_connector, ["a"])
+        s3_connector.data_source = _source()
+        s3_connector.data_source.list_objects_v2 = AsyncMock(
+            return_value=_make_response(False, error="ExpiredToken: The provided token has expired.", status_code=403)
+        )
+        s3_connector.notify = AsyncMock()
+        with pytest.raises(ConnectorInitError) as err:
+            await s3_connector.test_connection_and_access()
+        assert "The provided token has expired" in str(err.value) and "s3:ListBucket" not in str(err.value)
+
+    @pytest.mark.asyncio
+    async def test_list_buckets_refused_for_an_unknown_key_has_no_list_all_buckets_hint(self, s3_connector) -> None:  # noqa: F811
+        s3_connector.data_source = _source()
+        s3_connector.data_source.list_buckets = AsyncMock(
+            return_value=_make_response(False, error="InvalidAccessKeyId: unknown key", status_code=403)
+        )
+        s3_connector.notify = AsyncMock()
+        with pytest.raises(ConnectorInitError) as err:
+            await s3_connector.test_connection_and_access()
+        assert "InvalidAccessKeyId" in str(err.value) and "s3:ListAllMyBuckets" not in str(err.value)
+
+    @pytest.mark.asyncio
+    async def test_access_denied_still_gets_the_hint(self, s3_connector) -> None:  # noqa: F811
+        _select(s3_connector, ["a"])
+        s3_connector.data_source = _source(denied={"a"})
+        s3_connector.notify = AsyncMock()
+        with pytest.raises(ConnectorInitError, match="s3:ListBucket"):
+            await s3_connector.test_connection_and_access()
+
+    @pytest.mark.asyncio
+    async def test_a_skewed_clock_in_a_sync_is_not_called_access_denied(self, s3_connector) -> None:  # noqa: F811
+        names = ["a", "b"]
+        _prepare_run(s3_connector, _source(), names)
+
+        async def listing(Bucket, **_kwargs) -> MagicMock:
+            if Bucket == "b":
+                return _make_response(False, error=self.SKEW, status_code=403)
+            return _make_response(True, data={})
+
+        s3_connector.data_source.list_objects_v2 = AsyncMock(side_effect=listing)
+        await _run_buckets(s3_connector, names)
+        assert s3_connector._unreadable_buckets == {}
+        assert s3_connector._unlisted_buckets == {"b": "RequestTimeTooSkewed"}
+        assert "s3:ListBucket" not in s3_connector.notify.await_args.kwargs["message"]
+
+
+class TestTheErrorCodeIsKept:
+    @pytest.mark.asyncio
+    async def test_every_selected_bucket_denied_logs_access_denied(self, s3_connector, caplog) -> None:  # noqa: F811
+        _select(s3_connector, ["a"])
+        s3_connector.data_source = _source(denied={"a"})
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
+            await s3_connector.test_connection_and_access()
+        line = next(r for r in caplog.records if r.getMessage() == "connector.connection_test_failed")
+        assert line.error_code == "AccessDenied"
+
+    @pytest.mark.asyncio
+    async def test_every_listed_bucket_denied_logs_access_denied(self, s3_connector, caplog) -> None:  # noqa: F811
+        s3_connector.data_source = _source(denied={"a"}, list_buckets_ok=True)
+        s3_connector.data_source.list_buckets = AsyncMock(
+            return_value=_make_response(True, data={"Buckets": [{"Name": "a"}]})
+        )
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.ERROR), pytest.raises(ConnectorInitError):
+            await s3_connector.test_connection_and_access()
+        line = next(r for r in caplog.records if r.getMessage() == "connector.connection_test_failed")
+        assert line.error_code == "AccessDenied"
+
+
+class TestErrorTextIsNeverLogged:
+    @pytest.mark.asyncio
+    async def test_a_bucket_sync_that_raises_logs_no_error_text(self, s3_connector, caplog) -> None:  # noqa: F811
+        names = ["a", "b"]
+        _prepare_run(s3_connector, _source(), names)
+        real = s3_connector._sync_bucket
+        # Built here, so the traceback's source line of the raise does not hold the text itself.
+        failure = ValueError(f"write failed {SECRET} https://s3.internal.example arn:aws:iam::123456789012:user/x")
+
+        async def sync_bucket(name) -> None:
+            if name == "b":
+                raise failure
+            await real(name)
+
+        s3_connector._sync_bucket = sync_bucket
+        with caplog.at_level(logging.DEBUG):
+            await _run_buckets(s3_connector, names)
+        assert any(r.getMessage() == "connector.bucket_sync_failed" for r in caplog.records)
+        assert_text_free(caplog.records, SECRET, "internal.example", "arn:aws")
+
+    @pytest.mark.asyncio
+    async def test_a_connection_test_that_raises_logs_no_error_text(self, s3_connector, caplog) -> None:  # noqa: F811
+        _select(s3_connector, ["a"])
+        s3_connector.data_source = _source()
+        s3_connector.data_source.list_objects_v2 = AsyncMock(
+            side_effect=RuntimeError(f"connect to https://s3.internal.example failed {SECRET}")
+        )
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.DEBUG), pytest.raises(ConnectorInitError):
+            await s3_connector.test_connection_and_access()
+        assert any(r.getMessage() == "connector.connection_test_failed" for r in caplog.records)
+        assert_text_free(caplog.records, SECRET, "internal.example")
+
+
+def test_a_huge_dotted_text_is_scrubbed_quickly() -> None:
+    import time
+
+    start = time.perf_counter()
+    shown = _scrubbed("InvalidArgument: " + "a." * 20000 + "!")
+    assert time.perf_counter() - start < 0.2
+    assert len(shown) <= 205
+
+
+def test_an_access_problem_keeps_its_code() -> None:
+    assert _AccessProblem("words", "AccessDenied").code == "AccessDenied"
