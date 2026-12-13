@@ -1,5 +1,6 @@
 import {
   MongoClient,
+  MongoOperationTimeoutError,
   type AnyClientBulkWriteModel,
   type ClientBulkWriteOptions,
   type ClientBulkWriteResult,
@@ -19,8 +20,9 @@ import { docstoreMetrics } from './metrics';
  * (bulk-operation builders, `db.command`, `$merge`/`$out` are not: a lint bans them in `src`; `client.bulkWrite` goes through
  * `fencedClientBulkWrite`):
  *  1. it first reads the fence from the primary, with a 2 s deadline for the read, and refuses unless `active`;
- *  2. while the store is being moved (`draining`) it carries `maxTimeMS: 5000`, so the server stops a write blocked there (and it
- *     is not retried) instead of letting it land after the fence moved. An `active` store puts no deadline on a write: a long multi-document
+ *  2. while the store is being moved (`draining`) it carries `maxTimeMS: 5000` and a signal that aborts at 5 s, so a write blocked
+ *     on the server, or still waiting in the driver (server selection, the connection queue, a socket, a retry), fails instead of
+ *     landing after the fence moved. An `active` store puts no deadline on a write: a long multi-document
  *     write cut off by a client timeout could be left half applied;
  *  3. it carries the server-side `comment` FENCED_WRITE_COMMENT (in a transaction too), so the cutover can see in `$currentOp`
  *     which writes are still running.
@@ -34,6 +36,7 @@ export const WRITE_TIMEOUT_MS = 5_000;
 /**
  * `work`, or a rejection after `ms`. The driver's `timeoutMS` is a no-op from mongodb 7.8, and `maxTimeMS` bounds only the
  * server's work, not a stall in front of it (server selection, a dead socket): this is the client-side half of a read's deadline.
+ * The work itself goes on, so it is for reads only: a late answer is discarded, and aborting a read mid I/O would close its socket.
  */
 export async function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
@@ -393,8 +396,23 @@ export function installMongoFence(collectionClass: {
   }
 }
 
+/**
+ * A signal that aborts `ms` from now, or when the caller's own does. The driver stops the operation wherever it is (waiting for a
+ * server or a connection, or on the socket) and rejects with the reason, which `mapMongoError` answers as a timeout.
+ */
+export function deadlineSignal(ms: number, caller?: AbortSignal): AbortSignal {
+  const own = new AbortController();
+  setTimeout(() => {
+    own.abort(
+      new MongoOperationTimeoutError(`no answer within ${String(ms)} ms`),
+    );
+  }, ms).unref();
+  return caller ? AbortSignal.any([own.signal, caller]) : own.signal;
+}
+
 interface WriteOptions {
   maxTimeMS?: number;
+  signal?: AbortSignal;
   comment?: unknown;
   session?: { inTransaction(): boolean };
 }
@@ -419,7 +437,12 @@ function fencedWriteOptions<O extends WriteOptions>(
   return {
     ...opts,
     comment,
-    ...(bounded ? { maxTimeMS: WRITE_TIMEOUT_MS } : {}),
+    ...(bounded
+      ? {
+          maxTimeMS: WRITE_TIMEOUT_MS,
+          signal: deadlineSignal(WRITE_TIMEOUT_MS, opts.signal),
+        }
+      : {}),
   };
 }
 

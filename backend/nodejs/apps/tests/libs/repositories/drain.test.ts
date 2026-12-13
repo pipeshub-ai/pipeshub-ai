@@ -29,12 +29,14 @@ describe('commitWithin', () => {
 
   it('kills the stalled session by its id document, `{ id: Binary }`, with a deadline', async () => {
     const command = sinon.stub().resolves({ ok: 1 })
-    withDb({ admin: () => ({ command }) })
+    withDb({ command })
     const lsid = { id: { fake: 'binary' } }
     const session = { commitTransaction: () => new Promise<void>(() => undefined), id: lsid }
     let thrown: unknown
     await commitWithin(session as never, 5).catch((e) => { thrown = e })
     expect(thrown).to.be.instanceOf(Error)
     expect(command.firstCall.args[0]).to.deep.equal({ killSessions: [lsid], maxTimeMS: 5000 })
+    // the kill is itself cancelled at its deadline: left waiting, it could abort the session id's next user
+    expect(command.firstCall.args[1].signal).to.be.instanceOf(AbortSignal)
   })
 })

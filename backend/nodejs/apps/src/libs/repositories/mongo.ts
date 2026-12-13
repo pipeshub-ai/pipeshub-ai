@@ -9,6 +9,7 @@ import {
   FENCE_COLLECTION,
   FENCE_READ_DEADLINE_MS,
   WRITE_TIMEOUT_MS,
+  deadlineSignal,
   withinMs,
   assertMongoWritable,
   mongoFenceArmed,
@@ -113,11 +114,17 @@ export async function commitWithin(
   } finally {
     clearTimeout(timer);
   }
-  const kill = mongoose.connection.db?.admin().command({
-    killSessions: session.id ? [session.id] : [],
-    maxTimeMS: WRITE_TIMEOUT_MS,
-  });
-  if (kill) await withinMs(kill, WRITE_TIMEOUT_MS).catch(() => undefined);
+  // `db.command`, not `admin().command`: the driver stops only the former on a signal, and a kill left waiting for a server could
+  // later abort the next user of this session id
+  await mongoose.connection.db
+    ?.command(
+      {
+        killSessions: session.id ? [session.id] : [],
+        maxTimeMS: WRITE_TIMEOUT_MS,
+      },
+      { signal: deadlineSignal(WRITE_TIMEOUT_MS) },
+    )
+    .catch(() => undefined);
   throw new ServiceUnavailableError(
     'The commit did not finish in time; its outcome is unknown',
   );
