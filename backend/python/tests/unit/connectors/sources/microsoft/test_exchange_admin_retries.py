@@ -9,15 +9,18 @@ from app.connectors.sources.microsoft.common import exchange_admin
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
+from tests.support.log_capture import assert_not_logged
+
+_TOKEN = "exchange-admin-secret-token-7f3a"
 
 
 class _Credential:
     async def get_token(self, *_scopes: str) -> SimpleNamespace:
-        return SimpleNamespace(token="t")
+        return SimpleNamespace(token=_TOKEN)
 
 
 @pytest.mark.asyncio
-async def test_throttled_cmdlet_is_retried_on_the_connectors_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_throttled_cmdlet_is_retried_on_the_connectors_policy(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     answers = [429, 429, 200]
     sent: list[str] = []
 
@@ -38,10 +41,14 @@ async def test_throttled_cmdlet_is_retried_on_the_connectors_policy(monkeypatch:
     assert policy is not None and policy.max_retries == 0
     policy.base_delay = policy.max_delay = 0.0
 
+    caplog.set_level(logging.WARNING, logger="t")
     rows = await exchange_admin.ExchangeAdminClient(_Credential(), "tenant", policy)._invoke("Get-Mailbox")
 
     assert rows == [{"Name": "x"}]
     assert sent == ["POST"] * 3
+    retries = [r.getMessage() for r in caplog.records if "retrying" in r.getMessage()]
+    assert len(retries) == 2 and all("HTTP 429" in m for m in retries), retries
+    assert_not_logged(caplog.records, _TOKEN)
     assert seen[0].max_retries == 3
     # Same gate as every other call of the connector: a throttle here holds them back too.
     policy.max_delay = 10.0

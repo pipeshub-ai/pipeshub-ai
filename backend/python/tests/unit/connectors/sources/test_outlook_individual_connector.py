@@ -121,7 +121,7 @@ class TestInit:
     @pytest.mark.asyncio
     async def test_init_client_takes_one_budget_slot_per_graph_call(
         self, connector, mock_data_entities_processor, mock_config_service, monkeypatch
-    ):
+    ) -> None:
         def b64(doc: dict) -> str:
             return base64.urlsafe_b64encode(json.dumps(doc).encode()).decode().rstrip("=")
 
