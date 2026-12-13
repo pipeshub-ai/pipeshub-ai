@@ -13,6 +13,10 @@
 **Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
 (Amendments). Draft for the owner's review. Nothing here is built.
 
+**Superseded in part by [ADR-MEM-06](./ADR-MEM-06-the-record-is-the-memory.md)** (see its table "What happens to
+ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D7, D10, D11, the serving rule and the "no new
+model call" consequence are amended; everything else stands.
+
 ## Context
 
 ADR-MEM-01 to ADR-MEM-04 are built. Memory now settles against the turn's integrity, picks up facts said in passing,
