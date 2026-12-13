@@ -510,6 +510,18 @@ class TestNavigateView:
         assert "password-protected" in text
         assert "fetch_record" not in text
 
+    def test_a_folder_node_with_indexing_off_offers_no_read(self) -> None:
+        view = NavigationView(
+            current=NodeRef(id=PR_ID, name="Specs", node_type="folder", sub_type=None, is_record=True),
+            breadcrumbs=[], rows=[], related=[], pagination=None,
+            web_url=PR_URL, indexing_status=OFF, connector="CONFLUENCE",
+        )
+
+        text = render_navigation_view(view, page=1)
+
+        assert "it is a folder" in text
+        assert "fetch_record" not in text
+
 
 def test_a_password_protected_record_is_described_as_such() -> None:
     from app.utils.not_indexed import not_indexed_note
