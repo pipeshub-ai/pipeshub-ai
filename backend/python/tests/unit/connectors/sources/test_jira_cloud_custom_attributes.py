@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,6 +14,9 @@ from tests.unit.connectors.sources.test_jira_cloud_connector import (
     _make_issue,
     _make_mock_response,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _CT = "com.atlassian.jira.plugin.system.customfieldtypes:"
 FIELD_LIST = [
