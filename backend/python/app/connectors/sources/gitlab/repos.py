@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
+import math
 import mimetypes
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import unquote
 
 from fastapi import HTTPException
@@ -60,7 +63,6 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
     exclude_meaning_stale,
 )
-from app.sources.client.gitlab.gitlab import _resolve_max_retry_after_seconds
 
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
@@ -70,6 +72,7 @@ from .constants import (
     PREVIEW_RENDERABLE_EXTENSIONS,
 )
 from .models import GitlabLiterals, RecordUpdate
+from .runtime import is_rate_limited
 
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
@@ -77,6 +80,29 @@ if TYPE_CHECKING:
 
 # Rules alone, before a project's .gitattributes and filters are loaded.
 _BUILT_IN_POLICY = PathPolicy()
+
+# Fields of the project's code checkpoint that hold the place of a first walk that has not finished.
+_WALK_PLACE_FIELDS = ("walk_cursor", "walk_sha", "walk_branch", "walk_path", "walk_exclude_meaning", "walk_excludes")
+_NO_WALK_PLACE: dict[str, None] = dict.fromkeys(_WALK_PLACE_FIELDS)
+
+
+class KeepPlace(Protocol):
+    """Saves the cursor of the next page of a first walk, once the pages before it are stored."""
+
+    async def __call__(self, cursor: str) -> None: ...
+
+
+@dataclass(frozen=True)
+class WalkPlace:
+    """Where a first walk of a project's tree stopped: the cursor of the next page, at the commit it walks."""
+
+    cursor: str
+    sha: str
+
+
+def _excludes_key(globs: object) -> str:
+    """A short stand-in for the Exclude entries a walk was read under (a changed entry starts the walk over)."""
+    return hashlib.sha256(json.dumps(globs or [], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 class ReposSync:
@@ -187,6 +213,8 @@ class ReposSync:
             exclude_globs=code_exclude_globs(c.sync_filters),
         )
         last_sha, last_path, last_branch = await self._get_code_repo_checkpoint(project_id)
+        # Never synced: no walk has finished, so the records stored are only what an unfinished walk wrote.
+        first_walk = last_sha is None
         # A checkpoint from before branch selection was taken on the default branch.
         last_branch = last_branch or default_branch
         branch_changed = last_sha is not None and last_branch != branch
@@ -212,16 +240,40 @@ class ReposSync:
             last_sha = None
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
-            full_ok = await self._sync_repo_full(project_id, project_path, walk_ref)
-            if full_ok:
-                await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch)
+            place = await self._walk_place(project_id, project_path, branch) if first_walk else None
+            walked_sha = place.sha if place else current_sha
+            if place:
+                # At the commit the walk started on, so the cursor names the same tree; a compare covers what came after.
+                self.logger.info(
+                    "gitlab.repo_walk.resume",
+                    extra={"project_id": project_id, "walk_sha": place.sha[:12], "head_sha": current_sha[:12]},
+                )
+                head_policy = self._policy
+                self._policy = PathPolicy(
+                    linguist=await self._load_linguist_exclusions(project_id, place.sha),
+                    exclude_globs=code_exclude_globs(c.sync_filters),
+                )
+                full_ok = await self._sync_repo_full(
+                    project_id, project_path, place.sha, resume_cursor=place.cursor,
+                    keep_place=self._place_keeper(project_id, project_path, branch, place.sha),
+                )
+                self._policy = head_policy
             else:
+                full_ok = await self._sync_repo_full(
+                    project_id, project_path, walk_ref,
+                    keep_place=self._place_keeper(project_id, project_path, branch, current_sha) if first_walk else None,
+                )
+            if not full_ok:
                 self.logger.warning(
                     "Full sync for project %s completed with errors; "
                     "checkpoint not advanced so the next run will retry",
                     project_id,
                 )
                 c.note_sync_problem(f"code of project {project_path}: the repository walk did not finish")
+                return
+            await self._update_code_repo_checkpoint(project_id, walked_sha, project_path, branch)
+            if walked_sha != current_sha:
+                await self._catch_up_after_resumed_walk(project_id, project_path, branch, walked_sha, current_sha)
             return
 
         if last_sha == current_sha:
@@ -326,9 +378,72 @@ class ReposSync:
             key, {
                 GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
                 "exclude_meaning": EXCLUDE_MEANING_VERSION,
+                # A finished walk leaves no place behind (a null field reads as absent on every store).
+                **_NO_WALK_PLACE,
             }
         )
         await self._record_synced_commit(project_id, commit_sha)
+
+    def _walk_place_key(self, project_id: int) -> str:
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.base.sync_point.sync_point import (
+            generate_record_sync_point_key,
+        )
+        return generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}-code-repository", "")
+
+    async def _walk_place(self, project_id: int, project_path: str, branch: str) -> WalkPlace | None:
+        """The place an unfinished first walk kept, when it still applies: same branch, project path and Exclude
+        entries read the same way. Any other place is not resumed; the new walk overwrites it."""
+        try:
+            data = await self.c.record_sync_point.read_sync_point(self._walk_place_key(project_id)) or {}
+        except Exception as e:
+            self.logger.warning("Could not read the repository walk place of project %s: %s", project_id, type(e).__name__)
+            return None
+        cursor, sha = data.get("walk_cursor"), data.get("walk_sha")
+        if not (isinstance(cursor, str) and cursor and isinstance(sha, str) and sha):
+            return None
+        if (
+            data.get("walk_branch") != branch
+            or data.get("walk_path") != project_path
+            or data.get("walk_exclude_meaning") != EXCLUDE_MEANING_VERSION
+            or data.get("walk_excludes") != _excludes_key(code_exclude_globs(self.c.sync_filters))
+        ):
+            self.logger.info("gitlab.repo_walk.place_stale", extra={"project_id": project_id})
+            return None
+        return WalkPlace(cursor=cursor, sha=sha)
+
+    def _place_keeper(
+        self, project_id: int, project_path: str, branch: str, sha: str,
+    ) -> KeepPlace:
+        """Keeps where a first walk is (the cursor of its next page), so a run cut short (a rate limit that
+        outlasts its wait, a restart) is resumed by the next one instead of walking from the first page again."""
+        async def keep(cursor: str) -> None:
+            await self.c.record_sync_point.update_sync_point(self._walk_place_key(project_id), {
+                "walk_cursor": cursor, "walk_sha": sha, "walk_branch": branch,
+                "walk_path": project_path, "walk_exclude_meaning": EXCLUDE_MEANING_VERSION,
+                "walk_excludes": _excludes_key(code_exclude_globs(self.c.sync_filters)),
+            })
+        return keep
+
+    async def _forget_walk_place(self, project_id: int) -> None:
+        await self.c.record_sync_point.update_sync_point(self._walk_place_key(project_id), dict(_NO_WALK_PLACE))
+
+    async def _catch_up_after_resumed_walk(
+        self, project_id: int, project_path: str, branch: str, walked_sha: str, current_sha: str,
+    ) -> None:
+        """A resumed walk read the tree at the commit it started on; apply what changed since, as an incremental
+        sync would. On failure the checkpoint stays at the walked commit and the next run compares from there."""
+        try:
+            ok = await self._sync_repo_incremental(project_id, project_path, walked_sha, current_sha)
+        except Exception as e:
+            self.logger.warning(
+                "Incremental code sync after a resumed walk raised for project %s: %s", project_id, e, exc_info=True,
+            )
+            ok = False
+        if ok:
+            await self._update_code_repo_checkpoint(project_id, current_sha, project_path, branch)
+        else:
+            self.c.note_sync_problem(f"code of project {project_path}: changes since {walked_sha[:8]} are pending")
 
     async def _record_synced_commit(self, project_id: int, commit_sha: str) -> None:
         await record_synced_commit(
@@ -339,7 +454,10 @@ class ReposSync:
     # Full sync
     # ------------------------------------------------------------------
 
-    async def _sync_repo_full(self, project_id: int, project_path: str, walk_ref: str = "HEAD") -> bool:
+    async def _sync_repo_full(
+        self, project_id: int, project_path: str, walk_ref: str = "HEAD", *,
+        resume_cursor: str = "", keep_place: KeepPlace | None = None,
+    ) -> bool:
         """Full sync of the synced branch's folders and blobs via one paginated GraphQL walk at ``walk_ref``.
 
         Each page's folders and blobs are persisted immediately so only ~2 pages
@@ -351,8 +469,16 @@ class ReposSync:
 
         Returns ``True`` when sync completed without API errors, ``False`` on
         recoverable error (caller must not advance checkpoint).
+
+        ``keep_place`` is called with the cursor of the next page after every page
+        written in full, until a write fails. ``resume_cursor`` starts the walk there:
+        the pages before it were written by an earlier run, so their records are kept
+        rather than removed as unwalked. A resumed walk whose first page cannot be read,
+        or that stalls, forgets its place so the next run starts over.
         """
-        after_cursor = ""
+        after_cursor = resume_cursor
+        resumed = bool(resume_cursor)
+        pages = 0
         seen: set[str] = set()
         folders_walked = 0
         blobs_walked = 0
@@ -367,7 +493,13 @@ class ReposSync:
                 kind, page_trees, page_blobs, page_info = await pending
                 pending = None
                 if kind == "abort":
+                    if resumed and pages == 0:
+                        await self._forget_walk_place(project_id)
                     return False
+                if kind == "limited":
+                    # The place stays: the next run resumes from this page once the limit has passed.
+                    return False
+                pages += 1
                 if kind == "empty":
                     break
                 any_data = True
@@ -378,6 +510,8 @@ class ReposSync:
                         "stopping without advancing the checkpoint.",
                         project_id, next_cursor,
                     )
+                    if resumed:
+                        await self._forget_walk_place(project_id)
                     return False
                 after_cursor = next_cursor
                 if continue_paging:
@@ -396,6 +530,8 @@ class ReposSync:
                         page_blobs, project_id, project_path, commit_sha=_commit_ref(walk_ref),
                     ) and all_ok
                     blobs_walked += len(page_blobs)
+                if keep_place is not None and all_ok and continue_paging:
+                    await keep_place(next_cursor)
         finally:
             if pending is not None and not pending.done():
                 pending.cancel()
@@ -404,7 +540,7 @@ class ReposSync:
                 except (asyncio.CancelledError, Exception):
                     pass
 
-        if not any_data:
+        if not any_data and not resumed:
             self.logger.info("No repository entries found for project %s", project_id)
             return True
 
@@ -413,7 +549,10 @@ class ReposSync:
             project_id, folders_walked, blobs_walked,
             "" if all_ok else " (INCOMPLETE - checkpoint withheld)",
         )
-        if all_ok:
+        if all_ok and resumed:
+            # ``seen`` holds only this run's pages: the earlier pages' records are kept, not removed.
+            await self._keep_stored_code(project_id, project_path)
+        elif all_ok:
             all_ok = await self._remove_unwalked(project_id, seen)
         return all_ok
 
@@ -501,24 +640,24 @@ class ReposSync:
     ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
         """Fetch one ``paginatedTree`` page. Returns ``(kind, trees, blobs, page_info)``.
 
-        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk) or ``"abort"``
-        (the caller must not advance the checkpoint). A missing tree aborts, and a
-        page with no entries that says more follow is retried like a failed one.
+        ``kind`` is ``"data"``, ``"empty"`` (nothing left to walk), ``"abort"``
+        (the caller must not advance the checkpoint) or ``"limited"`` (a rate limit
+        outlasted the runtime's wait; the caller must not advance the checkpoint, and
+        the walk's place stays). A missing tree aborts, and a page with no entries that
+        says more follow is retried like a failed one.
 
         Transport failures are retried ``_GITLAB_TREE_PAGE_MAX_ATTEMPTS`` times
         with exponential backoff before aborting: one transiently slow page must
         not throw away an otherwise-successful walk of a huge repository. A
         GraphQL ``errors`` payload aborts immediately — that is a permissions or
-        query-shape problem a retry cannot change.
+        query-shape problem a retry cannot change. A rate limit is not retried
+        here: the runtime has already waited as long as GitLab asked, the same
+        page each time (``RuntimeHelper.call_with_auth_retry``).
         """
         last_error: str | None = None
-        wait_asked: float | None = None
         for attempt in range(1, _GITLAB_TREE_PAGE_MAX_ATTEMPTS + 1):
             if attempt > 1:
                 delay = _GITLAB_TREE_PAGE_RETRY_BACKOFF_SECONDS * (2 ** (attempt - 2))
-                if isinstance(wait_asked, (int, float)) and wait_asked > 0:
-                    # A rate limit says when it lifts; retrying sooner only spends attempts.
-                    delay = max(delay, min(wait_asked, _resolve_max_retry_after_seconds(self.logger)))
                 self.logger.warning(
                     "Retrying repository entries page for project %s "
                     "(attempt %s/%s, cursor=%r) in %.0fs: %s",
@@ -526,9 +665,12 @@ class ReposSync:
                     after_cursor, delay, last_error,
                 )
                 await asyncio.sleep(delay)
-            kind, trees, blobs, page_info, last_error, wait_asked = await self._fetch_entries_page_once(
+            kind, trees, blobs, page_info, last_error = await self._fetch_entries_page_once(
                 project_path, project_id, after_cursor, walk_ref
             )
+            if kind == "limited":
+                self.logger.warning("gitlab.repo_walk.rate_limited", extra={"project_id": project_id})
+                return kind, [], [], {}
             if kind != "retry":
                 return kind, trees, blobs, page_info
 
@@ -541,10 +683,10 @@ class ReposSync:
 
     async def _fetch_entries_page_once(
         self, project_path: str, project_id: int, after_cursor: str, walk_ref: str = "HEAD",
-    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None, float | None]:
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], str | None]:
         """One attempt at a ``paginatedTree`` page.
 
-        Returns ``(kind, trees, blobs, page_info, error, retry_after)`` where ``kind`` adds
+        Returns ``(kind, trees, blobs, page_info, error)`` where ``kind`` adds
         ``"retry"`` (transient transport failure) to the caller-facing kinds.
         """
         c = self.c
@@ -555,19 +697,21 @@ class ReposSync:
                 project_id=project_path, ref=walk_ref, after_cursor=after_cursor,
             )
         except Exception as e:
-            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}", None
+            return "retry", empty, empty, {}, f"{type(e).__name__}: {e}"
+        if is_rate_limited(res):
+            return "limited", empty, empty, {}, res.error
         if not res.success or not res.data:
-            return "retry", empty, empty, {}, res.error or "empty response body", res.retry_after
+            return "retry", empty, empty, {}, res.error or "empty response body"
         try:
             data: dict[str, Any] = json.loads(res.data)
         except json.JSONDecodeError as e:
             # A truncated body is a transport problem, not a semantic one.
-            return "retry", empty, empty, {}, f"malformed JSON: {e}", None
+            return "retry", empty, empty, {}, f"malformed JSON: {e}"
         if "errors" in data:
             self.logger.error(
                 "GraphQL errors for project %s: %s", project_id, json.dumps(data["errors"])
             )
-            return "abort", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
 
         project = (data.get("data") or {}).get("project")
         repository = (project or {}).get("repository")
@@ -579,21 +723,21 @@ class ReposSync:
                 "GitLab returned no repository tree for project %s although its branch has a commit",
                 project_id,
             )
-            return "abort", empty, empty, {}, None, None
+            return "abort", empty, empty, {}, None
         nodes = paginated_tree.get("nodes") or []
         page_info = paginated_tree.get("pageInfo") or {}
         if not nodes:
             # More pages are promised, with or without a cursor: the walk cannot end here.
             if page_info.get("hasNextPage"):
-                return "retry", empty, empty, {}, "page carried no entries although more follow", None
-            return "empty", empty, empty, page_info, None, None
+                return "retry", empty, empty, {}, "page carried no entries although more follow"
+            return "empty", empty, empty, page_info, None
         entry: dict[str, Any] = nodes[0]
         trees = (entry.get("trees") or {}).get("nodes") or []
         blobs = (entry.get("blobs") or {}).get("nodes") or []
         if walk_ref != "HEAD":
             trees = [self._as_head_entry(n, project_path, walk_ref, "tree") for n in trees]
             blobs = [self._as_head_entry(n, project_path, walk_ref, "blob") for n in blobs]
-        return "data", trees, blobs, page_info, None, None
+        return "data", trees, blobs, page_info, None
 
     def _as_head_entry(
         self, node: dict[str, Any], project_path: str, walk_ref: str, kind: str,
@@ -1210,6 +1354,8 @@ class ReposSync:
                 connector=c.display_name,
                 status=file_res.status_code,
                 message=file_res.error,
+                # A rate limit the runtime would not wait out for a stream: the indexer holds until then.
+                retry_after=_retry_after_header(file_res),
             )
         content_b64 = getattr(file_res.data, "content", None)
         if content_b64 is None:
@@ -1410,6 +1556,14 @@ class ReposSync:
 # ------------------------------------------------------------------
 # Module-level static helpers
 # ------------------------------------------------------------------
+
+def _retry_after_header(response: object) -> int | None:
+    """Whole seconds to send as ``Retry-After`` for a rate-limited answer, else None."""
+    wait = getattr(response, "retry_after", None)
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not is_rate_limited(response):
+        return None
+    return max(1, math.ceil(wait))
+
 
 def _branch_head_commit_sha(branch_data: Any) -> str | None:
     """Extract commit id from a python-gitlab branch or REST dict."""

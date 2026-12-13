@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 
@@ -67,7 +67,7 @@ class TestSyncRouting:
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
 
         assert c.runtime.ds_call.await_args.kwargs["branch"] == "main"
-        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD")
+        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "HEAD", keep_place=ANY)
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
             _PROJECT_ID, "head-sha", _PROJECT_PATH, "main",
         )
@@ -78,7 +78,7 @@ class TestSyncRouting:
         await repos.run(_PROJECT_ID, _PROJECT_PATH, "main")
 
         assert c.runtime.ds_call.await_args.kwargs["branch"] == "release/2.x"
-        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha")
+        repos._sync_repo_full.assert_awaited_once_with(_PROJECT_ID, _PROJECT_PATH, "head-sha", keep_place=ANY)
         repos._update_code_repo_checkpoint.assert_awaited_once_with(
             _PROJECT_ID, "head-sha", _PROJECT_PATH, "release/2.x",
         )
@@ -218,7 +218,7 @@ class TestWalkAtCommit:
               "webUrl": "https://gitlab.com/ns/proj/-/blob/head-sha/src/a.py"}],
         ))
 
-        kind, trees, blobs, _info, _err, _wait = await ReposSync(c)._fetch_entries_page_once(
+        kind, trees, blobs, _info, _err = await ReposSync(c)._fetch_entries_page_once(
             _PROJECT_PATH, _PROJECT_ID, "", "head-sha",
         )
 
