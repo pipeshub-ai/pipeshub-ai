@@ -57,6 +57,16 @@ export const sessionIs = {
 
 const anyKey = (key: string | undefined): boolean => key !== undefined;
 
+/** An answer, or an error in its place, is in the session: an unpinned one's loop is chosen (`SessionPlacement.unanswered`). */
+const answered = async (scope: SessionExecutionScope): Promise<boolean> =>
+  (
+    await getConversationRepository().listMessages(scope.sessionId, {
+      orgId: scope.orgId,
+      limit: 1,
+      messageTypes: ['bot_response', 'error'],
+    })
+  ).length > 0;
+
 /** The chat-session authority of the durable harness on PostgreSQL, through the conversation repository. */
 export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx> {
   private read(
@@ -133,6 +143,9 @@ export class PgHarnessChatSessionRepository implements ChatSessionRepository<Tx>
       inProject,
       ...(inProject ? { projectId } : {}),
       durable: sessionIs.durable(row),
+      ...(row.harnessVersion !== undefined || (await answered(scope))
+        ? {}
+        : { unanswered: true }),
     };
   }
 
