@@ -170,6 +170,7 @@ PARSE_WORKER_KILLED_RETRYING = (
     "which is not a problem with the file. PipesHub will retry it automatically."
 )
 WAITING_FOR_PARSING_CAPACITY = "Waiting for parsing capacity. Indexing continues automatically."
+WAITING_FOR_AI_SETTINGS = "Waiting for the workspace's AI settings to be readable. Indexing continues automatically."
 
 
 def _queued_reason_of(exc: BaseException | None) -> str | None:

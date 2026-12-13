@@ -72,6 +72,8 @@ EDITED = {
         "parse_ceiling", "parse_lease_pool",  # one heavy lease for both tiers, only with USE_PARSING_SERVICE and PARSING_SERVICE_CONCURRENCY set; otherwise unchanged
         "RequeueWithoutAttempt.pauses_consumer",  # read only by the PostgreSQL consumer's stage admission, not by a memory gate
         "RequeueWithoutAttempt.queued_reason",  # the reason shown while queued; read by no gate
+        "RequeueWithoutAttempt.keeps_delivery_count",  # class default read only by the consumers' hand-back arm; no gate, permit or memory charge
+        "RequeueWithoutAttempt.requeue_payload",  # fields a hand-back adds to the re-published message; read only by first_admission_kwargs, no gate
         "RequeueWithoutAttempt.__init__",  # adds the level the consumer logs the hand-back at; reserves nothing
         "RequeueWithoutAttempt.queued_reason",  # the reason a handed-back record shows while queued; reserves nothing
         "ParseAdmissionTimeout.__init__",  # sets that text on the instance after the unchanged super().__init__; the wait and its accounting are as before (test_queued_reason_pins)

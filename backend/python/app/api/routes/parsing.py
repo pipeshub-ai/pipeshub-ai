@@ -65,6 +65,7 @@ from app.services.paid_cache.orphan import (
 )
 from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
+    AI_SETTINGS_UNAVAILABLE_REASON,
     DOCLING_UNAVAILABLE_REASON,
     ParseError,
     ParseErrorCode,
@@ -750,7 +751,7 @@ async def _parse_file(
                     "error": {
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The workspace's AI settings could not be read; retry later",
-                        "details": {"requestId": message_id},
+                        "details": {"requestId": message_id, "reason": AI_SETTINGS_UNAVAILABLE_REASON},
                     },
                 },
             )
