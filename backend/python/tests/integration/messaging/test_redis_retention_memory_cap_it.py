@@ -21,7 +21,9 @@ import pytest
 from redis.asyncio import Redis
 from redis.exceptions import OutOfMemoryError
 
-from app.modules.indexing.vector_membership_backfill import VectorMembershipBackfillLeaderLock
+from app.modules.indexing.vector_membership_backfill import (
+    VectorMembershipBackfillLeaderLock,
+)
 from app.services.messaging.config import RedisConfig
 from app.services.messaging.redis_streams.retention import StreamRetention
 from app.services.redis.lease_outcome import LeaseOutcome

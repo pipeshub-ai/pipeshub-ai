@@ -460,22 +460,22 @@ class _Adversary:
         self._inner, self._rnd, self.violations, self.trims = inner, rnd, [], 0
 
     async def _consumer_acts(self) -> None:
-        got = await self._inner.xreadgroup("g", f"c{self._rnd.randint(0, 2)}", {S: ">"}, count=self._rnd.randint(1, 40))
+        await self._inner.xreadgroup("g", f"c{self._rnd.randint(0, 2)}", {S: ">"}, count=self._rnd.randint(1, 40))
         pel = await self._inner.xpending_range(S, "g", "-", "+", 1000)
         ack_all = self._rnd.random() < 0.5  # an empty pending list is the case where only the read order protects a pass
         for e in pel:
             if ack_all or self._rnd.random() < 0.5:
                 await self._inner.xack(S, "g", e["message_id"])
 
-    async def xinfo_groups(self, *a, **k):
+    async def xinfo_groups(self, *a, **k) -> object:
         await self._consumer_acts()
         return await self._inner.xinfo_groups(*a, **k)
 
-    async def xpending(self, *a, **k):
+    async def xpending(self, *a, **k) -> object:
         await self._consumer_acts()
         return await self._inner.xpending(*a, **k)
 
-    async def xtrim(self, name, *a, minid=None, **k):
+    async def xtrim(self, name, *a, minid=None, **k) -> object:
         await self._consumer_acts()
         if minid is not None:
             self.trims += 1
@@ -488,7 +488,7 @@ class _Adversary:
                 self.violations.append((minid, needed))
         return await self._inner.xtrim(name, *a, minid=minid, **k)
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> object:
         return getattr(self._inner, name)
 
 
