@@ -195,11 +195,9 @@ class SvgScanner {
   private i = 0;
   private readonly entities = new Map<string, string>();
   private expanded = 0;
-  private style: string[] | undefined;
-  // A style element nested in another one leaves the outer one's text part
-  // of the same stylesheet, so it is checked only when the outer one closes.
-  private styleDepth = 0;
-  private readonly open: string[] = [];
+  // Open elements; a style element carries its stylesheet, which is only its
+  // own direct text, never the text of an element inside it.
+  private readonly open: { name: string; css?: string[] }[] = [];
   private rootClosed = false;
 
   constructor(private readonly s: string) {}
@@ -229,7 +227,6 @@ class SvgScanner {
         this.i = this.startTag(lt + 1);
       }
     }
-    if (this.style) malformed('a style element is not closed');
     if (this.open.length > 0 || !this.rootClosed) {
       malformed('an element is not closed');
     }
@@ -247,7 +244,7 @@ class SvgScanner {
   }
 
   private text(text: string): void {
-    this.style?.push(text);
+    this.open.at(-1)?.css?.push(text);
   }
 
   // Only the XML declaration is read; any other instruction is refused,
@@ -279,11 +276,7 @@ class SvgScanner {
       i = this.skipSpace(i);
       if (i >= s.length) malformed('a tag is not closed');
       if (s[i] === '>') {
-        if (local === 'style') {
-          this.style ??= [];
-          this.styleDepth += 1;
-        }
-        this.open.push(name);
+        this.open.push(local === 'style' ? { name, css: [] } : { name });
         return i + 1;
       }
       if (s[i] === '/' && s[i + 1] === '>') {
@@ -325,16 +318,12 @@ class SvgScanner {
   }
 
   private endTag(name: string): void {
-    if (this.open.pop() !== name)
+    const element = this.open.pop();
+    if (element?.name !== name) {
       malformed(`</${name}> closes no open element`);
-    if (this.open.length === 0) this.rootClosed = true;
-    if (this.style && localName(name) === 'style') {
-      this.styleDepth -= 1;
-      if (this.styleDepth === 0) {
-        checkCss(this.style.join(''));
-        this.style = undefined;
-      }
     }
+    if (this.open.length === 0) this.rootClosed = true;
+    if (element.css) checkCss(element.css.join(''));
   }
 
   private doctype(from: number): number {

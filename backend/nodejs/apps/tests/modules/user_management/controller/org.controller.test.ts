@@ -2223,6 +2223,18 @@ describe('OrgController - additional coverage', () => {
       })
     }
 
+    for (const [label, style, message] of [
+      ['a nested style element splitting a data: URL', '<style>a{fill:url("da<style>x</style>ta:image/svg+xml,x")}</style>', 'data:'],
+      ['a nested style element holding a quote', '<style>a{fill:url("java<style>"</style>script:alert(1)")}</style>', 'javascript:'],
+      ['a quote before a nested style element', '<style>"<style>a{fill:url("data:image/svg+xml,x")}</style></style>', 'data:'],
+      ['a child element splitting a javascript: URL', '<style>rect{fill:url("jav<g>X</g>ascript:alert(1)")}</style>', 'javascript:'],
+      ['a child element splitting a data: URL', '<style>rect{fill:url("da<g>Z</g>ta:image/svg+xml,x")}</style>', 'data:'],
+    ] as const) {
+      it(`reads each style element's own text as its stylesheet, with ${label}`, () => {
+        expect(refusal(`<svg xmlns="http://www.w3.org/2000/svg">${style}</svg>`)).to.include(message)
+      })
+    }
+
     it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
       const svg =
         '<svg><style>text{content:"url(data:example)"}</style>' +
