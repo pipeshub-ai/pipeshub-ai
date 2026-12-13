@@ -1,0 +1,360 @@
+"""Memory that admitted records have not yet shown in the cgroup's reading, behind one small interface.
+
+The policy sees the cgroup's working set. A record admitted a moment ago has allocated only part of what it will hold, so a
+pool that admits from the reading alone spends memory the records already admitted are about to take, and memory another
+process of the cgroup freed and may take back. The ledger keeps one reservation per admitted record and the gate asks it
+before it lets one more in. It is the single source of "admitted but not yet visible" memory: the record tick reads the same
+figure (``outstanding_bytes``) instead of estimating it again.
+
+* ``reserve`` / ``settle`` are called by the gate (the one place that admits and releases); nothing else writes.
+* A reservation is ``declared size x ratio`` of its pool. It decays linearly with the record's age over the landing horizon. The
+  horizon is ``LEAD_FACTOR x lead`` (clamped), ``lead`` read per pool from a ``RecordLeadMeter`` fed by ``Permit.land()`` (the first
+  embedding batch; memory keeps arriving after it, hence the factor), and it follows the memory when the lead time is wrong about
+  it: twice the age of the youngest record that should have landed by now, while memory rises that the records still inside their
+  horizon cannot explain; twice the age of the oldest record, while memory rises and nothing was admitted in the interval. Memory
+  is counted once: what has landed is in the reading.
+* ``observe`` takes each reading of the cgroup. The ratio is learned from it (``memory_ratio.observed_ratio`` and a
+  ``RatioTracker``): the first cohort is sized from how fast memory is still rising, later records from what has landed.
+* ``admits`` is the admission rule: a record is let in while resident + outstanding + its reservation stays under ``LINE`` of the
+  memory limit of the cgroup, raw (a baseline credited to growth is memory the cgroup really holds); the room is shared between the
+  workers, and this worker's own outstanding records are charged against its share in full. The gate never refuses below its pool's
+  pressure floor.
+* Memory another process freed (a fall of the reading no release of this process explains) is held for ``RELIEF_HOLD_SECONDS``
+  as if still in use, and dropped as it comes back.
+
+Admission is check-then-reserve under the gate's own event loop, so on one loop two records cannot both pass for the same room; gates on different
+loops can each pass before either reserves, which over-admits by at most one record per extra gate.
+
+``PRIOR_COMMITTED_RATIO``, ``RELIEF_HOLD_SECONDS``, ``LINE`` and ``LEDGER_LEAD_PRIOR_S`` were chosen on generated worlds
+(``tests/unit/services/resource_governor/committed_sim.py``), not measured on a live stack: the hold is as long as the longest
+retake those worlds draw. They are named constants so a measurement can replace them.
+"""
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
+
+from app.services.resource_governor.memory_ratio import RatioTracker, observed_ratio
+from app.services.resource_governor.models import Pool, ResourceSnapshot
+from app.services.resource_governor.signals import RecordLeadMeter
+
+GIB = 1024 ** 3
+#: Share of the cgroup's memory limit the committed memory may reach before the gate refuses a record.
+LINE = 0.90
+#: What a reservation is, as a multiple of the pool's declared working set, until a record has been sized.
+PRIOR_COMMITTED_RATIO = 3.0
+MIN_COMMITTED_RATIO = 1.0
+#: Memory a process keeps after its records finish must not teach the ledger a larger size.
+MAX_COMMITTED_RATIO = 8.0
+#: The lead time assumed until ``LEAD_MIN_SAMPLES`` records have landed (the process meter assumes 30 s; the ledger is the safer side).
+LEDGER_LEAD_PRIOR_S = 45.0
+#: Memory keeps arriving after the first embedding batch, so the landing horizon is this multiple of the lead time ...
+LEAD_FACTOR = 2.0
+#: ... within these bounds.
+HORIZON_MIN_SECONDS = 10.0
+HORIZON_MAX_SECONDS = 240.0
+#: Memory others freed is held this long (the longest retake of the generated worlds).
+RELIEF_HOLD_SECONDS = 60.0
+#: A fall of the reading smaller than this share of the limit is noise, not another process letting go.
+RELIEF_MIN_FRACTION = 0.02
+#: After a record released its permit, its memory may still be on its way out of the reading for this many readings.
+RELEASE_SETTLE_READINGS = 3
+#: Own releases are netted out of a fall for this many readings.
+RELEASE_NET_READINGS = 6
+#: Memory that moves less than this share of the limit between two readings has stopped moving.
+FLAT_FRACTION = 0.0025
+#: A record still rising is taken to end at this multiple of what its rate gives over its age (it has as long to go as it has been going).
+LINDY_FACTOR = 2.0
+#: Memory still rising is carried on for this share of the records' mean age, at most this many seconds.
+EXTENSION_SHARE = 0.5
+EXTENSION_MAX_SECONDS = 60.0
+LEAK_SECONDS = 900.0  # a permit never released (a leak elsewhere) stops being tracked after this
+
+
+@runtime_checkable
+class CommittedMemory(Protocol):
+    """What the gate and the controller need of a ledger of admitted-but-not-visible memory."""
+
+    def reserve(self, pool: Pool, key: int, now: float) -> None:
+        """A record was admitted to *pool*; *key* is its permit's id."""
+
+    def settle(self, pool: Pool, key: int, now: float, *, released: bool = False) -> None:
+        """The record landed (``released`` False) or finished and gave its permit back; idempotent."""
+
+    def observe(self, snapshot: ResourceSnapshot, now: float) -> None:
+        """A reading of the cgroup."""
+
+    def reserves(self, pool: Pool) -> bool:
+        """Whether an admission to *pool* reserves memory (its release must then name the permit)."""
+
+    def admits(self, pool: Pool, now: float) -> bool:
+        """Whether one more record of *pool* keeps resident plus outstanding plus its own reservation under ``LINE``."""
+
+    def outstanding_bytes(self, now: float | None = None, *, ratio: float | None = None) -> int:
+        """Bytes the records admitted and not yet landed are still expected to add to the reading (this worker's, without the relief hold).
+
+        ``ratio``: price each record at this multiple of its declared size instead of the ledger's own, when that is lower: a reader
+        that sizes records by its own learned ratio counts the same records, and how far they have landed, in its own units."""
+
+
+class NoCommittedMemory:
+    """The ledger that reserves nothing."""
+
+    def reserve(self, pool: Pool, key: int, now: float) -> None:
+        return None
+
+    def settle(self, pool: Pool, key: int, now: float, *, released: bool = False) -> None:
+        return None
+
+    def observe(self, snapshot: ResourceSnapshot, now: float) -> None:
+        return None
+
+    def reserves(self, pool: Pool) -> bool:
+        return False
+
+    def admits(self, pool: Pool, now: float) -> bool:
+        return True
+
+    def outstanding_bytes(self, now: float | None = None, *, ratio: float | None = None) -> int:
+        return 0
+
+
+@dataclass(slots=True)
+class _Open:
+    admitted_at: float
+    declared_gb: float
+    pool: Pool
+    landed: bool = False
+
+
+class ReservationLedger:
+    """The default ledger (see the module docstring)."""
+
+    def __init__(self, declared_gb: dict[Pool, float], worker_count: int = 1) -> None:
+        self._declared_gb = dict(declared_gb)
+        self._workers = max(1, worker_count)
+        self._lock = threading.Lock()
+        self._ratio = RatioTracker(PRIOR_COMMITTED_RATIO, low=MIN_COMMITTED_RATIO, high=MAX_COMMITTED_RATIO)
+        self._leads = {pool: RecordLeadMeter(prior_s=LEDGER_LEAD_PRIOR_S) for pool in self._declared_gb}
+        self._open: dict[tuple[Pool, int], _Open] = {}
+        self._now = 0.0
+        self._read_at = 0.0  # the time of the reading ``_room`` comes from
+        self._room: float | None = None  # bytes under LINE at that reading (None: no reading yet, so no refusal; a blind reading keeps the last one)
+        self._last: int | None = None
+        self._base: int | None = None  # what the cgroup held without this process's records, as far as known
+        self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
+        self._settling = 0
+        self._released: list[tuple[int, float]] = []  # (reading number, bytes reserved by a record that was released)
+        self._readings = 0
+        self._turned = 0  # records released since the ratio was last read
+        self._sized = False  # a reading has seen the first cohort's memory stop moving
+        self._extra = 0.0  # bytes memory is still expected to rise by, from its rate at the last reading
+        self._rising_age = 0.0  # age of the youngest overdue record when the last reading saw memory rising that the younger records cannot explain (0: none)
+        self._ever_reserved = False
+
+    @property
+    def ratio(self) -> float:
+        with self._lock:
+            return self._ratio.value
+
+    # -- the gate ---------------------------------------------------------------------------------------------------------
+    def reserve(self, pool: Pool, key: int, now: float) -> None:
+        if self._declared_gb.get(pool, 0.0) <= 0:
+            return
+        with self._lock:
+            self._now = now
+            self._open[(pool, key)] = _Open(now, self._declared_gb[pool], pool)
+            self._ever_reserved = True
+
+    def settle(self, pool: Pool, key: int, now: float, *, released: bool = False) -> None:
+        with self._lock:
+            self._now = now
+            held = self._open.get((pool, key))
+            if held is None:
+                return
+            if released:
+                del self._open[(pool, key)]
+                self._settling = RELEASE_SETTLE_READINGS
+                self._released.append((self._readings, self._ratio.value * held.declared_gb * GIB))
+                self._turned += 1
+            elif not held.landed:
+                held.landed = True
+                self._leads[pool].observe(max(0.0, now - held.admitted_at))
+
+    def reserves(self, pool: Pool) -> bool:
+        return self._declared_gb.get(pool, 0.0) > 0
+
+    def admits(self, pool: Pool, now: float) -> bool:
+        declared = self._declared_gb.get(pool, 0.0)
+        if declared <= 0:
+            return True
+        with self._lock:
+            self._now = now
+            room = self._room
+            if room is None:
+                return True
+            # This worker's share of the room, against everything this worker has admitted and not yet landed (all of it, not a share of it).
+            share = (room - self._holds_bytes(now)) / self._workers
+            return share - self._outstanding() >= declared * self._ratio.value * GIB
+
+    def outstanding_bytes(self, now: float | None = None, *, ratio: float | None = None) -> int:
+        with self._lock:
+            return int(self._outstanding(ratio))
+
+    # -- readings ---------------------------------------------------------------------------------------------------------
+    def observe(self, snapshot: ResourceSnapshot, now: float) -> None:
+        raw = snapshot.mem_working_set_raw_bytes if snapshot.mem_working_set_raw_bytes is not None else snapshot.mem_working_set_bytes
+        limit = snapshot.mem_limit_bytes
+        with self._lock:
+            before, self._now = self._read_at, now
+            for key in [k for k, v in self._open.items() if now - v.admitted_at >= LEAK_SECONDS]:
+                del self._open[key]
+            if raw is None or not limit:
+                # A reading without a working set (the probe could not read it) says nothing: the last room stays, with the time it was read at,
+                # so a pool whose limit has risen is not opened wide by a blind reading. Before the first reading there is no room (nothing refused).
+                return
+            self._read_at = now
+            # The line is a share of the cgroup's raw limit: a baseline credited to growth (``mem_pressure``) is memory the cgroup really holds.
+            self._room = LINE * limit - raw
+            previous, self._last = self._last, raw
+            settling, self._settling = self._settling > 0, max(0, self._settling - 1)
+            self._readings += 1
+            if previous is not None and limit and self._ever_reserved:
+                self._take_back(raw - previous)
+                self._released = [(n, b) for n, b in self._released if self._readings - n <= RELEASE_NET_READINGS]
+                fall = previous - raw - sum(b for _, b in self._released)
+                if fall >= RELIEF_MIN_FRACTION * limit:
+                    self._holds.append((now, int(fall)))
+                    if self._base is not None:
+                        self._base -= int(fall)
+            live = list(self._open.values())
+            # Memory still rising beyond what the records still inside their lead-time horizon can explain (each at most its own
+            # reservation, spread over its horizon) comes from records that should have landed by now: they are still landing, however early they said
+            # ``land()``. The horizon then follows the youngest of them (it has as long to go as it has been going).
+            base = {pool: self._base_horizon(pool) for pool in self._leads}
+            overdue = [v for v in live if now - v.admitted_at >= base[v.pool] and v.admitted_at <= before]
+            span = now - before
+            explained = sum(
+                self._ratio.value * v.declared_gb * min(1.0, span / base[v.pool]) for v in live if now - v.admitted_at < base[v.pool]
+            ) * GIB
+            rising = (
+                previous is not None and bool(limit) and bool(overdue) and now > before
+                and (raw - previous) / self._workers - explained > FLAT_FRACTION * limit
+            )
+            by_overdue = min(now - v.admitted_at for v in overdue) if rising else 0.0
+            # And, with nothing admitted since the previous reading, whatever rise there is belongs to the records there are: the oldest
+            # of them has been rising that long.
+            alone = (
+                previous is not None and bool(limit) and bool(live) and now > before and all(v.admitted_at <= before for v in live)
+                and raw - previous > FLAT_FRACTION * limit
+            )
+            self._rising_age = max(by_overdue, max(now - v.admitted_at for v in live) if alone else 0.0)
+            self._extra = 0.0
+            if previous is not None and live and now > before and raw > previous:
+                mean_age = sum(now - v.admitted_at for v in live) / len(live)
+                # This worker's share of the cgroup's rise: its outstanding is charged against its share of the room.
+                self._extra = (raw - previous) / self._workers / (now - before) * min(EXTENSION_MAX_SECONDS, EXTENSION_SHARE * mean_age)
+            declared = sum(v.declared_gb for v in live)
+            if declared <= 0:
+                self._base = raw  # nothing of ours is in the reading: all of it is the others'
+                return
+            if self._base is None:
+                self._base = max(0, raw - int(declared * GIB))
+                return
+            if raw <= self._base:
+                return
+            self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
+
+    def _take_back(self, rise: int) -> None:
+        """Memory is back: what came back is in the reading again, so it is no longer held a second time."""
+        while rise > 0 and self._holds:
+            seen_at, held = self._holds[0]
+            if held <= rise:
+                rise -= held
+                self._holds.pop(0)
+            else:
+                self._holds[0] = (seen_at, held - rise)
+                rise = 0
+
+    def _horizons(self) -> dict[Pool, float]:
+        """The landing horizon of every pool, read once (each reading sorts the lead meter's samples)."""
+        return {pool: self._horizon(pool) for pool in self._leads}
+
+    def _base_horizon(self, pool: Pool) -> float:
+        """Twice the lead time of the pool: the lead time is the first embedding batch, not the landing."""
+        return min(HORIZON_MAX_SECONDS, max(HORIZON_MIN_SECONDS, LEAD_FACTOR * self._leads[pool].snapshot().seconds))
+
+    def _horizon(self, pool: Pool) -> float:
+        """How long a record of *pool* takes to land: the base horizon, or, while memory is still rising that the younger records cannot
+        explain, twice the age of the youngest record that should have landed by now (it has as long to go as it has been going)."""
+        return min(HORIZON_MAX_SECONDS, max(self._base_horizon(pool), LINDY_FACTOR * self._rising_age))
+
+    def _learn(self, raw: int, previous: int | None, before: float, now: float, live: list[_Open], declared: float, *, settling: bool, limit: int | None) -> None:
+        workers = self._workers
+        above = (raw - (self._base or 0)) / GIB / workers
+        if not self._sized and previous is not None and limit and now > before:
+            # The first cohort: until a reading has seen its memory stop rising nothing has been sized. A record still rising is
+            # taken to end at LINDY_FACTOR x what its rate gives over its age.
+            oldest = max(now - v.admitted_at for v in live)
+            if raw - previous > FLAT_FRACTION * limit:
+                if oldest <= HORIZON_MAX_SECONDS and not settling:
+                    self._ratio.raise_to(LINDY_FACTOR * (raw - previous) / (now - before) / GIB / workers / declared * oldest)
+                elif oldest > HORIZON_MAX_SECONDS:
+                    self._sized = True
+            elif (
+                abs(raw - previous) <= FLAT_FRACTION * limit and any(v.admitted_at <= before for v in live)
+                and oldest >= max(self._base_horizon(v.pool) for v in live)
+            ):
+                # Flat for a whole interval, and the oldest record has had the whole lead-time horizon: a record still far from landed rises
+                # by less than the tolerance in one interval, which is not a record that has stopped.
+                self._sized = True
+                if not settling:
+                    # A flat reading may be a rise cancelled by memory another process let go, so it can raise the ratio and lower it
+                    # only half-way; it never sets it.
+                    seen = above / declared
+                    self._ratio.raise_to(seen)
+                    self._ratio.lower_towards(seen)
+                return
+        base = {pool: self._base_horizon(pool) for pool in self._leads}  # the learner's "young" is the lead-time horizon, whatever the reservations do
+        young = sum(v.declared_gb for v in live if now - v.admitted_at < base[v.pool])
+        if young >= declared:
+            # Nothing has had the time to land. If the pool turned over twice meanwhile, what the records hold between them is what a
+            # record costs while it is here, which can only lower the ratio.
+            if self._turned >= 2 * len(live):
+                self._ratio.lower_towards(max(MIN_COMMITTED_RATIO, above / declared))
+                self._turned = 0
+            return
+        self._turned = 0
+        seen = observed_ratio(above, declared, young)
+        if seen >= self._ratio.value:
+            if not settling:
+                self._ratio.raise_to(seen)
+        elif young <= 0.3 * declared:
+            self._ratio.lower_towards(seen)
+
+    # -- figures ----------------------------------------------------------------------------------------------------------
+    def _outstanding(self, ratio: float | None = None) -> float:
+        """Reservations at the time of the reading the room comes from; a record admitted after it counts whole."""
+        own = self._ratio.value
+        ratio = own if ratio is None else min(own, max(MIN_COMMITTED_RATIO, ratio))
+        ref, before, fresh, horizons = self._read_at, 0.0, 0.0, self._horizons()
+        for v in self._open.values():
+            if v.admitted_at >= ref:
+                fresh += ratio * v.declared_gb
+            else:
+                before += ratio * v.declared_gb * max(0.0, 1.0 - (ref - v.admitted_at) / horizons[v.pool])
+        return max(before * GIB, self._extra * ratio / own) + fresh * GIB
+
+    def _holds_bytes(self, now: float) -> int:
+        self._holds = [(t, b) for t, b in self._holds if now - t < RELIEF_HOLD_SECONDS]
+        return sum(b for _, b in self._holds)
+
+
+def committed_declared_gb() -> dict[Pool, float]:
+    from app.services.resource_governor.policy import (
+        INDEX_HEAVY_WORKING_SET_GB,
+        INDEX_LIGHT_WORKING_SET_GB,
+    )
+
+    return {Pool.INDEX_HEAVY: INDEX_HEAVY_WORKING_SET_GB, Pool.INDEX_LIGHT: INDEX_LIGHT_WORKING_SET_GB}

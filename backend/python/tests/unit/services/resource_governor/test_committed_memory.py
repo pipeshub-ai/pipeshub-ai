@@ -1,0 +1,430 @@
+"""The ledger of admitted-but-not-yet-visible memory (``committed_memory``): reservations and how they decay, the admission rule, the
+learned ratio, memory other processes freed, and the gate that asks it. Readings are fed by hand."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.services.resource_governor.committed_memory import (
+    HORIZON_MAX_SECONDS,
+    LEDGER_LEAD_PRIOR_S,
+    LINE,
+    MAX_COMMITTED_RATIO,
+    MIN_COMMITTED_RATIO,
+    PRIOR_COMMITTED_RATIO,
+    RELIEF_HOLD_SECONDS,
+    NoCommittedMemory,
+    ReservationLedger,
+)
+from app.services.resource_governor.gate import AdmissionGate
+from app.services.resource_governor.memory_ratio import RatioTracker
+from app.services.resource_governor.models import Limits, Pool, ResourceSnapshot
+from app.services.resource_governor.registry import LimitRegistry
+
+GIB = 1024 ** 3
+LIMIT = 6.5
+HEAVY, LIGHT = Pool.INDEX_HEAVY, Pool.INDEX_LIGHT
+DECLARED = {HEAVY: 0.15, LIGHT: 0.02}
+HORIZON = 2 * LEDGER_LEAD_PRIOR_S  # until five records have landed: 90 s
+
+
+def _snap(used_gib: float) -> ResourceSnapshot:
+    used = int(used_gib * GIB)
+    return ResourceSnapshot(
+        cpu_quota=4.0, cpu_utilisation=0.1, cpu_throttled_ratio=0.0, cpu_pressure=0.0, mem_limit_bytes=int(LIMIT * GIB),
+        mem_working_set_bytes=used, mem_working_set_raw_bytes=used, source="test",
+    )
+
+
+def _ledger(workers: int = 1, first: float = 3.0) -> ReservationLedger:
+    ledger = ReservationLedger(DECLARED, worker_count=workers)
+    ledger.observe(_snap(first), 0.0)
+    return ledger
+
+
+# -- RatioTracker ---------------------------------------------------------------------------------------------------------
+def test_a_ratio_tracker_rises_at_once_falls_by_a_share_and_stays_inside_its_bounds() -> None:
+    tracker = RatioTracker(3.0, low=1.0, high=8.0)
+    tracker.raise_to(50.0)
+    assert tracker.value == 8.0
+    tracker.lower_towards(2.0)
+    assert tracker.value == 5.0
+    tracker.lower_towards(0.1, share=1.0)
+    assert tracker.value == 1.0
+
+
+def test_the_decaying_update_is_the_readers_rule() -> None:
+    tracker = RatioTracker(1.0)
+    tracker.update_decaying(4.0, 0.98)
+    assert tracker.value == 4.0
+    tracker.update_decaying(1.0, 0.98)
+    assert tracker.value == pytest.approx(1.0 + 3.0 * 0.98)
+
+
+# -- reservations ---------------------------------------------------------------------------------------------------------
+def test_a_reservation_is_declared_times_the_prior_and_decays_with_the_record_age() -> None:
+    ledger = _ledger()
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(3.0), 0.0)
+    whole = int(0.15 * PRIOR_COMMITTED_RATIO * GIB)
+    assert ledger.outstanding_bytes(0.0) == whole
+    ledger.observe(_snap(3.0), HORIZON / 2)
+    assert ledger.outstanding_bytes() == pytest.approx(whole / 2, rel=0.01)
+    ledger.observe(_snap(3.0), HORIZON)
+    assert ledger.outstanding_bytes() == 0
+
+
+def test_a_record_admitted_after_the_reading_counts_whole() -> None:
+    ledger = _ledger()
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(3.0), 45.0)
+    half = ledger.outstanding_bytes()
+    ledger.reserve(HEAVY, 2, 46.0)
+    assert ledger.outstanding_bytes() == pytest.approx(half + 0.15 * PRIOR_COMMITTED_RATIO * GIB, abs=2)
+
+
+def test_release_ends_a_reservation_and_land_does_not() -> None:
+    ledger = _ledger()
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.settle(HEAVY, 1, 5.0)  # landed: memory keeps arriving after the first embedding batch
+    assert ledger.outstanding_bytes(5.0) > 0
+    ledger.settle(HEAVY, 1, 6.0, released=True)
+    assert ledger.outstanding_bytes(6.0) == 0
+    ledger.settle(HEAVY, 1, 7.0, released=True)  # idempotent
+
+
+def test_the_horizon_follows_the_lead_time_of_the_pool_and_is_capped() -> None:
+    ledger = _ledger()
+    for key in range(1, 8):  # seven heavy records land after 5 s: lead 5 s, horizon 10 s; light has no sample
+        ledger.reserve(HEAVY, key, 0.0)
+        ledger.settle(HEAVY, key, 5.0)
+    ledger.reserve(HEAVY, 100, 10.0)
+    ledger.reserve(LIGHT, 101, 10.0)
+    ledger.observe(_snap(3.0), 10.0)
+    ledger.observe(_snap(3.0), 21.0)
+    assert ledger.outstanding_bytes() == int(0.02 * PRIOR_COMMITTED_RATIO * GIB * (1 - 11 / HORIZON))  # heavy has decayed to 0 (10 s horizon)
+    slow = _ledger()
+    for key in range(1, 8):
+        slow.reserve(HEAVY, key, 0.0)
+        slow.settle(HEAVY, key, 400.0)
+    slow.reserve(HEAVY, 100, 400.0)
+    slow.observe(_snap(3.0), 400.0)
+    slow.observe(_snap(3.0), 400.0 + HORIZON_MAX_SECONDS)
+    assert slow.outstanding_bytes() == 0 and HORIZON_MAX_SECONDS == 240.0
+
+
+def _ledger_with_a_short_lead(first: float = 3.0) -> ReservationLedger:
+    """A ledger whose records have said ``land()`` after 5 s seven times: the lead is 5 s and the base horizon 10 s."""
+    ledger = _ledger(first=first)
+    for key in range(1, 8):
+        ledger.reserve(HEAVY, key, 0.0)
+        ledger.settle(HEAVY, key, 5.0)
+        ledger.settle(HEAVY, key, 5.0, released=True)
+    ledger.observe(_snap(first), 6.0)
+    for t in (7.0, 8.0, 9.0):
+        ledger.observe(_snap(first), t)
+    return ledger
+
+
+def test_the_horizon_follows_memory_that_rises_after_the_records_should_have_landed() -> None:
+    ledger = _ledger_with_a_short_lead()
+    assert ledger._horizon(HEAVY) == 10.0
+    ledger.reserve(HEAVY, 101, 10.0)
+    ledger.observe(_snap(3.0), 20.0)
+    ledger.observe(_snap(3.5), 35.0)  # the record is 25 s old, 15 s past its horizon, and memory still rises with nothing younger to explain it
+    assert ledger._horizon(HEAVY) == pytest.approx(2.0 * 25.0)
+    ledger.observe(_snap(3.5), 50.0)  # flat
+    assert ledger._horizon(HEAVY) == 10.0
+
+
+def test_a_rise_the_younger_records_can_explain_does_not_lengthen_the_horizon() -> None:
+    ledger = _ledger_with_a_short_lead()
+    ledger.reserve(HEAVY, 101, 10.0)
+    ledger.observe(_snap(3.0), 20.0)
+    ledger.reserve(HEAVY, 102, 28.0)  # a record inside its horizon: its reservation (0.45 GiB) can explain a rise of 0.4 GiB
+    ledger.observe(_snap(3.4), 35.0)
+    assert ledger._horizon(HEAVY) == 10.0
+
+
+def test_a_pool_without_a_declared_size_reserves_nothing_and_is_never_refused() -> None:
+    ledger = _ledger(first=6.4)
+    ledger.reserve(Pool.HEAVY_PARSE, 1, 0.0)
+    assert ledger.outstanding_bytes(0.0) == 0
+    assert ledger.admits(Pool.HEAVY_PARSE, 0.0)
+
+
+# -- admission ------------------------------------------------------------------------------------------------------------
+def test_admits_refuses_when_resident_plus_outstanding_plus_the_record_pass_the_line() -> None:
+    ledger = _ledger(first=LINE * LIMIT - 0.6)  # 0.6 GiB of room; a heavy record reserves 0.45
+    assert ledger.admits(HEAVY, 0.0)
+    ledger.reserve(HEAVY, 1, 0.0)
+    assert not ledger.admits(HEAVY, 0.0)
+    assert ledger.admits(LIGHT, 0.0)  # 0.15 GiB left, a light record reserves 0.06
+
+
+def test_admits_splits_the_room_between_workers() -> None:
+    one, four = _ledger(1, first=5.0), _ledger(4, first=5.0)
+    assert one.admits(HEAVY, 0.0)
+    assert not four.admits(HEAVY, 0.0)  # 0.85 GiB of room: 0.21 each is under 0.45
+
+
+def test_without_a_reading_nothing_is_refused() -> None:
+    assert ReservationLedger(DECLARED).admits(HEAVY, 0.0)
+
+
+# -- learning -------------------------------------------------------------------------------------------------------------
+def test_the_first_cohort_is_sized_from_how_fast_memory_still_rises() -> None:
+    ledger = _ledger(first=3.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger.observe(_snap(4.0), 5.0)  # 1.0 GiB in 5 s from two records still landing
+    assert ledger.ratio > PRIOR_COMMITTED_RATIO
+    assert ledger.ratio <= MAX_COMMITTED_RATIO
+    assert ledger.outstanding_bytes() >= int(1.0 * GIB)  # at least what they put on in the last interval, carried on
+
+
+def test_a_flat_reading_sizes_the_cohort_and_a_young_one_can_only_lower_it_half_way() -> None:
+    ledger = _ledger(first=3.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger.observe(_snap(3.0 + 2 * 0.15), 5.0)  # rising a little
+    ledger.observe(_snap(3.0 + 2 * 0.15), 20.0)  # flat, but the records are 20 s old of a 90 s horizon
+    assert ledger.ratio > MIN_COMMITTED_RATIO  # not set to 1.0 at once
+
+
+def test_the_ratio_never_exceeds_its_cap_and_is_not_taught_by_a_release() -> None:
+    ledger = _ledger(first=3.0)
+    for key in range(1, 6):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger.observe(_snap(3.0 + 6.0), 100.0)
+    assert ledger.ratio == MAX_COMMITTED_RATIO
+    for key in range(1, 5):
+        ledger.settle(HEAVY, key, 100.0, released=True)
+    ledger.observe(_snap(9.0), 115.0)
+    assert ledger.ratio == MAX_COMMITTED_RATIO
+    assert ledger.outstanding_bytes() == 0
+
+
+def test_a_reader_prices_the_same_records_at_its_own_lower_ratio() -> None:
+    ledger = _ledger()
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.observe(_snap(3.0), 0.0)
+    assert ledger.outstanding_bytes(ratio=1.0) == pytest.approx(ledger.outstanding_bytes() / PRIOR_COMMITTED_RATIO, rel=0.01)
+    assert ledger.outstanding_bytes(ratio=99.0) == ledger.outstanding_bytes()  # never above the ledger's own
+
+
+# -- memory other processes freed ----------------------------------------------------------------------------------------
+def _with_a_record_ever(ledger: ReservationLedger) -> None:
+    ledger.reserve(HEAVY, 99, 0.0)
+    ledger.settle(HEAVY, 99, 0.0, released=True)
+    for t in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0):  # the release's own readings pass
+        ledger.observe(_snap(5.0), t)
+
+
+def test_memory_another_process_freed_is_held_for_the_hold_time_then_dropped() -> None:
+    ledger = _ledger(first=5.0)
+    _with_a_record_ever(ledger)
+    ledger.observe(_snap(2.5), 10.0)
+    assert ledger._holds_bytes(10.0) == int(2.5 * GIB)
+    assert ledger._holds_bytes(10.0 + RELIEF_HOLD_SECONDS - 1) == int(2.5 * GIB)
+    assert ledger._holds_bytes(10.0 + RELIEF_HOLD_SECONDS) == 0
+
+
+def test_memory_that_comes_back_is_no_longer_held() -> None:
+    ledger = _ledger(first=5.0)
+    _with_a_record_ever(ledger)
+    ledger.observe(_snap(3.0), 10.0)
+    assert ledger._holds_bytes(10.0) == int(2.0 * GIB)
+    ledger.observe(_snap(5.0), 20.0)
+    assert ledger._holds_bytes(20.0) == 0
+
+
+def test_a_fall_that_the_process_released_itself_is_not_relief() -> None:
+    ledger = _ledger(first=3.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger.observe(_snap(4.0), 20.0)
+    ledger.settle(HEAVY, 1, 21.0, released=True)
+    ledger.settle(HEAVY, 2, 21.0, released=True)
+    ledger.observe(_snap(3.0), 30.0)  # fell by 1.0 GiB; the two released were reserved 0.9 GiB between them: only 0.1 is others'
+    assert ledger._holds_bytes(30.0) == 0
+
+
+def test_a_small_fall_is_noise() -> None:
+    ledger = _ledger(first=3.0)
+    _with_a_record_ever(ledger)
+    ledger.observe(_snap(4.95), 10.0)
+    assert ledger._holds_bytes(10.0) == 0
+
+
+def test_a_governor_that_never_admitted_an_index_record_holds_nothing() -> None:
+    ledger = _ledger(first=5.0)
+    ledger.observe(_snap(2.0), 10.0)
+    assert ledger._holds_bytes(10.0) == 0
+
+
+# -- the gate -------------------------------------------------------------------------------------------------------------
+def _gate(ledger: ReservationLedger, limit: int = 8, floor: int = 2) -> AdmissionGate:
+    return AdmissionGate(HEAVY, LimitRegistry(Limits(values=dict.fromkeys(Pool, limit))), committed=ledger, floor=floor)
+
+
+@pytest.mark.asyncio
+async def test_the_gate_never_refuses_below_its_floor_and_then_refuses_with_head_block_memory() -> None:
+    ledger = _ledger(first=LINE * LIMIT - 0.2)
+    gate = _gate(ledger)
+    assert await gate.acquire(timeout=0) is not None
+    assert await gate.acquire(timeout=0) is not None  # the floor
+    waiter = asyncio.ensure_future(gate.acquire(timeout=5))
+    await asyncio.sleep(0.01)
+    assert gate.head_block == "memory"
+    ledger.observe(_snap(1.0), 1.0)
+    gate.wake()
+    assert await asyncio.wait_for(waiter, 3) is not None
+
+
+@pytest.mark.asyncio
+async def test_the_gate_settles_on_land_and_on_release_and_a_gate_without_a_ledger_admits_as_before() -> None:
+    ledger = _ledger()
+    gate = _gate(ledger)
+    a, b = await gate.acquire(), await gate.acquire()
+    assert ledger.outstanding_bytes(0.0) > 0
+    a.land()
+    assert ledger.outstanding_bytes(0.0) > 0  # landing does not end it
+    gate.release(permit=a)
+    gate.release(permit=b)
+    assert ledger.outstanding_bytes(0.0) == 0
+    plain = AdmissionGate(HEAVY, LimitRegistry(Limits(values=dict.fromkeys(Pool, 3))))
+    assert [await plain.acquire(timeout=0) is not None for _ in range(3)] == [True] * 3
+    assert NoCommittedMemory().admits(HEAVY, 0.0)
+
+
+# -- pins found by mutation (design review of the implementation) ----------------------------------------------------------
+def test_memory_still_rising_is_carried_on_even_when_the_reservations_have_decayed() -> None:
+    ledger = _ledger(first=3.0)
+    ledger.reserve(HEAVY, 1, 0.0)
+    ledger.reserve(HEAVY, 2, 0.0)
+    ledger.observe(_snap(3.0), 70.0)
+    ledger.reserve(HEAVY, 3, 80.0)
+    ledger.observe(_snap(3.6), 85.0)  # 0.6 GiB in 15 s, the reservations of the old records are almost spent
+    assert ledger.outstanding_bytes() >= int(1.0 * GIB)  # 0.04 GiB/s carried on for half the mean age, not just what is left of the decay
+
+
+def test_two_workers_in_one_cgroup_learn_half_the_ratio_from_the_same_rise() -> None:
+    one, two = _ledger(1, first=3.0), _ledger(2, first=3.0)
+    for ledger in (one, two):
+        ledger.reserve(HEAVY, 1, 0.0)
+        ledger.reserve(HEAVY, 2, 0.0)
+        ledger.observe(_snap(4.0), 5.0)
+    assert one.ratio == pytest.approx(2 * two.ratio, rel=0.01)
+    assert two.ratio > PRIOR_COMMITTED_RATIO
+
+
+def test_the_ledgers_lead_prior_is_45_seconds_and_so_is_the_first_horizon() -> None:
+    assert LEDGER_LEAD_PRIOR_S == 45.0
+    ledger = _ledger()
+    assert ledger._horizon(HEAVY) == 90.0
+
+
+def test_the_build_time_reading_counts_from_the_governors_clock() -> None:
+    """The service's clock is time.monotonic, not 0 at start: a first cohort is sized as well on a clock that starts at 50,000 s."""
+    base = 50_000.0
+    ledger = ReservationLedger(DECLARED)
+    ledger.observe(_snap(3.0), base)
+    ledger.reserve(HEAVY, 1, base)
+    ledger.reserve(HEAVY, 2, base)
+    ledger.observe(_snap(4.0), base + 5.0)
+    assert ledger.ratio > PRIOR_COMMITTED_RATIO
+
+
+@pytest.mark.asyncio
+async def test_an_index_permit_cannot_be_released_without_the_permit_it_was_granted() -> None:
+    """The ledger keys a reservation by its permit: a release that does not name it would leave the reservation (and the memory counted for
+    it) until it ages out, so the gate refuses it. A pool that reserves nothing (a parse pool) still releases by count."""
+    gate = _gate(_ledger())
+    permit = await gate.acquire()
+    assert permit is not None
+    with pytest.raises(TypeError):
+        gate.release()
+    assert gate.in_use == 0  # the slot is back before the error: a caller's cleanup is not stuck
+    assert ledger_of(gate).outstanding_bytes(0.0) > 0  # the reservation stays until it ages out: the error is for the caller's author
+    gate.release(permit=permit)  # (the permit was spent: nothing more is returned)
+    parse = AdmissionGate(Pool.LIGHT_PARSE, LimitRegistry(Limits(values=dict.fromkeys(Pool, 3))), committed=_ledger())
+    assert await parse.acquire() is not None
+    parse.release()
+    assert parse.in_use == 0
+
+
+def test_memory_still_rising_is_carried_on_when_the_ratio_is_low_and_the_reservations_have_decayed() -> None:
+    ledger = _ledger_with_a_short_lead()
+    ledger._ratio.lower_towards(MIN_COMMITTED_RATIO, share=1.0)  # records are sized at their declared size: the reservations are small
+    ledger._sized = True  # and the first cohort is done, so the rise cannot raise the ratio again
+    ledger.reserve(HEAVY, 101, 10.0)
+    ledger.reserve(HEAVY, 102, 10.0)
+    ledger.observe(_snap(3.0), 20.0)
+    ledger.observe(_snap(3.6), 35.0)  # 0.6 GiB in 15 s from two records 25 s old
+    assert ledger.outstanding_bytes() >= int(0.4 * GIB)  # 0.04 GiB/s carried on for half their age; what is left of the reservations is 0.15 GiB
+
+
+def test_the_governors_build_time_reading_is_stamped_with_its_own_clock() -> None:
+    import logging
+
+    from app.services.resource_governor.controller import ResourceGovernor
+
+    snapshot = _snap(3.0)
+
+    class Probe:
+        def snapshot(self) -> ResourceSnapshot:
+            return snapshot
+
+    governor = ResourceGovernor(logger=logging.getLogger("committed-clock"), probe=Probe(), env_index=24, clock=lambda: 50_000.0, jitter=0.0)
+    try:
+        assert governor._committed._read_at == 50_000.0
+    finally:
+        governor.close()
+
+
+# -- pins of the delta (the mutants a design review found alive) -----------------------------------------------------------
+def test_the_ratio_is_read_per_worker_after_the_first_cohort() -> None:
+    one, two = _ledger_with_a_short_lead(), _ledger_with_a_short_lead()
+    two._workers = 2
+    for ledger in (one, two):
+        ledger._sized = True
+        ledger.reserve(HEAVY, 201, 10.0)
+        ledger.observe(_snap(3.0), 25.0)
+        ledger.observe(_snap(3.0 + 1.0), 60.0)  # the records are past their horizon: the ratio is read off what they hold
+    assert one.ratio == pytest.approx(2 * two.ratio, rel=0.05)  # the cgroup's memory above the base is shared between the workers
+
+
+def test_the_learner_reads_young_on_the_lead_time_horizon_not_the_lengthened_one() -> None:
+    ledger = _ledger_with_a_short_lead()
+    ledger._sized = True
+    ledger.reserve(HEAVY, 101, 10.0)
+    ledger.reserve(HEAVY, 102, 10.0)
+    ledger.observe(_snap(3.0), 20.0)
+    ledger.observe(_snap(4.2), 35.0)  # rising: the horizon is lengthened to 50 s, but the records are 25 s old, past the 10 s lead-time horizon
+    assert ledger._horizon(HEAVY) > 10.0
+    assert ledger.ratio >= 3.9  # the reading of 1.2 GiB over two records of 0.15 GiB was read (4.0), not skipped as "young"
+
+
+def test_the_horizon_follows_a_rise_the_younger_records_cannot_explain_even_with_a_record_admitted_in_the_interval() -> None:
+    ledger = _ledger_with_a_short_lead()
+    ledger.reserve(HEAVY, 101, 10.0)
+    ledger.observe(_snap(3.0), 20.0)
+    ledger.reserve(HEAVY, 102, 34.0)  # a record admitted in the interval: its reservation spread over its horizon explains 0.45 GiB, not 1.0
+    ledger.observe(_snap(4.0), 35.0)
+    assert ledger._horizon(HEAVY) == pytest.approx(2.0 * 25.0)  # the overdue rule, not the "nothing admitted" one
+
+
+def ledger_of(gate: AdmissionGate) -> ReservationLedger:
+    return gate._committed  # type: ignore[return-value]
+
+
+def test_a_worker_carries_on_its_share_of_the_cgroups_rise_not_the_whole_of_it() -> None:
+    one, two = _ledger_with_a_short_lead(), _ledger_with_a_short_lead()
+    two._workers = 2
+    for ledger in (one, two):
+        ledger.reserve(HEAVY, 101, 10.0)
+        ledger.observe(_snap(3.0), 20.0)
+        ledger.observe(_snap(3.6), 35.0)
+    assert one._extra == pytest.approx(2 * two._extra)  # its outstanding is charged against its share of the room, so the rise it carries is its share too

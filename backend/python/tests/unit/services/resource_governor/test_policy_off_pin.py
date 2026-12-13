@@ -140,6 +140,8 @@ EDITED = {
         "ResourceGovernor.__init__", "ResourceGovernor._sample_once", "ResourceGovernor.stats",
         # The memory-only look before the first full sample (policy.startup_brake): reads the probe and writes the registry, drains nothing.
         "ResourceGovernor._startup_brake_once", "assign:STARTUP_BRAKE_STEPS",
+        # Committed memory: each reading goes to the ledger, and the gates are woken to read it (reads and a wake, nothing drained).
+        "ResourceGovernor._observe_committed",
         # Adaptive record concurrency: all of it is behind ``record_sources`` (None = static, today's limits; the golden test pins the
         # limits), and ``stats`` gains one read-only section, ``records``.
         "ResourceGovernor.run", "ResourceGovernor._run_record_ticks", "ResourceGovernor.record_tick", "ResourceGovernor.record_mode",

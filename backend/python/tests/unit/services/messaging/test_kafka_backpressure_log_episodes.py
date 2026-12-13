@@ -99,19 +99,26 @@ def _turn(consumer: IndexingKafkaConsumer) -> None:
     consumer._IndexingKafkaConsumer__apply_backpressure()
 
 
+_HELD: dict[tuple[int, Pool], list] = {}  # the permits the test holds, per consumer and pool (an index release names its permit)
+
+
 async def _saturate(consumer: IndexingKafkaConsumer) -> None:
     for pool in (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT):
         gate = consumer.governor.gate(pool)
+        held = _HELD.setdefault((id(consumer), pool), [])
         while gate.in_use < gate.limit:
-            assert await gate.acquire()
+            permit = await gate.acquire()
+            assert permit
+            held.append(permit)
     assert concurrency.index_gates_saturated(consumer)
 
 
 def _drain(consumer: IndexingKafkaConsumer) -> None:
     for pool in (Pool.INDEX_HEAVY, Pool.INDEX_LIGHT):
         gate = consumer.governor.gate(pool)
+        held = _HELD.setdefault((id(consumer), pool), [])
         while gate.in_use:
-            gate.release()
+            gate.release(permit=held.pop())
     assert not concurrency.index_gates_saturated(consumer)
 
 
@@ -119,11 +126,14 @@ async def _flip(consumer: IndexingKafkaConsumer, clock: _Clock) -> None:
     """One finish under sustained load: a permit frees for a loop turn, then
     the next dispatch takes it again."""
     gate = consumer.governor.gate(Pool.INDEX_LIGHT)
-    gate.release()
+    held = _HELD.setdefault((id(consumer), Pool.INDEX_LIGHT), [])
+    gate.release(permit=held.pop())
     clock.advance(FLIP_GAP)
     _turn(consumer)
     assert not concurrency.index_gates_saturated(consumer)
-    assert await gate.acquire()
+    permit = await gate.acquire()
+    assert permit
+    held.append(permit)
     clock.advance(FLIP_GAP)
     _turn(consumer)
 

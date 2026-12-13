@@ -14,6 +14,10 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    NoCommittedMemory,
+)
 from app.services.resource_governor.models import Pool, PoolDemand
 
 if TYPE_CHECKING:
@@ -141,8 +145,14 @@ class AdmissionGate:
         rate_limiter: StartRateLimiter | None = None,
         clock: Callable[[], float] = time.monotonic,
         warm_start: int = 0,
+        committed: CommittedMemory | None = None,
+        floor: int = 0,
     ) -> None:
         self._pool = pool
+        # Every admission reserves its expected memory here (see ``committed_memory``); the gate refuses a record the memory cannot
+        # hold, but never below ``floor`` records in flight (the pool's pressure floor, which the policy keeps every pool at).
+        self._committed: CommittedMemory = committed if committed is not None else NoCommittedMemory()
+        self._floor = floor
         self._registry = registry
         self._rate_limiter = rate_limiter
         self._clock = clock
@@ -179,7 +189,7 @@ class AdmissionGate:
         self._last_change = clock()
         # Why the most recent refused acquire was refused, for observability only:
         # "none" (admitted, or nobody is waiting), "room" (in use plus cost exceeds the
-        # limit), "cap" (it exceeds the cap the caller passed) or "rate" (room was free
+        # limit), "memory" (committed memory would pass the line), "cap" (it exceeds the cap the caller passed) or "rate" (room was free
         # and the start-rate limiter denied it). Written on this gate's loop, read as a
         # single attribute.
         self._head_block = "none"
@@ -244,6 +254,10 @@ class AdmissionGate:
             if as_head:
                 self._head_block = "room" if cap is None else "cap"
             return None
+        if self._in_use >= self._floor and not self._committed.admits(self._pool, self._clock()):
+            if as_head:
+                self._head_block = "memory"
+            return None
         if spaced and self._rate_limiter is not None and not self._rate_limiter.try_consume():
             self._head_block = "rate"
             # Distinct from "no room": capacity was free, this acquire was
@@ -258,6 +272,7 @@ class AdmissionGate:
         self._admitted_total += 1
         warm = self._admitted_total <= self._warm_start
         permit = Permit(self._admitted_total, now, warm, self)
+        self._committed.reserve(self._pool, permit.id, now)
         if warm:
             self._warm_out.add(permit.id)
         self._max_in_use = max(self._max_in_use, self._in_use)
@@ -358,9 +373,15 @@ class AdmissionGate:
         self._completed_total += 1
         if permit is not None and permit._gate is self:  # ids are per gate: another gate's permit ends nothing here
             self._warm_out.discard(permit.id)
+            self._committed.settle(self._pool, permit.id, now, released=True)
         if held_seconds is not None and held_seconds >= 0:
             self._sample_holds.append(held_seconds)
         self._wake_head()
+        if permit is None and self._committed.reserves(self._pool):
+            # An index record's reservation is keyed by its permit: without it the reservation (and the memory the ledger counts for it)
+            # stays until it ages out. The slot is back by now, so the caller's cleanup is not stuck; the error is for its author.
+            msg = f"release of an index permit of pool {self._pool.value!r} without the permit it was granted"
+            raise TypeError(msg)
 
     @contextlib.asynccontextmanager
     async def slot(self, cost: int = 1, timeout: float | None = None) -> AsyncIterator[bool]:
@@ -403,6 +424,7 @@ class AdmissionGate:
     def landed(self, permit: Permit) -> None:
         """The record that holds *permit* has landed its memory; it no longer counts among the warm-start permits not landed."""
         self._warm_out.discard(permit.id)
+        self._committed.settle(self._pool, permit.id, self._clock())
 
     def snapshot(self) -> GateLoad:
         """``SignalSource`` view of the gate: cumulative load and the current counts. Resets nothing, so it can be read as often as wanted."""
