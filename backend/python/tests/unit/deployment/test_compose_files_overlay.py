@@ -47,9 +47,9 @@ def test_a_standalone_file_with_a_pull_only_helper_does_not_inherit_the_base_app
 
 @pytest.mark.parametrize(
     "build",
-    ["./app", "{context: ./app}", "{dockerfile: Dockerfile.dev}", "{context: ./app, args: {X: '1'}}"],
+    ["./app", "{context: ./app}", "{dockerfile: Dockerfile.dev}", "{context: ./app, args: {X: '1'}}", "{target: python-deps}"],
 )
-def test_a_build_that_names_a_context_or_dockerfile_is_a_standalone_service(tmp_path: Path, build: str) -> None:
+def test_a_build_that_changes_more_than_its_arguments_is_a_standalone_service(tmp_path: Path, build: str) -> None:
     # Only the app service, so the file is an overlay exactly when this build is read as an image swap.
     path = _write(tmp_path, f"""
         services:
