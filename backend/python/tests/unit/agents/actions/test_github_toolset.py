@@ -932,16 +932,16 @@ class TestLogsCarryNoUserText:
     MARKER = "zq-log-marker-5c2e07"
 
     @pytest.fixture
-    def log_lines(self) -> Iterator[list[str]]:
+    def log_records(self) -> Iterator[list]:
         import logging
 
         from app.agents.actions.github import github as github_module
 
-        lines: list[str] = []
+        records: list[logging.LogRecord] = []
 
         class _Capture(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
-                lines.append(self.format(record))
+                records.append(record)
 
         handler = _Capture(level=logging.DEBUG)
         log = github_module.logger
@@ -949,13 +949,15 @@ class TestLogsCarryNoUserText:
         log.addHandler(handler)
         log.setLevel(logging.DEBUG)
         try:
-            yield lines
+            yield records
         finally:
             log.removeHandler(handler)
             log.setLevel(old_level)
 
     @pytest.mark.asyncio
-    async def test_issue_comment_and_pull_request_text_stays_out_of_the_logs(self, github, api, log_lines) -> None:
+    async def test_issue_comment_and_pull_request_text_stays_out_of_the_logs(self, github, api, log_records) -> None:
+        from tests.support.log_capture import assert_not_logged
+
         m = self.MARKER
         api.on("GET", REPO_PATH, (200, repo()))
         api.on("POST", rf"{REPO_PATH}/issues", (201, issue(42, "Login fails")))
@@ -972,10 +974,8 @@ class TestLogsCarryNoUserText:
         api.on("POST", rf"{REPO_PATH}/pulls", (201, pull(7)))
         ok(await github.create_pull_request("acme", "web", f"pr {m}", head="feature", base="main", body=f"pr body {m}"))
 
-        assert log_lines, "expected the tools to log their calls"
-        leaked = [line for line in log_lines if m in line]
-        assert not leaked, f"user text reached the logs: {leaked}"
-        assert any("body_len" in line for line in log_lines)
+        assert_not_logged(log_records, m)
+        assert any("body_len" in r.getMessage() for r in log_records)
 
 
 class TestCutListings:

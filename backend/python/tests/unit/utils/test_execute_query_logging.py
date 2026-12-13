@@ -6,6 +6,7 @@ hash and length of the query, the connector id and the row counts instead.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 import pytest
@@ -14,9 +15,10 @@ import app.sources.client.mariadb.mariadb as mariadb_module
 import app.sources.client.postgres.postgres as postgres_module
 from app.utils import execute_query
 from app.utils.execute_query import _execute_query_impl, query_log_ref
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import AsyncIterator, Iterator
 
 MARKER = "zq-log-marker-7f3a91"
 QUERY = f"SELECT id, note FROM accounts WHERE api_key = '{MARKER}'"
@@ -26,15 +28,15 @@ CONNECTOR_ID = "conn-123"
 class _Capture(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.DEBUG)
-        self.lines: list[str] = []
+        self.records: list[logging.LogRecord] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(self.format(record))
+        self.records.append(record)
 
 
 @pytest.fixture
-def log_lines() -> Iterator[list[str]]:
-    """Every line the query tool and the SQL clients log, debug included. App loggers do not propagate, so
+def log_records() -> Iterator[list[logging.LogRecord]]:
+    """Every record the query tool and the SQL clients log, debug included. App loggers do not propagate, so
     caplog would miss them."""
     handler = _Capture()
     loggers = [execute_query.logger, mariadb_module.logger, postgres_module.logger]
@@ -43,7 +45,7 @@ def log_lines() -> Iterator[list[str]]:
         log.addHandler(handler)
         log.setLevel(logging.DEBUG)
     try:
-        yield handler.lines
+        yield handler.records
     finally:
         for log, level in zip(loggers, old_levels):
             log.removeHandler(handler)
@@ -97,7 +99,7 @@ def _builder(client: _PostgresClient) -> staticmethod:
 @pytest.mark.parametrize("source", ["postgres", "mariadb"])
 @pytest.mark.parametrize("rows", [[(1, f"row holding {MARKER}")], []], ids=["rows", "no-rows"])
 async def test_query_text_and_rows_stay_out_of_the_logs(
-    source: str, rows: list[tuple], log_lines: list[str], monkeypatch: pytest.MonkeyPatch
+    source: str, rows: list[tuple], log_records: list[logging.LogRecord], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if source == "postgres":
         monkeypatch.setattr(
@@ -117,31 +119,60 @@ async def test_query_text_and_rows_stay_out_of_the_logs(
 
     assert result["ok"] is True
     assert result["row_count"] == len(rows)
-    assert log_lines, "expected the query path to log"
-    leaked = [line for line in log_lines if MARKER in line]
-    assert not leaked, f"query or row text reached the logs: {leaked}"
+    assert_not_logged(log_records, MARKER)
     # What is logged instead still ties the lines of one query together.
-    logged = "\n".join(log_lines)
+    logged = "\n".join(r.getMessage() for r in log_records)
     assert "sha256=" in logged
     assert f"connector_id={CONNECTOR_ID}" in logged
     assert f"row_count={len(rows)}" in logged
 
 
-async def test_mariadb_client_logs_no_query_text(log_lines: list[str]) -> None:
-    """The real client, not a stand-in: its own debug line about the statement holds no query text."""
-    client = object.__new__(mariadb_module.MariaDBClient)
-    client._pool = None
+class _Cursor:
+    description = [("id",), (f"note {MARKER}",)]  # a quoted alias comes back as a column name
 
-    async def connect() -> None:
+    async def execute(self, query: str, _params: object) -> None:
+        assert MARKER in query
+
+    async def fetchall(self) -> list[tuple]:
+        return [(1, f"row holding {MARKER}")]
+
+    async def fetchmany(self, _size: int) -> list[tuple]:
+        return await self.fetchall()
+
+    async def close(self) -> None:
         pass
 
-    client.connect = connect  # the pool stays unset, so the call stops right after logging
-    with pytest.raises(RuntimeError, match="pool not initialized"):
-        await client.execute_query_raw(QUERY)
 
-    assert any("execute_query_raw" in line for line in log_lines), "expected the client to log the call"
-    leaked = [line for line in log_lines if MARKER in line]
-    assert not leaked, f"query text reached the MariaDB client's logs: {leaked}"
+class _Connection:
+    connection_id = 7
+
+    def cursor(self, **_kwargs: object) -> _Cursor:
+        return _Cursor()
+
+    async def commit(self) -> None:
+        pass
+
+    async def rollback(self) -> None:
+        pass
+
+
+class _Pool:
+    @asynccontextmanager
+    async def connection(self) -> AsyncIterator[_Connection]:
+        yield _Connection()
+
+
+async def test_mariadb_client_logs_no_query_text(log_records: list[logging.LogRecord]) -> None:
+    """The real client, not a stand-in: its lines about the statement and the fetch hold no query text,
+    column name or row."""
+    client = object.__new__(mariadb_module.MariaDBClient)
+    client._pool = _Pool()
+
+    columns, rows = await client.execute_query_raw(QUERY)
+
+    assert columns == ["id", f"note {MARKER}"] and len(rows) == 1  # the caller still gets them
+    assert any("Fetched 1 rows" in r.getMessage() for r in log_records), "expected the fetch to log"
+    assert_not_logged(log_records, MARKER)
 
 
 def test_query_log_ref_is_stable_and_holds_no_text() -> None:

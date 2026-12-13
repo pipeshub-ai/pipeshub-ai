@@ -443,7 +443,7 @@ class MariaDBClient:
                             await cursor.close()
                             logger.debug(
                                 f"🔧 [MariaDBClient.execute_query_raw] Fetched {len(rows)} rows "
-                                f"with columns {columns}"
+                                f"and {len(columns)} columns"
                             )
                         else:
                             columns = []
