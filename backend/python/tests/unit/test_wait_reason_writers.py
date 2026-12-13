@@ -343,7 +343,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'no_retry_tracker'"): 1,
     ('services/messaging/kafka/consumer/indexing_consumer.py', 'dict', "'terminal'"): 1,
     ('services/messaging/kafka/handlers/entity.py', 'dict', 'CONNECTOR_OFF'): 1,
-    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 1,
+    ('services/messaging/kafka/handlers/entity.py', 'dict', 'None'): 2,  # clearing CONNECTOR_OFF: the turn-on re-queue, and its release under manual indexing
     ('services/messaging/kafka/handlers/entity.py', 'keyword', 'CONNECTOR_OFF'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'nothing_to_rerun'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', "'stage_rerun'"): 1,
