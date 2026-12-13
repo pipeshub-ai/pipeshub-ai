@@ -132,7 +132,7 @@ class TestInit:
         mock_data_entities_processor.get_app_creator_user = AsyncMock(
             return_value=MagicMock(user_id="u-1", email="user@test.com")
         )
-        connector._get_credentials = AsyncMock(return_value=OutlookCredentials("tenant", "client", "secret"))
+        connector._get_credentials = AsyncMock(return_value=OutlookCredentials("directory-1", "client", "secret"))
 
         class CountingPolicy:
             base_delay = 1.0

@@ -416,7 +416,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
                 logger=self.logger,
                 resilience=self.resilience,
             )
-            # resilience paces every attempt by the shared vendor budget (G-31); pace_graph_calls on top would take two slots a call.
+            # resilience paces every attempt by the shared vendor budget; pace_graph_calls on top would take two slots a call.
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
 
             # Create Outlook data source client

@@ -42,7 +42,7 @@ async def test_throttled_cmdlet_is_retried_on_the_connectors_policy(monkeypatch:
     policy.base_delay = policy.max_delay = 0.0
 
     caplog.set_level(logging.WARNING, logger="t")
-    rows = await exchange_admin.ExchangeAdminClient(_Credential(), "tenant", policy)._invoke("Get-Mailbox")
+    rows = await exchange_admin.ExchangeAdminClient(_Credential(), "directory-1", policy)._invoke("Get-Mailbox")
 
     assert rows == [{"Name": "x"}]
     assert sent == ["POST"] * 3
