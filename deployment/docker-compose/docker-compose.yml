@@ -269,6 +269,8 @@ services:
       - OAUTH_ISSUER=${OAUTH_ISSUER:-}
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
+      # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
 
       # Internal service URLs (fixed; all services share the container network)
       - QUERY_BACKEND=http://localhost:8000
@@ -934,8 +936,9 @@ services:
         chmod 400 "$$key"
         unset MONGO_REPLICA_SET_KEY
         if [ -z "$${MONGO_INITDB_ROOT_PASSWORD:-}" ]; then
-          h="$$(printf '%s' "$${PIPESHUB_HARDENED:-}" | tr -d ' ' | tr '[:upper:]' '[:lower:]')"
-          s="$$(printf '%s' "$${STORE_AUTH_CHECK:-}" | tr -d ' ' | tr '[:upper:]' '[:lower:]')"
+          t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+          h="$$(t "$${PIPESHUB_HARDENED:-}")"
+          s="$$(t "$${STORE_AUTH_CHECK:-}")"
           case "$$h" in
             1|true|yes|on)
               if [ "$$s" != warn ]; then
@@ -1055,8 +1058,8 @@ services:
       - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
     command: >
       sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then set -- --requirepass "$$REDIS_PASSWORD";
-      else h=$$(printf %s "$$PIPESHUB_HARDENED" | tr -d " " | tr A-Z a-z);
-      s=$$(printf %s "$$STORE_AUTH_CHECK" | tr -d " " | tr A-Z a-z);
+      else t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+      h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
       case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
       echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
       echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;

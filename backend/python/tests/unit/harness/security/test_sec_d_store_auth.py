@@ -195,12 +195,12 @@ def test_every_etcd_client_uses_https_and_its_own_certificate(service: str) -> N
 
 
 def test_the_app_refuses_an_open_store_by_default() -> None:
-    """No shipped service sets STORE_AUTH_CHECK to a value: only an operator relaxes it. Redis and MongoDB in the main
-    file read the operator's value through, blank by default, for their own hardened-profile refusal."""
+    """No shipped service sets STORE_AUTH_CHECK to a value: only an operator relaxes it. The app, Redis and MongoDB in
+    the main file read the operator's value through, blank by default, so one setting decides for all three."""
     for path in PRODUCT_FILES:
         for name, svc in _services(path).items():
             value = _env(svc).get("STORE_AUTH_CHECK")
-            passthrough = path == MAIN and name in {"redis", "mongodb"}
+            passthrough = path == MAIN and name in {"pipeshub-ai", "redis", "mongodb"}
             assert value is None or (passthrough and value == "${STORE_AUTH_CHECK:-}"), f"{path.name} {name}"
 
 

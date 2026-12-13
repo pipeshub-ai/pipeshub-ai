@@ -63,6 +63,11 @@ def test_store_services_receive_the_profile_and_the_escape_hatch(store: str) -> 
     assert env["STORE_AUTH_CHECK"] == "${STORE_AUTH_CHECK:-}"
 
 
+def test_the_app_receives_the_same_escape_hatch() -> None:
+    """The app refuses an open store on the hardened profile too; one STORE_AUTH_CHECK=warn must reach all three."""
+    assert _env_list(_services()["pipeshub-ai"])["STORE_AUTH_CHECK"] == "${STORE_AUTH_CHECK:-}"
+
+
 def _stub_dir(tmp_path: Path) -> Path:
     """A PATH directory whose docker-entrypoint.sh reports its arguments, and whose chown does nothing."""
     bin_dir = tmp_path / "bin"
@@ -93,7 +98,7 @@ def _mongo(tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[s
     return _run([argv[0], argv[1], script, argv[3], "mongod", "--keyFile", "x", "--replSet", "rs0"], {"MONGO_REPLICA_SET_KEY": "k", **env}, tmp_path)
 
 
-HARDENED = ["1", "true", "TRUE", "yes", "On", " true "]
+HARDENED = ["1", "true", "TRUE", "yes", "On", " true ", "\ttrue\t", "\non\n"]
 COMPAT = ["", "false", "0", "no", "off"]
 
 
@@ -129,6 +134,13 @@ class TestStoreStart:
         assert r.returncode != 0
         assert "MONGO_PASSWORD" in r.stderr and "STORE_AUTH_CHECK=warn" in r.stderr
         assert "STARTED" not in r.stdout
+
+    @pytest.mark.parametrize("value", ["w arn", "warnx", "enforce"])
+    def test_only_warn_trimmed_is_the_escape_hatch(self, tmp_path: Path, value: str) -> None:
+        r = _redis(tmp_path, {"REDIS_PASSWORD": "", "PIPESHUB_HARDENED": "true", "STORE_AUTH_CHECK": value})
+        assert r.returncode != 0 and "REDIS_PASSWORD" in r.stderr
+        m = _mongo(tmp_path, {"MONGO_INITDB_ROOT_PASSWORD": "", "PIPESHUB_HARDENED": "true", "STORE_AUTH_CHECK": value})
+        assert m.returncode != 0 and "MONGO_PASSWORD" in m.stderr
 
     def test_mongodb_starts_without_auth_with_the_escape_hatch(self, tmp_path: Path) -> None:
         r = _mongo(tmp_path, {"MONGO_INITDB_ROOT_PASSWORD": "", "PIPESHUB_HARDENED": "true", "STORE_AUTH_CHECK": "warn"})

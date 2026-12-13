@@ -272,6 +272,14 @@ describe('internal-route-guard middleware', () => {
     expect(resolveInternalRouteMode('DENY')).to.equal('deny');
     expect(resolveInternalRouteMode(' Deny \n')).to.equal('deny');
   });
+  it('an unknown mode on the hardened profile denies, and is warned about', () => {
+    const logger = { warn: sinon.stub() };
+    for (const raw of ['enforce', 'true', 'dney']) {
+      expect(resolveInternalRouteMode(raw, logger as any, { PIPESHUB_HARDENED: 'true' })).to.equal('deny');
+    }
+    expect(logger.warn.callCount).to.equal(3);
+  });
+
   it('warns on an unknown mode and falls back to log', () => {
     const logger = { warn: sinon.stub() };
     expect(resolveInternalRouteMode('enforce', logger as any, {})).to.equal('log');
@@ -297,7 +305,7 @@ describe('internal-route-guard middleware', () => {
       ['LOG', 'log', 'log'],
       [' Log ', 'log', 'log'],
       ['deny', 'deny', 'deny'],
-      ['bogus', 'log', 'log'],
+      ['bogus', 'deny', 'log'],
     ];
     for (const [label, env] of profiles) {
       const hardened = label.startsWith('hardened');

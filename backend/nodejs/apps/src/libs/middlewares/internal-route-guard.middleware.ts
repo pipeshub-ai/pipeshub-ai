@@ -6,9 +6,9 @@ import { hardenedProfile } from '../utils/security-profile';
 export type InternalRouteMode = 'log' | 'deny';
 
 /**
- * `deny` (any case, surrounding spaces ignored) enforces and `log` observes. An unset or blank value
- * follows the security profile: `deny` when it is hardened, `log` otherwise. An unknown value is
- * warned about and observes.
+ * `deny` (any case, surrounding spaces ignored) enforces and `log` observes. An unset, blank or
+ * unknown value follows the security profile: `deny` when it is hardened, `log` otherwise. An
+ * unknown value is also warned about.
  */
 export const resolveInternalRouteMode = (
   raw: string | undefined,
@@ -17,13 +17,13 @@ export const resolveInternalRouteMode = (
 ): InternalRouteMode => {
   const mode = (raw ?? '').trim().toLowerCase();
   if (mode === 'deny') return 'deny';
-  if (!mode) return hardenedProfile(env) ? 'deny' : 'log';
-  if (mode !== 'log') {
-    logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; using log', {
+  if (mode === 'log') return 'log';
+  if (mode) {
+    logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; following the security profile', {
       value: raw,
     });
   }
-  return 'log';
+  return hardenedProfile(env) ? 'deny' : 'log';
 };
 
 const INTERNAL_SEGMENT = /\/internal(\/|$)/i;
