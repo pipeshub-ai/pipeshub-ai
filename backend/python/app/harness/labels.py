@@ -276,10 +276,12 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
     from app.agents.actions.knowledge_graph.ops.summarize import SUMMARIZE_TOOL_NAME
     from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
-    from app.agents.agent_loop.knowledge_graph_policy import SEARCH_BY_ENTITIES_TOOL_NAME
     from app.agents.agent_loop.hooks._tool_naming import (
         INTERNAL_SEARCH_DELEGATE_NAME,
         INTERNAL_SEARCH_TOOL_NAMES,
+    )
+    from app.agents.agent_loop.knowledge_graph_policy import (
+        SEARCH_BY_ENTITIES_TOOL_NAME,
     )
     from app.agents.agent_loop.lazy_tools_wiring import META_TOOL_NAMES
     from app.agents.agent_loop.skills_wiring import DOMAIN_SHARED_SKILL_TOOL_NAMES
