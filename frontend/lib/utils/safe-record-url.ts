@@ -1,21 +1,31 @@
-// A base on a reserved name: a relative link resolves onto it, and an absolute one keeps its own scheme.
-const BASE = 'https://record-link.invalid/';
+// A base on a reserved name: a path in this app resolves onto it, so its origin tells a path from another site.
+const BASE = new URL('https://record-link.invalid/');
+
+function parse(link: string, base?: URL): URL | undefined {
+  try {
+    return new URL(link, base);
+  } catch {
+    return undefined;
+  }
+}
 
 /**
- * A record's source link fit for an `href` or a new window: an http(s) URL or a path in this app, trimmed.
- * Anything else (`javascript:`, `data:`, `vbscript:`, `file:`, a URL with a user name or password) is undefined.
+ * A record's source link fit for an `href`, a new window or a copied link: an absolute http(s) URL with no user name
+ * or password, or a path in this app (returned as its resolved path, query and hash). Anything else is undefined:
+ * other schemes (`javascript:`, `data:`, `file:` …), and spellings the URL parser reads as another site, such as
+ * `//host`, `/\host` or a tab inside the slashes, which code treating the text as an app path would get wrong.
  */
 export function safeRecordUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const link = value.trim();
   if (!link) return undefined;
-  let url: URL;
-  try {
-    url = new URL(link, BASE);
-  } catch {
-    return undefined;
+  const absolute = parse(link);
+  if (absolute) {
+    if (absolute.protocol !== 'https:' && absolute.protocol !== 'http:') return undefined;
+    if (absolute.username || absolute.password) return undefined;
+    return absolute.href;
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
-  if (url.username || url.password) return undefined;
-  return link;
+  const path = parse(link, BASE);
+  if (!path || path.origin !== BASE.origin || path.pathname.startsWith('//')) return undefined;
+  return `${path.pathname}${path.search}${path.hash}`;
 }

@@ -3,19 +3,16 @@ import { safeRecordUrl } from '../safe-record-url';
 
 describe('safeRecordUrl', () => {
   it.each([
-    'https://acme.atlassian.net/browse/INC-1',
-    'http://intranet.example/wiki/Page',
-    'HTTPS://Example.com/a?b=c#d',
-    '/record/rec-1',
-    '/record/rec-1/preview#blockIndex=5',
-    'record/rec-1',
-    '//cdn.example.com/file.pdf',
-  ])('keeps %s', (link) => {
-    expect(safeRecordUrl(link)).toBe(link);
-  });
-
-  it('trims the spaces around a link', () => {
-    expect(safeRecordUrl('  https://example.com/x  ')).toBe('https://example.com/x');
+    ['https://acme.atlassian.net/browse/INC-1', 'https://acme.atlassian.net/browse/INC-1'],
+    ['http://intranet.example/wiki/Page', 'http://intranet.example/wiki/Page'],
+    ['HTTPS://Example.com/a?b=c#d', 'https://example.com/a?b=c#d'],
+    ['  https://example.com/x  ', 'https://example.com/x'],
+    ['/record/rec-1', '/record/rec-1'],
+    ['/record/rec-1/preview#blockIndex=5', '/record/rec-1/preview#blockIndex=5'],
+    ['/record/rec-1?orgId=o1', '/record/rec-1?orgId=o1'],
+    ['record/rec-1', '/record/rec-1'],
+  ])('keeps %j as %j', (link, expected) => {
+    expect(safeRecordUrl(link)).toBe(expected);
   });
 
   it.each([
@@ -32,6 +29,12 @@ describe('safeRecordUrl', () => {
     'ftp://example.com/x',
     'https://user:pw@example.com/',
     'https://user@example.com/',
+    'https:user:pw@example.com/',
+    '//evil.example/phish',
+    '/\\evil.example/phish',
+    '\\\\evil.example/phish',
+    '/\t/evil.example',
+    '/\n/evil.example',
     '',
     '   ',
   ])('refuses %j', (link) => {
