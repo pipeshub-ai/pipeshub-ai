@@ -265,82 +265,58 @@ describe('internal-route-guard middleware', () => {
     expect(r.next.calledOnce).to.equal(true);
     expect(r.logger.warn.called).to.equal(false);
   });
-  it('mode defaults to log on the compatibility profile; deny is read case-insensitively and trimmed', () => {
-    expect(resolveInternalRouteMode(undefined, undefined, {})).to.equal('log');
+  it('deny is read case-insensitively and trimmed; an explicit log stays log', () => {
     expect(resolveInternalRouteMode('log')).to.equal('log');
     expect(resolveInternalRouteMode('deny')).to.equal('deny');
     expect(resolveInternalRouteMode('DENY')).to.equal('deny');
     expect(resolveInternalRouteMode(' Deny \n')).to.equal('deny');
   });
-  it('an unknown mode on the hardened profile denies, and is warned about', () => {
+
+  it('warns on an unknown mode and denies', () => {
     const logger = { warn: sinon.stub() };
     for (const raw of ['enforce', 'true', 'dney']) {
-      expect(resolveInternalRouteMode(raw, logger as any, { PIPESHUB_HARDENED: 'true' })).to.equal('deny');
+      expect(resolveInternalRouteMode(raw, logger as any)).to.equal('deny');
     }
     expect(logger.warn.callCount).to.equal(3);
   });
 
-  it('warns on an unknown mode and falls back to log', () => {
-    const logger = { warn: sinon.stub() };
-    expect(resolveInternalRouteMode('enforce', logger as any, {})).to.equal('log');
-    expect(logger.warn.calledOnce).to.equal(true);
-    expect(resolveInternalRouteMode('', logger as any, {})).to.equal('log');
-    expect(resolveInternalRouteMode(' LOG ', logger as any, {})).to.equal('log');
-    expect(logger.warn.calledOnce).to.equal(true);
-  });
-
-  describe('mode follows the security profile when unset or blank', () => {
-    const profiles: Array<[string, NodeJS.ProcessEnv]> = [
-      ['hardened', { PIPESHUB_HARDENED: 'true' }],
-      ['hardened (ON)', { PIPESHUB_HARDENED: 'ON' }],
-      ['compatibility', {}],
-      ['compatibility (false)', { PIPESHUB_HARDENED: 'false' }],
+  describe('an unset or blank mode is deny on either security profile', () => {
+    const profiles: Array<[string, string | undefined]> = [
+      ['hardened', 'true'],
+      ['hardened (ON)', 'ON'],
+      ['open (unset)', undefined],
+      ['open (false)', 'false'],
     ];
-    const cases: Array<[string | undefined, 'log' | 'deny', 'log' | 'deny']> = [
-      // value, expected when hardened, expected when compatibility
-      [undefined, 'deny', 'log'],
-      ['', 'deny', 'log'],
-      ['   ', 'deny', 'log'],
-      ['log', 'log', 'log'],
-      ['LOG', 'log', 'log'],
-      [' Log ', 'log', 'log'],
-      ['deny', 'deny', 'deny'],
-      ['bogus', 'deny', 'log'],
+    const cases: Array<[string | undefined, 'log' | 'deny']> = [
+      [undefined, 'deny'],
+      ['', 'deny'],
+      ['   ', 'deny'],
+      ['log', 'log'],
+      ['LOG', 'log'],
+      [' Log ', 'log'],
+      ['deny', 'deny'],
+      ['bogus', 'deny'],
     ];
-    for (const [label, env] of profiles) {
-      const hardened = label.startsWith('hardened');
-      for (const [value, onHardened, onCompat] of cases) {
-        it(`${label}, ${JSON.stringify(value)} -> ${hardened ? onHardened : onCompat}`, () => {
-          expect(resolveInternalRouteMode(value, undefined, env)).to.equal(
-            hardened ? onHardened : onCompat,
-          );
+    for (const [label, hardened] of profiles) {
+      for (const [value, expected] of cases) {
+        it(`${label}, ${JSON.stringify(value)} -> ${expected}`, () => {
+          const saved = process.env.PIPESHUB_HARDENED;
+          try {
+            if (hardened === undefined) delete process.env.PIPESHUB_HARDENED;
+            else process.env.PIPESHUB_HARDENED = hardened;
+            expect(resolveInternalRouteMode(value)).to.equal(expected);
+          } finally {
+            if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
+            else process.env.PIPESHUB_HARDENED = saved;
+          }
         });
       }
     }
-    it('an unknown value still warns on the hardened profile', () => {
-      const logger = { warn: sinon.stub() };
-      resolveInternalRouteMode('bogus', logger as any, {
-        PIPESHUB_HARDENED: 'true',
-      });
-      expect(logger.warn.calledOnce).to.equal(true);
-    });
     it('a blank value does not warn', () => {
       const logger = { warn: sinon.stub() };
-      resolveInternalRouteMode('', logger as any, { PIPESHUB_HARDENED: 'true' });
+      resolveInternalRouteMode('', logger as any);
+      resolveInternalRouteMode(undefined, logger as any);
       expect(logger.warn.called).to.equal(false);
-    });
-    it('reads process.env when no env is given', () => {
-      const saved = process.env.PIPESHUB_HARDENED;
-      try {
-        process.env.PIPESHUB_HARDENED = 'true';
-        expect(resolveInternalRouteMode(undefined)).to.equal('deny');
-        expect(resolveInternalRouteMode('log')).to.equal('log');
-        delete process.env.PIPESHUB_HARDENED;
-        expect(resolveInternalRouteMode(undefined)).to.equal('log');
-      } finally {
-        if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
-        else process.env.PIPESHUB_HARDENED = saved;
-      }
     });
   });
 });

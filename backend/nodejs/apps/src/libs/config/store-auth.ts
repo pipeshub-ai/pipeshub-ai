@@ -1,7 +1,7 @@
 import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
-import { hardenedProfile } from '../utils/security-profile';
+import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
 
@@ -318,7 +318,10 @@ interface WarnLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
-/** Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. */
+/**
+ * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the open profile
+ * or with an open store also logs one summary warning that says how to close both.
+ */
 export async function enforceStoreAuth(
   env: Env,
   logger: WarnLogger,
@@ -328,14 +331,26 @@ export async function enforceStoreAuth(
     env,
     probes ?? defaultStoreAuthProbes(env),
   );
-  if (findings.length === 0) return findings;
-  if (storeAuthMode(env) === 'enforce') throw new StoreAuthRefused(findings);
+  if (findings.length > 0 && storeAuthMode(env) === 'enforce')
+    throw new StoreAuthRefused(findings);
   for (const finding of findings) {
     logger.warn('store_auth.unauthenticated_store', {
       store: finding.store,
       problem: finding.problem,
       mode: 'warn',
     });
+  }
+  const profile = securityProfile(env);
+  if (profile === 'open' || findings.length > 0) {
+    logger.warn(
+      'PipesHub is running with the open security profile or a store that accepts clients without a credential. ' +
+        'Set PIPESHUB_HARDENED=true and a password for every store: ./install.sh --upgrade does both on Docker Compose.',
+      {
+        securityEvent: 'security_profile_open',
+        profile,
+        openStores: findings.map((f) => f.store),
+      },
+    );
   }
   return findings;
 }

@@ -45,7 +45,8 @@ export function hardenedProfile(env: Env = process.env): boolean {
   return false;
 }
 
-export type SecurityProfile = 'hardened' | 'compatibility';
+/** `open` is the compatibility profile, named for what an admin sees: what the hardened defaults close stays open. */
+export type SecurityProfile = 'hardened' | 'open';
 
 export const securityProfile = (env: Env = process.env): SecurityProfile =>
-  hardenedProfile(env) ? 'hardened' : 'compatibility';
+  hardenedProfile(env) ? 'hardened' : 'open';

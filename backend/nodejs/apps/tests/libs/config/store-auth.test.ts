@@ -206,7 +206,7 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(logged.length).to.be.greaterThan(0);
     });
 
-    it('warn starts and logs each finding once', async () => {
+    it('warn starts and logs each finding once, then one summary', async () => {
       const logged: Record<string, unknown>[] = [];
       const findings = await enforceStoreAuth(
         { ...COMPLETE, STORE_AUTH_CHECK: 'warn', QDRANT_API_KEY: '' },
@@ -214,7 +214,41 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
         { redis: open, qdrant: open },
       );
       expect(findings.map((f) => f.store)).to.deep.equal(['qdrant', 'redis']);
-      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis']);
+      expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis', undefined]);
+      expect(logged[2]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'hardened',
+        openStores: ['qdrant', 'redis'],
+      });
+    });
+
+    it('the open profile logs one summary warning at start, even with every store closed', async () => {
+      const logged: Array<[string, Record<string, unknown>]> = [];
+      const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
+      delete compat.PIPESHUB_HARDENED;
+      await enforceStoreAuth(
+        compat,
+        { warn: (m, meta) => logged.push([m, meta ?? {}]) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.have.length(1);
+      expect(logged[0]![0]).to.include('PIPESHUB_HARDENED=true');
+      expect(logged[0]![0]).to.include('./install.sh --upgrade');
+      expect(logged[0]![1]).to.deep.equal({
+        securityEvent: 'security_profile_open',
+        profile: 'open',
+        openStores: [],
+      });
+    });
+
+    it('the hardened profile with every store closed logs nothing', async () => {
+      const logged: unknown[] = [];
+      await enforceStoreAuth(
+        COMPLETE,
+        { warn: (m) => logged.push(m) },
+        { redis: closed, qdrant: closed },
+      );
+      expect(logged).to.deep.equal([]);
     });
 
     it('closed and unknown stores pass', async () => {

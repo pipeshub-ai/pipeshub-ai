@@ -1,32 +1,27 @@
 import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
 import { Logger } from '../services/logger.service';
-import { hardenedProfile } from '../utils/security-profile';
 
 export type InternalRouteMode = 'log' | 'deny';
 
 /**
  * `deny` (any case, surrounding spaces ignored) enforces and `log` observes. An unset, blank or
- * unknown value follows the security profile: `deny` when it is hardened, `log` otherwise. An
- * unknown value is also warned about.
+ * unknown value is `deny` on either security profile; only an explicit `log` lets public calls
+ * through. An unknown value is also warned about.
  */
 export const resolveInternalRouteMode = (
   raw: string | undefined,
   logger?: Logger,
-  env: NodeJS.ProcessEnv = process.env,
 ): InternalRouteMode => {
   const mode = (raw ?? '').trim().toLowerCase();
   if (mode === 'deny') return 'deny';
   if (mode === 'log') return 'log';
   if (mode) {
-    logger?.warn(
-      'Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; following the security profile',
-      {
-        value: raw,
-      },
-    );
+    logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; using deny', {
+      value: raw,
+    });
   }
-  return hardenedProfile(env) ? 'deny' : 'log';
+  return 'deny';
 };
 
 const INTERNAL_SEGMENT = /\/internal(\/|$)/i;
@@ -124,9 +119,10 @@ const MAX_TRACKED_PATHS = 500;
  * would not help, because the services' own calls are loopback without those headers too.
  *
  * shortcut: a private peer outside loopback and the trusted list counts as public, because a client
- * through a Docker published port appears as the gateway address. All-in-one and Compose
- * deployments call over loopback and need nothing; deployments where services call across a
- * network must list their ranges in INTERNAL_ROUTES_TRUSTED_CIDRS before setting `deny`.
+ * through a Docker published port appears as the gateway address. Compose and Helm run Node and the
+ * services that call it in one container or pod, so they call over loopback and need nothing; a
+ * deployment where services call across a network must list their ranges in
+ * INTERNAL_ROUTES_TRUSTED_CIDRS (or set `log` while it finds them).
  */
 export const createInternalRouteGuard = (
   logger: Logger,

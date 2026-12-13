@@ -1753,6 +1753,32 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   secure_secret_key true >/dev/null
   check "hardened moves the weak key to SECRET_KEY_PREVIOUS" "$SECRET_KEY_PREVIOUS" "your_random_encryption_secret_key"
   [[ "$SECRET_KEY" =~ ^[a-f0-9]{64}$ ]] && pass "and generates a random key" || fail "and generates a random key"
+
+  # An upgrade on the compatibility profile offers the hardened one; only a person at a terminal is asked.
+  eval "$(extract_fn offer_hardened_profile "$INNER_INSTALLER")"
+  BOLD="" RESET=""
+  FLAG_YES=false PIPESHUB_HARDENED_REQUESTED=""
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "a run nobody can answer keeps the profile" "$r" "keep"
+  FLAG_YES=true
+  offer_hardened_profile </dev/null >/dev/null && r=switch || r=keep
+  check_exact "--yes keeps the profile" "$r" "keep"
+  check "the upgrade asks only on the compatibility profile" "$(grep -c '\$FLAG_UPGRADE && \[\[ "\$_profile" == false \]\] && offer_hardened_profile; then _profile=true; fi' "$INNER_INSTALLER")" "1"
+  if command -v script >/dev/null 2>&1; then
+    offer="$TMP_ROOT/offer.sh"
+    {
+      extract_fn offer_hardened_profile "$INNER_INSTALLER"
+      printf 'info() { :; }\nBOLD="" RESET="" FLAG_YES=false PIPESHUB_HARDENED_REQUESTED="${REQ:-}"\n'
+      printf 'if offer_hardened_profile; then echo SWITCH; else echo KEEP; fi\n'
+    } >"$offer"
+    check "Enter at the prompt switches (default yes)" "$(printf '\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "y switches" "$(printf 'y\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "SWITCH"
+    check "n keeps the profile" "$(printf 'n\n' | script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+    check "PIPESHUB_HARDENED=false given to the installer is not asked again" \
+      "$(printf '\n' | REQ=false script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
+  fi
+  check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
+    "$(grep -c 'PIPESHUB_HARDENED:-false}" != true ]] || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
 )
 
 echo "== Security profile: an upstream .env upgraded, opted in, a fresh install (--print-env-only, R51-COMPAT) =="

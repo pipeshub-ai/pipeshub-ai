@@ -319,8 +319,9 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_IMAGE_CAPABILITIES  what the app image can run, when its label cannot be read (comma list
                          sandbox-broker,secret-key-file,agent-harness; none for an image older than them)
   PIPESHUB_HARDENED      true | false  (the security profile, saved in .env; a fresh install is hardened,
-                         an upgrade from a release without it keeps that release's behaviour until
-                         PIPESHUB_HARDENED=true ./install.sh --upgrade; an existing .env keeps its choice)
+                         an upgrade from a release without it keeps that release's behaviour; an interactive
+                         --upgrade offers to switch, and PIPESHUB_HARDENED=true ./install.sh --upgrade switches
+                         without asking; an existing .env keeps its choice)
   PIPESHUB_PG_METRICS    on | off  (the PostgreSQL and PgBouncer metrics exporters; default on wherever PostgreSQL
                          runs, ports on 127.0.0.1 by default; off is saved in .env)
   PIPESHUB_ENGINES       on | off  (the wizard's default answer for coding engines, default off; saved in
@@ -608,6 +609,21 @@ security_profile_choice() { # args: env_existed(true|false) -> true|false
     if [[ -n "$(get_existing_val "$mark" "")" ]]; then echo true; return; fi
   done
   echo false
+}
+
+# An upgrade on the compatibility profile offers the hardened one, default yes, when someone is there to answer. --yes
+# and a non-interactive run keep the profile (it can move the app port to 127.0.0.1); PIPESHUB_HARDENED=true
+# ./install.sh --upgrade switches without asking, and PIPESHUB_HARDENED=false keeps it without asking.
+offer_hardened_profile() { # -> status 0 to switch
+  [[ -z "${PIPESHUB_HARDENED_REQUESTED:-}" ]] || return 1
+  if $FLAG_YES || [[ ! -t 0 ]]; then return 1; fi
+  local reply
+  info "This install runs the compatibility security profile. The hardened one requires a password on every bundled"
+  info "store (they are generated, and MongoDB's root user is added to its volume), binds the app port to 127.0.0.1"
+  info "unless a public URL or APP_BIND_ADDRESS is set, and enforces the CSP (guides/HARNESS-OFF.md)."
+  printf "\n  ${BOLD}Switch to the hardened security profile? [Y/n]: ${RESET}"
+  read -r reply || return 1
+  [[ ! "$reply" =~ ^[Nn] ]]
 }
 
 # What the profile means, said once per run where it was decided.
@@ -4307,6 +4323,7 @@ if ${SKIP_WIZARD:-false}; then
   # ADR-OPS-07: decided before the heal below writes the marks security_profile_choice reads, and always written
   # down, so an upgraded install says which profile it runs.
   _profile="$(security_profile_choice true)"
+  if $FLAG_UPGRADE && [[ "$_profile" == false ]] && offer_hardened_profile; then _profile=true; fi
   if [[ "$(get_existing_val PIPESHUB_HARDENED "")" != "$_profile" ]]; then
     persist_env_var PIPESHUB_HARDENED "$_profile"
     info "Security profile: PIPESHUB_HARDENED=${_profile} written to ${ENV_FILE}."
@@ -4954,6 +4971,8 @@ ensure_mongo_root_user() {
   count="$(docker exec -e PXH_MONGO_USER="$user" "$probe" mongosh --quiet --eval     'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))'     2>/dev/null)" || count=""
   if [[ "$count" != "0" ]]; then
     stop_mongo_probe
+    # The hardened MongoDB container refuses an empty password, so starting it would only fail later.
+    [[ "${PIPESHUB_HARDENED:-false}" != true ]] || die "MongoDB already has a user '${user}' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
     warn "MongoDB already has a user '${user}' but MONGO_PASSWORD in ${ENV_FILE} is empty: it keeps running without"
     warn "authentication (compatibility). Set its password as MONGO_PASSWORD and run ./install.sh --upgrade again."
     return 0
