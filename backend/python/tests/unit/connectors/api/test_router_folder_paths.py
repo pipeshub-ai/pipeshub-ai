@@ -1,11 +1,13 @@
 """Folder filter values are checked wherever sync filters are validated."""
 
+import copy
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
 
 from app.connectors.api.router import (
+    _normalize_filter_sections,
     _require_filter_sections_are_objects,
     _validate_sync_filter_selections,
 )
@@ -49,40 +51,47 @@ def test_filter_values_that_are_an_object_or_unset_are_accepted(filters: dict) -
     _require_filter_sections_are_objects(filters)
 
 
-def test_a_filter_saved_beside_values_is_a_400() -> None:
-    manual = {"operator": "is", "value": True, "type": "boolean"}
-    with pytest.raises(HTTPException) as exc_info:
-        _require_filter_sections_are_objects({"indexing": {"enable_manual_sync": manual}})
-
-    assert exc_info.value.status_code == 400
-    assert exc_info.value.detail == (
-        "filters.indexing has enable_manual_sync outside values; send it as filters.indexing.values.<name>"
-    )
+def _normalized(filters: dict) -> dict:
+    _require_filter_sections_are_objects(filters)
+    _normalize_filter_sections(filters)
+    return filters
 
 
-def test_a_filter_without_type_or_operator_is_a_400() -> None:
-    for entry in ({"operator": "is", "value": True}, {"type": "boolean", "value": True}):
-        with pytest.raises(HTTPException) as exc_info:
-            _require_filter_sections_are_objects({"indexing": {"values": {"enable_manual_sync": entry}}})
-        assert exc_info.value.status_code == 400
-        assert exc_info.value.detail == (
-            "filters.indexing.values has enable_manual_sync without operator or type; send both"
-        )
+_MANUAL = {"key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True}
 
 
-def test_sync_filters_without_type_are_still_accepted() -> None:
-    _require_filter_sections_are_objects({"sync": {"values": {"folder_paths": {"operator": "in", "value": ["a"]}}}})
+def test_a_filter_saved_beside_values_is_moved_into_values() -> None:
+    filters = _normalized({"indexing": {"enable_manual_sync": dict(_MANUAL)}, "sync": {"values": {}, "folder_paths": {"operator": "in", "value": ["a"]}}})
+    assert filters == {
+        "indexing": {"values": {"enable_manual_sync": _MANUAL}},
+        "sync": {"values": {"folder_paths": {"operator": "in", "value": ["a"]}}},
+    }
 
 
-def test_complete_and_unset_filters_are_accepted() -> None:
-    _require_filter_sections_are_objects({
-        "indexing": {"values": {"enable_manual_sync": {"key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True}}},
-        # The dashboard's never-configured row: an empty operator, a type and a range of nulls.
-        "sync": {"values": {"modified": {"operator": "", "type": "datetime", "value": {"start": None, "end": None}}}},
-    })
+def test_a_filter_already_in_values_wins_over_one_beside_it() -> None:
+    off = {**_MANUAL, "value": False}
+    filters = _normalized({"indexing": {"values": {"enable_manual_sync": dict(_MANUAL)}, "enable_manual_sync": off}})
+    assert filters == {"indexing": {"values": {"enable_manual_sync": _MANUAL}}}
 
 
-def test_keys_beside_values_that_are_not_filters_are_accepted() -> None:
-    _require_filter_sections_are_objects(
-        {"sync": {"values": {}, "schema": {"fields": []}}, "indexing": {"values": {}, "note": "x"}}
-    )
+@pytest.mark.parametrize("entry", [{"value": True}, {"operator": "is", "value": True}, {"type": "boolean", "value": True}])
+def test_a_boolean_indexing_filter_without_type_or_operator_gets_them(entry: dict) -> None:
+    filters = _normalized({"indexing": {"values": {"enable_manual_sync": entry}}})
+    assert filters["indexing"]["values"]["enable_manual_sync"] == {"type": "boolean", "operator": "is", "value": True}
+
+
+def test_other_filters_are_left_as_sent() -> None:
+    sent = {
+        # A sync filter without type, as some callers still send them.
+        "sync": {"values": {"folder_paths": {"operator": "in", "value": ["a"]},
+                            # The dashboard's never-configured row: an empty operator, a type and a range of nulls.
+                            "modified": {"operator": "", "type": "datetime", "value": {"start": None, "end": None}}}},
+        "indexing": {"values": {"enable_manual_sync": dict(_MANUAL), "files": {"type": "string", "value": True},
+                                "pages": {"operator": "", "type": "boolean", "value": None}}},
+    }
+    assert _normalized(copy.deepcopy(sent)) == sent
+
+
+def test_keys_beside_values_that_are_not_filters_are_kept() -> None:
+    sent = {"sync": {"values": {}, "schema": {"fields": []}}, "indexing": {"values": {}, "note": "x"}}
+    assert _normalized(copy.deepcopy(sent)) == sent

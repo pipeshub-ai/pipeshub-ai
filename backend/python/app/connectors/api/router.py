@@ -1752,38 +1752,44 @@ def _require_filter_sections_are_objects(filters: object) -> None:
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key} must be an object",
             )
-        section = filters.get(key, {})
-        values = section.get("values")
+        values = filters.get(key, {}).get("values")
         if values is not None and not isinstance(values, dict):
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key}.values must be an object",
             )
-        # Every loader reads only ``values``: a filter beside it would be saved and then ignored,
-        # and the replaced section would drop the saved filters (manual indexing among them).
-        misplaced = sorted(
+
+
+def _normalize_filter_sections(filters: object) -> None:
+    """Store what a caller meant where the loaders would ignore it. Refusing the request instead would break callers
+    the server has always accepted.
+
+    Every loader reads only ``filters.<section>.values``: a filter beside ``values`` is moved into it (one already in
+    ``values`` wins), so the replaced section keeps it rather than dropping the saved filters, manual indexing among
+    them. The loaders also skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict), and every
+    indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``, so a
+    manual-indexing switch saved that way takes effect. Runs after ``_require_filter_sections_are_objects``.
+    """
+    if not isinstance(filters, dict):
+        return
+    for key in ("sync", "indexing"):
+        section = filters.get(key)
+        if not isinstance(section, dict):
+            continue
+        misplaced = [
             name for name, entry in section.items()
             if name != "values" and isinstance(entry, dict) and ("operator" in entry or "value" in entry)
-        )
+        ]
         if misplaced:
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=f"filters.{key} has {', '.join(misplaced)} outside values; send it as filters.{key}.values.<name>",
-            )
-        # The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict): saved,
-        # it would read as unset, and a manual-indexing switch saved that way would leave indexing on.
-        # shortcut: indexing filters only, as sync filters (folder paths and the like) still have callers that
-        # send no type; extend to sync once those send one.
-        incomplete = [] if key != "indexing" else sorted(
-            name for name, entry in (values or {}).items()
-            if isinstance(entry, dict) and ("operator" in entry or "value" in entry)
-            and not ("operator" in entry and "type" in entry)
-        )
-        if incomplete:
-            raise HTTPException(
-                status_code=HttpStatusCode.BAD_REQUEST.value,
-                detail=f"filters.{key}.values has {', '.join(incomplete)} without operator or type; send both",
-            )
+            values = section["values"] = section.get("values") or {}
+            for name in misplaced:
+                values.setdefault(name, section.pop(name))
+        if key != "indexing":
+            continue
+        for entry in (section.get("values") or {}).values():
+            if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
+                entry.setdefault("type", "boolean")
+                entry.setdefault("operator", "is")
 
 
 def _saved_sync_values(config: object) -> dict[str, Any]:
@@ -6888,6 +6894,7 @@ async def update_connector_instance_filters_sync_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
@@ -7066,6 +7073,7 @@ async def update_connector_instance_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
         if "auth" in body:
             _require_auth_is_object(body["auth"])
         secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
