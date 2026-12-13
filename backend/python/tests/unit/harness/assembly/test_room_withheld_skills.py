@@ -32,8 +32,8 @@ async def _graph() -> FakeGraphProvider:
     return graph
 
 
-def _run(*skills: str) -> RunContext:
-    run = RunContext.from_claim(w.claim(w.pinned_spec(tool_ids=[], kb=[])))  # type: ignore[arg-type]
+def _run(*skills: str, agent: bool = True) -> RunContext:
+    run = RunContext.from_claim(w.claim(w.pinned_spec(tool_ids=[], kb=[], agent=agent)))  # type: ignore[arg-type]
     return run.model_copy(update={"skills": skills, "skill_digests": {name: f"sha256:{name}" for name in skills}})
 
 
@@ -88,3 +88,12 @@ async def test_a_deleted_own_skill_still_reads_as_lost_in_a_group_run() -> None:
     run = await _narrowed(_run("pdf-tools", "gone-skill"), asker=MEMBER, read_by_others=True)
 
     assert run.skills == ("pdf-tools", "gone-skill")
+
+
+async def test_a_default_assistant_group_run_withholds_the_askers_own_skills_and_keeps_builtins() -> None:
+    run = await _narrowed(
+        _run("pdf-tools", "member-notes", "owner-runbook", agent=False), asker=MEMBER, read_by_others=True
+    )
+
+    assert run.agent is None
+    assert run.skills == ("pdf-tools", "owner-runbook")

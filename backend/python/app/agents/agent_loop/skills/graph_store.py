@@ -1151,6 +1151,11 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
     async def exists(self, name: str) -> bool:
         return await self._get_org_doc(name) is not None
 
+    async def created_by(self, name: str) -> str | None:
+        """Who wrote the org's skill ``name``, whoever may see it; None: no such skill."""
+        doc = await self._get_unscoped_org_doc(name)
+        return doc.get("createdBy") if doc is not None else None
+
     async def get_status(self, name: str, *, transaction: str | None = None) -> str | None:
         """The stored status of a skill the caller may see (a doc without one is active), or None.
         Read inside `transaction` when the caller writes in one: the agent builder links skills

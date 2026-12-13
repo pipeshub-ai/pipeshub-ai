@@ -1226,11 +1226,17 @@ async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, lo
     store = GraphSkillStore(env.context.graph_provider, run.org_id, SKILL_READER_IDENTITY)
     agent_key = run.agent.agent_key if run.agent is not None else None
     viewers = skill_viewers(env.context)
-    # The person's own: in force for them, and not for nobody.
-    withheld = {
-        name for name in run.skills
-        if await store.in_force(name, agent_key, viewers) and not await store.in_force(name, agent_key)
-    }
+
+    async def own(name: str) -> bool:
+        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
+        so it is theirs when they wrote it."""
+        if not await store.in_force(name, agent_key, viewers):
+            return False
+        if agent_key is None:
+            return await store.created_by(name) in {v for v in viewers if v}
+        return not await store.in_force(name, agent_key)
+
+    withheld = {name for name in run.skills if await own(name)}
     if not withheld:
         return run
     if log is not None:
