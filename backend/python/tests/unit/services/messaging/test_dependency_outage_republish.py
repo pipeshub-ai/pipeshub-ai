@@ -242,10 +242,9 @@ async def test_two_blips_hours_apart_never_add_up_through_the_embedding_cut(kind
 
             progress.bind(record_id="rec-1", delivery_id="d", prior_seconds=0.0, prior_uncounted=0, commit=commit)
             progress.plan(10, 0)
-            for _ in range(2):
-                await asyncio.sleep(0.03)
-                progress.beat(2)
-        await asyncio.sleep(60)
+            progress.beat(2)
+            progress.beat(2)
+        await asyncio.Event().wait()  # the stall: only the consumer's timeout ends it
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="rec-1"))
 
     harness.handler.event_processor.on_event = parsed_then_embedding_hangs
@@ -359,3 +358,31 @@ async def test_a_dependency_that_flaps_between_refusal_kinds_is_bounded_by_the_w
             break
     assert rig.abandon.await_count == 1 and rig.charges == []
     assert clock["ms"] - T0 <= 7 * HOUR_MS
+
+
+async def test_postgres_keeps_the_hand_back_count_when_the_give_up_cannot_be_settled() -> None:
+    """The count is dropped only once the message is settled: a failed settle must not give it 200 more hand-backs."""
+    clock = {"ms": T0}
+    harness = Harness(make_record(indexingStatus="QUEUED"))
+    harness.fail_with = _breaker()
+    handler = await _handler(harness, clock)
+    worker = WorkerLoop(logging.getLogger("outage-pg-keep"), thread_name="outage-pg-keep")
+    try:
+        consumer = PgMessagingConsumer(
+            logging.getLogger("outage-pg-keep"), RedisStreamsConfig(topics=["t"], group_id="g"), indexing=True, worker=worker
+        )
+        consumer.message_handler = handler
+        consumer.queue = MagicMock(dead=AsyncMock(side_effect=RuntimeError("queue down")), ack=AsyncMock(), nack=AsyncMock(return_value=True))
+        value = json.dumps({"eventType": "reindexRecord", "payload": make_payload(parseNow=False), "requestId": "r", "orgId": "org-1"})
+        key = ("t", 1)
+        raised = False
+        for _ in range(260):
+            try:
+                await consumer._settle(Delivery(topic="t", message_id=1, attempts=1, value=value, key=None))
+            except RuntimeError:
+                raised = True
+                break
+        assert raised, "the give-up was reached and its settle failed"
+        assert consumer._handbacks.get(key, 0) > 200, "the count survives, so the redelivery is given up on again at once"
+    finally:
+        worker.stop()

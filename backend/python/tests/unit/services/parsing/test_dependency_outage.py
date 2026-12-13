@@ -203,3 +203,15 @@ def test_the_ai_settings_outage_has_its_own_reason() -> None:
 
 def test_another_services_outage_is_not_the_parsing_services() -> None:
     assert dependency_unavailable_wait(ServiceUnavailableError("open", delivered=False, service_name="ExtractionService")) is None
+
+
+async def test_a_424_after_an_earlier_delivered_answer_of_the_call_is_counted() -> None:
+    """The earlier answer (a 5xx then a 410, the parse sent again) may have been the file failing the service."""
+    client = _client()
+    script = Script(response(424, {}, _body("PARSE_BACKPRESSURE", reason="ai_settings_unavailable")))
+    with install(client, script), _no_sleep(), pytest.raises(ParsingClientError) as raised:
+        await client._parse_once(
+            b"d", "a.csv", "text/csv", "csv", None, None, skip_table_enrichment=False, file_path=None, extra_fields={},
+            earlier_delivered=True,
+        )
+    assert raised.value.waits_for_service is False and dependency_unavailable_wait(raised.value) is None

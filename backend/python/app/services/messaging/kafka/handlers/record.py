@@ -3858,7 +3858,13 @@ class RecordEventHandler(BaseEventService):
                 if await self._hand_back_for_provider_wait(record_id, record, delay):
                     handed_back = True
                     raise ProviderRateLimitRequeue(f"{record_id}: {ie}", delay_s=delay) from ie
-            elif (outage := await self._wait_out_dependency(ie, record_id, record, payload)) is not None:
+            elif dependency_outage(ie) is not None:
+                try:
+                    outage = await self._wait_out_dependency(ie, record_id, record, payload)
+                except asyncio.CancelledError:
+                    cancelled = True  # a cancel inside the outage bookkeeping is not a verdict on the record
+                    raise
+                assert outage is not None
                 # A service the record needs refused before doing any work for it: not the record's doing, so it waits.
                 handed_back = isinstance(outage, DependencyUnavailableRequeue)
                 last_exception, error_msg = outage, str(outage)
@@ -3929,7 +3935,13 @@ class RecordEventHandler(BaseEventService):
                 if await self._hand_back_for_provider_wait(record_id, record, delay):
                     handed_back = True
                     raise ProviderRateLimitRequeue(f"{record_id}: {e}", delay_s=delay) from e
-            elif (outage := await self._wait_out_dependency(e, record_id, record, payload)) is not None:
+            elif dependency_outage(e) is not None:
+                try:
+                    outage = await self._wait_out_dependency(e, record_id, record, payload)
+                except asyncio.CancelledError:
+                    cancelled = True  # a cancel inside the outage bookkeeping is not a verdict on the record
+                    raise
+                assert outage is not None
                 # A service the record needs refused before doing any work for it: not the record's doing, so it waits.
                 handed_back = isinstance(outage, DependencyUnavailableRequeue)
                 last_exception, error_msg = outage, str(outage)

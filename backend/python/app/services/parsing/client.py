@@ -92,6 +92,7 @@ class ParsingClientError(Exception):
         *,
         queued_reason: str | None = None,
         waits_for_service: bool = False,
+        earlier_delivered: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
@@ -100,6 +101,8 @@ class ParsingClientError(Exception):
         # True only for a refusal that used nothing of the record (the service was busy, or could not read its settings, before
         # any work): the record waits for the service instead of being charged an attempt. Absent means counted.
         self.waits_for_service = waits_for_service
+        # An earlier answer of the same call reached the service (read by ``parse`` when it sends the call again after a 410).
+        self.earlier_delivered = earlier_delivered
         # What the record waits for once it is queued again (``user_errors.retry_reason`` reads it); None keeps the
         # generic retry text.
         self.queued_reason = queued_reason
@@ -191,16 +194,19 @@ class ParsingClient(BaseServiceClient):
         the service's stop). The read fails: ``RecordHandBack`` (the delivery is handed back; no drain, no immediate re-parse).
         """
         guard = current_guard()
+        earlier_delivered = False
         while True:
             try:
                 return await self._parse_once(
                     file_content, record_name, mime_type, extension, org_id, provider,
                     skip_table_enrichment=skip_table_enrichment, file_path=file_path,
                     extra_fields=guard.request_fields() if guard is not None else {},
+                    earlier_delivered=earlier_delivered,
                 )
             except ParsingClientError as exc:
                 if exc.code != ParseErrorCode.RECORD_GONE or guard is None:
                     raise
+                earlier_delivered = earlier_delivered or exc.earlier_delivered
                 backend = None
                 if guard.backend_of is not None:
                     try:
@@ -229,6 +235,7 @@ class ParsingClient(BaseServiceClient):
         skip_table_enrichment: bool,
         file_path: str | None,
         extra_fields: dict[str, str],
+        earlier_delivered: bool = False,
     ) -> ParseResult:
         """One request to the Parsing Service.
 
@@ -300,7 +307,7 @@ class ParsingClient(BaseServiceClient):
                 message=str(exc),
                 details={"retry_after": exc.retry_after},
                 queued_reason=WAITING_FOR_PARSING_CAPACITY,
-                waits_for_service=exc.delivered is False,
+                waits_for_service=exc.delivered is False and not earlier_delivered,
             ) from exc
 
         body = response.json()
@@ -335,7 +342,7 @@ class ParsingClient(BaseServiceClient):
                     code=code,
                     message=error.get("message", "Parsing deferred"),
                     details=details,
-                    waits_for_service=not earlier_attempt_delivered(response),
+                    waits_for_service=not earlier_delivered and not earlier_attempt_delivered(response),
                 )
             if code == ParseErrorCode.PASSWORD_REQUIRED:
                 # The typed error the legacy pipeline raises for the same file.
@@ -347,6 +354,7 @@ class ParsingClient(BaseServiceClient):
                 code=code,
                 message=error.get("message", "Parsing failed"),
                 details=details,
+                earlier_delivered=earlier_attempt_delivered(response),
             )
 
         try:

@@ -268,3 +268,16 @@ async def test_an_infinite_start_inside_a_stored_wait_does_not_crash_the_hand_ba
 
     with pytest.raises(ProviderRateLimitRequeue):  # the start is not believed: it is not an outage's wait
         await harness.run(_payload(parseNow=False, dependencyOutageSinceMs=float("inf")))
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_a_cancel_inside_the_outage_bookkeeping_is_a_cancellation_not_a_verdict(final: bool) -> None:
+    """The record's cleanup must see a cancelled delivery (left for redelivery), never a failure it writes FAILED for."""
+    import asyncio
+
+    harness = Harness(_record(indexingStatus="QUEUED"))
+    harness.graph.update_node.side_effect = asyncio.CancelledError()
+    harness.fail_with = _breaker_open()
+    with pytest.raises(asyncio.CancelledError):
+        await harness.run(_payload(parseNow=False, is_final_failure=final))
+    assert all(write.get("indexingStatus") != "FAILED" for write in harness.writes())

@@ -600,12 +600,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                     # A hand-back that names itself (a same-bytes update whose skip cannot finish), or a record that never got
                     # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
                     # message can tell it apart (a busy server, not a failing file).
-                    self._handbacks.pop(key, None)
                     timing.note(reason="backstop")
                     await self._abandon(
                         d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()),
                         user_reason=getattr(e, "give_up_user_reason", None),
                     )
+                    self._handbacks.pop(key, None)  # only once the message is settled: a failed settle keeps its count
                     return "failed"
                 # handed back for ever (a lease that is never freed): charged as a failure, so the delivery limit ends it
                 with _queue_write("nack_failed"):
