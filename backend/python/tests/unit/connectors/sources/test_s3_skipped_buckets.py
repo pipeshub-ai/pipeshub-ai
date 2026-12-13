@@ -19,7 +19,7 @@ from app.connectors.sources.s3.base_connector import (
     _scrubbed,
 )
 from app.services.notification.types import NotificationSeverity
-from tests.support.log_capture import assert_text_free
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.connectors.sources.test_s3_base_connector import (  # noqa: F401 - fixtures
     _make_response,
     mock_config_service,
@@ -358,7 +358,7 @@ class TestADeniedFolderNextToAReadableOne:
         kw = s3_connector.notify.await_args.kwargs
         assert kw["severity"] == NotificationSeverity.WARNING
         assert "a/closed/ (AccessDenied)" in kw["message"] and "arn:aws" not in kw["message"]
-        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
         assert (line.bucket, line.reason, line.error_code) == ("a/closed/", "access_denied", "AccessDenied")
 
     @pytest.mark.asyncio
@@ -571,7 +571,7 @@ class TestThePartialInitWarningFollowsTheCause:
         kw = s3_connector.notify.await_args.kwargs
         assert f"b ({code})" in kw["message"] and "s3:ListBucket" not in kw["message"]
         assert "next sync" in kw["message"]
-        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
         assert line.reason == "not_listed"
 
     @pytest.mark.asyncio
@@ -591,7 +591,7 @@ class TestThePartialInitWarningFollowsTheCause:
         with caplog.at_level(logging.WARNING):
             assert await s3_connector.test_connection_and_access() is True
         assert "s3:ListBucket" in s3_connector.notify.await_args.kwargs["message"]
-        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
         assert line.reason == "access_denied"
 
 
