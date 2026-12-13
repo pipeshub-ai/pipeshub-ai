@@ -27,7 +27,7 @@ PROBE = r"""
 {{- if (.Values.probe).kafka -}}{{- dict "metadata" (dict "name" "ci-pipeshub-ai-kafka") | toJson -}}{{- else -}}{}{{- end -}}
 {{- end -}}
 {{- define "pipeshub-ai.live.appDeployment" -}}
-{{- if (.Values.probe).liveReplicas -}}{{- dict "spec" (dict "replicas" (.Values.probe.liveReplicas | int)) | toJson -}}{{- else -}}{}{{- end -}}
+{{- if hasKey (.Values.probe | default dict) "liveReplicas" -}}{{- dict "spec" (dict "replicas" (.Values.probe.liveReplicas | int)) | toJson -}}{{- else -}}{}{{- end -}}
 {{- end -}}
 {{- define "pipeshub-ai.live.appHpa" -}}
 {{- if (.Values.probe).hpa -}}

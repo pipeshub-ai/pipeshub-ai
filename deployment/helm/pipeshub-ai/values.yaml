@@ -3,10 +3,12 @@ replicaCount: 2
 # the chart renders nothing from it, so an overlay or a tool can tell the presets apart.
 preset: default
 # Set both only when something outside the app Deployment sets its pod count (a controller you run):
-# the fewest and the most pods it may run. The Deployment then renders the pod count it has in the cluster
-# (replicaCount on a first install), so a helm upgrade does not reset the count that controller chose, and the chart sizes what depends on the pod count from this range instead
-# of replicaCount: the ReadWriteMany check and the disruption budget from min, the code sandbox's share of an external
-# Docker daemon and PIPESHUB_APP_MAX_REPLICAS from max. Empty (the default): replicaCount pods, fixed.
+# the fewest and the most pods it may run. replicaCount is then unused. A helm upgrade renders the pod count the
+# Deployment has in the cluster, so it does not reset the count that controller chose; a render that cannot read the
+# cluster (a first install, helm template, GitOps tools) leaves spec.replicas unset, so it does not reset it either
+# (a first install starts one pod, and the controller scales it into the range). The chart sizes what depends on the
+# pod count from this range: the disruption budget from min; the ReadWriteMany check, the code sandbox's share of an
+# external Docker daemon and PIPESHUB_APP_MAX_REPLICAS from max. Empty (the default): replicaCount pods, fixed.
 replicaRange:
   min: ""
   max: ""

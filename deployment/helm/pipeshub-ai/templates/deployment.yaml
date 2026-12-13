@@ -16,7 +16,9 @@ spec:
   {{- if not $range.set }}
   replicas: {{ .Values.replicaCount }}
   {{- else if not $range.chart }}
-  replicas: {{ include "pipeshub-ai.appReplicasHeld" . }}
+  {{- with include "pipeshub-ai.appReplicasHeld" . }}
+  replicas: {{ . }}
+  {{- end }}
   {{- end }}
   strategy:
     type: RollingUpdate

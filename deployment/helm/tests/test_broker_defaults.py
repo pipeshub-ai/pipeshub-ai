@@ -175,6 +175,35 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
     def test_no_policy_line_is_redis_own_default_noeviction_and_is_accepted(self) -> None:
         self.assertEqual(render("--set-string", "redis.commonConfiguration=appendonly yes\nmaxmemory 100mb").returncode, 0)
 
+    def test_a_missing_or_zero_maxmemory_is_refused(self) -> None:
+        """Without a maxmemory a backlog grows until the pod is OOM-killed, and the append-only file refills it."""
+        for args in (
+            ("--set-string", "redis.commonConfiguration=appendonly yes\nmaxmemory-policy noeviction"),
+            ("--set-string", "redis.commonConfiguration=appendonly yes\nmaxmemory 0"),
+            ("--set", "redis.master.extraFlags={--maxmemory,0}"),
+            ("--set", "redis.replica.extraFlags={--maxmemory 0}"),
+            ("--set-string", "redis.master.configuration=maxmemory lots"),
+            # What a plain --reuse-values upgrade renders: the earlier chart set no commonConfiguration, so the
+            # subchart's own (no maxmemory, no policy) applies.
+            ("--set", "redis.commonConfiguration=null"),
+        ):
+            with self.subTest(args=args[-1]):
+                err = self.refused(*args)
+                self.assertIn("maxmemory", err)
+                self.assertIn("--reset-then-reuse-values", err)
+
+    def test_a_maxmemory_above_the_pod_memory_limit_is_refused(self) -> None:
+        err = self.refused("--set", "redis.master.extraFlags={--maxmemory 2gb}")  # limit 1536Mi
+        self.assertIn("above its memory limit 1536Mi", err)
+        self.assertIn("the replica", self.refused("--set-string", "redis.replica.configuration=maxmemory 2GB"))
+        # Units as Redis reads them, any case: 1536mb is the limit exactly, 1610612736 bytes too.
+        for size in ("1536mb", "1536MB", "1610612736", "1g"):
+            with self.subTest(size=size):
+                self.assertEqual(render("--set", f"redis.master.extraFlags={{--maxmemory {size}}}").returncode, 0)
+        self.assertIn("above its memory limit", self.refused("--set", "redis.master.extraFlags={--maxmemory 1537mb}"))
+        # No memory limit on the role: nothing to compare against.
+        self.assertEqual(render("--set", "redis.master.resources=null", "--set", "redis.master.extraFlags={--maxmemory 64gb}").returncode, 0)
+
     def test_the_default_and_cloud_redis_keep_the_subcharts_ephemeral_storage_request_and_limit(self) -> None:
         for preset in ("values.yaml", "values-local.yaml", "values-cloud.yaml"):
             with self.subTest(preset=preset):
@@ -189,6 +218,10 @@ class RedisBrokerMustNotEvict(unittest.TestCase):
         err = self.refused("-f", str(CHART / "values-eks.yaml"), "-f", str(CHART.parent / "tests" / "values-eks-kind.yaml"),
                            "--set", "redis.builtin.maxmemoryPolicy=allkeys-lru")
         self.assertIn("redis.builtin.maxmemoryPolicy", err)
+        eks = ("-f", str(CHART / "values-eks.yaml"), "-f", str(CHART.parent / "tests" / "values-eks-kind.yaml"))
+        self.assertIn('redis.builtin has maxmemory "0"', self.refused(*eks, "--set", "redis.builtin.maxmemory=0"))
+        self.assertIn("above its memory limit 2Gi", self.refused(*eks, "--set", "redis.builtin.maxmemory=3gb",
+                                                                   "--set", "redis.builtin.resources.limits.memory=2Gi"))
 
     def test_the_check_is_wired_into_the_deployment(self) -> None:
         text = (CHART / "templates" / "deployment.yaml").read_text()

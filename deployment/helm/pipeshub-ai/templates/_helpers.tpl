@@ -400,11 +400,8 @@ This helper is called during template rendering to fail fast with clear error me
        one pod can attach the volume and the remaining replicas will be stuck Pending
        with "Multi-Attach error". Block the install with a clear message instead.
 */ -}}
-{{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
-{{- $effectiveReplicas := .Values.replicaCount | int }}
-{{- if $range.set }}
-  {{- $effectiveReplicas = max $effectiveReplicas (int $range.min) }}
-{{- end }}
+{{- /* With replicaRange set, the most pods the controller may run, not replicaCount (unused then). */ -}}
+{{- $effectiveReplicas := include "pipeshub-ai.maxReplicas" . | int }}
 {{- if and .Values.persistence.enabled (gt $effectiveReplicas 1) }}
   {{- $modes := .Values.persistence.accessModes | default (list) }}
   {{- $hasRWX := has "ReadWriteMany" $modes }}
@@ -652,11 +649,7 @@ pod. Empty otherwise.
 */}}
 {{- define "pipeshub-ai.sandboxCapacityDivisor" -}}
 {{- if and (eq (include "pipeshub-ai.sandboxPath" .) "external") (not (include "pipeshub-ai.sandboxMaxTotal" .)) -}}
-{{- $range := include "pipeshub-ai.replicaRange" . | fromJson -}}
-{{- $pods := int .Values.replicaCount -}}
-{{- if $range.set -}}
-{{- $pods = int $range.max -}}
-{{- end -}}
+{{- $pods := include "pipeshub-ai.maxReplicas" . | int -}}
 {{- if gt $pods 64 -}}
 {{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
 {{- end -}}
@@ -787,42 +780,76 @@ lowercase (pipeshub-ai.brokerType); anything else (a would render no broker and 
 {{- end -}}
 
 {{/*
-The last maxmemory-policy Redis ends up with for .conf (redis.conf text) followed by .flags (command-line flags, each
-"--name value"), "" when never set. Redis takes the last line, and the bundled subchart appends a role's configuration
-and extraFlags after commonConfiguration.
+The last value Redis ends up with for the setting .name, reading .conf (redis.conf text) and then .flags (command-line
+flags, each "--name value"), "" when never set. Redis takes the last line, and the bundled subchart appends a role's
+configuration and extraFlags after commonConfiguration. Every extraFlags item is split on whitespace, so a flag and its
+value may be one item or two. (Redis refuses to start on a "--name=value" flag, so that form sets nothing.)
 */}}
-{{- define "pipeshub-ai.redisPolicy" -}}
+{{- define "pipeshub-ai.redisSetting" -}}
+{{- $name := .name -}}
 {{- $lines := splitList "\n" (.conf | default "" | toString) -}}
 {{- $flags := list -}}
 {{- range .flags | default (list) -}}
 {{- $flags = concat $flags (regexSplit "\\s+" (trim (toString .)) -1) -}}
 {{- end -}}
-{{- $policy := "" -}}
+{{- $value := "" -}}
 {{- range $lines -}}
 {{- $fields := regexSplit "\\s+" (trim .) -1 -}}
-{{- if and (ge (len $fields) 2) (eq (lower (index $fields 0)) "maxmemory-policy") -}}
-{{- $policy = trimAll "\"'" (index $fields 1) -}}
+{{- if and (ge (len $fields) 2) (eq (lower (index $fields 0)) $name) -}}
+{{- $value = trimAll "\"'" (index $fields 1) -}}
 {{- end -}}
 {{- end -}}
 {{- range $i, $flag := $flags -}}
-{{- if and (lt (add1 $i) (len $flags)) (eq (lower (trimPrefix "--" $flag)) "maxmemory-policy") -}}
-{{- $policy = trimAll "\"'" (index $flags (add1 $i)) -}}
+{{- if and (lt (add1 $i) (len $flags)) (eq (lower (trimPrefix "--" $flag)) $name) -}}
+{{- $value = trimAll "\"'" (index $flags (add1 $i)) -}}
 {{- end -}}
 {{- end -}}
-{{- $policy -}}
+{{- $value -}}
 {{- end -}}
 
 {{/*
-Redis as the message broker holds queued work, so its maxmemory-policy must be noeviction: any other policy evicts
-stream entries when memory is full, and an evicted entry is an event that is never processed, with nothing reporting it.
-For the bundled subchart this reads the policy each Redis pod ends up with (commonConfiguration, then its role's
-configuration and extraFlags, the last setting wins, any case; every extraFlags item is read, so a flag and its
-value may be two items; no setting at all is Redis' own default, noeviction); for the chart-owned Redis it is redis.builtin.maxmemoryPolicy.
-An external Redis is the operator's to configure.
+A Redis memory size ("768mb", "2GB", "1073741824") in bytes, "" when it is not one. Redis reads the unit in any case:
+k, m, g are powers of 1000; kb, mb, gb powers of 1024.
+*/}}
+{{- define "pipeshub-ai.redisBytes" -}}
+{{- $v := lower (toString . | trim) -}}
+{{- $units := dict "" 1 "b" 1 "k" 1000 "kb" 1024 "m" 1000000 "mb" 1048576 "g" 1000000000 "gb" 1073741824 -}}
+{{- if regexMatch "^[0-9]+(b|k|kb|m|mb|g|gb)?$" $v -}}
+{{- $num := regexFind "^[0-9]+" $v -}}
+{{- mul (atoi $num) (index $units (trimPrefix $num $v)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Refuses a Redis broker's maxmemory (.maxmemory, where it is set: .where) that is missing, zero, not a size, or above
+the pod's memory limit (.limit, a Kubernetes quantity; not compared when empty). Without a maxmemory a backlog grows
+until the pod is OOM-killed, and replaying the append-only file at start fills it again.
+*/}}
+{{- define "pipeshub-ai.redisMaxmemoryCheck" -}}
+{{- $bytes := include "pipeshub-ai.redisBytes" .maxmemory -}}
+{{- if or (not $bytes) (eq $bytes "0") -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but %s has maxmemory %q: it needs a size above zero (for example 768mb), or a backlog grows until the pod is OOM-killed. %s" .where (toString .maxmemory) .fix) -}}
+{{- end -}}
+{{- if .limit -}}
+{{- $limit := include "pipeshub-ai.quantity" .limit -}}
+{{- if and (regexMatch "^[0-9.e+]+$" $limit) (gt (float64 $bytes) (float64 $limit)) -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but %s has maxmemory %s, above its memory limit %s: the pod would be OOM-killed before Redis refuses a write. Lower maxmemory or raise the limit (leave room for the append-only file rewrite). %s" .where (toString .maxmemory) (toString .limit) .fix) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Redis as the message broker holds queued work, so it must refuse writes when full rather than drop entries or be
+OOM-killed: maxmemory-policy must be noeviction (any other policy evicts stream entries when memory is full, and an
+evicted entry is an event that is never processed, with nothing reporting it), and maxmemory must be above zero and
+not above the pod's memory limit. For the bundled subchart this reads what each Redis pod ends up with
+(commonConfiguration, then its role's configuration and extraFlags, the last setting wins, any case; no policy line
+at all is Redis' own default, noeviction); for the chart-owned Redis it is redis.builtin.maxmemory and
+.maxmemoryPolicy. An external Redis is the operator's to configure.
 */}}
 {{- define "pipeshub-ai.validateRedisBroker" -}}
 {{- if eq (include "pipeshub-ai.brokerType" .) "redis" -}}
-{{- $fix := "Set maxmemory-policy noeviction (and a maxmemory below the container's memory limit). If this upgrade uses --reuse-values, the previous release's chart defaults replace this chart's: use --reset-then-reuse-values (Helm 3.14 or later) or pass your values files." -}}
+{{- $fix := "Set maxmemory-policy noeviction and a maxmemory below the container's memory limit. If this upgrade uses --reuse-values, the previous release's chart defaults replace this chart's: use --reset-then-reuse-values (Helm 3.14 or later) or pass your values files." -}}
 {{- if .Values.redis.enabled -}}
 {{- $redis := .Values.redis -}}
 {{- $roles := list (list "master" ($redis.master | default dict)) -}}
@@ -832,15 +859,18 @@ An external Redis is the operator's to configure.
 {{- range $roles -}}
 {{- $role := index . 1 -}}
 {{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
-{{- $policy := include "pipeshub-ai.redisPolicy" (dict "conf" $conf "flags" $role.extraFlags) -}}
+{{- $policy := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory-policy") -}}
 {{- if and $policy (ne (lower $policy) "noeviction") -}}
 {{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the %s's maxmemory-policy is %q: it must be noeviction (an evicted stream entry is an event that is never processed). %s" (index . 0) $policy $fix) -}}
 {{- end -}}
+{{- $maxmemory := include "pipeshub-ai.redisSetting" (dict "conf" $conf "flags" $role.extraFlags "name" "maxmemory") -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" $maxmemory "limit" (dig "resources" "limits" "memory" "" $role) "where" (printf "the %s" (index . 0)) "fix" $fix) -}}
 {{- end -}}
 {{- else if .Values.redis.builtin.enabled -}}
 {{- if ne (lower (toString .Values.redis.builtin.maxmemoryPolicy)) "noeviction" -}}
 {{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but redis.builtin.maxmemoryPolicy is %q: it must be noeviction (an evicted stream entry is an event that is never processed)." (toString .Values.redis.builtin.maxmemoryPolicy)) -}}
 {{- end -}}
+{{- include "pipeshub-ai.redisMaxmemoryCheck" (dict "maxmemory" (toString .Values.redis.builtin.maxmemory) "limit" (dig "resources" "limits" "memory" "" (.Values.redis.builtin | default dict)) "where" "redis.builtin" "fix" "Set redis.builtin.maxmemory below redis.builtin.resources.limits.memory.") -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -895,12 +925,16 @@ true
 
 {{/*
 The pod count the Deployment renders when replicaRange hands the count to a controller you run (not one this chart
-ships): the count the Deployment has now, so the upgrade does not reset what that controller chose, else replicaCount
-(a first install, or a render without cluster access).
+ships): the count the Deployment has now, so a helm upgrade does not reset what that controller chose. "" when there
+is no live Deployment to read (a first install, or helm template and GitOps renderers, which read nothing from the
+cluster): the Deployment then leaves spec.replicas unset, so a render without the cluster never resets the count
+either; a first install starts one pod and the controller scales it into the range.
 */}}
 {{- define "pipeshub-ai.appReplicasHeld" -}}
-{{- $live := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
-{{- dig "spec" "replicas" .Values.replicaCount $live | int -}}
+{{- $spec := include "pipeshub-ai.live.appDeployment" . | fromJson | dig "spec" dict -}}
+{{- if hasKey $spec "replicas" -}}
+{{- $spec.replicas | int -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -1365,14 +1399,10 @@ a value that is not a whole number of pods, a minimum below one and a minimum ab
 {{- include "pipeshub-ai.replicaRange" . | fromJson | dig "min" 0 | int -}}
 {{- end -}}
 
-{{/* Most app pods this release can run: replicaCount, or replicaRange.max when that is set and larger. */}}
+{{/* Most app pods this release can run: replicaRange.max when a range is set (replicaCount is unused then), otherwise replicaCount. */}}
 {{- define "pipeshub-ai.maxReplicas" -}}
 {{- $range := include "pipeshub-ai.replicaRange" . | fromJson -}}
-{{- $replicas := .Values.replicaCount | int -}}
-{{- if $range.set -}}
-{{- $replicas = max $replicas (int $range.max) -}}
-{{- end -}}
-{{- $replicas -}}
+{{- $range.max | int -}}
 {{- end -}}
 
 {{/*

@@ -1,9 +1,10 @@
 """Run: python3 -m unittest discover -s deployment/helm/tests -p 'test_*.py'  (needs helm on PATH; check_chart.sh runs it)
 
-The app Deployment runs replicaCount pods. replicaRange hands the count to a controller outside the chart: the
-Deployment then leaves spec.replicas unset (a helm upgrade would otherwise reset the count that controller chose),
-and what depends on the pod count follows the range: the ReadWriteMany check from its min, PIPESHUB_APP_MAX_REPLICAS
-and the code sandbox's share of an external Docker daemon from its max. A build of the chart can set the range in its
+The app Deployment runs replicaCount pods. replicaRange hands the count to a controller outside the chart: a helm
+upgrade then renders the count the Deployment has, and a render without the cluster leaves spec.replicas unset, so
+neither resets the count that controller chose. What depends on the pod count follows the range, not replicaCount:
+the disruption budget from its min; the ReadWriteMany check, PIPESHUB_APP_MAX_REPLICAS and the code sandbox's share
+of an external Docker daemon from its max. A build of the chart can set the range in its
 templates instead (pipeshub-ai.hooks.replicaRange in _edition.tpl, {} here); the chart never renders a value as a
 template.
 """
@@ -99,8 +100,21 @@ class ReplicaRange(unittest.TestCase):
             live = app(yaml_docs(probe_render(chart, *args, "--set", "probe.liveReplicas=3", upgrade=True)))
             first = app(yaml_docs(probe_render(chart, *args)))
         self.assertEqual(live["spec"]["replicas"], 3)
-        self.assertEqual(first["spec"]["replicas"], 1)  # a first install, or a render without the cluster: replicaCount
+        # A first install, or helm template / Argo CD / Flux (no cluster to read): no count at all, so a GitOps sync
+        # does not set the pods back to replicaCount under the controller.
+        self.assertNotIn("replicas", first["spec"])
         self.assertEqual(env(live, "PIPESHUB_APP_MAX_REPLICAS"), "5")
+        # A live Deployment scaled to zero keeps zero.
+        with probe_chart() as chart:
+            zero = app(yaml_docs(probe_render(chart, *args, "--set", "probe.liveReplicas=0", upgrade=True)))
+        self.assertEqual(zero["spec"]["replicas"], 0)
+
+    def test_replica_count_is_unused_with_a_range(self) -> None:
+        """With a range, only the range sizes the release: a replicaCount above max does not raise the external
+        daemon cap's count or PIPESHUB_APP_MAX_REPLICAS, and one below min does not lower the ReadWriteMany check."""
+        deployment = app(docs("--set", "replicaCount=9", "--set-string", "replicaRange.min=1", "--set-string", "replicaRange.max=2"))
+        self.assertEqual(env(deployment, "PIPESHUB_APP_MAX_REPLICAS"), "2")
+        self.assertNotIn("replicas", deployment["spec"])
 
     def test_a_value_is_never_rendered_as_a_template(self) -> None:
         # Rendered, these would be the valid range 2 to 4; as values they are text, and refused.
@@ -123,12 +137,22 @@ class ReplicaRange(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("must return JSON", bad.stderr)
 
-    def test_the_read_write_many_check_follows_the_range_floor(self) -> None:
+    def test_the_read_write_many_check_follows_the_range_ceiling(self) -> None:
+        """The controller may run up to max pods on the one volume: a 1..3 range on ReadWriteOnce is refused (the
+        extra pods would stay Pending on Multi-Attach), a 1..1 range is not."""
         rwo = ["--set", "persistence.accessModes={ReadWriteOnce}", "--set", "replicaCount=1"]
         self.assertEqual(render(*rwo).returncode, 0)
-        done = render(*rwo, "--set-string", "replicaRange.min=2", "--set-string", "replicaRange.max=4")
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("effective replicas: 2", done.stderr)
+        for low in ("1", "2"):
+            with self.subTest(min=low):
+                done = render(*rwo, "--set-string", f"replicaRange.min={low}", "--set-string", "replicaRange.max=3")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("effective replicas: 3", done.stderr)
+        # The local preset (replicaCount 1, ReadWriteOnce; SECRETS sets ReadWriteMany, so put the preset's back).
+        local = render("-f", str(CHART / "values-local.yaml"), "--set", "persistence.accessModes={ReadWriteOnce}",
+                       "--set-string", "replicaRange.min=1", "--set-string", "replicaRange.max=3")
+        self.assertNotEqual(local.returncode, 0)
+        self.assertIn("ReadWriteMany", local.stderr)
+        self.assertEqual(render(*rwo, "--set-string", "replicaRange.min=1", "--set-string", "replicaRange.max=1").returncode, 0)
 
     def test_an_unusable_range_is_refused(self) -> None:
         cases = {

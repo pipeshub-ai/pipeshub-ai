@@ -161,17 +161,19 @@ Provider-specific values for the storage classes:
 | Azure AKS| `managed-csi`                                | `azurefile-csi`                                  |
 | On-prem  | any block (Longhorn/Ceph)                    | any RWX (NFS, CephFS, GlusterFS)                 |
 
-The chart **refuses to install** when `replicaCount > 1` and persistence is not
+The chart **refuses to install** when `replicaCount > 1` (or `replicaRange.max > 1`) and persistence is not
 `ReadWriteMany` — to avoid silently leaving replicas stuck on `Multi-Attach`.
 
 ## App pod count
 
 The app Deployment runs `replicaCount` pods. If a controller you run sets the count instead, give its range in
-`replicaRange.min` and `replicaRange.max` (both, whole numbers, min at least 1). The Deployment then renders the
-pod count it has in the cluster (`replicaCount` on a first install), so a `helm upgrade` does not reset the count that
-controller chose, and the chart sizes from
-the range what depends on the pod count: the ReadWriteMany check above and the disruption budget from `min`, the code
-sandbox's share of an external Docker daemon and `PIPESHUB_APP_MAX_REPLICAS` from `max`. A build of the chart can set
+`replicaRange.min` and `replicaRange.max` (both, whole numbers, min at least 1); `replicaCount` is then unused. A
+`helm upgrade` renders the pod count the Deployment has in the cluster, so it does not reset the count that controller
+chose. A render that cannot read the cluster (a first install, `helm template`, Argo CD, Flux) leaves `spec.replicas`
+unset, so a GitOps sync does not reset it either; a first install starts one pod and the controller scales it into
+the range. The chart sizes from the range what depends on the pod count: the disruption budget from `min`; the
+ReadWriteMany check above, the code sandbox's share of an external Docker daemon and `PIPESHUB_APP_MAX_REPLICAS` from
+`max`. A build of the chart can set
 the range in its templates instead (`pipeshub-ai.hooks.replicaRange` in `templates/_edition.tpl`) and then leaves
 `spec.replicas` unset for the controller it ships; the chart refuses a `replicaRange` set as well. Each preset also names itself in `preset` (`default`, `local`, `cloud` or
 `eks`); the chart renders nothing from it.
@@ -180,8 +182,8 @@ the range in its templates instead (`pipeshub-ai.hooks.replicaRange` in `templat
 longer renders one and ignores those values: an upgrade deletes the HPA and runs `replicaCount` pods. To keep an
 autoscaler, run your own against the Deployment and give its range in `replicaRange`, in the same upgrade. The
 upgrade's notes name the HorizontalPodAutoscaler it deletes (read from the cluster, so not under `helm template`). With
-a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade (`replicaCount` on
-the first install), so handing the count to your controller does not reset it.
+a `replicaRange` of your own, the Deployment keeps the pod count it has at the time of the upgrade, so handing the
+count to your controller does not reset it.
 
 ## Message broker
 
@@ -199,7 +201,7 @@ supported yet. Keep Kafka with `--set messageBroker.type=kafka`.
 
 The chart checks the Redis broker settings by reading what each Redis pod ends up running: the last
 `maxmemory-policy` across `redis.commonConfiguration`, `redis.<role>.configuration` and `redis.<role>.extraFlags` must
-be `noeviction` (any case), and the last `maxmemory` must be above zero and not above that role's memory limit. An
+be `noeviction` (any case), and the last `maxmemory` must be above zero and not above that role's memory limit (when the role sets one). An
 upgrade with plain `--reuse-values` takes the previous chart's defaults, which lack these settings, and is refused: use
 `--reset-then-reuse-values` (Helm 3.14 or later) or pass your values files.
 

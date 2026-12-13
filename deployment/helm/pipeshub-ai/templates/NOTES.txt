@@ -25,8 +25,9 @@ This upgrade deletes the HorizontalPodAutoscaler an earlier version of the chart
 The autoscaling.* values are set, and ignored.
 {{- end }}
 The application runs replicaCount pods. To keep an autoscaler, run your own against the Deployment and set
-replicaRange.min and replicaRange.max: the chart then keeps the pod count the autoscaler chose. (helm template and
-GitOps renderers read nothing from the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
+replicaRange.min and replicaRange.max: a helm upgrade then keeps the pod count the autoscaler chose, and helm template
+and GitOps renderers leave spec.replicas unset, so a sync does not reset it either. (Those renderers read nothing from
+the cluster, so they cannot see an existing HorizontalPodAutoscaler.)
 {{- end }}
 
 == IMPORTANT SECURITY NOTE ==
