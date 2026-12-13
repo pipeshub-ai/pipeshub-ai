@@ -2233,11 +2233,12 @@ minAvailable percentage blocks once it rounds up to the floor.
 {{- end }}
 
 {{/*
-An init container that waits for a quorum of "host:port" targets. It succeeds once every name resolves (a StatefulSet
-pod's DNS name exists only once its pod has been created, the fresh-install failure) and a majority of the targets
-(n/2 + 1) accept a TCP connection, so one pod that is down for an upgrade or a drain does not hold a restarting broker
-back. Each connection attempt is cut off after a few seconds, so a connect that never answers cannot outlast the
-deadline. After .timeoutSeconds it fails and the pod restarts, which keeps a dependency that never comes up visible.
+An init container that waits for a quorum of "host:port" targets. It succeeds once a majority of the targets
+(n/2 + 1) resolve and accept a TCP connection. A name that does not resolve yet (a StatefulSet pod's DNS name exists
+only once its pod has been created, the fresh-install failure) counts as down, so on a fresh install the wait holds,
+while one pod that is down or not yet rescheduled for an upgrade or a drain does not hold a restarting broker back:
+the ZooKeeper client skips a host it cannot resolve and connects to the next. Each name lookup and each connection
+attempt is cut off after a few seconds, so a resolver or a connect that never answers cannot outlast the deadline. After .timeoutSeconds it fails and the pod restarts, which keeps a dependency that never comes up visible.
 Uses bash's /dev/tcp in .image, so no extra image has to be pulled or carried into an air-gapped cluster.
 Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeoutSeconds, resources, securityContext.
 */}}
@@ -2252,10 +2253,10 @@ Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeou
       targets=({{ range .targets }}{{ . | quote }} {{ end }})
       need=$(( ${#targets[@]} / 2 + 1 ))
       deadline=$((SECONDS + {{ int .timeoutSeconds }}))
-      # One bounded connection attempt: the connect runs in the background and a watchdog ends it.
-      probe() {
+      # One bounded attempt: the command runs in the background and a watchdog ends it.
+      bounded() {
         local limit=$(( deadline - SECONDS )); [ "$limit" -gt 3 ] && limit=3; [ "$limit" -lt 1 ] && limit=1
-        ( exec 3<>"/dev/tcp/$1/$2" ) 2>/dev/null &
+        "$@" >/dev/null 2>&1 &
         local pid=$!
         ( sleep "$limit"; kill "$pid" 2>/dev/null ) 2>/dev/null &
         local dog=$!
@@ -2263,14 +2264,16 @@ Takes: name, image (rendered), pullPolicy, targets (list of "host:port"), timeou
         kill "$dog" 2>/dev/null || true
         return "$rc"
       }
+      connect() { exec 3<>"/dev/tcp/$1/$2"; }
       while :; do
         unresolved=0; up=0
         for target in "${targets[@]}"; do
           host="${target%:*}"; port="${target##*:}"
-          if ! getent hosts "$host" >/dev/null 2>&1; then unresolved=$((unresolved + 1)); continue; fi
-          if probe "$host" "$port"; then up=$((up + 1)); fi
+          if ! bounded getent hosts "$host"; then unresolved=$((unresolved + 1)); continue; fi
+          if bounded connect "$host" "$port"; then up=$((up + 1)); fi
+          if [ "$up" -ge "$need" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
         done
-        if [ "$unresolved" -eq 0 ] && [ "$up" -ge "$need" ]; then
+        if [ "$up" -ge "$need" ]; then
           echo "${up} of ${#targets[@]} targets are accepting connections"; break
         fi
         if [ "$SECONDS" -ge "$deadline" ]; then

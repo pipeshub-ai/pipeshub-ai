@@ -85,7 +85,7 @@ spec:
               "resources" .Values.kafka.resources
               "securityContext" .Values.kafka.securityContext) | nindent 8 }}
       {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
-        # Writes the SCRAM-SHA-512 login into ZooKeeper before the broker starts (SEC-D-06). Idempotent, so every pod
+        # Writes the SCRAM-SHA-512 login into ZooKeeper before the broker starts. Idempotent, so every pod
         # start applies a changed password.
         - name: kafka-scram-user
           image: {{ include "pipeshub-ai.image" (dict "image" .Values.kafka.image "global" .Values.global) | quote }}

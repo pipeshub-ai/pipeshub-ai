@@ -2,7 +2,7 @@
 
 The broker exits when ZooKeeper's pod DNS name does not resolve yet (the name exists only once the pod has been
 created), and only a restart brought it back: a fresh install showed three restarts and failed probes. An init
-container now waits for every ZooKeeper pod to accept connections, in the broker's own image (so nothing new has to be
+container now waits for a quorum of ZooKeeper pods to resolve and accept connections, in the broker's own image (so nothing new has to be
 pulled or carried into an air-gapped cluster) and with the broker's security context (non-root, no privilege
 escalation).
 
@@ -116,9 +116,16 @@ class KafkaWaitsForZookeeper(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertLess(took, 20)
 
-    def test_every_name_must_resolve(self) -> None:
+    def test_an_unresolved_name_counts_as_down(self) -> None:
+        # A pod the disruption budget took down has no DNS name; the other two are still a quorum.
         code, _ = self.run_wait(up=3, unresolved=1, seconds=5)
-        self.assertEqual(code, 1, "a name that does not resolve is the fresh-install failure: keep waiting")
+        self.assertEqual(code, 0, "two of three resolving and accepting is a quorum")
+        # Only one of three resolves and accepts: not a quorum, keep waiting until the deadline.
+        code, _ = self.run_wait(up=2, unresolved=1, seconds=5)
+        self.assertEqual(code, 1)
+        # Fresh install: no name resolves yet.
+        code, _ = self.run_wait(up=3, unresolved=3, seconds=5)
+        self.assertEqual(code, 1, "no ZooKeeper name resolves yet: the fresh-install failure, keep waiting")
 
     def test_a_connect_that_never_answers_cannot_outlast_the_deadline(self) -> None:
         # Two pods answer and the third hangs: still a quorum, and not held up by the stalled connect.
