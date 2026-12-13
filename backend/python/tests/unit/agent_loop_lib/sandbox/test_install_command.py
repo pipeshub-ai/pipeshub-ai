@@ -1,4 +1,4 @@
-"""The Python install command (P5.11 RC-11): what the image has is not reinstalled, pip stages off ``/tmp``.
+"""The install commands (P5.11 RC-11): what the image has is not reinstalled, pip stages off ``/tmp``.
 
 ``pip install --target /deps pandas`` in a sandbox whose ``/tmp`` is a 100 MB tmpfs failed with ENOSPC
 although the image ships pandas. The command is run here with the test interpreter as the image's
@@ -81,13 +81,65 @@ def test_rc11_a_failed_install_fails_the_command(tmp_path: Path) -> None:
     assert not (tmp_path / "deps" / ".pip-tmp").exists()
 
 
-def test_rc11_typescript_install_is_unchanged(tmp_path: Path) -> None:
-    sandbox = DockerCodingSandbox(working_dir=str(tmp_path / "wd"), image="img", npm_registry="https://npm.example")
-    cmd, extract, _host = sandbox._install_command(["lodash"], "typescript")  # pyright: ignore[reportPrivateUsage]
+IMAGE_MODULES = "/home/sandbox/node_modules"
+
+
+class _Proxied:
+    def npm_auth_flag(self) -> str:
+        return "--//npm.example/:_auth=dTpw+/="
+
+    def command(self, command: list[str]) -> list[str]:
+        return command
+
+
+def _npm(
+    to_install: list[str], tmp_path: Path, *, image_modules: str | None = IMAGE_MODULES, proxied: object = None,
+) -> tuple[int, list[str]]:
+    """Runs the npm install command with a fake ``npm`` that records its arguments, ``/install`` and the image's
+    tree mapped to temporary directories; the image ships ``exceljs`` and ``@acme/kit``."""
+    sandbox = DockerCodingSandbox(
+        working_dir=str(tmp_path / "wd"), image="img", npm_registry="https://npm.example", image_node_modules=image_modules,
+    )
+    cmd, extract, _host = sandbox._install_command(to_install, "typescript", proxied)  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
     assert extract == "/install/node_modules"
-    assert cmd == [
-        "sh",
-        "-c",
-        "mkdir -p /install && npm install --prefix /install --no-save --loglevel=error "
-        "--registry=https://npm.example lodash",
-    ]
+    image = tmp_path / "image"
+    for name in ("exceljs", "@acme/kit"):
+        (image / name).mkdir(parents=True)
+        (image / name / "package.json").write_text("{}")
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    log = tmp_path / "npm.log"
+    (shim / "npm").write_text(f'#!/bin/sh\necho "$@" > {log}\n')
+    (shim / "npm").chmod(0o755)
+    script = cmd[2].replace("/install", str(tmp_path / "install"))
+    args = [str(image) if a == IMAGE_MODULES else a for a in cmd[3:]]
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    done = subprocess.run([cmd[0], cmd[1], script, *args], env=env, capture_output=True, text=True, check=False)
+    return done.returncode, log.read_text().splitlines() if log.exists() else []
+
+
+NPM_ARGS = "install --prefix {}/install --no-save --loglevel=error --registry=https://npm.example"
+
+
+def test_npm_packages_the_image_ships_are_not_installed(tmp_path: Path) -> None:
+    assert _npm(["exceljs", "@acme/kit"], tmp_path) == (0, [])
+
+
+def test_npm_only_the_missing_packages_are_installed(tmp_path: Path) -> None:
+    code, calls = _npm(["exceljs", "left-pad", "@acme/kit", "@acme/other"], tmp_path)
+    assert (code, calls) == (0, [NPM_ARGS.format(tmp_path) + " left-pad @acme/other"])
+
+
+def test_npm_a_version_request_installs_even_when_the_image_ships_the_package(tmp_path: Path) -> None:
+    code, calls = _npm(["exceljs@4.4.0", "@acme/kit@^2", "lodash@4.*"], tmp_path)
+    assert (code, calls) == (0, [NPM_ARGS.format(tmp_path) + " exceljs@4.4.0 @acme/kit@^2 lodash@4.*"])
+
+
+def test_npm_without_an_image_tree_everything_is_installed(tmp_path: Path) -> None:
+    code, calls = _npm(["exceljs"], tmp_path, image_modules=None)
+    assert (code, calls) == (0, [NPM_ARGS.format(tmp_path) + " exceljs"])
+
+
+def test_npm_the_registry_credential_flag_is_one_word(tmp_path: Path) -> None:
+    code, calls = _npm(["exceljs", "left-pad"], tmp_path, proxied=_Proxied())
+    assert (code, calls) == (0, [NPM_ARGS.format(tmp_path) + " --//npm.example/:_auth=dTpw+/= left-pad"])

@@ -204,6 +204,18 @@ _PIP_INSTALL_SCRIPT = (
     'pip install --quiet --no-cache-dir --target /deps --index-url "$index" $need'
 )
 
+# `sh -c SCRIPT IMAGE_MODULES REGISTRY AUTH SPEC...`: /node_modules sits ahead of the image's tree on NODE_PATH and
+# its install ignores the image's lock and overrides, so a reinstalled exceljs loaded glob 7.2.3 where the image
+# ships 14. A bare name the image's tree has is left out, as pip's filter does; a spec with a version still installs.
+_NPM_INSTALL_SCRIPT = (
+    'set -f; image="$0"; registry="$1"; auth="$2"; shift 2; need=; '
+    'for spec in "$@"; do '
+    'case "${spec#@}" in *@*) ;; *) [ -n "$image" ] && [ -f "$image/$spec/package.json" ] && continue ;; esac; '
+    'need="$need $spec"; done; '
+    '[ -z "$need" ] && exit 0; '
+    'mkdir -p /install && npm install --prefix /install --no-save --loglevel=error --registry="$registry" $auth $need'
+)
+
 _NETWORK_UNAVAILABLE_NOTE = (
     "[sandbox] Network access is unavailable for this run: the egress "
     "firewall could not be installed, so the code ran with no network.\n"
@@ -1397,13 +1409,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
             index = proxied.pip_url() if proxied is not None else self._pip.url
             cmd = ["sh", "-c", _PIP_INSTALL_SCRIPT, _PIP_ALREADY_INSTALLED, index, *to_install]
             return (proxied.command(cmd) if proxied else cmd), "/deps", self._deps_python_dir
-        auth = f"{proxied.npm_auth_flag()} " if proxied is not None else ""
-        cmd = [
-            "sh", "-c",
-            "mkdir -p /install && npm install --prefix /install --no-save "
-            f"--loglevel=error --registry={self._npm.url} {auth}"
-            + _shell_words(to_install),
-        ]
+        auth = proxied.npm_auth_flag() if proxied is not None else ""
+        cmd = ["sh", "-c", _NPM_INSTALL_SCRIPT, self._image_node_modules or "", self._npm.url, auth, *to_install]
         return (proxied.command(cmd) if proxied else cmd), "/install/node_modules", self._deps_node_dir
 
     def _has_deps(self) -> tuple[bool, bool]:
@@ -1847,13 +1854,6 @@ def _merge_tree(src: str, dst: str) -> None:
             if os.path.isdir(target) and not os.path.islink(target):
                 shutil.rmtree(target)
             os.replace(os.path.join(dirpath, name), target)
-
-
-def _shell_words(specs: list[str]) -> str:
-    """Package specs as literal ``sh`` words: a version range like
-    ``numpy>=1.26`` would otherwise be read as a redirection, and an npm
-    ``lodash@4.*`` as a glob."""
-    return " ".join(shlex.quote(spec) for spec in specs)
 
 
 def _read_file_nofollow(path: str) -> bytes | None:
