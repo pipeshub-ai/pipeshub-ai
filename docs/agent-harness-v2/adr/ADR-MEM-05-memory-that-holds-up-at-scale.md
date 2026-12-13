@@ -245,8 +245,11 @@ run as a smoke signal only.
 Decision: admission and `recall_memories` read every current accepted memory the run could be given (the person's
 `user` memories, this conversation's `session` memories, and the run's agent's memories) and rank them in Node with
 today's BM25 and tokeniser. Each memory stores its tokens, computed when it is written with today's tokeniser and
-marked with that tokeniser's version, so ranking does not tokenise every memory on every turn; a tokeniser change
-recomputes them. The store does no text search. Each person has a visible bound of 1,000 current accepted
+marked with that tokeniser's version, so ranking does not tokenise every memory on every turn. Writers stamp their
+own version; a reader re-tokenises, from the text, any memory whose version differs from its own, and a background
+job does the same until no older version remains. A tokeniser change is therefore a versioned code change whose
+mixed-version path is tested, and ranking during a deploy or backfill still equals the reader's tokeniser over all of
+the memories. The store does no text search. Each person has a visible bound of 1,000 current accepted
 memories, which keeps that set small enough to read whole on every turn.
 
 Invariants:
@@ -297,7 +300,9 @@ Invariants:
 - Every memory records the conversations it was learned in. A restatement that settles as a duplicate adds its
   conversation to the existing memory's set and changes nothing else about it. An empty set means the memory is held
   by the person alone (kept from a deleted conversation, or learned before this record existed); it is never read as
-  "just emptied". D11 says what deleting a conversation does with that set.
+  "just emptied". The set never holds a conversation twice: every write adds only what is absent, so a retried write
+  changes nothing, and erasure matches a set whose every entry is the deleted conversation. D11 says what deleting a
+  conversation does with that set.
 - At most one current settled memory (`proposed` or `accepted`, suppressed included) per `user` or `session` fact,
   under concurrent turns too, enforced by a uniqueness rule in both stores. A proposal that would make a second one
   settles as a duplicate and is logged as such.
@@ -305,7 +310,9 @@ Invariants:
   transaction locks what it read before deciding (PostgreSQL's default isolation alone lets a concurrent erasure
   delete the twin under it and the write silently change nothing). On both stores a conditional write that changes no
   row is a conflict, never success: the row is retried a bounded number of times, and a row still undecided stays
-  pending for the sweep while the run's other rows settle. Nothing is thrown out of the run's settlement, and both
+  pending for the sweep while the run's other rows settle. A settlement takes all its locks at once in one fixed
+  order (by memory id), so two corrections that cross cannot hold each other's rows, and a deadlock or serialization
+  failure reported by the store is retried like any conflict. Nothing is thrown out of the run's settlement, and both
   stores reach the same outcome under the same interleaving.
 - Which copy stays when a twin exists. A new row that would settle accepted replaces the existing copy when that copy
   is waiting for review, or when it is accepted and the new row's sources are a strict subset of its sources (the new
@@ -482,6 +489,11 @@ Invariants:
   counts every memory. The floor is the share of the request's word weight that the memory matches, where a word
   weighs less the more of the person's memories hold it, measured against a fixed reference size rather than their
   total. A word many of their memories share therefore counts for less, which is the intended behaviour.
+- A memory is served only if the words it matches carry at least a minimum weight, tuned on the development cases.
+  This matters for a one-word request, where the share alone is 1 for every memory holding the word: a single common
+  word ("project") serves nothing beyond the standing layer, while a single rare word ("billing") still serves its
+  match. A vague one-word message is where unmatched-looking context hurts most, and `recall_memories` remains the
+  path when the person means something specific.
 - The floor and the bound are tuned on D1's development cases and judged on the held-out cases only, and stated in
   the build PR. The 40-of-40 lexical cases still pass; recency cases that relied on padding are reported, and
   `recall_memories` is their path. Live answers about facts that are present stay no worse than today's BM25 beyond
@@ -764,6 +776,26 @@ decisions:
     latency budget.
 11. **D11: keeping a memory removes only the deleted conversation's claim.**
 12. **D3: the surviving copy keeps the higher kind.**
+
+## Amendments after design review r3 (2026-12-13)
+
+A third review found no design blocker and four conditions for the build:
+
+1. **D3: one lock order.** Two corrections that cross (London replacing Paris while Paris replaces London) deadlocked
+   when each locked its twin before its target. A settlement now takes all its locks at once, ordered by memory id,
+   and a deadlock or serialization failure is retried like any conflict.
+2. **D3: the learned-in set is a set.** A retried write could add a conversation twice, which an exact-set match would
+   then never erase. Writes add only what is absent, and erasure matches a set whose every entry is the deleted
+   conversation.
+3. **D2: mixed tokeniser versions.** A reader re-tokenises memories stored under another version, writers stamp
+   their own, and a background job finishes the change, so a deploy or backfill never changes ranking silently.
+4. **D9: a minimum word weight.** One common word no longer serves every memory that holds it; one rare word still
+   does. Chosen over only describing the behaviour, because a vague one-word message is exactly where distractors
+   cost most.
+
+The owner confirmed the delete-all, D8, restore and live-suite decisions, that a restatement settled just before a
+delete goes with the deleted fact, and the effective pass bars; the live suite's nightly schedule is set from a
+measured pilot cost.
 
 ## Sources
 
