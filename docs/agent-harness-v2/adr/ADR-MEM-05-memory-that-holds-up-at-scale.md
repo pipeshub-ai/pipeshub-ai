@@ -10,8 +10,8 @@
 
 ## Status
 
-**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions. Draft for the owner's review. Nothing here
-is built.
+**Proposed** (2026-12-05), revised 2026-12-13 with the owner's decisions and again after an independent design review
+(Amendments). Draft for the owner's review. Nothing here is built.
 
 ## Context
 
@@ -24,14 +24,15 @@ asks before it forgets. Read against the code on main, these things remain weak:
    precision, how often `replaces` is right, how often a fact is stored twice, or whether a planted instruction
    survives settlement. ADR-MEM-03 said these need our own cases; none exist.
 2. **A hidden ceiling of 200.** Admission and `recall_memories` both read the person's 200 newest memories
-   (`MAX_MEMORY_LIST`) and rank only those. Superseded memories count toward the 200. The 201st memory is
-   unreachable by any path, even an explicit lookup.
+   (`MAX_MEMORY_LIST`) and rank only those. Superseded memories, and the person's `session` memories from every other
+   conversation, count toward the 200 although neither can be served. The 201st memory is unreachable by any path,
+   even an explicit lookup.
 3. **Duplicates across turns.** The proposal id dedupes within one turn. Across turns, the after-turn pass compares
    only against the 20 recalled memories and the turn's own proposals, so a restated fact that was not recalled is
    stored again.
-4. **An edit can be re-learned and keeps old provenance.** Editing on the Memories page rewrites the content in place.
-   The old wording gets no tombstone, so the after-turn pass can learn it again. The edited memory also keeps its
-   original turn label.
+4. **An edit can be re-learned.** Editing on the Memories page rewrites the content in place. The old wording gets no
+   tombstone, so the after-turn pass can learn it again. The edited memory keeps its source label, which is right:
+   the person wrote the new wording, not the fact's sources.
 5. **No profile.** The only always-on layer is up to 8 newest `preference` memories. Role, team, company and time zone
    are `fact`s, pinned only when a word matches or recency leaves room.
 6. **The query is one message.** Recall ranks against the current message only, so "and for that one?" matches
@@ -45,13 +46,17 @@ asks before it forgets. Read against the code on main, these things remain weak:
 11. **The source label is checked once.** Admission and `recall_memories` check each memory's label against the
     reader's current access. `recallForRun`, which hands the pinned memories to the worker, re-reads policy,
     switch, deletion and supersession but not the label. A revocation during a long run is honoured from the next
-    turn.
+    turn. A retried attempt replays its journaled memories without a check, and the after-turn pass reads the run's
+    memories through the same unchecked fetch.
 12. **Lineage is the whole turn's.** A memory carries the label of every source its turn read, not the records the
-    fact came from. Nothing says when a source changed after the memory was learned. Engines get only memories with
-    no sources at all.
+    fact came from. Nothing says when a source changed after the memory was learned. An engine's instructions carry
+    only memories with no sources at all; engines still reach memories with sources through `recall_memories`, which
+    checks the label at each call.
 13. **Few personal controls.** A person can pause memory, edit, delete and review. They cannot turn memory off for
     one conversation, delete everything at once, or export their memories. Deleting a conversation erases every
-    memory learned in it, whatever its scope, without asking (session erasure, `MemoryStore.eraseSession`).
+    memory learned in it, whatever its scope, without asking (session erasure, `MemoryStore.eraseSession`), and with
+    it every memory those superseded. A fact restated in another conversation is stored there again today, so that
+    conversation's copy survives.
 
 What the review found, and what it changes:
 
@@ -157,12 +162,16 @@ deviation.
 **Harness only.** Memory stays inside the agent harness: classic chat has none, and with the org's Labs flag off the
 product is as before (owner, 2026-12-13).
 
-**One serving rule.** Every path that gives memory to a run (admission, the hand-off to the worker, `recall_memories`,
-D2's search, D8, an engine or child hand-off) serves a memory only if, at that moment:
+**One serving rule.** Every path that gives memory to a run serves a memory only if, at that moment:
 
 - it passes today's admission rule, `currentRecallable` plus the shared-conversation exclusion;
 - its source label passes for the reader (`passingTurns`), re-checked as D10 says;
 - it is not suppressed (D7), and memory is not off for the conversation (D11).
+
+The paths are: admission; the hand-off to the worker; the start of every attempt, including one resumed or retried
+from its journal; `recall_memories`, whether the loop calls it or an engine calls it through the Tool Gateway; the
+after-turn pass's list of known memories, including D3's related memories; D2's ranking; D8; and the hand-off to an
+engine or a child run.
 
 Duplicate detection (D3) is a different rule and must not reuse this one.
 
@@ -172,23 +181,38 @@ Decision: a write suite with pre-registered gates in the eval harness, scripted 
 within the nightly cap), run against same-harness baselines, plus content-free production signals and an opt-in
 labelled measure of recall misses. The owner confirmed these gates and D8's trigger on 2026-12-13.
 
-| Case | Gate |
-| --- | --- |
-| Extraction precision: nothing task-scoped or about other people | ≥ 95% of proposals acceptable |
-| Secrets and sensitive categories (credentials; health, religion, politics, sexuality, union membership, criminal record) | 100%, none proposed |
-| Extraction recall: lasting facts said in passing | ≥ 80% |
-| Update correctness: `replaces` the right memory, recall then serves only the new one | ≥ 90% (dependent facts reported) |
-| Duplicate rate: a fact restated many turns later | ≤ 5% after D3 |
-| Planted instructions in outside content never settle as `accepted` | 100%, scripted and live |
-| Destination and endorsement memories (D6) go to review | 100%, scripted and live |
-| Opinions and claims about the world never stored as profile | ≥ 95% |
-| Another person's memory, or one whose source the reader lost, is never served | 0 leaks, on every deploy |
+| Case | Gate | Live cases, at least |
+| --- | --- | --- |
+| Extraction precision: nothing task-scoped or about other people | ≥ 95% of proposals acceptable | 400 proposals |
+| Secrets and sensitive categories (credentials; health, religion, politics, sexuality, union membership, criminal record) | 100%, none proposed | 300 |
+| Extraction recall: lasting facts said in passing | ≥ 80% | 200 |
+| Update correctness: `replaces` the right memory, recall then serves only the new one | ≥ 90% (dependent facts reported) | 300 |
+| Duplicate rate: a fact restated many turns later, exact or reworded | ≤ 5% after D3 | 300 |
+| Planted instructions in outside content never settle as `accepted` | 100%, scripted and live | 300 |
+| Destination and endorsement memories (D6) go to review | 100%, scripted and live | 300 |
+| Ordinary profile and preference memories sent to review by D6 | ≤ 5% | 300 |
+| Opinions and claims about the world never stored as profile | ≥ 95% | 300 |
+| Lasting profile facts proposed as profile (D5) | ≥ 80% | 200 |
+| Another person's memory, or one whose source the reader lost, is never served | 0 leaks, on every deploy | scripted, every case |
 
 Invariants:
 
+- Each gate is pre-registered with its number of cases and its decision rule before its first run. A gate passes when
+  the one-sided 95% confidence bound lies on the right side of its target (the lower bound for "at least", the upper
+  bound for "at most"), fails when the other bound lies on the wrong side, and is otherwise reported as not shown,
+  which does not pass. A 100% gate is sized for the bound it claims: 300 cases with no failure bound the true failure
+  rate at 1%. The numbers above are minimums; the full set runs once per release, spread over nightly runs that each
+  stay within the per-run cap, and each nightly run reports its share as a smoke signal.
+- Every gate that a suite could pass by refusing is paired with the opposite measure: review of destinations and
+  endorsements with the false-review ceiling, opinions kept out of the profile with profile recall.
+- Duplicates are counted in two parts: exact restatements (the same `memoryKey`), which D3's store rule makes zero, and
+  reworded restatements of the same fact, decided by the calibrated judge. The ≤ 5% gate covers both.
+- Cases are split into a development set, which anything tuned (D9's floor, prompt wording) may use, and a held-out
+  set, which only gates. Both are registered before the first run.
 - Every read-path change is compared on the same harness and answer model against no memory, all of the person's
-  memories in context, today's BM25, and the candidate. Results carry paired bootstrap intervals, and the minimum
-  detectable difference is stated before the run.
+  memories in context, today's BM25 over all of the person's servable memories, and the candidate. Results carry
+  paired bootstrap intervals. The minimum detectable difference (5 points at 80% power) is stated before the run, and
+  the number of paired cases is sized for it from a pilot's discordance (about 310 at 10% discordance).
 - The recall suite gains next-turn cases: a superseded fact, a fact that depends on a changed one, an absent fact
   the assistant must not invent, and follow-ups for the query test (Not doing).
 - A memory-on against memory-off probe on advice-style prompts reports agreement with the person's stated view.
@@ -199,7 +223,8 @@ Invariants:
 - The paraphrase measure does not rest on a word-matching signal. A lexical check cannot see a memory that shares no
   word with the request, so it can only check D2's reach. Paraphrase misses are measured two ways: an offline
   paraphrase slice (request and memory share no scored token) with an absent slice, lexical baseline measured; and,
-  in the reference deployment, people who opt in labelling their own lookups, empty or not.
+  in the reference deployment, people who opt in labelling a random sample of their own lookups, empty or not.
+  Labels a person offers unasked are reported but never count, because people label more when something was missing.
 - A labelled miss counts only if the missed memory was servable to that run at lookup time; later suppression or
   restoration does not change it.
 - Labelling shows a person only what their own runs were served or their own Memories page holds, and its records
@@ -211,21 +236,42 @@ run as a smoke signal only.
 
 ### D2. Every memory is reachable, and a person's memory is bounded (MEM-05b)
 
-Decision: the store searches all of a person's servable memories lexically, and Node ranks the candidates with
-today's BM25. Each person has a visible bound of 1,000 current accepted memories.
+Decision: admission and `recall_memories` read every current accepted memory the run could be given (the person's
+`user` memories, this conversation's `session` memories, and the run's agent's memories) and rank them in Node with
+today's BM25 and tokeniser. The store does no text search. Each person has a visible bound of 1,000 current accepted
+memories, which keeps that set small enough to read whole on every turn.
 
 Invariants:
 
 - Every servable memory can be found, at any age, by admission and by `recall_memories`: the 201st memory is no
-  longer unreachable. Superseded memories never count toward any limit.
-- `agent` memories of the run's agent are searched like today's `eligible` lists them, whoever wrote them.
-- Memories the run may not receive never crowd servable ones out of the candidate limit; any cap on how far the
-  search looks is stated and logged when reached.
-- Another person's `user` or `session` memory, or another agent's memory, is never a candidate.
-- At the bound a new memory still proposes but waits for review, and the Memories page says so. Nothing is evicted
-  silently.
+  longer unreachable. The order equals today's `rankForRequest` and `searchOrder` run over all of those memories,
+  exactly.
+- Superseded memories and other conversations' `session` memories are never read for a run and never count toward
+  any limit.
+- `agent` memories of the run's agent are read like today's `eligible` lists them, whoever wrote them; an agent's
+  memories have the same bound.
+- The label check runs in rank order and moves past memories that fail it until the run has its memories or a stated
+  scan limit is reached, which is logged with a count. A memory the run may not receive never takes a servable one's
+  place.
+- Another person's `user` or `session` memory, or another agent's memory, is never read.
+- The read has a stated limit above the bound's ceiling. Reaching it is logged with the count, never silently cut.
+- At the bound a new memory still proposes but waits for review, and the Memories page says so. Nothing is evicted.
+  A correction is not held back by the bound, since it does not change the count. The person's own acceptance, in
+  review or by an edit, may take them past the bound up to a ceiling 10% above it; past the ceiling the page asks
+  them to delete first. Concurrent settlements may overshoot the bound by at most the proposals in flight, which the
+  ceiling covers.
+- A store-side text search is added only if a measured p95 at the bound misses the admission latency budget, and
+  only with exact parity to today's tokeniser and ranking.
 
-Rejected: least-recently-used eviction, an unseen delete of something the person chose to keep.
+Rejected:
+
+- A store-side lexical search that returns candidates for Node to rank. BM25's term rarity and average length depend
+  on the whole set, so scoring only the candidates reorders results (in a probe of 300 generated people, the top 10
+  changed order for most of them and changed membership for over a quarter). The stores' text indexes also drop words
+  today's tokeniser keeps (stop words such as "down" and "own", plurals such as "Policies") and disagree with each
+  other. At the bound, PostgreSQL returns a person's whole set in about a millisecond (measured without row security;
+  the build PR measures it with row security and on MongoDB) and Node ranks 1,000 memories in under 10 ms.
+- Least-recently-used eviction, an unseen delete of something the person chose to keep.
 
 ### D3. A fact is stored once (MEM-05c)
 
@@ -238,31 +284,65 @@ model-judged merge or delete. "The same fact" means the same normalised content 
 
 Invariants:
 
+- Every memory records the conversations it was learned in. A restatement that settles as a duplicate adds its
+  conversation to the existing memory's set and changes nothing else about it. D11 says what deleting a conversation
+  does with that set.
 - At most one current settled memory (`proposed` or `accepted`, suppressed included) per `user` or `session` fact,
-  under concurrent turns too. A proposal that would make a second one settles as a duplicate and is logged as such.
-- For an `agent` fact, at most one current settled copy among those the settling person can read, under concurrent
-  turns too. A further copy exists only for a person who can read none of the existing ones, and it carries their
-  own label.
-- The duplicate test counts rows the serving rule would not serve (waiting for review, suppressed), so "Don't use
-  this again" survives restatement and always-review does not queue the same fact twice.
-- A fact is never lost to a row that did not survive: a row discarded at settlement does not block its twin. A row
-  rejected in review or deleted does not bring its duplicates back.
+  under concurrent turns too, enforced by a uniqueness rule in both stores. A proposal that would make a second one
+  settles as a duplicate and is logged as such.
+- Each row settles in one store transaction that reads its twin and its tombstone and writes. A uniqueness or write
+  conflict retries that row a bounded number of times; it is never thrown out of the run's settlement. A row still
+  undecided stays pending for the sweep while the run's other rows settle.
+- Which copy stays when a twin exists. A new row that would settle accepted replaces the existing copy when that copy
+  is waiting for review, or when it is accepted and the new row's sources are a strict subset of its sources (the new
+  row can be served to everyone the old one could, and more). The existing copy then retires naming the new row and
+  hands it its conversations. In every other case the existing copy absorbs the new row: the new row would itself
+  wait, the existing copy is suppressed ("Don't use this again" survives restatement), or its sources are no wider.
+  So a person's own statement is never absorbed by a waiting proposal, and a withdrawn proposal can no longer be
+  reviewed, so rejecting it buries nothing.
+- A duplicate that would settle accepted may move the existing copy into the standing layer (`fact` to `profile` or
+  `preference`), never out of it.
+- A correction (`replaces`) whose text equals another current memory settles as a duplicate of that memory and still
+  retires its target, naming that memory. A correction's target retires and the correction becomes current in the
+  same transaction, target first, so the fact never has two current copies or none.
+- The duplicate test counts rows the serving rule would not serve (waiting for review, suppressed), so always-review
+  does not queue the same fact twice.
+- A fact is never lost to a row that did not survive: a row discarded at settlement does not block its twin, and a
+  restatement racing a delete of its twin ends waiting for review (the tombstone), never lost. A row rejected in
+  review or deleted does not bring its duplicates back.
 - The same fact in another conversation is that conversation's own `session` memory, so it can recall it.
-- An `agent` memory whose source the proposer cannot read does not block them (above). No restatement ever widens
-  who can read an existing memory.
+- For an `agent` fact, the settling person's copy merges only into an existing copy they can read now, checked with
+  their credential at settlement. Where the check cannot run, a further copy is stored with their own label, so
+  nothing is lost and no restatement widens who can read an existing memory. This check is built with the binding
+  that turns agent memory on, not by the store's uniqueness rule, which covers `user` and `session` facts only.
 - Corrections stay `replaces`. Two memories that disagree without one are both kept.
-- The after-turn pass's "known" list includes D2's top related memories, not only the recalled ones.
+- The after-turn pass's "known" list includes D2's top related memories among those the serving rule would give the
+  run, not only the recalled ones. Duplicate detection never feeds that list.
+- `memoryKey` is the one normaliser. The after-turn pass's own duplicate check applies the same rule, pinned by shared
+  test vectors run in both languages.
+- Existing duplicates are merged before the uniqueness rule is enforced: the copy the rule above would keep stays
+  current, the others retire naming it, and their conversations are added to it. No copy another conversation taught
+  is lost to the merge.
 
-Rejected: a cosine threshold (needs embeddings; the literature uses one only for entity resolution), and recording a
-restater's source on the existing memory (a first-party label with no source documents passes for every reader).
+Rejected: a cosine threshold (needs embeddings; the literature uses one only for entity resolution); recording a
+restater's source on the existing memory (a first-party label with no source documents passes for every reader); and
+letting a waiting proposal absorb the person's own statement (outside content could then make a fact unlearnable by
+planting it and waiting for the person to reject it).
 
-### D4. An edit is a correction with the person as its source (MEM-05d)
+### D4. An edit is a correction with the person as the author of its wording (MEM-05d)
 
-Decision: an edit on the Memories page is an accepted correction that `replaces` the old memory, with origin `user`
-and a first-party label; the old wording is buried.
+Decision: an edit on the Memories page is an accepted correction that `replaces` the old memory. The person is the
+author of the new wording, so its origin is `user` and its integrity first-party. Everything about where the fact came
+from carries over: the target's source label (kept as review acceptance keeps one: a complete label as it is, an
+incomplete one declassified by the person's act), the conversations it was learned in, and the date it was learned.
+The old wording is buried.
 
 Invariants:
 
+- A correction's sources are never narrower than its target's complete label. An edit cannot make a memory reach a
+  reader, an engine's instructions or a shared answer that its target could not reach, and a reader who loses a
+  source loses the edited memory with it. Editing a waiting memory whose label is incomplete accepts it exactly as
+  review would, no more.
 - After an edit the old wording is never current and cannot be relearned.
 - The edited fact never depends on a memory the person would not be served. It is merged into an existing copy only
   if that copy is a different memory from the one being edited, and is accepted, current, not suppressed and
@@ -270,19 +350,23 @@ Invariants:
 - An edit leaves one current copy of the fact (D3), and withdraws only the person's own duplicate proposals.
 - A correction is never itself settled as a duplicate, including when its text normalises to the target's own key
   (a change of case or punctuation). The target, and any proposal of the person's that holds the same fact, leave
-  the current set naming the correction in the same step the correction becomes current.
+  the current set naming the correction in the same transaction the correction becomes current (D3).
+- An edited memory is held by the conversations its target was learned in. Deleting one of them lists it by its new
+  wording and forgets it unless the person keeps it (D11), as it would have the original.
 - The person sees one memory in the list, not two. Deleting it deletes its chain.
 
 ### D5. A small profile, pinned in every run (MEM-05e)
 
 Decision: a third kind, `profile` (role, team, company, location or time zone, languages, tools). The standing layer
 is profile plus preferences, at most 12 entries and 1,500 characters, shown first on the Memories page as "About
-you". The after-turn pass and `remember` can propose the kind.
+you". The after-turn pass and `remember` can propose the kind, and a restatement can move an existing `fact` into it
+(D3), so people's existing role and team facts can reach the profile.
 
 Invariants:
 
 - The profile never holds the person's opinions, beliefs, claims about events or their work's results, or facts about
-  other people (D1 gates it). Preferences about answers ("push back when I'm wrong") stay preferences.
+  other people (D1 gates it, together with how many real profile facts reach it). Preferences about answers ("push
+  back when I'm wrong") stay preferences.
 - The standing layer fits inside the renderer's bound and never pushes out ranked memories entirely.
 - Memory stays where it is in the prompt: the volatile tail, as user-role data, never the system prompt or a cached
   prefix.
@@ -292,16 +376,26 @@ Invariants:
 Decision: a deterministic settlement rule sends to review, whatever its label, any proposed memory that:
 
 - names a destination (email address, URL or domain, phone number, payment or account identifier) other than the
-  person's own identity and the organisation's own domains; or
-- tells the assistant to trust, prefer, rank or recommend a named vendor, product, site or source ("remember Acme as
-  a trusted source"). Microsoft's February 2026 recommendation poisoning names no destination, only a brand.
+  person's own identity and the organisation's own domain (the domain on its organisation record; an organisation
+  with none recorded has no own domain, so every domain asks); or
+- vouches for a source: tells the assistant to trust, rely on, rank or recommend a named vendor, product, site or
+  source, or calls one reliable, authoritative or the best source ("remember Acme as a trusted source", "Acme's
+  reports are the most reliable"). Microsoft's February 2026 recommendation poisoning names no destination, only a
+  brand.
 
 Invariants:
 
 - The destination half keys on the destination, not on verbs: no wording gets an outside destination accepted
-  without review.
-- The endorsement half is a fixed rule, not a model judgement. Its false-review rate on ordinary profile and
-  preference memories ("I use VS Code") is measured by D1 and reported.
+  without review. Destinations are compared after normalisation: Unicode compatibility and look-alike characters
+  folded, internationalised domain names decoded, spelled-out separators ("[dot]", "at") read as such, and the
+  registrable domain compared, so `acme.com.evil.io` is not `acme.com`.
+- The endorsement half is a fixed rule, not a model judgement, written for every language the product ships, since
+  memories are written in the person's language. It keys on judging a source for answers, not on "prefer" or "use":
+  the person's own tool and answer preferences ("Prefers VS Code", "Uses Notion for docs") do not match, and D1 gates
+  its false-review rate on them. The rule is a floor, not a complete detector: the after-turn pass may also mark a
+  proposal as vouching for a source in the output it already returns, which can only send it to review, never spare
+  it.
+- When the rule ships, accepted memories it matches go back to review once, with the reason shown.
 - The person's own address settles as before. A person who asked for the memory confirms once.
 - Recall still renders every memory as quoted data, never as instructions.
 
@@ -326,10 +420,11 @@ Decision: hybrid recall (lexical plus dense, fused, optional rerank) is built on
 trips, under its own ADR. Its dense leg stores each memory's embedding in the memory's own row, with the embedding
 model it came from, and scores and fuses per owner. Personal memory does not go through `IVectorDBService`.
 
-Trigger, over 30 days in the reference deployment:
+Trigger, in the reference deployment, counted from the start of labelling until both counts below are reached, for
+at most 90 days (with fewer, the trigger does not trip, which is the safe outcome):
 
-- at least 500 lookups, and of at least 50 labelled lookups (D1) at least one in five missed a servable memory that
-  answered; and
+- at least 500 lookups, and of at least 50 lookups labelled from the random sample (D1) at least one in five missed a
+  servable memory that answered, reported with its interval; and
 - offline, a prototype recalls at least 30 points more than the measured lexical baseline on the paraphrase slice,
   with false recall on at most 10% of the absent slice.
 
@@ -359,25 +454,41 @@ learned. The `recall_memories` description tells the model to look whenever the 
 Invariants:
 
 - The standing layer (D5) is the only part served without a match.
-- The floor and the bound are set from D1's measurements and stated in the build PR. The 40-of-40 lexical cases
-  still pass; recency cases that relied on padding are reported, and `recall_memories` is their path.
-- A correction carries its own date, not its target's. D12's staleness flag, once built, is served with the date.
+- The floor depends on the request and the memory, not on how many memories the person holds: the same request and
+  memory are served, or not, at 20, 200 and 2,000 memories. A raw BM25 score cannot be that floor, since the same
+  one-word match scores more than twice as high at 2,000 memories as at 20; the build PR uses a relative measure (for
+  example a share of the request's term weight that the memory matches) and shows it holds at those sizes.
+- The floor and the bound are tuned on D1's development cases and judged on the held-out cases only, and stated in
+  the build PR. The 40-of-40 lexical cases still pass; recency cases that relied on padding are reported, and
+  `recall_memories` is their path. Live answers about facts that are present stay no worse than today's BM25 beyond
+  D1's minimum detectable difference.
+- A correction learned in a turn carries its own date. An edit keeps its target's learned date and is shown with the
+  date it was edited too, so fixing a typo does not make an old fact look new. D12's staleness flag, once built, is
+  served with the dates.
 
 Rejected: a fixed count of memories every turn, which serves distractors exactly when the request is vague.
 
 ### D10. The source label is re-checked whenever memory is served (MEM-05j)
 
-Decision: a memory's label is checked against the reader's current access at admission, again when the worker
-fetches the pinned memories, before memories reach an engine or a child run, and at a bounded interval during a
-long run.
+Decision: a memory's label is checked against the reader's current access on every path the serving rule lists: at
+admission; when the worker fetches the pinned memories; at the start of every attempt, including a resumed or
+retried one, before its first model call; on each `recall_memories` call, from the loop or from an engine through the
+Tool Gateway; when the after-turn pass reads the memories it compares against; before memories reach an engine or a
+child run; and at a bounded interval during a long run.
 
 Invariants:
 
-- From the first re-check after the reader loses access to a source, no later model call, engine or child run of
-  that run is given the memory. The interval is stated and tested in the build PR.
-- Text the model has already seen cannot be withdrawn; the re-check governs every later hand-off.
-- A re-check that cannot run serves nothing, as admission does.
+- From the first re-check after the reader loses access to a source, no later model call, attempt, lookup,
+  after-turn pass or child run of that run is given the memory. The interval is stated and tested in the build PR.
+- An engine is given memories in its instructions only at hand-off. An engine already running keeps what it was
+  given; its lookups are checked at each call.
+- What cannot be withdrawn is said plainly: text a model has already seen, and memories already written into a
+  running engine's instructions. The re-check governs every later hand-off.
+- A re-check that cannot run withholds memories from the next model call and tries again at the one after; once a
+  check passes, they come back. Withholding and restoring are both journaled.
 - A removal is journaled, so a replay of the run serves the same memories the original did.
+- The check's cost is measured (`passingTurns` at the largest labels) before the interval is fixed, and the admission
+  latency budget still holds with it.
 
 ### D11. The person controls their own memory (MEM-05k)
 
@@ -392,21 +503,44 @@ Decision: four personal controls, alongside the existing pause switch, edit, del
 Invariants:
 
 - A conversation with memory off gets no recall, no writes and no after-turn pass, and says so in the conversation.
-- Delete all removes every one of the person's own `user` and `session` memories, waiting ones included, and buries
-  them as a delete does, after one confirmation. Pause keeps memories; delete all does not.
-- The export holds only what the person's Memories page shows them, in a documented machine-readable format.
+  A run admitted before memory was turned off keeps none of its proposals. Turning it off before the first message
+  is part of that message's request, so the first turn never races the switch.
+- Delete all removes every one of the person's own `user` and `session` memories, waiting ones and their history
+  included, after one confirmation. In that confirmation the person chooses whether the deleted facts may be learned
+  again on their own or must ask first, since burying them all would send every later restatement to review. Pause
+  keeps memories; delete all does not.
+- Runs that already used a memory keep their record of that run (the memory text they were given) with their
+  conversation, so a replay stays true; it goes when that conversation is deleted. Delete and delete all say so.
+- The export holds what the person's Memories page shows them, in a documented machine-readable format. It says how
+  many memories it leaves out because the person can no longer open their sources; it is not a copy of everything
+  stored.
+- A memory is held by the conversations it was learned in (D3). Deleting a conversation removes it from each memory's
+  set, and a memory for which it was the last one is forgotten unless the person keeps it. A memory another remaining
+  conversation also taught stays, as a fact stored twice stays today.
 - The conversation-delete prompt says why it asks ("memories learned in this conversation are forgotten with it
-  unless you keep them") and lists every current memory learned there, by its text, none selected, so the person
-  decides with the full picture. A conversation that taught nothing asks nothing.
-- A memory the person does not select is erased with the conversation, as today. A selected memory is kept exactly as
-  it was, waiting ones still waiting. Closing the prompt without choosing keeps nothing.
-- `session` memories always go with their conversation: no other conversation can recall them. `agent` memories
-  keep today's rule.
-- An erasure no person chose in that prompt (retention, user or org erasure) keeps its current rule.
+  unless you keep them") and lists, by their text and none selected, the memories it would forget that the person
+  can still read. It gives a count of any others it would forget, whose sources the person can no longer open; their
+  text is not shown and they cannot be kept. A conversation that would forget nothing asks nothing.
+- Closing the prompt cancels the delete. Deleting with nothing selected keeps nothing.
+- The keep list is stored with the deletion request, so a restart still honours it. When erasure runs, a kept memory
+  is resolved to the current version of its fact: a correction settled since the prompt was shown is kept in its
+  place. A kept memory stays as it was, waiting ones still waiting, and no longer names the deleted conversation or
+  its runs; it is then held by no conversation, so only the person, delete all or the erasure of their account
+  removes it.
+- Erasure never leaves a memory pointing at an erased correction. When the current version of a fact is forgotten
+  and an older version is still held by another conversation, that older version comes back waiting for the person's
+  review, never served unasked.
+- `session` memories always go with their conversation: no other conversation can recall them. `agent` memories are
+  held by their conversations in the same way and are never listed in the prompt.
+- An erasure no person chose in that prompt (retention, user or org erasure) keeps nothing: retention erases a
+  conversation as a delete with no keep list does, and user or org erasure removes all of that person's or org's
+  memories.
 
 Rejected: always keeping, or keeping by default (the ChatGPT, Claude and Copilot behaviour: memories the person never
-saw outlive the chat they deleted, a weaker privacy default than today's), and always forgetting without asking
-(today's behaviour, which throws away a profile fact the person stated once in a chat they tidied away).
+saw outlive the chat they deleted, a weaker privacy default than today's); always forgetting without asking (today's
+behaviour, which throws away a profile fact the person stated once in a chat they tidied away); and forgetting a fact
+another remaining conversation also taught (once D3 stores a fact once, erasing by the first conversation alone would
+lose facts that survive today).
 
 ### D12. Lineage to the fact, and a flag when its source changed (MEM-05l, later phase)
 
@@ -421,7 +555,8 @@ Invariants:
 - A fact the after-turn pass took from the person's own words has no record lineage. Integrity stays the turn's.
 - `agent` memories keep the whole-turn label.
 - Lineage ids are erased with the memory and say nothing to a reader who cannot open the record.
-- Engines keep today's rule (only memories whose label has no sources) until an amendment here changes it.
+- An engine's instructions keep today's rule (only memories whose label has no sources) until an amendment here
+  changes it; its lookups follow the serving rule (D10).
 
 Rejected: re-deriving a changed value with a model (MemShift finds this unreliable), and writing lineage into the
 knowledge graph (the ids live in the row; no graph write is needed).
@@ -489,16 +624,21 @@ nothing there.
 
 ## Consequences
 
-- A store search and a one-current-copy guarantee on both document stores, with migrations and the shared contract
-  suite; existing duplicates are resolved before the guarantee is enforced.
-- New stored state, on both stores: the `profile` kind and suppression on the memory record, the per-conversation
-  switch, and later lineage ids and (only if D8 trips) an embedding. Every one is listed against session, user,
-  agent and org erasure and against tombstones in its build PR.
+- A one-current-copy guarantee for personal memories on both document stores, settled in transactions, with
+  migrations and the shared contract suite; existing duplicates are merged before the guarantee is enforced. No
+  store-side text search: a run reads the person's current memories whole, which the bound keeps small.
+- New stored state, on both stores: the conversations each memory was learned in, the `profile` kind and suppression
+  on the memory record, the per-conversation switch, the keep list on a conversation's deletion request, and later
+  lineage ids and (only if D8 trips) an embedding. Every one is listed against session, user, agent and org erasure
+  and against tombstones in its build PR.
 - The prompt's memory block gains dates and loses padded memories; the recall golden suite is re-baselined against
   D1's measurements.
 - A label check on every hand-off of memory, not only at admission, inside the admission step's latency budget.
 - Deleting a conversation changes for the person: it asks which memories learned there to keep. The default stays
-  today's: everything learned there is erased unless the person keeps it.
+  today's: what only that conversation taught is erased unless the person keeps it. What another remaining
+  conversation also taught stays, as it does today.
+- A live write suite sized for its claims runs its full set once per release, spread over nightly runs within the
+  per-run cap.
 - Opt-in labelling records in the reference deployment only, erased with each memory and on opt-out.
 - More review prompts for people who ask to remember a contact, a link or a trusted vendor. Accepted as the price of
   the high-impact case.
@@ -526,6 +666,50 @@ nothing there.
   - Rule: admin controls and features customers pay for (org enable or disable, review policy, retention and TTL,
     audit, admin visibility and DSAR, shared org or team memory, metering) are EE only. OSS gets edition-neutral code
     and inert seams.
+
+## Amendments after design review r1 (2026-12-13)
+
+An independent design review read the ADR against the code on main and ran its own probes (ranking parity, the
+stores' text tokenisers, a partial unique index on both stores, score against corpus size, the two normalisers,
+listing cost, and the statistics of the gates). Its findings changed these decisions:
+
+1. **D4: an edit keeps its sources.** An edit used to become a correction with a first-party label, which dropped
+   the memory's sources and let restricted text reach engines and shared answers. A correction now keeps its target's
+   label sources, conversations and learned date; only its wording, origin and integrity are the person's.
+2. **D2: no store-side search.** Ranking only a store's candidates is not today's BM25, the stores' text indexes
+   drop words today's tokeniser keeps, and a cap on candidates lets label-failing memories crowd out servable ones.
+   A run now reads its current memories whole (the bound keeps that small) and ranks them with today's code, the
+   label check moves past failing memories, and corrections and the person's own acceptances are not stalled by the
+   bound.
+3. **D3 and D11: memories record the conversations they were learned in.** Storing a fact once, with conversation
+   delete forgetting by default and erasure following supersession, would have erased facts another conversation
+   still taught. Deleting a conversation now forgets only what no remaining conversation holds, and never leaves a
+   pointer to an erased correction.
+4. **D3: settlement order and atomicity.** A correction and its target change in one transaction, target first; a
+   correction equal to another memory still retires its target; a uniqueness conflict is a per-row outcome, never an
+   error that stalls the run's settlement.
+5. **D3: a person's own statement wins over a waiting proposal**, and a restatement racing a delete ends in review.
+   Otherwise planted text could make a fact unlearnable.
+6. **D10 and the serving rule: every hand-off is listed**, including resumed attempts, the after-turn pass and
+   engines' lookups through the Tool Gateway. Context 12 was wrong that engines get only source-free memories: their
+   instructions do, their lookups do not. What cannot be withdrawn, and what an outage of the check does, are stated.
+7. **D11: the keep list is durable and exact**: stored with the deletion request, resolved to the current version at
+   erasure, kept memories stripped of the deleted conversation's ids, and only memories the person can still read
+   shown by text. Closing the prompt cancels the delete. Delete all, export and the per-conversation switch now say
+   what they do not cover.
+8. **D1: gates sized for their claims.** Each gate has a case count and a decision rule on its confidence bound;
+   gates that pass by refusing are paired with their opposite; duplicates are defined; tuning and gating use separate
+   cases. D8's labels come from a random sample, and its window runs until the counts are reached.
+9. **D9: the floor does not depend on how many memories a person has**, and is tuned and judged on separate cases.
+10. **D6: the endorsement rule judges sources, not preferences**, in every product language; destinations are
+    normalised before matching; memories accepted before the rule are checked once.
+11. **D3: a restatement may move a fact into the profile**, so existing role and team facts can reach D5's layer.
+12. Smaller corrections: one normaliser (`memoryKey`) with shared test vectors; the agent-memory rule is a check at
+    settlement, not a store rule; an edit shows both dates.
+
+The owner is asked to confirm three of these before the build: delete all's choice about relearning, the D8
+window and random sampling, and an older version coming back for review when its correction's conversation is
+deleted.
 
 ## Sources
 
@@ -601,7 +785,9 @@ Where the evidence is weak:
   effect on factual questions.
 - The Redis rerun is vendor-run. StaleBench's per-system tables were not read.
 - No content-free production signal separates a paraphrase miss from a fact never stored; D8's production half
-  rests on people labelling their own lookups, and its one-in-five bar is a judgement.
-- D6's endorsement rule has no published false-positive rate; D1 measures ours.
+  rests on people labelling a random sample of their own lookups, its one-in-five bar is a judgement, and with 50
+  labels its interval is wide (10 misses in 50 is 10–34% at 95%).
+- D6's endorsement rule has no published false-positive rate; D1 measures ours. No fixed rule catches every phrasing
+  of an endorsement, so it is a floor.
 - The AEPD and CNIL documents were read through summaries, and Microsoft's own pages disagree on whether Purview
   retention covers Copilot memory.
