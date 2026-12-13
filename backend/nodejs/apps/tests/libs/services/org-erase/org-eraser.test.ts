@@ -256,6 +256,25 @@ describe('OrgEraser', () => {
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
   });
 
+  it('removes the keys of every pattern that names the org in one pass, and scans any other pattern on its own', async () => {
+    const inner = deps.redis()!;
+    const scanned: string[] = [];
+    deps.redis = () => ({
+      del: inner.del,
+      scan: (pattern: string) => {
+        scanned.push(pattern);
+        return inner.scan(pattern);
+      },
+    });
+    hooks.redisPatterns = () => ({ exact: [], scan: ['added:o1:*', 'cache:*:list'] });
+    redisKeys = ['added:o1:x', 'ns:harness:spend:{o1:run1}', 'cache:o1:list', 'cache:x:list', 'ns:pc:deleted:{o1}', 'added:o2:x'];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    // The pass over the org's keys, the pattern without the org, and the zero check.
+    expect(scanned).to.deep.equal(['*o1*', 'cache:*:list', '*o1*']);
+    expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'added:o2:x']);
+  });
+
   it('retained models are kept', async () => {
     hooks.retainedKinds = () => new Set(['Payment']);
     answer({ state: 'done' });
