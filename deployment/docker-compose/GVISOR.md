@@ -67,8 +67,9 @@ gVisor's gofer; measure the I/O cost with the PF-09 variant first).
 ```bash
 ARCH=$(uname -m)
 URL=https://storage.googleapis.com/gvisor/releases/release/20261130/${ARCH}   # 20261130 or later, never "latest" unchecked
-wget ${URL}/runsc ${URL}/runsc.sha512 ${URL}/containerd-shim-runsc-v1 ${URL}/containerd-shim-runsc-v1.sha512
-sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512
+wget ${URL}/gvisor.tar.bz2 ${URL}/gvisor.tar.bz2.sha512
+sha512sum -c gvisor.tar.bz2.sha512
+tar -xjf gvisor.tar.bz2 runsc containerd-shim-runsc-v1
 chmod a+rx runsc containerd-shim-runsc-v1
 sudo mv runsc containerd-shim-runsc-v1 /usr/local/bin
 sudo /usr/local/bin/runsc install -- --oci-seccomp   # adds "runsc" to /etc/docker/daemon.json

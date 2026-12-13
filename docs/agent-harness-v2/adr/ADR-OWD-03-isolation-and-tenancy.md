@@ -24,8 +24,8 @@ Audited at `959c3bda72`. Decision rows: the v2 architecture report D9; the imple
 
 ### On gVisor (R31-GVISO, 2026-11-12)
 
-The host had `runsc` release-20261109.0 (systrap, cgroup v2), a release the December 2026 escape chain affects (see
-"gVisor release floor" below); the engine floor now refuses it. The escape, exhaustion and internal-reach probes run on
+The host had `runsc` (systrap, cgroup v2) at a release the December 2026 escape chain affects (see "gVisor release
+floor" below); the engine floor now refuses it. The escape, exhaustion and internal-reach probes run on
 both runtimes (`test_sec_iso_escape_docker`, `test_sec_iso_exhaustion_docker`, `test_egress_security_docker`) and
 assert the security property, not one runtime's errno. What the gVisor run changed in the Docker adapter:
 
@@ -152,7 +152,7 @@ in DirectFS, that escapes to host root under gVisor's default configuration. gVi
 are in its release notes: the DirectFS fix (#15597) ships in release-20261116.0 and the three systrap fixes (#18072,
 #18073, #18074) in release-20261130.0. The researchers name release-20261019.0 to release-20261109.0 as affected by
 the published chain; releases up to 20261123.2 still carry the systrap bugs. A bypass of the DirectFS fix was reported
-on 2026-12-02 and its status is not public. The runtime this ADR tested (release-20261109.0) is inside the range.
+on 2026-12-02 and its status is not public. The runtime this ADR tested is inside the range.
 
 **Root cause in our design.** The floor was a runtime kind: any daemon that registered `runsc` met it, whatever its
 release, and the installer only warned about a `runsc` it had not installed. Raising one number would leave the next
@@ -185,7 +185,7 @@ advisory to the same gap.
 **Residual risk.** The release is what the installer read: a `runsc` replaced by hand after the run is not seen until
 `./install.sh` runs again (a newer one is refused as stale only if it reads lower). The DirectFS bypass may be open in
 every release; `--directfs=false` is the operator's mitigation (GVISOR.md). The escape, exhaustion and reach probes of
-R31-GVISO and R32-SECCOMP ran on release-20261109.0 and have not been re-run on 20261130.0: that is the next run on a
+R31-GVISO and R32-SECCOMP ran on an affected release and have not been re-run on 20261130.0: that is the next run on a
 host with gVisor.
 
 Tests: `backend/python/tests/unit/harness_core/engines/test_gvisor_release_floor.py`,
