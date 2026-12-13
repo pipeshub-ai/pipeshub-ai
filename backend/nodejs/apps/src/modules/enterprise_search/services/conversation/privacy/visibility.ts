@@ -365,6 +365,12 @@ export interface VisibilityDeps {
    */
   labelRule(orgId: string): Promise<boolean>;
   /**
+   * Whether another person's answer whose label is missing or incomplete is hidden from a reader (the default). When
+   * not, it passes the per-record view as an answer from before labels does: shown while the reader can open every
+   * record it cited and read. An incomplete label that names someone else's personal sign-in still hides it.
+   */
+  strictLabels(orgId: string): Promise<boolean>;
+  /**
    * Of a chat's answers its sender's model would be given, the ids everyone who reads the chat sees; undefined where it
    * can't be told (a chat nobody else reads). Left out, every such answer goes as before.
    */
@@ -505,6 +511,7 @@ const defaultDeps = (): VisibilityDeps => ({
   sharedText: () => '',
   switchAt: () => Promise.resolve(undefined),
   labelRule: () => Promise.resolve(false),
+  strictLabels: () => Promise.resolve(true),
   // The edition that keeps verdicts wires one read of every chat (`ChatAccessLoader.audienceEpochs`); without it,
   // nothing is stored.
   audiences: () =>
@@ -1378,6 +1385,12 @@ const HIDDEN_BY_STATE: Record<Exclude<LabelState, 'ok'>, HiddenReason> = {
 const listOf = <T>(value: unknown): T[] =>
   Array.isArray(value) ? (value as T[]) : [];
 
+/** Whether a stored label, complete or not, names someone other than `userId` whose personal sign-in reached its run. */
+const namesOthersPersonal = (label: unknown, userId: string): boolean => {
+  const direct = isPlain(label) && isPlain(label.direct) ? label.direct : {};
+  return listOf<unknown>(direct.personal).some((p) => p !== userId);
+};
+
 /** An asker's part of a fold as the direct sources of a label of theirs, to judge as one (`Judge.direct`). */
 const asLabel = (part: AskerPart): AnswerProvenance =>
   ({
@@ -1445,6 +1458,8 @@ interface JudgeOptions {
    * to their model as it is.
    */
   forModel?: boolean;
+  /** Another person's answer whose own label is missing or incomplete passes to the per-record view (`strictLabels`). */
+  perRecordUnlabelled?: boolean;
 }
 
 /**
@@ -2442,6 +2457,15 @@ class Judge {
         : 'label_missing';
     }
     if (state !== 'ok' || !label) {
+      if (
+        !isAsker &&
+        own &&
+        this.opts.perRecordUnlabelled === true &&
+        this.opts.forModel !== true &&
+        (state === 'missing' || state === 'incomplete') &&
+        !namesOthersPersonal(row.provenance, reader.userId)
+      )
+        return 'pass';
       if (!isAsker) return HIDDEN_BY_STATE[state === 'ok' ? 'missing' : state];
       // As an earlier answer, for their own model: what it read is not confirmed, as a record whose check failed.
       return own || this.opts.forModel !== true ? 'pass' : 'sources';
@@ -4698,8 +4722,13 @@ async function judgeRows(
     )
       ? await deps.switchAt(reader.orgId).catch(() => 0)
       : undefined;
+  // A failed read of it keeps the stricter rule.
+  const perRecordUnlabelled = !(await deps
+    .strictLabels(reader.orgId)
+    .catch(() => true));
   const judge = new Judge(reader, deps, {
     switchAt,
+    perRecordUnlabelled,
     appConfig: opts.appConfig,
     usableAgents: opts.usableAgents,
     session,
@@ -4723,6 +4752,8 @@ async function judgeRows(
             digest,
             switchAt ?? null,
             rowDigest(row, judge.askerOf(row)),
+            // Kept to the end, so a verdict of the strict rule keeps its key.
+            ...(perRecordUnlabelled ? ['per_record_unlabelled'] : []),
           ]),
         });
   const stored =
@@ -5047,6 +5078,7 @@ const readOnce = (deps: VisibilityDeps): VisibilityDeps => {
       deps.audiences(orgId, chatIds),
     ),
     labelRule: onceEach((orgId: string) => deps.labelRule(orgId)),
+    strictLabels: onceEach((orgId: string) => deps.strictLabels(orgId)),
     switchAt: onceEach((orgId: string) => deps.switchAt(orgId)),
     ...(store && {
       closures: {

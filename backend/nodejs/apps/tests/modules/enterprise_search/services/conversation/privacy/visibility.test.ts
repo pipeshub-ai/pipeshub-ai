@@ -276,6 +276,66 @@ describe('the reader check: who may see an answer', () => {
     })
   })
 
+  describe('with strict labels off (group chats off), a missing or incomplete label leaves the answer to the per-record view', () => {
+    // The per-record view as before labels: an answer is shown while the reader can open every record it cited.
+    const byCited = (who: string) => async <M extends object>(rows: M[]): Promise<M[]> =>
+      rows.map((m) => {
+        const cited = ((m as { cited?: string[] }).cited ?? [])
+        return cited.every((id) => (OPENS[who] ?? []).includes(id))
+          ? m
+          : ({ ...m, answerHidden: { redacted: true, reason: 'no_access' } } as M)
+      })
+    const viewOf = async (who: string, row: ReaderRow, strict: boolean) => {
+      const w = world([row])
+      w.deps.strictLabels = async () => strict
+      const view = await readerView(reader(who), session, [row], {
+        deps: w.deps, member: true, perRecordView: byCited(who), perRecordFor: unlabelledAnswers,
+      })
+      return { row: view.rows[0] as Record<string, unknown>, verdict: view.verdicts.get(String(row._id)) }
+    }
+    const cases: Array<[string, () => ReaderRow & Record<string, unknown>]> = [
+      ['no label', () => answer('R says revenue grew.', { cited: [R] }, null)],
+      ['an incomplete label', () => answer('R says revenue grew.', { cited: [R] }, { complete: false, incomplete: ['harness_label_incomplete'] })],
+    ]
+    for (const [what, make] of cases) {
+      it(`${what}: Carol, who can open R, sees it; Bob, who cannot, does not`, async () => {
+        const carol = await viewOf(CAROL, make(), false)
+        expect(carol.row.content).to.equal('R says revenue grew.')
+        expect(carol.verdict).to.include({ verdict: 'visible', basis: 'before_labels' })
+        const bob = await viewOf(BOB, make(), false)
+        expect(bob.row.answerHidden).to.deep.include({ redacted: true })
+        expect(bob.row.content).to.not.equal('R says revenue grew.')
+      })
+
+      it(`${what}: with strict labels on (group chats on), Carol still does not see it`, async () => {
+        const carol = await viewOf(CAROL, make(), true)
+        expect(carol.verdict).to.include({ verdict: 'hidden' })
+        expect(carol.row.content).to.not.equal('R says revenue grew.')
+      })
+    }
+
+    it("an incomplete label that names Dana's personal sign-in still hides it from Carol", async () => {
+      const a = answer('From your tracker.', { cited: [R] }, { complete: false, incomplete: ['harness_label_incomplete'], direct: { personal: [DANA] } })
+      const carol = await viewOf(CAROL, a, false)
+      expect(carol.verdict).to.include({ verdict: 'hidden' })
+      expect(carol.row.content).to.not.equal('From your tracker.')
+    })
+
+    it('a stale label (text changed behind it) still hides it', async () => {
+      const a = answer('Original.', { cited: [R] }, {})
+      const carol = await viewOf(CAROL, { ...a, content: 'Changed by a write that bypassed the save.' }, false)
+      expect(carol.verdict).to.include({ verdict: 'hidden', reason: 'label_stale' })
+    })
+
+    it("Carol's model is not given it: what a turn's model reads keeps the strict rule", async () => {
+      const a = answer('R says revenue grew.', { cited: [R] }, null)
+      const w = world([a])
+      w.deps.strictLabels = async () => false
+      const rows = (await includableRows(reader(CAROL), session, [a], { deps: w.deps })) as Array<Record<string, unknown>>
+      expect(rows[0]).to.include({ content: '' })
+    })
+  })
+
   describe('every failed check hides', () => {
     it("a check that cannot answer hides Dana's answer from Carol as unchecked; Dana keeps her own, as the per-record view shows it", async () => {
       const a = answer('R says.', {}, { direct: { records: [R] } })
