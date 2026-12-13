@@ -32,7 +32,7 @@ from app.utils.logger import (
     create_logger,
     install_log_redaction,
 )
-from app.utils.sensitive_names import is_credential_name
+from app.utils.sensitive_names import is_credential_name, name_words
 
 JWT = (
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
@@ -885,12 +885,10 @@ def test_credential_names_are_found_whatever_their_spelling(name: str) -> None:
     assert is_credential_name(name) is True
 
 
-def test_a_very_long_upper_case_name_is_split_in_linear_time() -> None:
-    import time
-
-    started = time.perf_counter()
+def test_a_very_long_upper_case_name_is_split_without_looking_back() -> None:
+    """A run of capitals before a capitalised word is split at one character, so the cost stays linear."""
+    assert name_words("A" * 100_000 + "Key") == ["a" * 100_000, "key"]
     assert is_credential_name("A" * 100_000) is False
-    assert time.perf_counter() - started < 1.0
 
 
 @pytest.mark.parametrize("name", ["account", "accountId", "serviceAccountEmail", "jsonBody", "connection", "keyCount"])

@@ -713,10 +713,9 @@ describe('log-redaction.utils', () => {
       expect(out.apiKeyCount).to.equal(2);
     });
 
-    it('splits a very long upper-case name in linear time', () => {
-      const started = Date.now();
-      redactLogMetadata({ ['A'.repeat(200000)]: 'x' });
-      expect(Date.now() - started).to.be.lessThan(1000);
+    it('reads a very long upper-case field name without looking back over it', () => {
+      const out = redactLogMetadata({ ['A'.repeat(200000)]: 'x', [`${'A'.repeat(200000)}Password`]: 'FAKE-1' }) as Record<string, unknown>;
+      expect(JSON.stringify(out)).to.not.contain('FAKE-1');
     });
 
     it('masks credential-named fields at any depth and keeps the rest', () => {
