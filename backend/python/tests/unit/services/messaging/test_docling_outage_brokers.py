@@ -43,6 +43,7 @@ from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
 from app.services.messaging.retry_manager import RetryManager
 from tests.support.broker_consumers import kafka_consumer, kafka_record, redis_consumer
+from tests.support.service_tokens import SecretsConfig
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -75,7 +76,7 @@ class Docling:
     def __init__(self, script: list[str]) -> None:
         self.script = script
         self.state = script[0]
-        self.client = DoclingClient(service_url="http://docling.test", retry_delay=0.0)
+        self.client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", retry_delay=0.0)
         self.client.health_check = AsyncMock(return_value=False)  # type: ignore[method-assign]  # the breaker probe resolves no host
         self.client._make_client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(self._answer))  # type: ignore[method-assign]
 

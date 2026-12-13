@@ -434,7 +434,7 @@ async def test_a_dropped_docling_answer_leaves_the_fallback_line_its_level(caplo
     from app.services.docling.client import DoclingClient, DoclingUnavailableError
     from app.utils.error_class import log_failure
 
-    client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    client = DoclingClient(config_service=SecretsConfig(), service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
     client._make_client = lambda: _raising_client(httpx.ReadError(f"connection reset {SEED}"))  # type: ignore[method-assign]
     caplog.set_level(logging.DEBUG)
 
@@ -602,6 +602,7 @@ async def test_an_open_circuit_sent_nothing() -> None:
 
 from app.services.base_client import earlier_attempt_delivered  # noqa: E402
 from tests.support.scripted_http import Script, install, response  # noqa: E402
+from tests.support.service_tokens import SecretsConfig
 
 MARK = "X-Draining"
 
