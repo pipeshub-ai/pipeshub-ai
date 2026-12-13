@@ -12,6 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+from app.agents.actions.knowledge_graph.ops import INVALID_CALL
 from app.modules.retrieval.context.targeted import (
     MAX_PASSAGES_PER_RECORD,
     passages_per_record,
@@ -57,6 +58,7 @@ def limit_error(value: object) -> str | None:
         "status": "error",
         "message": f"limit must be a whole number from 1 to {MAX_SEARCH_RECORDS}; got {value!r}. Omit it to show as "
         "many records as fit.",
+        "error_code": INVALID_CALL,
     })
 
 

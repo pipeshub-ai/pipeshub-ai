@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
 from app.agents.actions.knowledge_graph.ops.search import execute_search
 from app.agents.actions.knowledge_graph.ops.search_budget import (
@@ -335,7 +336,8 @@ async def test_kn06_the_search_tool_offers_response_format_and_honours_detailed(
 def test_limit_error_and_first_records() -> None:
     assert limit_error(None) is None and limit_error(1) is None and limit_error(MAX_SEARCH_RECORDS) is None
     for bad in (0, MAX_SEARCH_RECORDS + 1, True, "5", 2.0):
-        assert "limit must be" in json.loads(limit_error(bad) or "{}")["message"], bad
+        error = json.loads(limit_error(bad) or "{}")
+        assert "limit must be" in error["message"] and error["error_code"] == "invalid_call", bad
     units = [{"virtual_record_id": v} for v in ("a", "a", "b", "c", "b")]
     assert first_records(units, None) is units
     assert [u["virtual_record_id"] for u in first_records(units, 2)] == ["a", "a", "b", "b"]
@@ -378,8 +380,11 @@ async def test_limit_and_max_items_are_each_checked_before_they_are_compared() -
     tool = KnowledgeGraph(chat_state("alice", retrieval))
     for limit, max_items in ((True, 1), (1.0, 1), (1, True), (1, 1.0), (None, 2.0), (0, 0)):
         out = await tool.search(query="launch plan", limit=limit, maxItems=max_items)  # type: ignore[arg-type]
-        assert isinstance(out, tuple) and out[0] is False, (limit, max_items, out)
-        assert "limit must be" in json.loads(out[1])["message"], (limit, max_items, out)
+        # The model's own mistake: once a corrected call succeeds, the person is not shown a failure.
+        assert isinstance(out, ToolOutput) and not out.success and out.error_code == "invalid_call", (limit, max_items, out)
+        assert "limit must be" in json.loads(out.error or "{}")["message"], (limit, max_items, out)
+    disagree = await tool.search(query="launch plan", limit=1, maxItems=2)  # type: ignore[arg-type]
+    assert isinstance(disagree, ToolOutput) and disagree.error_code == "invalid_call", disagree
     assert retrieval.calls == [], "an invalid call searches nothing"
     with rendering():
         both = await tool.search(query="launch plan", limit=2, maxItems=2)

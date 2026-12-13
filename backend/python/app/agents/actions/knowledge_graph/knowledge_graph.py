@@ -1104,6 +1104,7 @@ class KnowledgeGraph:
                 return _failed_if_error(json.dumps({
                     "status": "error",
                     "message": f"limit ({limit!r}) and maxItems ({maxItems!r}) disagree; send limit only.",
+                    "error_code": INVALID_CALL,
                 }))
             limit = maxItems
         from app.harness.knowledge.knowledge_service import (
