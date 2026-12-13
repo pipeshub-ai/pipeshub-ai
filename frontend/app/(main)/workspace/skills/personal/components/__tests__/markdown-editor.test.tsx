@@ -200,4 +200,17 @@ describe('MarkdownEditor keeps what the author did not change', () => {
     });
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('## Heading\n\n- item'));
   });
+
+  it('keeps pasted markdown the editor cannot show, in source mode', async () => {
+    const { container, onChange } = renderEditor('Intro');
+    const editor = await getEditor(container);
+
+    const text = 'See ![logo](https://example.com/logo.png) now';
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.stringContaining(text)));
+    expect(onChange.mock.lastCall?.[0]).toContain('Intro');
+    expect(container.querySelector('textarea')).not.toBeNull();
+  });
 });

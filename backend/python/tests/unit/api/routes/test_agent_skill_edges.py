@@ -69,11 +69,23 @@ async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_stat
     with bind(_caller_in("org-1")):
         linked = await _create_skill_edges(
             "agent-1", ["off", "old", "theirs", "new-off"], "user-a-key", provider, _LOG,
-            already_linked={"off", "old", "theirs"},
+            already_linked={"off": 10, "old": 10, "theirs": 10},
         )
     assert linked == ["off", "old", "theirs"], "a name the agent did not have is still checked"
     (edges, _collection), _kwargs = provider.batch_create_edges.await_args
     assert [e["_to"] for e in edges] == ["agentSkills/org-1_off", "agentSkills/org-1_old", "agentSkills/org-1_theirs"]
+
+
+async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one() -> None:
+    """The agent's skill was deleted and a co-worker made a private one of that name: it is not theirs to share."""
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "createdAtTimestamp": 20}}
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG, already_linked={"theirs": 10},
+        )
+    assert linked == []
 
 
 async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agents_write() -> None:

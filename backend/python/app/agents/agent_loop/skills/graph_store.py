@@ -1167,6 +1167,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_org_doc(name, transaction=transaction)
         return (doc.get("status") or SkillStatus.ACTIVE.value) if doc is not None else None
 
+    async def created_at(self, name: str, *, transaction: str | None = None) -> int | None:
+        """When the org's skill of this name was created, whoever may see it, or None when there is none: an
+        agent's save tells the skill it linked from one created under that name since."""
+        doc = await self._get_org_doc(name, transaction=transaction) or await self._get_unscoped_org_doc(
+            name, transaction=transaction
+        )
+        return int(doc.get("createdAtTimestamp") or 0) if doc is not None else None
+
     async def hidden_reason(self, name: str, *, transaction: str | None = None) -> str:
         """Why `get_status` answered None, for the log line only: "unknown" (no skill of this name in the
         bound org) or "not_owned" (the org has one the caller may not see); "visible" when there is nothing to explain."""

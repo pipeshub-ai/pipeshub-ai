@@ -1132,7 +1132,7 @@ class AgentService:
                     await _create_skill_edges(
                         agent_id, skill_names, user_key, graph_provider, logger,
                         transaction=transaction_id,
-                        already_linked={edge.get("skillName") for edge in linked},
+                        already_linked={edge.get("skillName"): int(edge.get("createdAtTimestamp") or 0) for edge in linked},
                     )
                 await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None

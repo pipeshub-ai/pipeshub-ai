@@ -58,6 +58,9 @@ STORE_NAME_READS = {
     "list_versions", "get_version", "get_referential_usage", "sharing", "label",
     # Only names why `get_status` found nothing, for a log line: it reads the visible doc first and shows no field of any doc.
     "hidden_reason",
+    # When the skill under a name was created, for an agent's save to tell it from one created there since: no field
+    # of the skill but its creation time, which only decides whether a link the agent already has stays.
+    "created_at",
 }
 STORE_LIST_READS = {"list_skills", "sharings", "labels"}
 # Reads of a run's pinned content, whatever the skill's visibility is now: never a person's read of a skill.

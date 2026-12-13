@@ -19,8 +19,9 @@ if TYPE_CHECKING:
 
 CAPABILITY_RECHECK_S: tuple[float, ...] = (30.0, 120.0, 480.0)
 # A skill comes from PipesHub's own store, not a server that may be restarting: one that is gone, switched off or not
-# shared with the run's person does not come back by waiting, so a loss of skills alone is re-checked once, briefly.
-SKILL_RECHECK_S: tuple[float, ...] = (15.0,)
+# shared with the run's person does not come back by waiting, so a loss of skills alone gets a minute, not ten. An
+# imported skill whose files storage cannot read looks the same, so the minute also covers a short storage outage.
+SKILL_RECHECK_S: tuple[float, ...] = (15.0, 45.0)
 SKILL_PREFIX = "skill:"
 CAPABILITY_WAIT = "capability_wait"
 CAPABILITY_LOST = "capability_lost"

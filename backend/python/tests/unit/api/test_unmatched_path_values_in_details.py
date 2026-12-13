@@ -105,7 +105,9 @@ async def test_an_unknown_ai_model_provider_is_not_named(monkeypatch: pytest.Mon
 
 def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> SimpleNamespace:
     manager = SimpleNamespace(**{name: AsyncMock(**spec) for name, spec in methods.items()})
-    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, {})))
+    # The skill is nobody's shared one, so a version route reads it as its editor would.
+    ctx = {"store": SimpleNamespace(sharing=AsyncMock(return_value=None))}
+    monkeypatch.setattr(skills, "_build_manager", AsyncMock(return_value=(manager, ctx)))
     # A route whose test stubs get_skill runs its real lookup (_reject_if_builtin_skill, or for a delete
     # _moderation_manager, as a caller who is no admin), so the stub's miss is what answers; the others skip it.
     if "get_skill" in methods:

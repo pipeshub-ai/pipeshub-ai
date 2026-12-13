@@ -157,7 +157,8 @@ def _render_skill_md(
             update={**fields, "invocation_user": False, "invocation_model": True, "arguments": [], "label": None}
         )
     frontmatter_yaml = yaml.safe_dump(metadata.to_frontmatter_dict(), sort_keys=False)
-    return f"---\n{frontmatter_yaml}---\n\n{body.strip()}\n"
+    text = body.lstrip("\n").rstrip()
+    return f"---\n{frontmatter_yaml}---\n\n{text}\n"
 
 
 class SkillsListTool(Tool):

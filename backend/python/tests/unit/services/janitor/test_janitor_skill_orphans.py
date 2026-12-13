@@ -47,6 +47,18 @@ async def test_an_orphan_takes_the_files_only_it_names(skill_blobs) -> None:
     assert sorted(skill_blobs.documents.values()) == [b"fresh", b"live", b"shared"]
 
 
+async def test_a_skill_whose_files_are_still_moving_out_of_the_graph_waits_for_a_later_pass(skill_blobs) -> None:
+    """The move may hand a kept version a file an orphan names: purging on what the janitor read could take it."""
+    graph = _graph()
+    graph.docs[VERSIONS]["gone_v1"]["resourceDocIds"] = [await skill_blobs.put("org-a", "k", "a", b"a", "text/plain")]
+    graph.docs[VERSIONS]["gone_fresh"].update(resourcePaths=["a.md"], resourceContents=["a"])
+
+    result = await SkillOrphansTask().run_batch(make_ctx(graph))
+
+    assert graph.has(VERSIONS, "gone_v1") and skill_blobs.documents, "the moving skill is left whole"
+    assert result.deleted == 1 and not graph.has(VERSIONS, "earlier_v1"), "another skill's orphan still goes"
+
+
 async def test_a_failed_purge_keeps_the_versions_for_the_next_pass(skill_blobs) -> None:
     from unittest.mock import AsyncMock, patch
 

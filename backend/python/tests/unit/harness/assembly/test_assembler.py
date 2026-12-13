@@ -105,9 +105,11 @@ async def test_d9_pinned_skills_that_cannot_be_loaded_are_capability_lost() -> N
     assert lost.value.missing == ("skill:xlsx",)
 
 
-async def test_a_run_whose_pinned_skill_is_gone_fails_after_one_short_recheck() -> None:
+async def test_a_run_whose_pinned_skill_is_gone_fails_after_a_minute_of_rechecks() -> None:
     """A skill is read from PipesHub's own store, so one that is gone does not come back by waiting: the run is
-    re-checked once, briefly, then fails, instead of waiting 30 s + 2 min + 8 min."""
+    re-checked for a minute (time for a short storage outage), then fails, instead of waiting 30 s + 2 min + 8 min."""
+    from harness_core.kernel.durable.capability import SKILL_RECHECK_S
+
     clock = ManualClock()
     journal = w.pipeshub_journal(clock=clock, lease_ms=30_000)
     spec = w.pinned_spec(tool_ids=[], skills=["xlsx"])
@@ -118,11 +120,12 @@ async def test_a_run_whose_pinned_skill_is_gone_fails_after_one_short_recheck() 
         clock=clock,
     )
 
-    first = await driver.run_claimed(await w.claim_next(journal))
-    assert (first.status, first.reason) == ("yielded", "capability_wait")
-    _ = clock.advance(16)
-    second = await driver.run_claimed(await w.claim_next(journal))
-    assert second.status == "failed"
+    for delay in SKILL_RECHECK_S:
+        waited = await driver.run_claimed(await w.claim_next(journal))
+        assert (waited.status, waited.reason) == ("yielded", "capability_wait")
+        _ = clock.advance(delay + 1)
+    last = await driver.run_claimed(await w.claim_next(journal))
+    assert last.status == "failed"
     assert journal.status("run-1") == "failed"
 
 

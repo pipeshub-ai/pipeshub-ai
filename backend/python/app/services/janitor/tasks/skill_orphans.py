@@ -95,6 +95,7 @@ async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict
     """Purges the stored files only ``versions`` name and returns their keys, to delete. A file the live skill of the
     name or a version kept of it names stays. When a purge fails no version is deleted, so the next pass tries again
     rather than leave files nothing names."""
+    from app.agents.agent_loop.skills.graph_store import _holds_inline_files
     from app.agents.agent_loop.skills.resource_blobs import purge_many
 
     keys = {_key(v) for v in versions}
@@ -102,6 +103,13 @@ async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict
     for name in {v.get("name") for v in versions}:
         live = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True)
         kept = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": name}, raise_on_error=True)
+        mine = [v for v in versions if v.get("name") == name]
+        if any(_holds_inline_files(doc) for doc in [*(live or []), *(kept or []), *mine]):
+            # Its files are still moving out of the graph, which may hand a version kept a file these name: this
+            # skill's versions and files wait for a pass after the move.
+            files -= _files(mine)
+            keys -= {_key(v) for v in mine}
+            continue
         files -= _files([*(live or []), *(v for v in kept or [] if _key(v) not in keys)])
     try:
         await purge_many(org_id, files)

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Node, type Editor } from '@tiptap/core';
+import { Editor, Node } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -38,6 +38,30 @@ const markdownOf = (editor: Editor): string => editor.storage.markdown.getMarkdo
 /** Whether `markdown`, as loaded, serializes back to itself: if not, the rich editor would rewrite it on save. */
 const roundTrips = (editor: Editor, markdown: string): boolean =>
   markdownOf(editor).trimEnd() === markdown.trimEnd();
+
+const extensionsFor = (placeholder?: string) => [
+  StarterKit.configure({
+    heading: { levels: [1, 2, 3] },
+    link: { openOnClick: false, autolink: true },
+    // Markdown has no underline syntax, so an underline would be lost on save.
+    underline: false,
+    text: false,
+  }),
+  RawText,
+  Placeholder.configure({ placeholder: placeholder ?? 'Describe how to perform this skill…' }),
+  // Pasted plain text is read as markdown, so a pasted `## Heading` becomes a heading, not `\## Heading`.
+  Markdown.configure({ html: false, transformCopiedText: true, transformPastedText: true }),
+];
+
+/** Whether pasted markdown survives the rich editor: an image, a table or HTML in it would be dropped. */
+const pasteKeeps = (text: string): boolean => {
+  const probe = new Editor({ extensions: extensionsFor(), content: text });
+  try {
+    return roundTrips(probe, text);
+  } finally {
+    probe.destroy();
+  }
+};
 
 // ========================================
 // Props
@@ -81,21 +105,27 @@ export function MarkdownEditor({
   const checked = useRef(false);
   const sourceModeRef = useRef(false);
 
+  const editorRef = useRef<Editor | null>(null);
+
   const editor = useEditor({
-    extensions: [
-      StarterKit.configure({
-        heading: { levels: [1, 2, 3] },
-        link: { openOnClick: false, autolink: true },
-        // Markdown has no underline syntax, so an underline would be lost on save.
-        underline: false,
-        text: false,
-      }),
-      RawText,
-      Placeholder.configure({ placeholder: placeholder ?? 'Describe how to perform this skill…' }),
-      // Pasted plain text is read as markdown, so a pasted `## Heading` becomes a heading, not `\## Heading`.
-      Markdown.configure({ html: false, transformCopiedText: true, transformPastedText: true }),
-    ],
+    extensions: extensionsFor(placeholder),
     content: value,
+    editorProps: {
+      handlePaste: (_view, event) => {
+        const text = event.clipboardData?.getData('text/plain');
+        const current = editorRef.current;
+        if (!text || !current || pasteKeeps(text)) return false;
+        // The body goes to source mode with the paste as it was, where the cursor was.
+        const marker = `pastedtext${Date.now()}marker`;
+        sourceModeRef.current = true;
+        current.commands.insertContent(marker);
+        const markdown = markdownOf(current).replace(marker, text);
+        lastEmitted.current = markdown;
+        setSourceMode(true);
+        onChange(markdown);
+        return true;
+      },
+    },
     editable,
     immediatelyRender: false,
     // The toolbar reads editor.isActive() during render, so it must re-render
@@ -125,6 +155,7 @@ export function MarkdownEditor({
 
   useEffect(() => {
     editor?.setEditable(editable);
+    editorRef.current = editor;
   }, [editable, editor]);
 
   if (!editor) return null;

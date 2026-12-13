@@ -4,7 +4,7 @@ servers, knowledge, skills), moved verbatim out of `app/api/routes/agent.py`."""
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
@@ -1334,7 +1334,7 @@ async def _create_skill_edges(
     graph_provider: IGraphDBProvider,
     logger: Logger,
     transaction: str | None = None,
-    already_linked: Iterable[str | None] = (),
+    already_linked: Mapping[str | None, int] | None = None,
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1347,13 +1347,14 @@ async def _create_skill_edges(
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
 
-    A name in `already_linked` (the agent's links before this save) is linked again without those checks: a save
-    keeps what the agent has, so a skill switched off, deprecated or owned by someone else stays assigned, and the
-    run decides whether to use it (`skills.offer`).
+    A name in `already_linked` (the agent's links before this save, each with when it was written) is linked again
+    without those checks while it names the same skill: a save keeps what the agent has, so a skill switched off,
+    deprecated or owned by someone else stays assigned, and the run decides whether to use it (`skills.offer`). A
+    skill created under that name after the link is another skill, and is checked like any new name.
     """
     if not skill_names:
         return []
-    kept = frozenset(already_linked)
+    already_linked = already_linked or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
     from app.core.org_context import current_org_id
@@ -1367,7 +1368,13 @@ async def _create_skill_edges(
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = SkillStatus.ACTIVE.value if name in kept else await store.get_status(name, transaction=transaction)
+        status = None
+        if name in already_linked:
+            born = await store.created_at(name, transaction=transaction)
+            if born is not None and born <= already_linked[name]:
+                status = SkillStatus.ACTIVE.value
+        if status is None:
+            status = await store.get_status(name, transaction=transaction)
         if status is None:
             log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
