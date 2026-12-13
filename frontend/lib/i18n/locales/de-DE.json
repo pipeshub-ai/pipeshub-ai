@@ -190,6 +190,7 @@
     "sandboxWait": "Warten auf eine freie Sandbox…",
     "engineVersionWait": "Pausiert: wartet auf eine kompatible Version der Coding-Engine…",
     "storeWait": "Der Dateispeicher antwortet nicht; die Aufgabe geht weiter, sobald er wieder da ist…",
+    "capabilityWait": "Warten, bis eine verbundene App oder ein Tool dieses Agenten wieder verfügbar ist…",
     "remoteImageBlocked": "Externes Bild nicht geladen",
     "remoteImageFrom": "von {{host}}",
     "remoteImageLoad": "Bild laden",

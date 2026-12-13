@@ -192,6 +192,7 @@
     "sandboxWait": "Esperando un sandbox libre…",
     "engineVersionWait": "En pausa: esperando una versión compatible del motor de código…",
     "storeWait": "El almacenamiento de archivos no responde; la tarea continuará en cuanto vuelva…",
+    "capabilityWait": "Esperando a que una aplicación conectada o una herramienta de este agente vuelva a estar disponible…",
     "remoteImageBlocked": "Imagen externa no cargada",
     "remoteImageFrom": "de {{host}}",
     "remoteImageLoad": "Cargar imagen",

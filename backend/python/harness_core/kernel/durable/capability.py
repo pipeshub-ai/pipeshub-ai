@@ -5,6 +5,11 @@ of times (a ``yield`` with backoff, so a restarting MCP server or a transient
 outage recovers on the same pin), then the run fails ``capability_lost``. It
 never waits unbounded (it holds the session's active-run slot) and it is never
 re-pinned: a new capability set is a new authority decision, i.e. a new run.
+
+A capability whose build failed because its saved settings are wrong
+(``TOOLSET_MISCONFIGURED``) is not re-checked: waiting cannot change settings,
+so the run fails at once, with words that name what to fix. That is no
+re-pin either: the run never runs on less than it was pinned with.
 """
 
 from __future__ import annotations
@@ -49,6 +54,10 @@ NEEDS_CONNECT = "needs_connect"
 # no longer lists, so it fails at once (``TOOL_WITHDRAWN``) with words that name the server.
 WITHDRAWN = "withdrawnBy"
 TOOL_WITHDRAWN = "mcp_tool_withdrawn"
+
+# A granted toolset whose client its saved settings can never build (a site URL or sign-in field missing, an auth
+# type the client does not support): the host refuses the run with this code and words for the person, never a wait.
+TOOLSET_MISCONFIGURED = "toolset_misconfigured"
 
 
 def withdrawn_mark(server: str) -> dict[str, str]:
@@ -128,6 +137,7 @@ __all__ = [
     "STORE_RECHECK_S",
     "STORE_UNAVAILABLE",
     "STORE_WAIT",
+    "TOOLSET_MISCONFIGURED",
     "TOOL_WITHDRAWN",
     "WITHDRAWN",
     "capability_changes",

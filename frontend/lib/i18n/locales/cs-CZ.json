@@ -211,6 +211,7 @@
     "sandboxWait": "Čeká se na volný sandbox…",
     "engineVersionWait": "Pozastaveno: čeká se na kompatibilní verzi programovacího enginu…",
     "storeWait": "Úložiště souborů neodpovídá; úloha bude pokračovat, jakmile bude znovu dostupné…",
+    "capabilityWait": "Čeká se, až bude připojená aplikace nebo nástroj tohoto agenta znovu dostupný…",
     "remoteImageBlocked": "Externí obrázek nebyl načten",
     "remoteImageFrom": "z {{host}}",
     "remoteImageLoad": "Načíst obrázek",
