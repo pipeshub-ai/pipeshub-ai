@@ -73,6 +73,7 @@ from app.services.graph_db.common.utils import api_records
 from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
     IGraphDBProvider,
+    requested_scope_ids,
 )
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
@@ -704,6 +705,9 @@ async def search(
                     by_name_task.cancel()
                 elif by_name_task is not None and (matches := await by_name_task):
                     results = _with_unindexed_matches(results, matches)
+                # body.filters, not filter_groups: only what the caller named, not a connected app's limit filled in.
+                if results.get("status") == Status.ACCESSIBLE_RECORDS_NOT_FOUND.value and requested_scope_ids(body.filters):
+                    results = {**results, "message": NAMED_SOURCES_UNSEARCHABLE_MESSAGE}
                 await hide_record_parents_outside_connection(
                     request, graph_provider, request.state.user.get("orgId"), request.state.user.get("userId"), results,
                 )
@@ -1004,6 +1008,13 @@ def _retrieve_chunks(results: dict[str, Any], max_per_record: int | None) -> lis
 FILTERS_MATCH_NOTHING_MESSAGE = (
     "No documents you can access match these filters. Check the ids in filters, "
     "or search without them."
+)
+
+# The same for POST /search when the request named its sources: a source that was removed, or that the caller lost.
+NAMED_SOURCES_UNSEARCHABLE_MESSAGE = (
+    "Nothing in the sources you selected could be searched. They may have been removed, you may no longer "
+    "have access to them, or nothing in them is indexed or matches your other filters. "
+    "Clear the source filter to search everything you can access."
 )
 
 

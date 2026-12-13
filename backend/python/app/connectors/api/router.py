@@ -3001,6 +3001,9 @@ async def knowledge_graph_navigate(
         [*view.rows, *view.related], graph_provider, user_id, org_id, limit_sources,
     )
 
+    # The view of a node that is not there looks like an empty root listing, so say which it was.
+    if node_id and view.current is None:
+        return {**view.model_dump(), "text": "(item not found — it was removed, or you have no access to it)"}
     return {**view.model_dump(), "text": render_navigation_view(view, 2 if cursor else page)}
 
 

@@ -287,6 +287,19 @@ class TestKnowledgeGraphNavigate:
         assert exc.value.status_code == 503
         assert exc.value.detail == busy
 
+    @pytest.mark.asyncio
+    async def test_a_missing_node_is_not_described_as_an_empty_root(self) -> None:
+        missing = _navigation_view(current=None, breadcrumbs=[], rows=[], pagination=None, connector=None)
+        with patch(f"{ROUTER}.ConnectorCatalog.build", AsyncMock(return_value=_mock_catalog())), \
+             patch(f"{ROUTER}.GraphNavigator") as navigator:
+            navigator.return_value.navigate = AsyncMock(return_value=missing)
+            gone = await _call_navigate(graph_provider=_mock_graph_provider(), node_id="deleted-connector")
+            root = await _call_navigate(graph_provider=_mock_graph_provider())
+
+        assert gone["text"] == "(item not found — it was removed, or you have no access to it)"
+        assert "no connected apps or no access" in root["text"]
+        assert gone.keys() == root.keys()
+
 
 # ============================================================================
 # knowledge_graph_lookup

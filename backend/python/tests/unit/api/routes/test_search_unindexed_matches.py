@@ -340,3 +340,29 @@ async def test_a_failed_name_lookup_is_one_text_free_line(caplog: pytest.LogCapt
         (line,) = [r for r in caplog.records if r.getMessage() == "title_lookup.failed"]
         assert "Traceback" in line.exc_text and "KeyError: <message omitted>" in line.exc_text
     assert_text_free(caplog.records, *SENTINELS)
+
+
+class TestNamedSourcesThatCannotBeSearched:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filters", [{"apps": ["deleted-connector"]}, {"kb": ["deleted-collection"]}])
+    async def test_named_sources_are_said_to_be_unsearchable_and_the_404_stays(self, filters) -> None:
+        status, body, _ = await _search(_nothing_indexed(), None, filters=filters)
+
+        assert status == 404
+        assert "Nothing in the sources you selected could be searched" in body["message"]
+        assert body == {**_nothing_indexed(), "message": body["message"]}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("filters", [None, {}, {"apps": [], "kb": []}, {"departments": ["d1"]}])
+    async def test_a_search_that_names_no_source_keeps_the_message(self, filters) -> None:
+        status, body, _ = await _search(_nothing_indexed(), None, filters=filters)
+
+        assert status == 404
+        assert body == _nothing_indexed()
+
+    @pytest.mark.asyncio
+    async def test_name_only_matches_still_answer_200(self) -> None:
+        status, body, _ = await _search(_nothing_indexed(), [_match()], filters={"apps": ["conf-1"]})
+
+        assert status == 200
+        assert "sources you selected" not in body["message"]
