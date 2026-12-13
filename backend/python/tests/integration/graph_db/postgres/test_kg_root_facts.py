@@ -8,8 +8,7 @@ import dataclasses
 import os
 import random
 from collections import Counter
-from collections.abc import Iterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import asyncpg
 import pytest
@@ -24,6 +23,9 @@ from .pg_support import new_org, statements
 from .test_kg_derivation import ctx, edge
 from .test_kg_grant_marks import _flag, _rec, _shown
 from .test_kg_read import _admin, flip
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 

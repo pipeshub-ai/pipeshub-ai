@@ -25,13 +25,17 @@ const declared: Array<() => unknown> = [];
 function lazily<T>(
   create: (registry: MetricsCapability) => T,
 ): () => T | undefined {
-  let made: T | undefined;
+  // One per registry: a registry provided later (a reloaded plug-in, a test's own) gets its own instrument.
+  const made = new WeakMap<MetricsCapability, T>();
   return () => {
-    if (made !== undefined) return made;
     const registry = getCapability('metrics');
     if (registry === undefined) return undefined;
-    made = create(registry);
-    return made;
+    let instrument = made.get(registry);
+    if (instrument === undefined) {
+      instrument = create(registry);
+      made.set(registry, instrument);
+    }
+    return instrument;
   };
 }
 

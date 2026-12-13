@@ -3464,19 +3464,17 @@ class VectorStore(Transformer):
             return []
 
         limiter = embed_admission.limiter_for(self.dense_embeddings)
-
-        async def embed() -> list[Any]:
+        # Unless the provider announces its own calls: its SDK or endpoint is called past the client the factory wraps.
+        announced = (
+            contextlib.nullcontext() if provider.announces_model_calls
+            else embedding_call(self.embedding_provider or "unknown", self.model_name or "other", len(image_base64s))
+        )
+        with announced:
             if limiter is not None:
-                return await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
-            note_embed_started()
-            return await provider.embed_images(image_base64s)
-
-        if provider.announces_model_calls:
-            results = await embed()
-        else:
-            # The provider's own SDK or endpoint is called, past the embeddings client the model factory wraps.
-            with embedding_call(self.embedding_provider or "unknown", self.model_name or "other", len(image_base64s)):
-                results = await embed()
+                results = await embed_admission.embed_images_admitted(limiter, provider, image_base64s)
+            else:
+                note_embed_started()
+                results = await provider.embed_images(image_base64s)
         return self._build_image_points(image_chunks, results)
 
     async def _store_image_points(
