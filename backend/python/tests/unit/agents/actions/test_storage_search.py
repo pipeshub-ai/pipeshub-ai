@@ -35,6 +35,7 @@ from app.agents.actions.storage_search.storage_search import (
     _MAX_OUTPUT_CHARS,
     _build_date_filtered_command,
     _force_xargs_null_delimited,
+    _is_valid_mount_name,
     _kill_tree,
     _resolve_mount_root,
     _run_subprocess,
@@ -698,19 +699,38 @@ class TestConnectorPathResolution:
             root = _resolve_mount_root("MyMountName")
         assert "MyMountName" in root
 
+    @pytest.mark.parametrize("system", ["Linux", "Windows"])
     @pytest.mark.parametrize(
         "mount",
-        ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "a\x00b", "a\x1fb", "a\x85b",
-         ".. .", "...", " ", "a.", "a ", " a", ".. ", "a\u00a0", "m" * 256, "\u00e9" * 128],
+        ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "a\x00b", "a\x1fb", "a\x85b", "a\ud800",
+         "m" * 256, "\u00e9" * 128],
     )
-    def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str) -> None:
-        with patch("platform.system", return_value="Linux"), pytest.raises(ValueError, match="mount name"):
+    def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str, system: str) -> None:
+        with patch("platform.system", return_value=system), pytest.raises(ValueError, match="mount name"):
             _resolve_mount_root(mount)
 
-    @pytest.mark.parametrize("mount", ["PipesHub", "Team Files", ".hidden", "a.b", "m" * 255, "\u00e9" * 127 + "a"])
-    def test_a_mount_name_of_one_folder_is_kept(self, mount: str) -> None:
+    # Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    # stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    WINDOWS_ONLY = (".. .", "...", " ", "a.", "a ", " a", ".. ", "a\u00a0", "\u3000a")
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_stored_mount_name_windows_would_change_is_refused_on_windows(self, mount: str) -> None:
+        with patch("platform.system", return_value="Windows"), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    @pytest.mark.parametrize(
+        "mount", ["PipesHub", "Team Files", ".hidden", "a.b", "m" * 255, "\u00e9" * 127 + "a", *WINDOWS_ONLY]
+    )
+    def test_a_stored_mount_name_of_one_folder_is_kept_on_linux(self, mount: str) -> None:
         with patch("platform.system", return_value="Linux"):
             assert os.path.basename(_resolve_mount_root(mount)) == mount
+
+    @pytest.mark.parametrize("mount", WINDOWS_ONLY)
+    def test_a_new_name_is_held_to_every_rule_and_a_stored_one_to_its_platforms(self, mount: str) -> None:
+        assert _is_valid_mount_name(mount) is False
+        assert _is_valid_mount_name(mount, "Windows") is False
+        assert _is_valid_mount_name(mount, "Linux") is True
+        assert _is_valid_mount_name(mount, "Darwin") is True
 
     @pytest.mark.asyncio
     async def test_a_stored_mount_name_that_is_not_one_folder_is_an_answer_not_a_crash(self) -> None:

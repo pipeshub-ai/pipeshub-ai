@@ -152,7 +152,7 @@ class LocalStorageAdapter implements StorageServiceInterface {
         );
       }
 
-      if (!isValidLocalMountName(mountName)) {
+      if (!isValidLocalMountName(mountName, process.platform)) {
         throw markClientSafe(
           new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
         );

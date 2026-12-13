@@ -518,7 +518,7 @@ def _truncate(text: str, max_len: int) -> str:
 def _resolve_mount_root(mount_name: str) -> str:
     """Return OS-specific storage mount root, mirroring local-storage.provider.ts. A mount name that is not one
     folder name raises ValueError, as Node refuses it."""
-    if not _is_valid_mount_name(mount_name):
+    if not _is_valid_mount_name(mount_name, platform.system()):
         raise ValueError(_INVALID_MOUNT_NAME)
     home = os.path.expanduser("~")
     system = platform.system()
@@ -556,6 +556,7 @@ _INVALID_MOUNT_NAME = (
 # characters and lone surrogates.
 _FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 # Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+# A new name is held to this everywhere; a stored one only where it opens on Windows.
 _SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
 _BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
 
@@ -573,13 +574,15 @@ def _stored_mount_name(storage_cfg: dict | None) -> object:
     return nested or "PipesHub"
 
 
-def _is_valid_mount_name(mount_name: object) -> bool:
-    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder."""
+def _is_valid_mount_name(mount_name: object, stored_on: str | None = None) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder.
+    Without ``stored_on`` it is a new name and every rule applies; with it (``platform.system()``), a stored name about
+    to be opened there, where the space and trailing-dot rule applies only on Windows."""
     return (
         isinstance(mount_name, str)
-        and mount_name != ""
+        and mount_name not in ("", ".", "..")
         and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
-        and _BAD_MOUNT_NAME_ENDS.search(mount_name) is None
+        and ((stored_on is not None and stored_on != "Windows") or _BAD_MOUNT_NAME_ENDS.search(mount_name) is None)
         and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
     )
 
@@ -2192,7 +2195,7 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
             mount = _stored_mount_name(storage_cfg)
-            if not _is_valid_mount_name(mount):
+            if not _is_valid_mount_name(mount, platform.system()):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
             roots.add(_resolve_mount_root(mount))

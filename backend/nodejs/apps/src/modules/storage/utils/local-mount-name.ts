@@ -11,18 +11,26 @@ export const INVALID_LOCAL_MOUNT_NAME = `The local storage mount name (mountName
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN = /[/\\:\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u;
 // Windows drops trailing dots and spaces from a folder name (`.. .` is `..`), and padding with a space, ASCII or not,
-// makes two names look the same.
+// makes two names look the same. A new name is held to this everywhere; a stored one only where it opens on Windows,
+// so a name saved before keeps its folder on Linux and macOS.
 const SPACE =
   '[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]';
 const BAD_ENDS = new RegExp(`^${SPACE}|(?:${SPACE}|\\.)$`, 'u');
 
 /**
- * Whether a local storage mount name is one folder name, so the mount stays inside the storage folder. The query
- * service's storage search applies the same rule (`_is_valid_mount_name` in storage_search.py).
+ * Whether a local storage mount name is one folder name, so the mount stays inside the storage folder. Without
+ * `storedOn` it is a new name and every rule applies; with it, a stored name about to be opened on that platform,
+ * where the space and trailing-dot rule applies only on Windows. The query service's storage search applies the same
+ * rule (`_is_valid_mount_name` in storage_search.py).
  */
-export const isValidLocalMountName = (name: unknown): name is string =>
+export const isValidLocalMountName = (
+  name: unknown,
+  storedOn?: NodeJS.Platform,
+): name is string =>
   typeof name === 'string' &&
   name !== '' &&
+  name !== '.' &&
+  name !== '..' &&
   !FORBIDDEN.test(name) &&
-  !BAD_ENDS.test(name) &&
+  ((storedOn !== undefined && storedOn !== 'win32') || !BAD_ENDS.test(name)) &&
   Buffer.byteLength(name, 'utf8') <= LOCAL_MOUNT_NAME_MAX_BYTES;

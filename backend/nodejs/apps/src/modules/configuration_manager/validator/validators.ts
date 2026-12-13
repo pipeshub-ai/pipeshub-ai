@@ -137,7 +137,9 @@ export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
   mountName: z
     .string()
-    .refine(isValidLocalMountName, { error: LOCAL_MOUNT_NAME_RULE })
+    .refine((name) => isValidLocalMountName(name), {
+      error: LOCAL_MOUNT_NAME_RULE,
+    })
     .optional(),
   baseUrl: z.string().check(urlCheck()).optional(),
 });

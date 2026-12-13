@@ -19,7 +19,10 @@ import { StorageError } from '../../../../src/libs/errors/storage.errors';
 import { envGuard } from '../../../helpers/env-guard'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
-import { INVALID_LOCAL_MOUNT_NAME } from '../../../../src/modules/storage/utils/local-mount-name'
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../../../../src/modules/storage/utils/local-mount-name'
 
 function createAdapter(): LocalStorageAdapter {
   return new LocalStorageAdapter({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' } as any)
@@ -65,8 +68,25 @@ describe('LocalStorageAdapter', () => {
     })
 
     // A stored mount name that is not one folder name: the adapter refuses to start rather than use another folder.
-    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'a\u0000b', 'a\u001fb', '.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', 'x'.repeat(256), 'é'.repeat(128)]) {
-      it(`refuses the mount name ${JSON.stringify(mountName)}`, () => {
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'a\u0000b', 'a\u001fb', 'a\ud800', 'x'.repeat(256), 'é'.repeat(128)]) {
+      for (const platform of ['linux', 'win32']) {
+        it(`refuses the mount name ${JSON.stringify(mountName)} on ${platform}`, () => {
+          sinon.stub(process, 'platform').value(platform)
+          sinon.stub(os, 'homedir').returns('/home/user')
+          expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+            StorageConfigurationError,
+            'mountName in the storage settings',
+          )
+        })
+      }
+    }
+
+    // Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    // stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    const WINDOWS_ONLY = ['.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', '\u3000a']
+    for (const mountName of WINDOWS_ONLY) {
+      it(`refuses the stored mount name ${JSON.stringify(mountName)} on Windows`, () => {
+        sinon.stub(process, 'platform').value('win32')
         sinon.stub(os, 'homedir').returns('/home/user')
         expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
           StorageConfigurationError,
@@ -75,13 +95,23 @@ describe('LocalStorageAdapter', () => {
       })
     }
 
-    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(255), 'é'.repeat(127) + 'a']) {
-      it(`keeps the mount name ${JSON.stringify(mountName)} as one folder`, () => {
+    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(255), 'é'.repeat(127) + 'a', ...WINDOWS_ONLY]) {
+      it(`keeps the stored mount name ${JSON.stringify(mountName)} as one folder on Linux`, () => {
+        sinon.stub(process, 'platform').value('linux')
         sinon.stub(os, 'homedir').returns('/home/user')
         const adapter = new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)
         expect(path.basename((adapter as any).mountPath)).to.equal(mountName)
       })
     }
+
+    it('holds a new name to every rule and a stored one to the rule of the platform it opens on', () => {
+      for (const mountName of WINDOWS_ONLY) {
+        expect(isValidLocalMountName(mountName), `new ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'win32'), `win32 ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'linux'), `linux ${JSON.stringify(mountName)}`).to.equal(true)
+        expect(isValidLocalMountName(mountName, 'darwin'), `darwin ${JSON.stringify(mountName)}`).to.equal(true)
+      }
+    })
   })
 
   // -------------------------------------------------------------------------
