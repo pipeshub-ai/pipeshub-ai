@@ -1762,6 +1762,12 @@ class EventProcessor:
         """
         return None
 
+    def reextract_scope(self, org_id: str | None, record_id: str) -> contextlib.AbstractAsyncContextManager[object]:
+        """The scope a background re-extraction of a record's named entities runs in (``named_entity_completion``),
+        around its model calls. Nothing is bound here; an override can bind whom those calls are attributed to,
+        as indexing the record does."""
+        return contextlib.nullcontext()
+
     async def mark_record_status(
         self,
         doc: dict[str, Any],
