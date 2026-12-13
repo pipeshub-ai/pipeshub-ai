@@ -36799,8 +36799,9 @@ paths:
             Validation error, including a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that
             is not a UUID, or no id at all or more than 50 once duplicates are dropped. `null` is accepted and lifts the limit.
 
-            The update adds `client_credentials` to a public application (`isConfidential` false)
-            (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`).
+            An administrator's update adds `client_credentials` to a public application (`isConfidential`
+            false) (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`).
+            A non-administrator's update that adds the grant gets `403` first, as described above.
 
             The update adds `client_credentials` and the application is not bound to a service account
             (`HTTP_BAD_REQUEST`, `Point this application at a service account before allowing
