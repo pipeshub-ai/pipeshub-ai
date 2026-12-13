@@ -342,15 +342,16 @@ export async function enforceStoreAuth(
   }
   const profile = securityProfile(env);
   if (profile === 'compatibility' || findings.length > 0) {
-    // Only reached with findings when STORE_AUTH_CHECK=warn: say that this switch is what keeps the stores open.
-    const escape =
-      findings.length > 0
-        ? ` STORE_AUTH_CHECK=warn is set, so it starts with ${findings.map((f) => f.store).join(', ')} open; remove it once each has its credential.`
-        : '';
+    // STORE_AUTH_CHECK=warn named only when it is set so: unset reads warn on the compatibility profile too.
+    const escapeSet =
+      findings.length > 0 &&
+      (env.STORE_AUTH_CHECK ?? '').trim().toLowerCase() === 'warn';
     logger.warn(
       'PipesHub is running with the compatibility security profile or a store that accepts clients without a credential. ' +
-        'Set PIPESHUB_HARDENED=true and a password for every store: ./install.sh --upgrade does both on Docker Compose.' +
-        escape,
+        'Give every store its password and set PIPESHUB_HARDENED=true; on Docker Compose, PIPESHUB_HARDENED=true ./install.sh --upgrade does both.' +
+        (escapeSet
+          ? ' STORE_AUTH_CHECK=warn lets it start with the stores in openStores open: remove it once each has its credential.'
+          : ''),
       {
         securityEvent: 'security_profile_open',
         profile,
