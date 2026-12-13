@@ -73,6 +73,8 @@ STORE_WRITES = {
 }
 # Learning-loop candidates are proposals, not skills, and have no creator today.
 STORE_CANDIDATES = {"queue_candidate", "get_pending_candidates", "remove_candidate"}
+# The rule itself, for the readers built beside the store (the usage tracker): it answers with `_sees`.
+STORE_RULE_CHECKS = {"can_see"}
 
 
 def _tree(obj: object) -> ast.AST:
@@ -117,8 +119,16 @@ def test_every_public_store_method_is_classified() -> None:
         name for name, member in vars(graph_store.GraphSkillStore).items()
         if not name.startswith("_") and inspect.isfunction(member)
     }
-    classified = STORE_NAME_READS | STORE_LIST_READS | STORE_PINNED_READS | STORE_WRITES | STORE_CANDIDATES
+    classified = (
+        STORE_NAME_READS | STORE_LIST_READS | STORE_PINNED_READS | STORE_WRITES | STORE_CANDIDATES
+        | STORE_RULE_CHECKS
+    )
     assert public == classified, f"classify: {sorted(public - classified)}; gone: {sorted(classified - public)}"
+
+
+@pytest.mark.parametrize("method", sorted(STORE_RULE_CHECKS))
+def test_a_rule_check_answers_with_the_rule(method: str) -> None:
+    assert "_sees" in {_callee(c) for c in _calls(_tree(getattr(graph_store.GraphSkillStore, method)))}
 
 
 DATA_READS = {
