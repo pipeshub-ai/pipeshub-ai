@@ -177,15 +177,16 @@ it at once can leave records pointing at missing files. S3 or Azure Blob
 storage avoids this.
 
 **Upgrading.** Before this change Local storage kept its files under the pod's
-home directory (`/home/user/.local/<mountName>`). If you mounted your own volume
-there (`extraVolumeMounts` / `volumeMounts` at `/home/user/.local`), the app no
-longer reads that folder once `persistence.enabled` is on. Before upgrading, copy
-`<old volume>/<mountName>` to `/data/pipeshub/local-storage/<mountName>` on the
-data volume (the mount name is in the storage settings, `PipesHub` by default),
-or set `PIPESHUB_LOCAL_STORAGE_DIR` yourself in `extraEnv` to the folder of your
-volume. An `extraEnv` entry for that name replaces the chart's value (the chart then
-also leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if
-your folder is shared by every pod).
+home directory (`/home/user/.local/<mountName>`), an emptyDir, so they did not
+outlive the pod. If you mounted your own volume there (`extraVolumeMounts` /
+`volumeMounts` at `/home/user/.local`), keep that mount and set
+`PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local` in `extraEnv`. Do not only copy
+the files to `/data/pipeshub/local-storage`: each document records the full
+path of its file (and of each earlier version), so a copy in another folder is
+not found under the old records, and there is no migration of those paths. An
+`extraEnv` entry for that name replaces the chart's value (the chart then also
+leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if your
+folder is shared by every pod).
 
 ## MongoDB topology
 

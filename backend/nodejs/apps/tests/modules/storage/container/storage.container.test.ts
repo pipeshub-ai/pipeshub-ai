@@ -334,11 +334,18 @@ describe('StorageContainer - coverage', () => {
 
 describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
   const saved = process.env.PIPESHUB_APP_MAX_REPLICAS
+  const savedDir = process.env.PIPESHUB_LOCAL_STORAGE_DIR
+  const savedShared = process.env.PIPESHUB_LOCAL_STORAGE_SHARED
   const realLogger = (StorageContainer as any).logger
+  const restore = (name: string, value: string | undefined) => {
+    if (value === undefined) delete process.env[name]
+    else process.env[name] = value
+  }
   afterEach(() => {
     ;(StorageContainer as any).logger = realLogger
-    if (saved === undefined) delete process.env.PIPESHUB_APP_MAX_REPLICAS
-    else process.env.PIPESHUB_APP_MAX_REPLICAS = saved
+    restore('PIPESHUB_APP_MAX_REPLICAS', saved)
+    restore('PIPESHUB_LOCAL_STORAGE_DIR', savedDir)
+    restore('PIPESHUB_LOCAL_STORAGE_SHARED', savedShared)
   })
 
   // A fake logger, not a stub on the shared singleton other test files stub too.
@@ -355,6 +362,21 @@ describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
     const error = await run('3', JSON.stringify({ storageType: 'local' }))
     expect(error.calledOnce).to.be.true
     expect(error.firstCall.args[0]).to.contain('up to 3 app replicas')
+  })
+
+  it('logs a warning, not an error, while every replica shares the one folder', async () => {
+    process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+    process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+    process.env.PIPESHUB_APP_MAX_REPLICAS = '3'
+    const error = sinon.stub()
+    const warn = sinon.stub()
+    ;(StorageContainer as any).logger = { error, warn }
+    await StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas({
+      get: sinon.stub().resolves(JSON.stringify({ storageType: 'local' })),
+    } as any)
+    expect(error.called).to.be.false
+    expect(warn.calledOnce).to.be.true
+    expect(warn.firstCall.args[0]).to.contain('all 3 app replicas share')
   })
 
   it('treats no storage config yet as local', async () => {

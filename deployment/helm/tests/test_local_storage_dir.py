@@ -144,11 +144,22 @@ class LocalStorageShared(unittest.TestCase):
         self.assertNotIn("not coordinated across replicas", single)
         self.assertNotIn("not coordinated across replicas", notes(*DIND, "--set", "persistence.enabled=false"))
 
-    def test_the_notes_tell_an_upgrade_with_its_own_volume_where_the_files_went(self) -> None:
+    def test_the_notes_tell_an_upgrade_with_its_own_volume_to_keep_its_folder(self) -> None:
+        # Each document records its file's full path: a copy in the new folder is not found under the old record.
         with_volume = notes(*DIND, "--set", "persistence.enabled=true")
         self.assertIn("/data/pipeshub/local-storage", with_volume)
-        self.assertIn("/home/user/.local", with_volume)
+        self.assertIn("PIPESHUB_LOCAL_STORAGE_DIR=/home/user/.local", with_volume)
+        self.assertNotIn("copy its", with_volume)
         self.assertNotIn("/home/user/.local", notes(*DIND, "--set", "persistence.enabled=false"))
+
+    def test_the_notes_name_no_chart_folder_when_extra_env_sets_one(self) -> None:
+        own = notes(*DIND, "--set", "persistence.enabled=true", "--set", f"extraEnv[0].name={NAME}",
+                    "--set", "extraEnv[0].value=/mnt/custom", "--set", "persistence.accessModes={ReadWriteMany}",
+                    "--set", "replicaCount=2", "--set", "autoscaling.enabled=false")
+        self.assertIn("the folder PIPESHUB_LOCAL_STORAGE_DIR names in", own)
+        self.assertNotIn("are now kept in /data/pipeshub/local-storage", own)
+        # the chart does not say the replicas share it: it set no shared flag
+        self.assertNotIn("not coordinated across replicas", own)
 
     def test_presets(self) -> None:
         self.assertEqual(shared_flag(app_pod("-f", str(CHART / "values-cloud.yaml"), "--set", "config.sandboxMode=e2b")), "true")

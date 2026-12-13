@@ -30707,7 +30707,8 @@ components:
             type: string
           description: |
             Present only when there is something to warn about: today, local storage on a deployment that
-            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1).
+            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1), whether or not the
+            replicas share one folder (on a shared folder, folder moves are not coordinated across replicas).
     ServicesHealthResponse:
       type: object
       description: |
@@ -85323,9 +85324,10 @@ paths:
             failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
-            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
-            files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
-            or Azure Blob storage, or run a single replica.`).
+            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
+            (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
+            (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
+            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
