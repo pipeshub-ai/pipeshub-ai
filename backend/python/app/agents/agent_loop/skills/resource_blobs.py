@@ -145,7 +145,8 @@ class StorageSkillResourceBlobs:
             logger.warning(
                 "skill_file.gone_from_storage",
                 extra={
-                    "document_id": document_id, "org_id": org_id, "storage_type": storage_type,
+                    # org_id comes from the bound org context: the logger never takes it from `extra`.
+                    "document_id": document_id, "storage_type": storage_type,
                     "likely_cause": "local_storage_not_shared_or_not_persistent" if storage_type == "local" else None,
                     # A built-in's file is served from its pack unless an older pack shipped it (an org edited the
                     # built-in before an upgrade): then resetting the built-in brings the current files back.
@@ -164,10 +165,14 @@ class StorageSkillResourceBlobs:
         from app.config.constants.service import config_node_constants
 
         try:
-            storage = await self._config_service.get_config(config_node_constants.STORAGE.value, use_cache=True)
+            # `raise_on_error`: without it a store that cannot be read answers None, as an unset key does, and an
+            # outage on S3 or Azure would be logged as local storage. `get_config` has already logged the failure.
+            storage = await self._config_service.get_config(
+                config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True,
+            )
         except Exception:
             return None
-        # No type saved means local, as the storage service and `BlobStorage` read it.
+        # A setting that was read and has no type means local, as the Node storage service reads it.
         value = storage.get("storageType") if isinstance(storage, dict) else None
         return value if isinstance(value, str) and value else "local"
 

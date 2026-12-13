@@ -33,6 +33,7 @@ from app.agents.agent_loop.skills.resource_blobs import (
     StorageSkillResourceBlobs,
     configure_skill_resource_blobs,
 )
+from app.utils.logger import log_record_fields
 from harness_core.skills import SkillPin, SkillRef
 from tests.support.log_capture import assert_text_free, failure_line, logged_line
 from tests.support.skill_blobs import InMemorySkillResourceBlobs
@@ -48,6 +49,7 @@ if TYPE_CHECKING:
 ORG = "org-1"
 PACK = "office-utils"
 PACKS_ROOT = Path(bundled.__file__).with_name("builtin_packs")
+_LEFT_BEHIND = "0" * 64
 SHIPPED = {
     "scripts/unpack.py": (PACKS_ROOT / PACK / "scripts" / "unpack.py").read_bytes(),
     "scripts/pack.py": (PACKS_ROOT / PACK / "scripts" / "pack.py").read_bytes(),
@@ -239,21 +241,50 @@ class TestThePackIndex:
         assert len(reads) == 1
         assert hashlib.sha256(SHIPPED["scripts/pack.py"]).hexdigest() in first
 
+    # The two tests below run in this order: the first leaves an index of its own, and the shared `skill_blobs`
+    # fixture must drop it before the second (and any other test on the worker) reads one.
+    def test_a_test_may_leave_an_index_of_its_own(self) -> None:
+        bundled._index = {_LEFT_BEHIND: b"left by a test"}  # pyright: ignore[reportPrivateUsage]
+
+    async def test_the_next_test_builds_the_index_from_the_packs(self) -> None:
+        index = await bundled.bundled_files()
+
+        assert _LEFT_BEHIND not in index
+        assert hashlib.sha256(SHIPPED["scripts/pack.py"]).hexdigest() in index
+
+
+class _ConfigStore:
+    """`ConfigurationService.get_config` as it answers: a failed read raises only with ``raise_on_error``; without it
+    the failure answers ``default``, as an unset key does."""
+
+    def __init__(self, stored: object) -> None:
+        self._stored = stored
+
+    async def get_config(
+        self, key: str, default: object = None, use_cache: bool = False, *, raise_on_error: bool = False,
+    ) -> object:
+        if isinstance(self._stored, Exception):
+            if raise_on_error:
+                raise self._stored
+            return default
+        return default if self._stored is None else self._stored
+
 
 def _storage_without(file: str = "Failed to read binary object", stored: object = None) -> StorageSkillResourceBlobs:
     """`StorageSkillResourceBlobs` over a storage service that has no file of that id, with ``stored`` as the storage
-    setting (an exception is raised by the setting's read)."""
+    setting (an exception is the setting's read failing)."""
     from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 
     blobs = object.__new__(StorageSkillResourceBlobs)
     blobs._blobs = AsyncMock()  # pyright: ignore[reportPrivateUsage]
     blobs._blobs.read_binary_from_storage.side_effect = StorageDocumentNotFoundError(file)
-    blobs._config_service = AsyncMock()  # pyright: ignore[reportPrivateUsage]
-    if isinstance(stored, Exception):
-        blobs._config_service.get_config.side_effect = stored
-    else:
-        blobs._config_service.get_config.return_value = stored
+    blobs._config_service = _ConfigStore(stored)  # pyright: ignore[reportPrivateUsage]
     return blobs
+
+
+def _field(line: logging.LogRecord, name: str) -> object:
+    """A field as the formatter renders it (`log_record_fields`), not the record's raw attribute."""
+    return log_record_fields(line).get(name)
 
 
 class TestAFileGoneFromStorageNamesTheStorageType:
@@ -265,7 +296,7 @@ class TestAFileGoneFromStorageNamesTheStorageType:
 
         line = logged_line(caplog.records, logging.WARNING, "skill_file.gone_from_storage", "doc-7", "local")
         assert line.getMessage() == "skill_file.gone_from_storage"
-        assert getattr(line, "likely_cause", None) == "local_storage_not_shared_or_not_persistent"
+        assert _field(line, "likely_cause") == "local_storage_not_shared_or_not_persistent"
         assert_text_free(caplog.records, "s3cr3t", "Failed to read binary object")
 
     @pytest.mark.parametrize("stored", [{}, {"storageType": None}, {"storageType": ""}, None])
@@ -276,24 +307,24 @@ class TestAFileGoneFromStorageNamesTheStorageType:
             await _storage_without(stored=stored).get(ORG, "doc-9")
 
         line = logged_line(caplog.records, logging.WARNING, "skill_file.gone_from_storage", "doc-9")
-        assert getattr(line, "storage_type", None) == "local"
-        assert getattr(line, "likely_cause", None) == "local_storage_not_shared_or_not_persistent"
+        assert _field(line, "storage_type") == "local"
+        assert _field(line, "likely_cause") == "local_storage_not_shared_or_not_persistent"
 
     async def test_shared_storage_names_no_local_cause(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING), pytest.raises(SkillResourcesDamaged):
             await _storage_without(stored={"storageType": "s3"}).get(ORG, "doc-9")
 
         line = logged_line(caplog.records, logging.WARNING, "skill_file.gone_from_storage", "doc-9")
-        assert getattr(line, "storage_type", None) == "s3"
-        assert getattr(line, "likely_cause", None) is None
+        assert _field(line, "storage_type") == "s3"
+        assert _field(line, "likely_cause") is None
 
     async def test_an_unreadable_storage_setting_leaves_the_type_out(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING), pytest.raises(SkillResourcesDamaged):
             await _storage_without(stored=RuntimeError("kv down")).get(ORG, "doc-7")
 
         line = logged_line(caplog.records, logging.WARNING, "skill_file.gone_from_storage", "doc-7")
-        assert getattr(line, "storage_type", None) is None
-        assert getattr(line, "likely_cause", None) is None
+        assert _field(line, "storage_type") is None
+        assert _field(line, "likely_cause") is None
 
     async def test_the_line_says_whether_the_file_is_a_builtins(self, caplog: pytest.LogCaptureFixture) -> None:
         graph = FakeGraphProvider()
@@ -320,6 +351,6 @@ class TestAFileGoneFromStorageNamesTheStorageType:
                 await _pinned(graph)
 
         lines = [r for r in caplog.records if r.getMessage() == "skill_file.gone_from_storage"]
-        assert [(getattr(r, "document_id", None), getattr(r, "builtin", None)) for r in lines] == [
+        assert [(_field(r, "document_id"), _field(r, "builtin")) for r in lines] == [
             ("builtin-doc", True), ("member-doc", False), ("builtin-doc", True),
         ]
