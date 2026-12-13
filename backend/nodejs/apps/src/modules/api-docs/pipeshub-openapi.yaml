@@ -39248,11 +39248,13 @@ paths:
         `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
 
         The assertion must be signed with the saved certificate, at most 5 minutes old, and is
-        accepted once. A response whose signed assertion (or signed Response) names a request
-        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
-        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
-        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
-        configured, and nothing else.
+        accepted once. Only a sign-in started here signs in: the signed assertion (or signed
+        Response) must name the request it answers (`InResponseTo`), one this server sent and
+        not yet answered, and the sign-in is held to that request's session, client and PKCE
+        challenge. A response that names no request that way, such as one started from the
+        identity provider's app list (IdP-initiated), is refused with
+        `saml_error=idp_initiated_unavailable`, even when the whole Response is signed. The email
+        is the attribute the admin configured, and nothing else.
 
         Always answers with a redirect. On success in a browser it is to
         `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
@@ -39264,8 +39266,8 @@ paths:
         nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
         with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
         `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
-        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
-        `unknown`.
+        `missing_org_context`, `account_changed`, `logout_unsupported`,
+        `idp_initiated_unavailable` or `unknown`.
       operationId: samlSignInCallback
       security: []
       requestBody:
@@ -39300,12 +39302,10 @@ paths:
         Redeems the one-time code a SAML sign-in left in this browser's
         `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
         A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
-        only one gets the tokens. A sign-in started from the web app also needs
-        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
-        redeems with the cookie alone. A failed redeem of the cookie spends the code.
-
-        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
-        sign-in was started with; a body code without one is refused and spends nothing.
+        only one gets the tokens. Every redeem needs `codeVerifier`, the PKCE verifier of the
+        `code_challenge` its sign-in was started with, whether the code comes from the cookie or,
+        without the cookie, as `code` in the body. A request without a verifier is refused and
+        spends nothing; a wrong verifier spends the code.
       operationId: samlExchange
       security: []
       parameters:
@@ -39315,7 +39315,9 @@ paths:
           description: The one-time code the sign-in callback set in this browser
           schema: { type: string, pattern: '^[0-9a-f]{64}$' }
       requestBody:
-        description: The PKCE verifier of a sign-in started from the web app
+        description: |
+          The PKCE verifier of the sign-in (refused without it), and the code when the cookie is
+          not sent
         required: false
         content:
           application/json:

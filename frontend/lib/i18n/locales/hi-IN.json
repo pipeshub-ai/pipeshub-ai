@@ -7806,6 +7806,7 @@
       "samlSignInFailedTitle": "साइन-इन विफल",
       "samlSignInFailedDescription": "SAML SSO पूरा नहीं हो सका। कृपया पुनः प्रयास करें।",
       "samlAccountChangedDescription": "आपने दर्ज किए गए ईमेल से अलग खाते से साइन इन किया है। मेल खाने वाले खाते से साइन इन करें, या वापस जाकर उस खाते का ईमेल दर्ज करें।",
+      "samlIdpInitiatedUnavailableDescription": "आपका संगठन PipesHub के साइन-इन पेज से साइन इन करता है, आपके पहचान प्रदाता की ऐप सूची से नहीं। साइन-इन पेज से शुरू करें।",
       "orgEmailVerifiedTitle": "संगठन सत्यापित",
       "orgEmailVerifiedDescription": "आपका संगठन अब सक्रिय है। जारी रखने के लिए साइन इन करें।",
       "orgEmailVerifyFailedTitle": "सत्यापन विफल",

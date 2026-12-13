@@ -7774,6 +7774,7 @@
       "samlSignInFailedTitle": "로그인 실패",
       "samlSignInFailedDescription": "SAML SSO를 완료할 수 없습니다. 다시 시도해 주세요.",
       "samlAccountChangedDescription": "입력한 이메일과 다른 계정으로 로그인했습니다. 일치하는 계정으로 로그인하거나, 돌아가서 해당 계정의 이메일을 입력하세요.",
+      "samlIdpInitiatedUnavailableDescription": "조직은 ID 공급자의 앱 목록이 아닌 PipesHub 로그인 페이지에서 로그인합니다. 로그인 페이지에서 시작하세요.",
       "orgEmailVerifiedTitle": "조직이 인증되었습니다",
       "orgEmailVerifiedDescription": "조직이 이제 활성화되었습니다. 계속하려면 로그인하세요.",
       "orgEmailVerifyFailedTitle": "인증 실패",

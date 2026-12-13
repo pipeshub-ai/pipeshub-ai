@@ -7806,6 +7806,7 @@
       "samlSignInFailedTitle": "Sign-in failed",
       "samlSignInFailedDescription": "SAML SSO could not complete. Please try again.",
       "samlAccountChangedDescription": "You signed in with a different account than the email you entered. Sign in with the matching account, or go back and enter that account's email.",
+      "samlIdpInitiatedUnavailableDescription": "Your organisation signs in from the PipesHub sign-in page, not from your identity provider's app list. Start from the sign-in page.",
       "orgEmailVerifiedTitle": "Organisation verified",
       "orgEmailVerifiedDescription": "Your organisation is now active. Sign in to continue.",
       "orgEmailVerifyFailedTitle": "Verification failed",
