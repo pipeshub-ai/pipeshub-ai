@@ -587,7 +587,7 @@
     "10to100mb": "10-100 MB",
     "100mbto1gb": "100 MB-1 GB",
     "gt1gb": "> 1 GB",
-    "knowledgeBase": "Knowledge base",
+    "knowledgeBase": "Base di conoscenza",
     "externalConnector": "Connettore esterno",
     "types": "Tipi",
     "statuses": "Stati",
@@ -597,7 +597,10 @@
     "applyFilters": "Applica filtri",
     "sort": "Ordina",
     "sortAscending": "Crescente",
-    "sortDescending": "Decrescente"
+    "sortDescending": "Decrescente",
+    "otherMembers": "Altri membri",
+    "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
+    "authorsMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
   },
   "form": {
     "leaveBlankToKeep": "Lascia vuoto per mantenere il valore esistente.",
@@ -629,7 +632,7 @@
     "areYouSure": "Sei sicuro?",
     "deleteKeyword": "DELETE",
     "typeDeleteToConfirm": "Digita {{keyword}} per confermare",
-    "knowledgeBase": "knowledge base",
+    "knowledgeBase": "base di conoscenza",
     "in": "in",
     "willBeDeleted": "verrà eliminato",
     "willBeReindexed": "verrà reindicizzato",
@@ -978,7 +981,8 @@
     "selectionActionsNoticeEnterprise": "La scelta degli elementi selezionati da indicizzare per primi fa parte dell'Enterprise Edition.",
     "uploadExtrasNotice": "Indicizza prima questi file",
     "uploadExtrasNoticeEnterprise": "La scelta dei caricamenti da indicizzare per primi fa parte dell'Enterprise Edition.",
-    "replaceFileWrongType": "Scegli un file .{{extension}} per sostituire questo."
+    "replaceFileWrongType": "Scegli un file .{{extension}} per sostituire questo.",
+    "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -993,7 +997,7 @@
     "repository": "Repository"
   },
   "itemType": {
-    "knowledgeBase": "knowledge base",
+    "knowledgeBase": "base di conoscenza",
     "collection": "raccolta",
     "folder": "cartella",
     "file": "file",
@@ -2365,7 +2369,10 @@
       "removeChip": "Rimuovi {{name}}",
       "selectedCount_one": "{{count}} selezionato",
       "selectedCount_other": "{{count}} selezionati",
-      "selectedCount_many": "{{count}} selezionati"
+      "selectedCount_many": "{{count}} selezionati",
+      "groupOtherMembers": "Altri membri",
+      "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
+      "peopleMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
     },
     "quickFilters": {
       "tab": "Filtri rapidi",
@@ -4571,6 +4578,7 @@
         },
         "methodLabel": "Metodo di autenticazione",
         "methodPlaceholder": "Seleziona il tipo di autenticazione...",
+        "instanceNamePlaceholder": "es. Produzione {{name}}",
         "credentialsHeading": "Credenziali {{name}}",
         "credentialsSubtext": "Inserisci i dati di autenticazione di {{name}}",
         "oauthCreateHelperAdmin": "Se esistono app OAuth salvate, scegline una sopra, oppure scegli Crea nuova app OAuth e inserisci le credenziali client qui sotto. Registra prima questo URL di reindirizzamento/callback nel tuo IdP.",
@@ -7970,6 +7978,7 @@
       "samlSignInFailedTitle": "Accesso non riuscito",
       "samlSignInFailedDescription": "Impossibile completare SAML SSO. Riprova.",
       "samlAccountChangedDescription": "Hai effettuato l'accesso con un account diverso dall'email inserita. Accedi con l'account corrispondente oppure torna indietro e inserisci l'email di quell'account.",
+      "samlIdpInitiatedUnavailableDescription": "La tua organizzazione accede dalla pagina di accesso di PipesHub, non dall'elenco delle app del tuo provider di identità. Inizia dalla pagina di accesso.",
       "orgEmailVerifiedTitle": "Organizzazione verificata",
       "orgEmailVerifiedDescription": "La tua organizzazione ora è attiva. Accedi per continuare.",
       "orgEmailVerifyFailedTitle": "Verifica non riuscita",
@@ -8238,6 +8247,12 @@
       "openActions": "Apri Azioni",
       "refusedNotAllowed": "Solo la persona per cui viene eseguita questa attività può modificare ciò che invia. Puoi consentirla o negarla così com'è.",
       "refusedNotOffered": "Questa richiesta non può essere modificata. Consentila o negala così com'è."
+    },
+    "notApprovable": {
+      "sharedSources": "Questa chat è condivisa e la risposta ha usato fonti che non tutti qui possono aprire, quindi l'azione non può essere eseguita qui.",
+      "sharedAnswer": "In questo modo verrebbe inoltrata una risposta che qualcuno ha condiviso solo con te, quindi l'azione non può essere eseguita qui.",
+      "sharedSkill": "Questa chat è condivisa e la risposta ha usato fonti che non tutti qui possono aprire, quindi la skill non può essere salvata qui.",
+      "refused": "Questa azione non può essere eseguita da questa chat. Puoi rifiutarla."
     },
     "externalPolicy": {
       "why": "Il sistema di criteri della tua organizzazione ha chiesto che una persona approvi questa azione. Non succede nulla finché non decidi."
@@ -8870,10 +8885,6 @@
       "apps": "Parti da un'app",
       "none": "Nessun risultato tra ciò che puoi leggere.",
       "searchFailed": "Impossibile completare la ricerca.",
-      "related": "Correlati",
-      "relatedLoading": "Ricerca dei nodi vicini…",
-      "relatedFailed": "Impossibile caricare i nodi vicini.",
-      "relatedEmpty": "Non c'è nient'altro che puoi leggere a un passo di distanza.",
       "open": "Apri nel grafo",
       "group": {
         "in": "Link in entrata",
@@ -8899,8 +8910,7 @@
         "team": "team",
         "group": "gruppo",
         "role": "ruolo"
-      },
-      "retry": "Riprova"
+      }
     }
   },
   "accessNotice": {
@@ -9856,6 +9866,7 @@
       "files_other": "Modificati {{count}} file",
       "files_many": "Modificati {{count}} file",
       "askedYou": "Ti ha fatto una domanda",
+      "askedName": "Ha posto una domanda a {{name}}",
       "approvals_one": "{{count}} approvazione",
       "approvals_other": "{{count}} approvazioni",
       "approvals_many": "{{count}} approvazioni",
