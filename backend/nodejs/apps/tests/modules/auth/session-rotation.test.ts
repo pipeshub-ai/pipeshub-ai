@@ -2,6 +2,8 @@ import { expect } from 'chai';
 import jwt from 'jsonwebtoken';
 import { refreshTokenJwtGenerator } from '../../../src/libs/utils/createJwt';
 import { UnauthorizedError } from '../../../src/libs/errors/http.errors';
+import { AuthTokenService } from '../../../src/libs/services/authtoken.service';
+import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
 import {
   legacyFamilyId,
   LEGACY_TOKEN_ID,
@@ -327,3 +329,81 @@ describe('R51-COMPAT: a refresh that keeps its token', () => {
   });
 });
 
+
+// A refresh token reaches the rotation service only after the refresh route verified it. These cases run that whole
+// path: a token signed with the scoped key itself starts no session, and one that names a session needs it to be live.
+describe('a refresh token signed with the scoped key', () => {
+  const secret = 'scoped-secret-for-the-refresh-path-tests';
+  let store: InMemorySessionFamilies;
+  let now: Date;
+  let sessions: SessionRotation;
+  let verifier: AuthTokenService;
+
+  const rawToken = (claims: object) =>
+    jwt.sign(
+      { userId: 'u1', orgId: 'o1', sst: Date.now(), scopes: [TokenScopes.TOKEN_REFRESH], ...claims },
+      secret,
+      { expiresIn: '1h' },
+    );
+
+  const refresh = async (token: string, rotating: boolean) => {
+    const claims = await verifier.verifyScopedToken(token, TokenScopes.TOKEN_REFRESH);
+    const refreshClaims = { userId: claims.userId, orgId: claims.orgId, ...claims };
+    return rotating ? sessions.rotate(token, refreshClaims) : sessions.keep(token, refreshClaims);
+  };
+
+  const refusal = async (run: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      await run();
+    } catch (e) {
+      return e;
+    }
+    throw new Error('expected a refusal');
+  };
+
+  beforeEach(() => {
+    store = new InMemorySessionFamilies();
+    now = new Date('2026-11-14T10:00:00Z');
+    sessions = new SessionRotation(() => secret, () => store, () => now);
+    verifier = new AuthTokenService('regular-secret-for-the-refresh-path', secret);
+  });
+
+  for (const rotating of [true, false]) {
+    const path = rotating ? 'rotating (adopt)' : 'not rotating (kept)';
+
+    it(`is refused without a session, on the ${path} path, and starts no family`, async () => {
+      const token = rawToken({});
+      expect(await refusal(() => refresh(token, rotating))).to.be.instanceOf(UnauthorizedError);
+      expect(await store.get('o1', legacyFamilyId(token))).to.equal(null);
+    });
+
+    it(`is refused with a session no family backs, on the ${path} path`, async () => {
+      const token = rawToken({ sid: 'made-up', jti: 'made-up' });
+      expect(await refusal(() => refresh(token, rotating))).to.be.instanceOf(UnauthorizedError);
+      expect(await store.get('o1', 'made-up')).to.equal(null);
+    });
+  }
+
+  it('still refreshes and rotates when its session is live', async () => {
+    const started = await sessions.start('u1', 'o1');
+    const { sid, jti, sst } = claimsOf(started.refreshToken);
+    const raw = rawToken({ sid, jti, sst });
+    const rotated = await refresh(raw, true);
+    expect(rotated.outcome).to.equal('rotated');
+    // the replacement carries the derived key, which a service holding only the scoped secret cannot sign with
+    expect(() => jwt.verify(rotated.refreshToken, secret)).to.throw('invalid signature');
+    expect((await refresh(rotated.refreshToken, true)).outcome).to.equal('rotated');
+  });
+
+  it('ends the family when the replaced token comes back, as ever', async () => {
+    const first = (await sessions.start('u1', 'o1')).refreshToken;
+    await refresh(first, true);
+    now = new Date(now.getTime() + REFRESH_REUSE_GRACE_MS + 1);
+    expect(await refusal(() => refresh(first, true))).to.be.instanceOf(SessionReuseDetected);
+  });
+
+  it('is unlike a derived-key token from before rotation, which is still adopted', async () => {
+    const legacy = refreshTokenJwtGenerator('u1', 'o1', secret);
+    expect((await refresh(legacy, true)).outcome).to.equal('adopted');
+  });
+});

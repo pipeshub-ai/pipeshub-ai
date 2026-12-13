@@ -5,7 +5,7 @@ import jwt from 'jsonwebtoken';
 import { AuthTokenService } from '../../../src/libs/services/authtoken.service';
 import { UnauthorizedError } from '../../../src/libs/errors/http.errors';
 import { Logger } from '../../../src/libs/services/logger.service';
-import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { TokenScopes, USER_ACTION_TOKEN_SCOPES } from '../../../src/libs/enums/token-scopes.enum';
 import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import {
   fetchConfigJwtGenerator,
@@ -308,11 +308,72 @@ describe('AuthTokenService', () => {
       expect(decoded.userId).to.equal('user1');
     });
 
-    it('should accept a legacy raw-key token for a user-action scope', async () => {
+    it('should accept a derived-key token of every user-action scope', async () => {
+      for (const scope of USER_ACTION_TOKEN_SCOPES) {
+        const token = jwt.sign({ userId: 'user1', scopes: [scope] }, userActionSecret, {
+          expiresIn: '1h',
+        });
+        const decoded = await service.verifyScopedToken(token, scope);
+        expect(decoded.userId, scope).to.equal('user1');
+      }
+    });
+
+    it('should reject a raw-key token of every user-action scope except a session-bound refresh', async () => {
+      for (const scope of USER_ACTION_TOKEN_SCOPES) {
+        const token = jwt.sign({ userId: 'user1', scopes: [scope] }, scopedJwtSecret, {
+          expiresIn: '1h',
+        });
+        await expectRejected(token, scope, 'Invalid token');
+      }
+    });
+
+    it('should reject a raw-key password-reset token even when it names a session', async () => {
+      const token = jwt.sign(
+        { userId: 'user1', scopes: [TokenScopes.PASSWORD_RESET], sid: 's1', jti: 't1' },
+        scopedJwtSecret,
+        { expiresIn: '1h' },
+      );
+      await expectRejected(token, TokenScopes.PASSWORD_RESET, 'Invalid token');
+    });
+
+    it('should reject a raw-key refresh token that names no session', async () => {
+      const token = service.generateScopedToken({
+        userId: 'user1',
+        orgId: 'org1',
+        sst: Date.now(),
+        scopes: [TokenScopes.TOKEN_REFRESH],
+      });
+      await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
+    });
+
+    it('should reject a raw-key refresh token that names only half a session', async () => {
+      for (const half of [{ sid: 's1' }, { jti: 't1' }, { sid: '', jti: 't1' }, { sid: 's1', jti: 1 }]) {
+        const token = service.generateScopedToken({
+          userId: 'user1',
+          scopes: [TokenScopes.TOKEN_REFRESH],
+          ...half,
+        });
+        await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
+      }
+    });
+
+    it('should leave a raw-key refresh token that names its session to the family check', async () => {
       const token = service.generateScopedToken({
         userId: 'user1',
         scopes: [TokenScopes.TOKEN_REFRESH],
+        sid: 's1',
+        jti: 't1',
       });
+      const decoded = await service.verifyScopedToken(token, TokenScopes.TOKEN_REFRESH);
+      expect(decoded).to.include({ sid: 's1', jti: 't1' });
+    });
+
+    it('should still accept a derived-key refresh token that names no session', async () => {
+      const token = jwt.sign(
+        { userId: 'user1', orgId: 'org1', sst: Date.now(), scopes: [TokenScopes.TOKEN_REFRESH] },
+        userActionSecret,
+        { expiresIn: '1h' },
+      );
       const decoded = await service.verifyScopedToken(token, TokenScopes.TOKEN_REFRESH);
       expect(decoded.userId).to.equal('user1');
     });
@@ -365,7 +426,7 @@ describe('AuthTokenService', () => {
 
     it('should give the expiry, not the signature mismatch, as the cause for an expired legacy token', async () => {
       const token = service.generateScopedToken(
-        { userId: 'user1', scopes: [TokenScopes.TOKEN_REFRESH] },
+        { userId: 'user1', scopes: [TokenScopes.TOKEN_REFRESH], sid: 's1', jti: 't1' },
         '-1s',
       );
       const error = await rejection(token);
