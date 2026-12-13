@@ -37,6 +37,7 @@ from app.services.messaging.config import messaging_env
 from app.services.paid_cache.orphan import RecordGone, RecordHandBack, current_guard
 from app.services.paid_cache.run import current_run
 from app.services.parsing.interface import (
+    AI_SETTINGS_UNAVAILABLE_REASON,
     DOCLING_UNAVAILABLE_REASON,
     DRAIN_MARK_HEADER,
     STORED_ROWS_PART,
@@ -90,11 +91,15 @@ class ParsingClientError(Exception):
         details: dict[str, Any] | None = None,
         *,
         queued_reason: str | None = None,
+        waits_for_service: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.details: dict[str, Any] = details or {}
+        # True only for a refusal that used nothing of the record (the service was busy, or could not read its settings, before
+        # any work): the record waits for the service instead of being charged an attempt. Absent means counted.
+        self.waits_for_service = waits_for_service
         # What the record waits for once it is queued again (``user_errors.retry_reason`` reads it); None keeps the
         # generic retry text.
         self.queued_reason = queued_reason
@@ -295,6 +300,7 @@ class ParsingClient(BaseServiceClient):
                 message=str(exc),
                 details={"retry_after": exc.retry_after},
                 queued_reason=WAITING_FOR_PARSING_CAPACITY,
+                waits_for_service=exc.delivered is False,
             ) from exc
 
         body = response.json()
@@ -321,6 +327,15 @@ class ParsingClient(BaseServiceClient):
                 message = error.get("message", "The model provider could not serve")
                 raise ParsingClientError(code=code, message=message, details=details) from LLMUnavailableError(
                     message, sent=False, retry_after=details.get("retry_after")
+                )
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("reason") == AI_SETTINGS_UNAVAILABLE_REASON:
+                # The service deferred before it did any work (it could not read the workspace's AI settings): not the
+                # record's doing, unless an earlier answer of this call (a 5xx) may have been the file failing it.
+                raise ParsingClientError(
+                    code=code,
+                    message=error.get("message", "Parsing deferred"),
+                    details=details,
+                    waits_for_service=not earlier_attempt_delivered(response),
                 )
             if code == ParseErrorCode.PASSWORD_REQUIRED:
                 # The typed error the legacy pipeline raises for the same file.
