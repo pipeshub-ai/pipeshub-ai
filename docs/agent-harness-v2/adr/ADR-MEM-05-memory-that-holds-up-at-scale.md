@@ -386,8 +386,8 @@ Decision: four personal controls, alongside the existing pause switch, edit, del
 - **Memory off for one conversation**, chosen before the first message or at any time after.
 - **Delete all**, separate from pause.
 - **Export**: the person downloads their own memories.
-- **The conversation-delete choice** (owner, 2026-12-13): when a person deletes a conversation, they choose whether
-  the memories learned in it are kept or forgotten. The default is keep.
+- **The conversation-delete choice** (owner, 2026-12-13): when a person deletes a conversation, they choose which of
+  the memories learned in it to keep. The default is forget, as today.
 
 Invariants:
 
@@ -395,17 +395,18 @@ Invariants:
 - Delete all removes every one of the person's own `user` and `session` memories, waiting ones included, and buries
   them as a delete does, after one confirmation. Pause keeps memories; delete all does not.
 - The export holds only what the person's Memories page shows them, in a documented machine-readable format.
-- The conversation-delete prompt says why it asks ("memories learned in this conversation stay unless you forget
-  them") and lists every current memory learned there, by its text, so the person decides with the full picture. A
-  conversation that taught nothing asks nothing.
-- Forget in that prompt deletes and buries like the Memories page. Keep leaves the memories exactly as they were,
-  waiting ones still waiting.
+- The conversation-delete prompt says why it asks ("memories learned in this conversation are forgotten with it
+  unless you keep them") and lists every current memory learned there, by its text, none selected, so the person
+  decides with the full picture. A conversation that taught nothing asks nothing.
+- A memory the person does not select is erased with the conversation, as today. A selected memory is kept exactly as
+  it was, waiting ones still waiting. Closing the prompt without choosing keeps nothing.
 - `session` memories always go with their conversation: no other conversation can recall them. `agent` memories
   keep today's rule.
 - An erasure no person chose in that prompt (retention, user or org erasure) keeps its current rule.
 
-Rejected: always keeping (memories the person never saw outlive the chat they deleted) and always forgetting (today's
-behaviour, which throws away a profile fact the person stated once in a chat they tidied away).
+Rejected: always keeping, or keeping by default (the ChatGPT, Claude and Copilot behaviour: memories the person never
+saw outlive the chat they deleted, a weaker privacy default than today's), and always forgetting without asking
+(today's behaviour, which throws away a profile fact the person stated once in a chat they tidied away).
 
 ### D12. Lineage to the fact, and a flag when its source changed (MEM-05l, later phase)
 
@@ -496,8 +497,8 @@ nothing there.
 - The prompt's memory block gains dates and loses padded memories; the recall golden suite is re-baselined against
   D1's measurements.
 - A label check on every hand-off of memory, not only at admission, inside the admission step's latency budget.
-- Deleting a conversation changes for the person: it asks, and by default keeps what was learned there. Today it
-  erases every memory learned there without asking.
+- Deleting a conversation changes for the person: it asks which memories learned there to keep. The default stays
+  today's: everything learned there is erased unless the person keeps it.
 - Opt-in labelling records in the reference deployment only, erased with each memory and on opt-out.
 - More review prompts for people who ask to remember a contact, a link or a trusted vendor. Accepted as the price of
   the high-impact case.
@@ -513,8 +514,9 @@ nothing there.
 - 2026-12-06: the owner asked to trim the ADR to decisions and invariants; mechanisms move to the build PRs.
 - 2026-12-13: the owner decided, after the December memory research:
   1. Memory stays harness-only for now: no classic-chat path; with the Labs flag off the product is as before.
-  2. Deleting a conversation: the person chooses whether the memories learned in it are kept or forgotten, default
-     keep. The prompt says why it asks and shows the memories learned there (D11).
+  2. Deleting a conversation: the person chooses which memories learned in it to keep, default forget (today's
+     behaviour). The prompt says why it asks and shows the memories learned there (D11). The owner first chose
+     default keep, then default forget once told that today's rule already erases them.
   3. Expiry of unreviewed proposals is a retention policy and therefore EE only; OSS keeps them until the person
      acts.
   4. D1's gates and D8's trigger stand as recommended. The long-term design is built from first principles and its
