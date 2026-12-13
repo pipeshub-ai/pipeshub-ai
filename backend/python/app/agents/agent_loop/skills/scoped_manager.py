@@ -75,12 +75,11 @@ class ScopedSkillManager:
         source: "SkillSource | None" = None,
         limit: int = 10,
     ) -> "list[SkillMatch]":
-        # Over-fetch, then filter — the underlying index doesn't know about
-        # per-agent scoping, so a naive `limit` passthrough could return
-        # fewer than `limit` visible matches even when more exist.
+        # Every match, then filter: the index knows nothing of per-agent scoping, so any cut before the filter
+        # can fill the limit with skills the agent may not see and hide one it may.
         matches = await self._manager.search(
             query, category=category, subcategory=subcategory, tags=tags,
-            status=status, source=source, limit=max(limit * 4, limit),
+            status=status, source=source, limit=max(len(self._manager.catalog_snapshot()), limit),
         )
         return [m for m in matches if self._shown(m.skill)][:limit]
 
