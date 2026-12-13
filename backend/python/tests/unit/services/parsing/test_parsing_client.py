@@ -738,3 +738,22 @@ async def test_each_parse_names_its_request_for_the_services_memory_guard() -> N
             await client.parse(file_content=b"data", record_name="test.csv", mime_type="text/csv", extension="csv")
     keys = [call.kwargs["data"]["request_key"] for call in post.await_args_list]
     assert len(keys) == 2 and all(len(k) >= 16 for k in keys) and keys[0] != keys[1]
+
+
+@pytest.mark.asyncio
+async def test_a_parse_under_a_delivery_sends_the_record_id_so_a_hand_back_keeps_its_place() -> None:
+    """The same record sends the same key from one call to the next (a hand-back and its re-send), another record another."""
+    from app.services.paid_cache.orphan import DeliveryGuard, bind_guard
+
+    client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1)
+    post = AsyncMock(return_value=_make_response(200, _success_response()))
+    with patch.object(client, "_post_multipart", new=post):
+        for record_id in ("rec-1", "rec-1", "rec-2"):
+            guard = DeliveryGuard(org_id="org-1", record_id=record_id)
+            bind_guard(guard)
+            try:
+                await client.parse(file_content=b"data", record_name="test.csv", mime_type="text/csv", extension="csv")
+            finally:
+                guard.closed = True  # a closed guard is never returned: nothing leaks into the next test
+    keys = [call.kwargs["data"]["request_key"] for call in post.await_args_list]
+    assert keys == ["rec-1", "rec-1", "rec-2"]

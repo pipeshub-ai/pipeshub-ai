@@ -104,14 +104,29 @@ async def test_two_callers_on_a_small_pod_never_wait_for_ever_and_never_overbook
 
 @pytest.mark.asyncio
 async def test_the_same_files_from_two_callers_need_the_request_key() -> None:
-    """Control: with every request keyed by its shape (an old client sends no key) two callers of the same files can starve."""
-    worst = 0.0
-    for seed in range(20261310, 20261316):
-        _, longest, _ = await _simulate(seed, 2560, 1489, request_keys=False)
-        worst = max(worst, longest)
-    keyed = max([(await _simulate(seed, 2560, 1489, request_keys=True))[1] for seed in range(20261310, 20261316)])
-    assert keyed <= 900
-    assert worst >= keyed  # the key never makes the longest wait worse
+    """Control: without a key, a copy of the waiter's file from the other caller clears its place and it starves."""
+    same = ([("xlsx", 32 * MIB, None)], [("xlsx", 32 * MIB, None)])
+    _, without, _ = await _simulate(20261320, 2560, 1489, request_keys=False, files=same, a_first=True)
+    _, with_keys, _ = await _simulate(20261320, 2560, 1489, request_keys=True, files=same, a_first=True)
+    assert without > 900, without
+    assert with_keys <= 900, with_keys
+
+
+@pytest.mark.asyncio
+async def test_a_pod_that_holds_two_30_page_pdfs_runs_both_at_once() -> None:
+    """The headroom is not doubled: 1349 + 541 + 541 + 256 fits 2816 MiB, so two callers parse side by side."""
+    pdf = [("pdf", 42_000, 30)]
+    parsed, longest, over = await _simulate(20261330, 2816, 1349, request_keys=True, files=(pdf, pdf))
+    assert over == 0 and longest <= 60, longest
+    assert parsed >= 1.8 * (HORIZON_SECONDS // PARSE_SECONDS), parsed
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_fits_only_by_the_idle_headroom_is_admitted_at_once_when_alone() -> None:
+    """1489 + 871 + 256 > 2560 but + 160 fits: the long PDF is admitted when the pod is alone, not after five minutes."""
+    pdf = [("pdf", 157_000, 49)]
+    parsed, longest, over = await _simulate(20261331, 2560, 1489, request_keys=True, files=(pdf, pdf))
+    assert over == 0 and longest <= 120, longest  # one waits for the other's parse, never for the five minutes
 
 
 @pytest.mark.asyncio
