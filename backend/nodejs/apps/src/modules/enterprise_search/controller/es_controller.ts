@@ -1391,14 +1391,17 @@ export const deleteChatAttachment =
         headers: injectRequestHeaders(forwardHeaders),
       });
       if (!aiRes.ok) {
-        // A bare status left API callers without a reason. Relayed only where the mapping keeps the status this route
-        // has always answered with (a 4xx): a 5xx mapped to a gateway error would change what callers see.
+        // A bare status left API callers without a reason. Relayed only for a 4xx whose status the mapping keeps: a 5xx
+        // is answered as before, with no body, whatever the mapping makes of it.
         const data: unknown = await aiRes.json().catch(() => undefined);
         const mapped = handleBackendError(
           { statusCode: aiRes.status, data },
           'Delete Chat Attachment',
         );
-        if ((mapped as { statusCode?: number }).statusCode === aiRes.status) {
+        if (
+          aiRes.status < 500 &&
+          (mapped as { statusCode?: number }).statusCode === aiRes.status
+        ) {
           throw mapped;
         }
       }

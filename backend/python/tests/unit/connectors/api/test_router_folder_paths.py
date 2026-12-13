@@ -60,12 +60,23 @@ def _normalized(filters: dict) -> dict:
 _MANUAL = {"key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True}
 
 
-def test_a_filter_saved_beside_values_is_moved_into_values() -> None:
-    filters = _normalized({"indexing": {"enable_manual_sync": dict(_MANUAL)}, "sync": {"values": {}, "folder_paths": {"operator": "in", "value": ["a"]}}})
+def test_a_readable_filter_saved_beside_values_is_moved_into_values() -> None:
+    folders = {"operator": "in", "type": "multiselect", "value": ["a"]}
+    filters = _normalized({
+        # A boolean indexing filter gets its type and operator first, so it is readable and moved too.
+        "indexing": {"enable_manual_sync": {"value": True}},
+        "sync": {"values": {}, "folder_ids": dict(folders)},
+    })
     assert filters == {
-        "indexing": {"values": {"enable_manual_sync": _MANUAL}},
-        "sync": {"values": {"folder_paths": {"operator": "in", "value": ["a"]}}},
+        "indexing": {"values": {"enable_manual_sync": {"type": "boolean", "operator": "is", "value": True}}},
+        "sync": {"values": {"folder_ids": folders}},
     }
+
+
+def test_a_filter_beside_values_without_a_type_stays_where_it_was_sent() -> None:
+    # Moved, it would stop a strict loader's sync (no type); left beside values it is ignored, as before.
+    sent = {"sync": {"values": {}, "folder_ids": {"operator": "in", "value": ["123"]}}}
+    assert _normalized(copy.deepcopy(sent)) == sent
 
 
 def test_a_filter_already_in_values_wins_over_one_beside_it() -> None:
