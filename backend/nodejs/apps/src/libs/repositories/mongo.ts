@@ -10,7 +10,6 @@ import {
   FENCE_READ_DEADLINE_MS,
   WRITE_TIMEOUT_MS,
   deadlineSignal,
-  withinMs,
   assertMongoWritable,
   mongoFenceArmed,
   mongoFenceInstalled,
@@ -274,13 +273,16 @@ export const toDriverId = (id: string): mongoose.Types.ObjectId =>
 export async function mongoDrainRequested(): Promise<boolean> {
   let draining: boolean;
   try {
-    const read = mongoose.connection.db
+    const doc = await mongoose.connection.db
       ?.collection<{ _id: string; mode?: string }>(FENCE_COLLECTION)
       .findOne(
         { _id: 'fence' },
-        { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS },
+        {
+          readPreference: 'primary',
+          maxTimeMS: FENCE_READ_DEADLINE_MS,
+          signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+        },
       );
-    const doc = read && (await withinMs(read, FENCE_READ_DEADLINE_MS));
     // every mode but `active` refuses the turn: after `draining` the writes are refused too, so a stream would only fail late
     draining = doc?.mode !== undefined && doc.mode !== 'active';
   } catch {

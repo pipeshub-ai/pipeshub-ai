@@ -7,18 +7,23 @@ import {
 import { DocStoreFencedError, DocStoreReadOnlyError } from '../../../src/libs/repositories/errors'
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors'
 
-type Fence = { mode?: string } | null | Error
+type Fence = { mode?: string } | null | Error | 'stalled'
 
 /** A stand-in for the driver's Collection: records what reaches the "server". */
 const signals: AbortSignal[] = []
+const readSignals: AbortSignal[] = []
 function makeCollectionClass(state: { fence: Fence; log: unknown[][] }) {
   class Col {
     s = {
       db: {
         collection: (name: string) => ({
-          findOne: async (filter: object, options: object) => {
-            state.log.push(['fence-read', name, filter, options])
+          findOne: async (filter: object, options: { signal: AbortSignal }) => {
+            const { signal } = options
+            readSignals.push(signal)
+            state.log.push(['fence-read', name, filter, { ...options, signal: 'deadline' }])
             if (state.fence instanceof Error) throw state.fence
+            // as the driver does: a read that gets no answer settles only when its signal aborts
+            if (state.fence === 'stalled') return new Promise<never>((_, reject) => { signal.addEventListener('abort', () => { reject(signal.reason as Error) }) })
             return state.fence
           },
         }),
@@ -56,17 +61,30 @@ describe('Mongo store fence', () => {
   it('reads the fence from the primary with a 2 s deadline, then (while moving) writes with maxTimeMS 5000', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.insertOne({ a: 1 })
-    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS }])
+    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS, signal: 'deadline' }])
     expect(state.log[1]).to.deep.equal(['insertOne', { a: 1 }, { comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: WRITE_TIMEOUT_MS, signal: 'deadline' }])
     expect(FENCE_READ_DEADLINE_MS).to.equal(2000)
     expect(WRITE_TIMEOUT_MS).to.equal(5000)
   })
 
-  it('a fence read that gets no answer within its deadline is unreadable, so the write is refused (the driver ignores timeoutMS from 7.8)', async () => {
-    const f = fresh()
-    const settled = await f.withinMs(new Promise<never>(() => undefined), 5).then(() => 'answered', (e: Error) => e.message)
-    expect(settled).to.equal('no answer within 5 ms')
-    expect(await f.withinMs(Promise.resolve('doc'), 50)).to.equal('doc')
+  it('a fence read that gets no answer is aborted at 2 s, so it gives its connection back, and the write is refused (the driver ignores timeoutMS from 7.8)', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { state, c } = setup('stalled')
+      readSignals.length = 0
+      const write = c.insertOne({ a: 1 }).then(() => undefined, (e: unknown) => e)
+      await Promise.resolve()
+      const signal = readSignals[0]!
+      clock.tick(FENCE_READ_DEADLINE_MS - 1)
+      expect(signal.aborted).to.equal(false)
+      clock.tick(1)
+      expect(signal.aborted).to.equal(true)
+      expect((signal.reason as Error).name).to.equal('MongoOperationTimeoutError')
+      expect(await write).to.be.instanceOf(ServiceUnavailableError)
+      expect(state.log.map((l) => l[0])).to.deep.equal(['fence-read'])
+    } finally {
+      clock.restore()
+    }
   })
 
   it('a draining write that never settles is aborted at 5 s, wherever it waits in the driver; the caller own signal still aborts it', async () => {

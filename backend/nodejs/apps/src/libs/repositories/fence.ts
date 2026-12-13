@@ -19,7 +19,9 @@ import { docstoreMetrics } from './metrics';
  * Every collection write method of the driver is wrapped here, whichever Mongoose model or raw collection issued it
  * (bulk-operation builders, `db.command`, `$merge`/`$out` are not: a lint bans them in `src`; `client.bulkWrite` goes through
  * `fencedClientBulkWrite`):
- *  1. it first reads the fence from the primary, with a 2 s deadline for the read, and refuses unless `active`;
+ *  1. it first reads the fence from the primary, with `maxTimeMS: 2000` and a signal that aborts at 2 s, and refuses unless `active`.
+ *     The signal, not a timer around the call: a read only abandoned by its caller would keep its pooled connection until the
+ *     socket timeout, and stalled reads could then hold the whole pool;
  *  2. while the store is being moved (`draining`) it carries `maxTimeMS: 5000` and a signal that aborts at 5 s, so a write blocked
  *     on the server, or still waiting in the driver (server selection, the connection queue, a socket, a retry), fails instead of
  *     landing after the fence moved. An `active` store puts no deadline on a write: a long multi-document
@@ -32,26 +34,6 @@ import { docstoreMetrics } from './metrics';
 export const FENCE_COLLECTION = 'docstore_fence';
 export const FENCE_READ_DEADLINE_MS = 2_000;
 export const WRITE_TIMEOUT_MS = 5_000;
-
-/**
- * `work`, or a rejection after `ms`. The driver's `timeoutMS` is a no-op from mongodb 7.8, and `maxTimeMS` bounds only the
- * server's work, not a stall in front of it (server selection, a dead socket): this is the client-side half of a read's deadline.
- * The work itself goes on, so it is for reads only: a late answer is discarded, and aborting a read mid I/O would close its socket.
- */
-export async function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`no answer within ${String(ms)} ms`));
-    }, ms);
-  });
-  work.catch(() => undefined); // a late failure of the abandoned work is not an unhandled rejection
-  try {
-    return await Promise.race([work, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /** `draining`: writes still proceed, but no new chat turn starts (see drain.ts). */
 type Mode = 'active' | 'draining' | 'readonly' | 'retired';
@@ -241,14 +223,13 @@ async function readFenceMode(
   const t0 = process.hrtime.bigint();
   let doc: Awaited<ReturnType<FenceReader['findOne']>>;
   try {
-    doc = await withinMs(
-      db
-        .collection(FENCE_COLLECTION)
-        .findOne(
-          { _id: 'fence' },
-          { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS },
-        ),
-      FENCE_READ_DEADLINE_MS,
+    doc = await db.collection(FENCE_COLLECTION).findOne(
+      { _id: 'fence' },
+      {
+        readPreference: 'primary',
+        maxTimeMS: FENCE_READ_DEADLINE_MS,
+        signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+      },
     );
   } catch (e) {
     Logger.getInstance({ service: 'MongoFence' }).error('fence unreadable', {

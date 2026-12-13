@@ -22,6 +22,25 @@ describe('mongoDrainRequested', () => {
     mode = 'draining'
     expect(await mongoDrainRequested()).to.equal(true)
   })
+
+  it('a read that gets no answer is aborted at 2 s, so it gives its connection back, and the turn is admitted', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let options: { readPreference?: string; maxTimeMS?: number; signal?: AbortSignal } = {}
+      // as the driver does: a read that gets no answer settles only when its signal aborts
+      const findOne = (_filter: object, o: typeof options) => { options = o; return new Promise<never>((_, reject) => { o.signal?.addEventListener('abort', () => { reject(o.signal?.reason as Error) }) }) }
+      withDb({ collection: () => ({ findOne }) })
+      const answer = mongoDrainRequested()
+      expect(options).to.include({ readPreference: 'primary', maxTimeMS: 2000 })
+      clock.tick(1999)
+      expect(options.signal?.aborted).to.equal(false)
+      clock.tick(1)
+      expect((options.signal?.reason as Error).name).to.equal('MongoOperationTimeoutError')
+      expect(await answer).to.equal(false)
+    } finally {
+      clock.restore()
+    }
+  })
 })
 
 describe('commitWithin', () => {
