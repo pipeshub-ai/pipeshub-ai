@@ -1558,7 +1558,7 @@ class ArangoHTTPClient:
                 self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
                 return True
         except TimeoutError:
-            self.logger.warning("db.schema.not_written", extra={"collection": name, "reason": "read_timeout", "timeout_s": timeout})
+            self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
             return False
         except Exception:
             pass  # unreadable now: write it, as before
@@ -1567,7 +1567,7 @@ class ArangoHTTPClient:
         if deadline is not None:
             remaining = deadline - loop.time()
             if remaining <= 0:
-                self.logger.warning("db.schema.not_written", extra={"collection": name, "reason": "no_time_left", "timeout_s": timeout})
+                self.logger.warning("db.schema.no_time_left", extra={"collection": name, "timeout_s": timeout})
                 return False
             request_timeout = aiohttp.ClientTimeout(total=remaining)
         try:
