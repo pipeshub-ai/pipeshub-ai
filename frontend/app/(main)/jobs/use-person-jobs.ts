@@ -37,6 +37,8 @@ export function usePersonJobs(): PersonJobs {
   // first page does not move the cursor back.
   const [paged, setPaged] = useState(false);
   const firstPage = useRef<PersonRun[] | null>(null);
+  // Bumped when the older pages restart: a Load more started before then answers for a cursor no longer held.
+  const generation = useRef(0);
 
   useEffect(() => {
     if (!data) return;
@@ -46,12 +48,15 @@ export function usePersonJobs(): PersonJobs {
       setCursor(data.nextCursor);
       return;
     }
-    // After Load more a refresh keeps the cursor past deleted chats' jobs, unless newer jobs moved the first page's
-    // end: then the rows between the two ends are the server's to list again (a pushed-off job comes back, a deleted
-    // chat's does not), so the older pages restart from the new end.
+    // After Load more a refresh keeps the cursor past deleted chats' jobs, unless newer jobs may have pushed rows past
+    // the first page's end: then the rows between are the server's to list again (a pushed-off job comes back, a
+    // deleted chat's does not), so the older pages restart from the new end. An empty refresh moves nothing.
     const was = before?.[before.length - 1];
     const now = data.runs[data.runs.length - 1];
-    if (was === undefined || (now !== undefined && !listedBefore(now, was))) return;
+    if (now === undefined) return;
+    const moved = was === undefined ? data.runs.length >= PERSON_JOBS_PAGE : listedBefore(now, was);
+    if (!moved) return;
+    generation.current += 1;
     setOlder([]);
     setCursor(data.nextCursor);
   }, [data, paged]);
@@ -65,8 +70,10 @@ export function usePersonJobs(): PersonJobs {
   const loadMore = useCallback(() => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
+    const started = generation.current;
     fetchMorePersonJobs(cursor, PERSON_JOBS_PAGE)
       .then((page) => {
+        if (generation.current !== started) return;
         setOlder((rows) => {
           const known = new Set(rows.map((r) => r.runId));
           return [...rows, ...page.runs.filter((r) => !known.has(r.runId))];
