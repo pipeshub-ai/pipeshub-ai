@@ -1780,6 +1780,7 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   fi
   check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
     "$(grep -c 'PIPESHUB_HARDENED:-false}" != true ]] || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
+  check "and an unreadable count is never read as a user" "$(grep -c 'if \[\[ ! "\$count" =~ \^\[0-9\]+\$ \]\]; then' "$INNER_INSTALLER")" "2"
 )
 
 echo "== Security profile: an upstream .env upgraded, opted in, a fresh install (--print-env-only, R51-COMPAT) =="
@@ -1868,35 +1869,63 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
   if [[ "$out" == *"kept as before the hardened profile"* ]]; then fail "and nothing is said to be kept"; else pass "and nothing is said to be kept"; fi
 
   # MongoDB's volume holds the root user but .env has no MONGO_PASSWORD: the hardened MongoDB could not start. The switch
-  # stops before it writes .env or stops anything. The stub logs every docker call; COUNT is what mongosh answers.
+  # stops before it writes .env or stops anything. The stub logs every docker call. RUNNING is what `docker ps -q` lists
+  # (running containers), ALL what `docker ps -aq` lists; COUNT is what mongosh answers (unset: mongosh fails).
   mongobin="$work/mongobin"; mkdir -p "$mongobin"
   cat >"$mongobin/docker" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
   "volume inspect") [[ "$3" == *_mongodb_data ]] && exit 0; exit 1 ;;
-  "ps -aq") [[ "$*" == *service=mongodb* ]] && echo mongo-1; exit 0 ;;
-  "inspect -f") echo true; exit 0 ;;
+  "ps -q") [[ "$*" == *service=mongodb* ]] && printf '%s' "${RUNNING:-}"; exit 0 ;;
+  "ps -aq") [[ "$*" == *service=mongodb* ]] && printf '%s' "${ALL:-}"; exit 0 ;;
 esac
-[[ "$1" == exec && "$*" == *mongosh* ]] && { echo "$COUNT"; exit 0; }
+[[ "$1" == compose && "$*" == *"--images mongodb"* ]] && { echo mongo:8; exit 0; }
+if [[ "$1" == exec && "$*" == *mongosh* ]]; then
+  [[ "$*" == *ping* ]] && exit 0
+  [[ -n "${COUNT+set}" ]] || exit 1
+  echo "$COUNT"; exit 0
+fi
 exit 0
 STUB
   chmod +x "$mongobin/docker"
   cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
-  export DOCKER_LOG="$work/docker.log"; : >"$DOCKER_LOG"
-  rc=0; out="$(cd "$work" && COUNT=1 PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  export DOCKER_LOG="$work/docker.log"
+  switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?; }
+  launched() { grep -E '(^| )(stop|down|rm|run|up|start)( |$)' "$DOCKER_LOG" | tr '\n' ';'; }
+
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=1; switch
   check "a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but MONGO_PASSWORD"
   check "and says nothing was changed" "$out" "Nothing was changed"
-  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
-  if grep -qE '(^| )(stop|down|rm|run|up)( |$)' "$DOCKER_LOG"; then fail "and no container was stopped or started ($(tr '\n' ';' <"$DOCKER_LOG"))"; else pass "and no container was stopped or started"; fi
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
   [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
-  rc=0; out="$(cd "$work" && COUNT=0 PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+
+  # A read that fails is not "a user exists": no password advice (it would keep the root user from ever being added).
+  unset COUNT; switch
+  check "an unreadable MongoDB volume stops the switch" "$rc:$out" "Could not read the MongoDB volume"
+  [[ "$out" != *"Set that user's password"* && "$out" != *"as MONGO_PASSWORD"* ]] && pass "and gives no password advice" \
+    || fail "and gives no password advice"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # The newest container is stopped while an older one runs: the running one answers, and no probe opens the volume it holds.
+  export RUNNING=$'mongo-old\n' ALL=$'mongo-new\nmongo-old\n' COUNT=1; switch
+  check "the running MongoDB is the one asked" "$(grep mongosh "$DOCKER_LOG")" "exec -e PXH_MONGO_USER=admin mongo-old mongosh"
+  [[ "$(grep -c 'mongo-new' "$DOCKER_LOG")" == 0 ]] && pass "not the stopped newer one" || fail "not the stopped newer one"
+  check_exact "and no probe was started" "$(launched)" ""
+
+  # Nothing running: a throwaway mongod reads the volume, and a volume without the user switches.
+  export RUNNING="" ALL=$'mongo-1\n' COUNT=0; switch
   check "a volume without the user switches (exit 0)" "$rc" "0"
+  check "read through a probe" "$(grep -E '^run ' "$DOCKER_LOG")" "mongodb-rs-migrate"
   check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
   cp "$work/env.nomongo" "$work/.env"
-  rc=0; out="$(cd "$work" && COUNT=1 PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  export RUNNING=$'mongo-1\n' COUNT=1
+  rc=0; out="$(cd "$work" && PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
   check "the compatibility profile is not stopped by it (exit 0)" "$rc" "0"
-  unset DOCKER_LOG
+  unset DOCKER_LOG RUNNING ALL COUNT
 
   # An .env this branch's installer wrote before the switch: it ran hardened, and keeps doing so.
   { upstream_env | grep -v '^SECRET_KEY='; echo "SECRET_KEY=$(rnd 32)"; echo "SANDBOX_MODE=broker"

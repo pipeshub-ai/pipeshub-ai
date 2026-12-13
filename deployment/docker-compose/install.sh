@@ -2736,17 +2736,19 @@ mongo_user_count() {
     'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))' 2>/dev/null
 }
 
-# Whether this project's MongoDB volume holds its root user while .env has no MONGO_PASSWORD: the hardened profile's
-# MongoDB refuses to start then, and no password can be made for a user that exists. Asked of the running container
-# (without a password it runs without --auth), else of a throwaway mongod on the volume; nothing is stopped or written.
-# A volume it cannot read counts as having the user, as ensure_mongo_root_user counts it.
-mongo_user_without_password() {
+# What this project's MongoDB volume says about its root user while .env has no MONGO_PASSWORD; prints none, user or
+# unreadable. The hardened profile's MongoDB refuses to start with a user and no password, and no password can be made
+# for a user that exists. Asked of a running mongodb container of this project (without a password it runs without
+# --auth), else of a throwaway mongod on the volume, never both: a running mongod holds the volume. Writes nothing.
+mongo_root_user_state() {
   local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
   user="$(get_existing_val MONGO_USERNAME admin)"
-  [[ -z "$(get_existing_val MONGO_PASSWORD "")" && -z "${MONGO_URI:-}" ]] || return 1
-  volume_exists "$volume" || return 1
-  id="$(mongo_container_ids | head -1)"
-  if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == true ]]; then
+  if [[ -n "$(get_existing_val MONGO_PASSWORD "")" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
+    echo none; return 0
+  fi
+  id="$(docker ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null | head -1)"
+  if [[ -n "$id" ]]; then
     count="$(mongo_user_count "$id" "$user")" || count=""
   else
     image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | head -1)"
@@ -2755,7 +2757,10 @@ mongo_user_without_password() {
     fi
     stop_mongo_probe
   fi
-  [[ "$count" != "0" ]]
+  if [[ ! "$count" =~ ^[0-9]+$ ]]; then echo unreadable
+  elif (( count > 0 )); then echo user
+  else echo none
+  fi
 }
 
 # Check if a TCP port is bound on localhost.
@@ -4315,6 +4320,19 @@ if [[ -f "$ENV_FILE" ]] && ! chmod 600 "$ENV_FILE"; then
   die "Could not restrict permissions on $ENV_FILE"
 fi
 
+# ADR-OPS-07: a reused .env's security profile, decided before this run writes anything to it (the heal below writes the
+# marks security_profile_choice reads), so a refusal here leaves .env and the running services as they were.
+if ${SKIP_WIZARD:-false}; then
+  _profile="$(security_profile_choice true)"
+  if $FLAG_UPGRADE && [[ "$_profile" == false ]] && offer_hardened_profile; then _profile=true; fi
+  if [[ "$_profile" == true ]]; then
+    case "$(mongo_root_user_state)" in
+      user) die "MongoDB already has a user '$(get_existing_val MONGO_USERNAME admin)' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again." ;;
+      unreadable) die "Could not read the MongoDB volume ${PROJECT_NAME}_mongodb_data to check for its root user, which the hardened profile needs before it adds one. Nothing was changed. Check that Docker can start the MongoDB image (docker compose logs mongodb), then run ./install.sh --upgrade again." ;;
+    esac
+  fi
+fi
+
 # Keep .env and -p in sync so later --stop / --uninstall only tear down this copy.
 persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 # A .env written before the metrics login existed (reused, or --upgrade) gets its password once: the exported one, if any, as
@@ -4383,14 +4401,8 @@ APP_PORT="${APP_PORT:-3000}"
 
 # An .env from before SEC-D-06 / ADR-KEY-02 may lack a credential the hardened profile requires.
 if ${SKIP_WIZARD:-false}; then
-  # ADR-OPS-07: decided before the heal below writes the marks security_profile_choice reads, and always written
-  # down, so an upgraded install says which profile it runs.
-  _profile="$(security_profile_choice true)"
-  if $FLAG_UPGRADE && [[ "$_profile" == false ]] && offer_hardened_profile; then _profile=true; fi
-  # Before anything is written or stopped: the hardened MongoDB container refuses an existing user with no password.
-  if [[ "$_profile" == true ]] && mongo_user_without_password; then
-    die "MongoDB already has a user '${MONGO_USERNAME:-admin}' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
-  fi
+  # ADR-OPS-07: decided above, before this run wrote to .env; always written down, so an upgraded install says which
+  # profile it runs.
   if [[ "$(get_existing_val PIPESHUB_HARDENED "")" != "$_profile" ]]; then
     persist_env_var PIPESHUB_HARDENED "$_profile"
     info "Security profile: PIPESHUB_HARDENED=${_profile} written to ${ENV_FILE}."
@@ -5001,7 +5013,15 @@ ensure_mongo_root_user() {
     die "Could not open the MongoDB volume ${volume} to add its root user. Nothing was changed."
   fi
   count="$(mongo_user_count "$probe" "$user")" || count=""
-  if [[ "$count" != "0" ]]; then
+  if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+    stop_mongo_probe
+    # Unknown is not "a user exists": no password advice, which would stop this run from ever adding the user.
+    [[ "${PIPESHUB_HARDENED:-false}" != true ]] || die "Could not read the users on the MongoDB volume ${volume}. MONGO_PASSWORD was not changed; MongoDB and the app are stopped. Check the MongoDB image (docker logs), then run ./install.sh --upgrade again."
+    warn "Could not read the users on the MongoDB volume ${volume}: it keeps running without authentication"
+    warn "(compatibility). Run ./install.sh --upgrade again to add its root user."
+    return 0
+  fi
+  if (( count > 0 )); then
     stop_mongo_probe
     # The hardened MongoDB container refuses an empty password, so starting it would only fail later.
     [[ "${PIPESHUB_HARDENED:-false}" != true ]] || die "MongoDB already has a user '${user}' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
