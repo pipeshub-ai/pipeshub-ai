@@ -75,10 +75,14 @@ export const SERVING_STATUSES: readonly string[] = ['healthy', 'degraded'];
 export const probeServiceHealth: ServiceProbe = async (url, timeoutMs) => {
   // No retry: the default instance retries a refused read with backoff, which
   // would hold the answer past the probe's timeout. The signal bounds a service
-  // that takes the connection and never answers.
+  // that takes the connection and never answers. Every target is on this host
+  // (localServices), so no proxy the pod sets is used, and a redirect is not
+  // followed: only the service's own /health answer counts.
   const config: AxiosRequestConfig & { 'axios-retry': { retries: number } } = {
     timeout: timeoutMs,
     signal: AbortSignal.timeout(timeoutMs),
+    proxy: false,
+    maxRedirects: 0,
     validateStatus: () => true,
     'axios-retry': { retries: 0 },
   };

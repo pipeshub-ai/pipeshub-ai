@@ -280,7 +280,8 @@ describe('GET /api/v1/health/ready', () => {
         expect((await gate.check()).ready).to.equal(true);
         clock.tick(600_000);
         await gate.check();
-        expect(warn.called).to.equal(false);
+        // Only the gate's own warnings: another timer in the process may warn while this runs.
+        expect(warn.getCalls().filter((call) => String(call.args[0]).startsWith('health.ready.'))).to.have.length(0);
       });
     });
   });
@@ -320,6 +321,35 @@ describe('GET /api/v1/health/ready', () => {
         const service = await serveWith(answering(status, body, type));
         opened.push(service);
         expect(await probeServiceHealth(`${service.url}/health`, 1000), `${status} ${body}`).to.equal(up);
+      }
+    });
+
+    it('is not up when its /health redirects, even to a page that answers healthy', async () => {
+      const elsewhere = await serveWith(answering(200, '{"status":"healthy"}'));
+      opened.push(elsewhere);
+      const redirecting = await serveWith((_req, res) => {
+        res.writeHead(302, { location: `${elsewhere.url}/health` }).end();
+      });
+      opened.push(redirecting);
+      expect(await probeServiceHealth(`${redirecting.url}/health`, 1000)).to.equal(false);
+    });
+
+    it('asks the local service directly when the pod has a proxy set', async () => {
+      const healthy = await start('healthy');
+      const proxy = await serveWith(answering(403, '{"status":"fail"}'));
+      opened.push(proxy);
+      const saved = { HTTP_PROXY: process.env.HTTP_PROXY, http_proxy: process.env.http_proxy, NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+      try {
+        process.env.HTTP_PROXY = proxy.url;
+        process.env.http_proxy = proxy.url;
+        delete process.env.NO_PROXY;
+        delete process.env.no_proxy;
+        expect(await probeServiceHealth(`${healthy}/health`, 1000)).to.equal(true);
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
       }
     });
 
