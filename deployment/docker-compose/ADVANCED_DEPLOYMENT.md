@@ -655,9 +655,11 @@ Every store starts only with its credential, and the app refuses to start agains
 
 On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn.
 
-`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. Compose renders
-with any of them empty, and that store then has no login: the app refuses to start against it unless
-`STORE_AUTH_CHECK=warn`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
+`docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
+refuses to start against it unless `STORE_AUTH_CHECK=warn`; on the compatibility profile it starts and logs each
+finding. `docker-compose.build.neo4j.yml` and `docker-compose.prod-legacy.yml` refuse to render with an empty
+`REDIS_PASSWORD`, `QDRANT_API_KEY` or `MONGO_PASSWORD`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
