@@ -224,6 +224,8 @@ class RunContext(_Frozen):
     caller_email: str | None = None
     caller_display_name: str | None = None
     sub_agent: SubAgentRef | None = None
+    # Another run started this one (``runKind: child``): it works for its parent's run, never as its own.
+    child: bool = False
     max_children: int = 0
     audience: AudienceRef | None = None
     # A chat others read when the run was admitted (``x.pipeshub.history``): earlier turns reach the model as their
@@ -324,6 +326,14 @@ class RunContext(_Frozen):
         runs out (WP56-WEB-4); any other loop run is one answer and keeps an answer's
         count (WP-56)."""
         return "run" if self.deep or self.sub_agent is not None or self.unattended else "answer"
+
+    def invocation(self, *, assistant: bool) -> Literal["assistant", "saved_agent", "sub_agent"]:
+        """Who drives the run (``AgentContext.invocation``), as the classic chat path sets it: the built-in assistant
+        (``assistant``: a chat turn, or an agent run as the placeholder agent) or a saved agent. A child run or a
+        sub-agent works for its parent's run, so it is a ``sub_agent`` whatever it runs as."""
+        if self.child or self.sub_agent is not None:
+            return "sub_agent"
+        return "assistant" if assistant else "saved_agent"
 
     @property
     def loop_mode(self) -> str:
@@ -460,6 +470,7 @@ class RunContext(_Frozen):
                 if ext.sub_agent is not None
                 else None
             ),
+            child=spec.run_kind == "child",
             max_children=spec.budgets.max_children,
             audience=(
                 AudienceRef(
