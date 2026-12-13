@@ -497,6 +497,7 @@ class EntityIndexRebuilder:
         with self._named_lock:
             changed, all_changed = self._named_changed, self._named_all_changed
             self._named_changed, self._named_all_changed = set(), False
+        done: set[str] = set()  # the orgs whose setting this tick read: a failure puts back only the others
         try:
             window = self._named_read_at is None or now - self._named_read_at >= NAMED_SETTINGS_RECHECK_MS
             live = self._feed_live()
@@ -513,24 +514,31 @@ class EntityIndexRebuilder:
                 self._named_pending.update(dict.fromkeys(self._org_order))
             else:
                 self._named_pending.update(dict.fromkeys(org for org in self._org_order if org not in self._named_by_org))
-            # Announced changes first: few, and each a setting known to have changed.
-            batch = sorted(changed & listed)
+            # Announced changes first, each a setting known to have changed, within the same bound: one announced key
+            # can be read by every org (the platform settings), and the orgs past the bound stay announced for the
+            # next ticks.
+            announced = sorted(changed & listed)
+            batch = announced[:NAMED_SETTINGS_READS_PER_TICK]
+            if len(announced) > len(batch):
+                with self._named_lock:
+                    self._named_changed.update(announced[len(batch):])
             for org in batch:
                 self._named_pending.pop(org, None)
             for org in list(self._named_pending)[: max(0, NAMED_SETTINGS_READS_PER_TICK - len(batch))]:
                 del self._named_pending[org]
                 batch.append(org)
-            await self._read_named(batch)
+            await self._read_named(batch, done)
         except BaseException:
             with self._named_lock:
-                self._named_changed |= changed
+                self._named_changed |= changed - done
                 self._named_all_changed |= all_changed
             raise
         return self._named_by_org
 
-    async def _read_named(self, org_ids: list[str]) -> None:
-        """Read each org's setting in that org, a bounded number at a time, noting the keys each read used. A failed
-        read raises after the others are kept, and its org is read again on the next tick."""
+    async def _read_named(self, org_ids: list[str], done: set[str] | None = None) -> None:
+        """Read each org's setting in that org, a bounded number at a time, noting the keys each read used and adding
+        each org read to ``done`` when given. A failed read raises after the others are kept, and its org is read again on the
+        next tick."""
         if not org_ids:
             return
         limit = asyncio.Semaphore(NAMED_SETTINGS_READ_CONCURRENCY)
@@ -556,6 +564,8 @@ class EntityIndexRebuilder:
                     self._named_changed.add(org_id)
                     continue
                 named, keys = result
+                if done is not None:
+                    done.add(org_id)
                 self._named_by_org[org_id] = named
                 self._unlink_named(org_id)
                 self._named_keys[org_id] = keys

@@ -26,6 +26,7 @@ from app.core.org_context import bound_org_id
 from app.models.entities import EntityType, EntityTypeCategory
 from app.modules.indexing.entity_index_rebuild import (
     MAX_ATTEMPTS,
+    NAMED_SETTINGS_READS_PER_TICK,
     NAMED_SETTINGS_RECHECK_MS,
     ORG_PASS_VERSION,
     TAXONOMY_PAGE_SIZE,
@@ -54,7 +55,7 @@ from tests.unit.modules.indexing.test_entity_index_rebuild import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Awaitable, Callable, Iterator
 
     from app.config.configuration_service import ConfigurationService
 
@@ -406,11 +407,13 @@ class _FeedWorld:
     async def named(self) -> bool:
         return bool(await self.config.get_config(f"/{bound_org_id()}/named", default=False, raise_on_error=True))
 
-    def rebuilder(self, store: FakeStore | None = None) -> EntityIndexRebuilder:
+    def rebuilder(
+        self, store: FakeStore | None = None, named: Callable[[], Awaitable[bool]] | None = None,
+    ) -> EntityIndexRebuilder:
         return EntityIndexRebuilder(
             logger=logging.getLogger("entity-index-test"), graph_provider=self.graph, store=store or FakeStore(),
             lock=FakeLock(), page_size=PAGE, config_service=self.config, now_ms=lambda: self.now[0],
-            extra_swept_collections={}, named_entities_enabled=self.named,
+            extra_swept_collections={}, named_entities_enabled=named or self.named,
         )
 
     def settings_reads(self) -> int:
@@ -545,6 +548,66 @@ async def test_without_a_feed_ten_thousand_orgs_are_read_once_a_window_a_bounded
         world.now[0] += 2000
         await rebuilder.tick()
     assert world.graph.docs[ORGS]["org-00001"][EntityIndexState.STATE] == NAMED_MARKER
+
+
+_SHARED = "/shared/settings"
+
+
+def _shared_key_reader(
+    world: _FeedWorld, fail_once: set[str] | None = None,
+) -> tuple[Callable[[], Awaitable[bool]], list[str]]:
+    """Each org's setting is read from one key every org shares, as the platform settings document is, and then its
+    own. Returns the reader and the orgs it read, in order; an org in ``fail_once`` fails its next read."""
+    orgs_read: list[str] = []
+
+    async def named() -> bool:
+        org = bound_org_id()
+        shared = await world.config.get_config(_SHARED, default=False, raise_on_error=True)
+        if fail_once and org in fail_once:
+            fail_once.discard(org)
+            raise ConnectionError("store unavailable")
+        orgs_read.append(org)
+        return bool(shared) or await world.named()
+
+    return named, orgs_read
+
+
+async def test_one_announced_key_every_org_read_is_read_a_bounded_number_of_orgs_a_tick() -> None:
+    n = 2 * NAMED_SETTINGS_READS_PER_TICK + 200
+    world = _FeedWorld(n, set())
+    named, orgs_read = _shared_key_reader(world)
+    rebuilder = world.rebuilder(named=named)
+    await _settled(world, rebuilder)
+    orgs_read.clear()
+
+    await world.config.set_config(_SHARED, True)  # announced once; every org read it
+    per_tick = []
+    for _ in range(4):
+        before = len(orgs_read)
+        await rebuilder.tick()
+        per_tick.append(len(orgs_read) - before)
+
+    assert per_tick == [NAMED_SETTINGS_READS_PER_TICK, NAMED_SETTINGS_READS_PER_TICK, 200, 0]
+    assert sorted(orgs_read) == sorted(world.graph.docs[ORGS])  # every org got the new value, each once
+
+
+async def test_a_failed_read_of_an_announced_org_reads_only_that_org_again() -> None:
+    world = _FeedWorld(3, set())
+    fail_once: set[str] = set()
+    named, orgs_read = _shared_key_reader(world, fail_once)
+    rebuilder = world.rebuilder(named=named)
+    await _settled(world, rebuilder)
+    orgs_read.clear()
+
+    fail_once.add("org-00001")
+    await world.config.set_config(_SHARED, True)
+    with pytest.raises(ConnectionError):
+        await rebuilder.tick()
+    assert sorted(orgs_read) == ["org-00000", "org-00002"]
+    orgs_read.clear()
+
+    await rebuilder.tick()
+    assert orgs_read == ["org-00001"]
 
 
 class _PubSubLink:
