@@ -176,6 +176,9 @@ class SvgScanner {
   private readonly entities = new Map<string, string>();
   private expanded = 0;
   private style: string[] | undefined;
+  // A style element nested in another one leaves the outer one's text part
+  // of the same stylesheet, so it is checked only when the outer one closes.
+  private styleDepth = 0;
   private readonly open: string[] = [];
   private rootClosed = false;
 
@@ -256,7 +259,10 @@ class SvgScanner {
       i = this.skipSpace(i);
       if (i >= s.length) malformed('a tag is not closed');
       if (s[i] === '>') {
-        if (local === 'style') this.style = [];
+        if (local === 'style') {
+          this.style ??= [];
+          this.styleDepth += 1;
+        }
         this.open.push(name);
         return i + 1;
       }
@@ -303,8 +309,11 @@ class SvgScanner {
       malformed(`</${name}> closes no open element`);
     if (this.open.length === 0) this.rootClosed = true;
     if (this.style && localName(name) === 'style') {
-      checkCss(this.style.join(''));
-      this.style = undefined;
+      this.styleDepth -= 1;
+      if (this.styleDepth === 0) {
+        checkCss(this.style.join(''));
+        this.style = undefined;
+      }
     }
   }
 

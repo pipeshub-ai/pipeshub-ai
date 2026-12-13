@@ -2203,6 +2203,15 @@ describe('OrgController - additional coverage', () => {
       ).to.include('data:')
     })
 
+    for (const [label, svg, message] of [
+      ['after it', '<svg xmlns="http://www.w3.org/2000/svg"><style><style></style>a{background:url("javascript:alert(1)")}</style></svg>', 'javascript:'],
+      ['before it', '<svg xmlns="http://www.w3.org/2000/svg"><style>a{background:url("data:image/svg+xml,x")}<style></style></style></svg>', 'data:'],
+    ] as const) {
+      it(`checks the outer stylesheet text ${label} a nested style element`, () => {
+        expect(refusal(svg)).to.include(message)
+      })
+    }
+
     it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
       const svg =
         '<svg><style>text{content:"url(data:example)"}</style>' +
