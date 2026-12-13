@@ -246,9 +246,14 @@ export function healthAudience(
           (await passes(configRead, req, res))
         ) {
           const user = (req as AuthenticatedUserRequest).user;
-          const userId: unknown = user?.userId;
-          const orgId: unknown = user?.orgId;
-          if (userId && orgId && (await isAdmin(String(userId), String(orgId)))) {
+          // ids from the verified token payload (strings)
+          const userId: string | undefined = user?.userId;
+          const orgId: string | undefined = user?.orgId;
+          if (
+            userId &&
+            orgId &&
+            (await isAdmin(String(userId), String(orgId)))
+          ) {
             res.locals[HEALTH_DETAIL] = true;
             res.locals[HEALTH_STORAGE_AUDIENCE] = (await passes(
               platformAdmin,
@@ -271,11 +276,9 @@ export function healthAudience(
 
 const storageAudience = (res: Response): StorageWarningAudience => {
   const response: { locals?: Record<string, unknown> } = res;
-  return (
-    (response.locals?.[HEALTH_STORAGE_AUDIENCE] as
-      | StorageWarningAudience
-      | undefined) ?? { scope: 'anonymous' }
-  );
+  const audience = response.locals?.[HEALTH_STORAGE_AUDIENCE] as
+    StorageWarningAudience | undefined;
+  return audience ?? { scope: 'anonymous' };
 };
 
 const wantsDetail = (res: Response): boolean => {

@@ -532,14 +532,14 @@ describe('Application', () => {
       expect(startWorkers.calledOnce).to.be.true;
     });
 
-    it("installs the edition's storage replica reader before the storage container's start-up check", async () => {
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
       const app = new Application();
       stubAllContainers(sandbox);
       sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
       const reader = sinon.stub<
         Parameters<StorageReplicaProblemReader>,
         ReturnType<StorageReplicaProblemReader>
-      >().resolves('the edition reader answered');
+      >().resolves('the boot hooks reader answered');
       // The container's start-up log asks the shared check, as StorageContainer.initialize does.
       let startUpAnswer: string | null = null;
       (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
@@ -554,7 +554,7 @@ describe('Application', () => {
         delete boot.storageReplicaProblemReader;
       }
 
-      expect(startUpAnswer).to.equal('the edition reader answered');
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
       expect(reader.calledOnce).to.be.true;
     });
 

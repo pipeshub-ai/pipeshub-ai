@@ -69,7 +69,7 @@ let readStorageReplicaProblem: StorageReplicaProblemReader =
   configuredLocalStorageReplicaProblem;
 
 /**
- * Replaces how the replica check reads the saved storage settings, for an edition whose settings are kept elsewhere
+ * Replaces how the replica check reads the saved storage settings, for a build whose settings are kept elsewhere
  * than the one `/services/storage` key. app.ts calls it with `EditionBoot.storageReplicaProblemReader` before the
  * storage container starts (whose start-up log reads it), not from a boot hook that runs later. No argument restores
  * the default, `configuredLocalStorageReplicaProblem`.
