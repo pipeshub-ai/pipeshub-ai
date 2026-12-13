@@ -179,6 +179,55 @@ def test_lb2_a_record_lookup_that_named_nothing_checkable_is_incomplete() -> Non
     assert run.label() == unknown_label()
 
 
+def test_lb2_an_entity_search_names_the_records_it_returned() -> None:
+    """``search_entities`` shows records (record hits and the previews of the top entities), each a surfaced id
+    (``remember_record_ids``), as the chat loop's label names them. A run whose only tool it was is as readable as
+    those records."""
+    run = _Run()
+    run.calls("knowledgegraph__search_entities")
+    run.cited(knownRecordIds=["r1", "r2"])
+    label = run.label()
+    assert label.complete
+    assert {s.record_id for s in label.sources} == {"r1", "r2"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "knowledgegraph__search_entities",
+        "knowledgegraph__find_records_by_entity",
+        "knowledgegraph__find_records_by_person",
+        "knowledgegraph__find_records_by_value",
+        "knowledgegraph__search_by_entities",
+        "knowledgegraph__search_timeline",
+    ],
+)
+def test_lb2_a_knowledge_graph_tool_that_shows_only_records_names_them(name: str) -> None:
+    run = _Run()
+    run.calls(name)
+    run.cited(knownRecordIds=["rec-1"], records={"vr-2": {"id": "rec-2", "connector_name": "JIRA"}})
+    assert run.label() == label_of({INDEXED, LabelSource("indexed", record_id="rec-2")})
+    assert tool_kind(name) == "records"
+
+
+@pytest.mark.parametrize("name", ["knowledgegraph__find_records", "knowledgegraph__find_co_mentioned_entities"])
+def test_lb2_a_tool_that_reports_on_records_it_does_not_list_stays_incomplete(name: str) -> None:
+    """Totals and groups (``find_records``) and co-mentioned entities (``find_co_mentioned_entities``) are drawn from
+    records the call does not list, which the chat loop's label names and the citation state does not hold."""
+    run = _Run()
+    run.calls(name)
+    run.cited(knownRecordIds=["rec-1"])
+    assert run.label() == unknown_label()
+
+
+@pytest.mark.parametrize("name", ["knowledgegraph__search_entities", "knowledgegraph__find_records_by_entity"])
+def test_lb2_a_knowledge_graph_record_tool_that_named_nothing_checkable_is_incomplete(name: str) -> None:
+    run = _Run()
+    run.calls(name)
+    run.cited(records={"vr-1": {"recordName": "untitled"}})
+    assert run.label() == unknown_label()
+
+
 @pytest.mark.parametrize("name", ["knowledgegraph__navigate", "knowledgegraph__list_files", "knowledgehub__list_files"])
 def test_lb2_a_listing_that_shows_folders_and_apps_stays_incomplete(name: str) -> None:
     """A listing also shows containers (folders, record groups, apps) by name, which the chat loop's label names as

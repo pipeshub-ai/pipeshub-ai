@@ -267,8 +267,16 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     results carry no record content: the question to the user, planning over the model's own context,
     tool disclosure, the agent's skills, tools whose results are public web content). Read on first use: the idle worker
     never loads the agent stack (D-7)."""
+    from app.agents.actions.knowledge_graph.entity_search_surface import (
+        FIND_RECORDS_BY_ENTITY_TOOL_NAME,
+        FIND_RECORDS_BY_PERSON_TOOL_NAME,
+        FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        SEARCH_ENTITIES_TOOL_NAME,
+    )
     from app.agents.actions.knowledge_graph.ops.fetch import FETCH_RECORD_TOOL_NAME
     from app.agents.actions.knowledge_graph.ops.summarize import SUMMARIZE_TOOL_NAME
+    from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
+    from app.agents.agent_loop.knowledge_graph_policy import SEARCH_BY_ENTITIES_TOOL_NAME
     from app.agents.agent_loop.hooks._tool_naming import (
         INTERNAL_SEARCH_DELEGATE_NAME,
         INTERNAL_SEARCH_TOOL_NAMES,
@@ -289,10 +297,23 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # A record lookup lists only the records it resolved, each a surfaced id (``knownRecordIds``), as the chat loop's
     # label names them. The other listings (navigate, list_files) also name folders, record groups and apps, which no
     # kind of this label holds: they stay unknown.
+    # The entity-linked tools show only records, each a surfaced id or a citation-state record (beside counts of them,
+    # which the chat loop's label leaves out too): the entity search's record hits and previews, the records of an
+    # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
+    # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
+    # citation state does not hold: they stay unknown.
+    # shortcut: an entity search also names the apps of records it does not show, which the chat loop's label names as
+    # nodes and this one has no kind for; add a node kind to the label when app names must decide who reads an answer.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
         LOOKUP_RECORD_TOOL_NAME,
+        SEARCH_ENTITIES_TOOL_NAME,
+        FIND_RECORDS_BY_ENTITY_TOOL_NAME,
+        FIND_RECORDS_BY_PERSON_TOOL_NAME,
+        FIND_RECORDS_BY_VALUE_TOOL_NAME,
+        SEARCH_BY_ENTITIES_TOOL_NAME,
+        TIMELINE_TOOL_NAME,
     }
     # ``remember`` answers with an id and a status, never record content (P7.3); ``recall_memories`` hands over memories,
     # whose own labels ride the call's ``skillLabels`` (ADR-MEM-03 D3); the schedule tools with the person's
