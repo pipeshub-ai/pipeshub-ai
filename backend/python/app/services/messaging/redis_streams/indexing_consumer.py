@@ -20,13 +20,13 @@ from typing import TYPE_CHECKING, Any, Optional, override
 
 from pydantic import ValidationError
 
+from app.capacity.classes import CostClass
 from app.core.envelope import (
     EnvelopeRejected,
     ctx_of,
     decode_message,
     open_stream_message,
 )
-from app.capacity.classes import CostClass
 from app.core.org_context import bind_optional, spawn_detached
 from app.modules.indexing.embed_resume import stamp_delivery_id
 from app.modules.indexing.record_progress import (
