@@ -10,6 +10,8 @@ import logging
 from typing import Any
 
 import pytest
+from langchain_core.callbacks import AsyncCallbackHandler
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 
 from app.agent_loop_lib.core.usage_source import current_llm_usage_source
@@ -155,6 +157,38 @@ async def test_a_timeout_an_error_or_no_model_is_a_judge_that_did_not_run(
 ) -> None:
     outcome = await judge.judge(_getter(model), CONDITIONS, _cands(2), deadline_seconds=0.05)
     assert not outcome.ran and outcome.error == error and outcome.of("r0") is Verdict.UNCLEAR
+
+
+class _SlowChat(FakeListChatModel):
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        await asyncio.sleep(0.2)
+        return await super()._agenerate(*args, **kwargs)
+
+
+class _Ended(AsyncCallbackHandler):
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    async def on_llm_end(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        self.seen.append("end")
+
+    async def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:  # noqa: ANN401
+        self.seen.append(f"error:{type(error).__name__}")
+
+
+async def test_a_call_past_its_deadline_still_ends_so_its_usage_is_recorded() -> None:
+    """The provider bills a call it was sent: the deadline stops the wait, and the call's end still reports its usage."""
+    ended, usage = _Ended(), []
+    outcome = await judge.judge(
+        _getter(_SlowChat(responses=[_reply()])), CONDITIONS, _cands(1),
+        deadline_seconds=0.05, on_llm_usage=usage.append, callbacks=[ended],
+    )
+    assert not outcome.ran and outcome.error == "TimeoutError"
+    for _ in range(100):
+        if ended.seen and usage:
+            break
+        await asyncio.sleep(0.02)
+    assert ended.seen == ["end"] and len(usage) == 1 and not judge._LATE_CALLS
 
 
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:
