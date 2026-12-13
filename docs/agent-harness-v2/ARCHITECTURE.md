@@ -35,10 +35,11 @@ list is the truth:
   `claude_code`), and ACP agents (`harness_engines/acp`: opencode, Gemini, Goose, Qwen, dsh), as listed in
   `harness_engines/allowlist.json`. `jcode` is still named in `NativeEngineKind` but has no adapter and no
   release entry; only the test fake engine answers to it.
-- **Which path a chat turn takes:** the client never chooses. A turn goes to the existing chat routes, where
-  Node's `chatTurnMiddleware` (`backend/nodejs/apps/src/modules/agent-harness/transport/chat-turn-route.ts`)
+- **Which path a chat turn takes:** the server decides, not the client. A turn goes to the existing chat
+  routes, where Node's `chatTurnMiddleware` (`backend/nodejs/apps/src/modules/agent-harness/transport/chat-turn-route.ts`)
   asks the rollout and either admits a durable run or hands the turn to the legacy handler on the same
-  request. Only the harness's own `/runs` API answers a legacy decision with `admission: null` and leaves it
+  request. A person's classic-path switch (`harness: "legacy"`) is only a request: admission honours it where
+  the conversation may run classic and the agent has no engine profile, and ignores it otherwise. Only the harness's own `/runs` API answers a legacy decision with `admission: null` and leaves it
   to the API client to send the turn to a chat route.
 
 ---
