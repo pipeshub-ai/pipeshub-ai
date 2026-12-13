@@ -1549,16 +1549,29 @@ class ArangoHTTPClient:
 
         # A properties change takes the collection's exclusive lock, which queues every new transaction that declares the
         # collection until the open ones end. A start that finds the rule already in place must not send it again.
+        # ``timeout`` bounds the read and the write together: a caller may hold a lease only that long, so a write that
+        # would start after it is not sent.
+        loop = asyncio.get_running_loop()
+        deadline = None if timeout is None else loop.time() + timeout
         try:
-            if _same_schema(await self.get_collection_schema(name), schema):
+            if _same_schema(await asyncio.wait_for(self.get_collection_schema(name), timeout), schema):
                 self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
                 return True
+        except TimeoutError:
+            self.logger.warning("db.schema.not_written", extra={"collection": name, "reason": "read_timeout", "timeout_s": timeout})
+            return False
         except Exception:
             pass  # unreadable now: write it, as before
 
+        request_timeout = aiohttp.helpers.sentinel
+        if deadline is not None:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                self.logger.warning("db.schema.not_written", extra={"collection": name, "reason": "no_time_left", "timeout_s": timeout})
+                return False
+            request_timeout = aiohttp.ClientTimeout(total=remaining)
         try:
             session = await self._get_session()
-            request_timeout = aiohttp.ClientTimeout(total=timeout) if timeout is not None else aiohttp.helpers.sentinel
             async with session.put(url, json=payload, timeout=request_timeout) as resp:
                 if resp.status == HttpStatusCode.OK.value:
                     self.logger.info(f"Schema updated for collection '{name}'")

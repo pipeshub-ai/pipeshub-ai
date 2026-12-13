@@ -1878,3 +1878,36 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.update_collection_schema("col", schema=wanted) is True
         session.put.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_outlasts_the_timeout_sends_no_put(self, client) -> None:
+        # A caller's timeout bounds its whole wait (a lease may run out after it): the read counts, and no write starts late.
+        class StalledRead(MockResponse):
+            async def __aenter__(self):
+                await asyncio.sleep(5)
+                return self
+
+        session = MagicMock()
+        session.get.return_value = StalledRead(200, json_data={"schema": None})
+        session.put.return_value = MockResponse(200)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=0.05) is False
+        assert loop.time() - started < 1
+        session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_put_gets_what_is_left_of_the_timeout_after_the_read(self, client) -> None:
+        class SlowRead(MockResponse):
+            async def __aenter__(self):
+                await asyncio.sleep(0.2)
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SlowRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is True
+        put_timeout = session.put.call_args.kwargs["timeout"].total
+        assert 0 < put_timeout <= 0.8
