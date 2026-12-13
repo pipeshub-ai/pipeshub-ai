@@ -10,7 +10,7 @@ import logging
 import mimetypes
 import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
 from itertools import accumulate
 from logging import Logger
@@ -107,6 +107,8 @@ from app.connectors.core.base.error.stream_errors import (
     not_found_at_source,
     to_stream_error,
 )
+from app.utils.api_call import ApiCallError
+from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import datetime_to_epoch_ms, get_epoch_timestamp_in_ms
@@ -117,7 +119,34 @@ _STATUS_CODES = {
     HttpStatusCode.NOT_FOUND.value: "NotFound",
 }
 _NOT_FOUND = "NotFound"
-_REFUSED_CODES = {"Forbidden", "Unauthorized"}
+_FORBIDDEN = "Forbidden"
+_UNAUTHORIZED = "Unauthorized"
+_REFUSED_CODES = {_FORBIDDEN, _UNAUTHORIZED}
+# Only a 403 is fixed by an IAM grant; a 401 means Google rejected the credentials themselves.
+_GRANT_HINT = "Give the service account storage.objects.list and storage.objects.get on {what}."
+_CREDENTIALS_HINT = "Google rejected the service account's credentials (Unauthorized); check its key."
+
+
+def _access_hints(codes: Collection[str], what: str) -> list[str]:
+    """The fix for each kind of refusal among ``codes``: an IAM grant for Forbidden, the key for Unauthorized."""
+    hints = []
+    if _FORBIDDEN in codes:
+        hints.append(_GRANT_HINT.format(what=what))
+    if _UNAUTHORIZED in codes:
+        hints.append(_CREDENTIALS_HINT)
+    return hints
+
+
+def _outage_error(codes: Collection[str]) -> ApiCallError | None:
+    """An ApiCallError for the status when every code is an outage (rate limit, 5xx), else None.
+
+    A connection test that fails only on outages must say so, not "verify your credentials".
+    """
+    statuses = [int(c[4:]) for c in codes if re.fullmatch(r"HTTP\d{3}", c)]
+    if not codes or len(statuses) != len(codes):
+        return None
+    error = ApiCallError(f"Google Cloud Storage answered HTTP {statuses[0]}", statuses[0])
+    return error if all(is_source_outage(ApiCallError("", s)) for s in statuses) else None
 
 
 def _problem_reason(code: str) -> str:
@@ -684,8 +713,10 @@ class GCSConnector(BaseConnector):
                     self.logger.info(f"Syncing bucket: {bucket_name}")
                     await self._sync_bucket(bucket_name)
                 except Exception as e:
-                    self.logger.error(
-                        f"Error syncing bucket {bucket_name}: {e}", exc_info=True
+                    # The text of a Google or network error can name the project, the account or a URL.
+                    log_failure(
+                        self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
+                        connector_id=self.connector_id, bucket=bucket_name,
                     )
                     self._sync_incomplete = True
                     self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
@@ -731,9 +762,10 @@ class GCSConnector(BaseConnector):
                 self.logger, "connector.bucket_skipped", level=logging.WARNING,
                 connector_id=self.connector_id, bucket=bucket, reason=reason, error_code=code,
             )
+        refused = {code for why, code in self._bucket_problems.values() if why == "access_denied"}
         notices = (
             ("access_denied", "Some buckets cannot be read", "The service account cannot read {names}, so they were "
-             "skipped. Give it storage.objects.list and storage.objects.get on them."),
+             "skipped. " + " ".join(_access_hints(refused, "them"))),
             ("not_found", "Some buckets were not found", "Google reports no such bucket: {names}. They were skipped; "
              "check the bucket names. Their files are kept."),
             ("not_listed", "Some buckets could not be listed", "Could not list {names}, so they were skipped. "
@@ -1211,8 +1243,9 @@ class GCSConnector(BaseConnector):
                         )
 
             except Exception as e:
-                self.logger.error(
-                    f"Error during bucket sync for {bucket_name}: {type(e).__name__}", exc_info=True
+                log_failure(
+                    self.logger, "connector.bucket_list_failed", e, include_error_text=False,
+                    connector_id=self.connector_id, bucket=bucket_name,
                 )
                 self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", type(e).__name__))
                 listing_failed = True
@@ -1533,7 +1566,11 @@ class GCSConnector(BaseConnector):
         except Exception as e:
             if is_source_outage(e):
                 raise
-            self.logger.error(f"GCS connection test failed: {type(e).__name__}", exc_info=True)
+            # getattr: the test also runs on a connector that is not fully built.
+            log_failure(
+                self.logger, "connector.connection_test_failed", e, include_error_text=False,
+                connector_id=getattr(self, "connector_id", None),
+            )
             return False
 
     async def _check_access(self) -> bool:
@@ -1542,19 +1579,14 @@ class GCSConnector(BaseConnector):
         bucket_name = getattr(self, "bucket_name", None)
         named = [bucket_name] if bucket_name else included_names(filters if filters else FilterCollection(), "buckets")
         if named:
-            codes = {b: await self._probe_bucket(b) for b in named if b}
-            refused = {b: c for b, c in codes.items() if c}
-            if refused and len(refused) == len(codes):
-                self._log_connection_failure(next(iter(refused.values())))
-                await self._notify_unreadable(refused, None)
-                return False
-            if refused:
-                await self._notify_unreadable(refused, NotificationSeverity.WARNING)
-            return True
+            return await self._probed_access([b for b in named if b])
         response = await self.data_source.list_buckets()
         if not response.success:
             code = _gcs_error_code(response)
             self._log_connection_failure(code)
+            outage = _outage_error([code])
+            if outage is not None:
+                raise outage
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR,
@@ -1563,22 +1595,29 @@ class GCSConnector(BaseConnector):
                 "buckets in the Bucket Names filter so the account does not need to list them.",
             )
             return False
-        refused = {}
-        for bucket in (response.data or {}).get("Buckets", []):
-            name = bucket.get("name")
-            if not name:
-                continue
-            code = await self._probe_bucket(name)
-            if code is None:
-                if refused:
-                    await self._notify_unreadable(refused, NotificationSeverity.WARNING)
-                self.logger.info("GCS connection test successful.")
-                return True
-            refused[name] = code
-        if refused:
+        # Only the buckets the sync will read, as the sync filters them.
+        listed = [
+            name for name in (b.get("name") for b in (response.data or {}).get("Buckets", []))
+            if name and name_passes_filter(filters if filters else FilterCollection(), "buckets", name)
+        ]
+        return await self._probed_access(listed)
+
+    async def _probed_access(self, buckets: list[str]) -> bool:
+        """Probe every bucket; True if one is readable, with one notice naming every unreadable one.
+
+        None readable: False and an error notice, or the outage itself when every failure was one.
+        """
+        codes = {b: await self._probe_bucket(b) for b in buckets}
+        refused = {b: c for b, c in codes.items() if c}
+        if refused and len(refused) == len(codes):
             self._log_connection_failure(next(iter(refused.values())))
             await self._notify_unreadable(refused, None)
+            outage = _outage_error(list(refused.values()))
+            if outage is not None:
+                raise outage
             return False
+        if refused:
+            await self._notify_unreadable(refused, NotificationSeverity.WARNING)
         self.logger.info("GCS connection test successful.")
         return True
 
@@ -1619,7 +1658,7 @@ class GCSConnector(BaseConnector):
             missing = sorted(b for b, c in found.items() if c == _NOT_FOUND)
             hints.append(f"Check the name of the missing one(s) ({', '.join(missing)}).")
         if "access_denied" in reasons:
-            hints.append("Give the service account storage.objects.list and storage.objects.get on the refused ones.")
+            hints.extend(_access_hints(set(found.values()), "the refused ones"))
         if "not_listed" in reasons:
             hints.append("A bucket that could not be listed may be a temporary Google error; try again.")
         what = "read" if reasons != {"not_listed"} else "list"
@@ -2020,8 +2059,9 @@ class GCSConnector(BaseConnector):
                     self.logger.info(f"Incremental sync for bucket: {bucket_name}")
                     await self._sync_bucket(bucket_name)
                 except Exception as e:
-                    self.logger.error(
-                        f"Error in incremental sync for bucket {bucket_name}: {e}", exc_info=True
+                    log_failure(
+                        self.logger, "connector.bucket_sync_failed", e, include_error_text=False,
+                        connector_id=self.connector_id, bucket=bucket_name,
                     )
                     self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
                     continue

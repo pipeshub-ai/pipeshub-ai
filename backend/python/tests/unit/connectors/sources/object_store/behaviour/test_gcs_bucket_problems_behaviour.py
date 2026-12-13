@@ -34,6 +34,8 @@ from app.connectors.core.registry.filters import Filter, FilterCollection, Filte
 from app.connectors.sources.google_cloud_storage.connector import GCSConnector
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.external.gcs.gcs import GCSDataSource
+from app.utils.api_call import ApiCallError
+from tests.support.log_capture import assert_text_free
 
 OTHER = "bucket-2"
 THIRD = "bucket-3"
@@ -78,11 +80,13 @@ class FakeStorageClient:
         self.list_buckets_error: Exception | None = None
         self.list_buckets_result: list[str] = []
         self.get_bucket_error: Exception | None = None
+        self.probed: list[str] = []
 
     def bucket(self, name: str) -> MagicMock:
         return MagicMock()
 
     def list_blobs(self, bucket: str, max_results: int | None = None, page_token: str | None = None, prefix: str | None = None, **_: object) -> _Listing:
+        self.probed.append(bucket)
         if bucket in self.failures:
             return _Listing([], self.failures[bucket], None)
         for (name, folder), error in self.folder_failures.items():
@@ -615,7 +619,10 @@ class TestInitHintsByCause:
         for name in (BUCKET, OTHER, THIRD):
             storage.failures[name] = ServiceUnavailable(RAW)
 
-        assert await connector.test_connection_and_access() is False
+        # An outage, not a credential problem: the status reaches the caller instead of False.
+        with pytest.raises(ApiCallError) as raised:
+            await connector.test_connection_and_access()
+        assert raised.value.status_code == 503
 
         [sent] = notices(connector)
         assert sent["type"] == NotificationType.CONNECTOR_SYNC_ERROR
@@ -663,3 +670,153 @@ class TestInitWithAccessToChosenFoldersOnly:
 
         assert await connector.test_connection_and_access() is True
         assert notices(connector) == []
+
+
+class TestReviewRoundOne:
+    """Every listed bucket is probed, only the sync's buckets count, 401 is not an IAM grant, outages stay outages."""
+
+    @pytest.fixture
+    def listing(self, connector, storage, config) -> FakeStorageClient:
+        unnamed(connector, config)
+        storage.list_buckets_result = [BUCKET, OTHER, THIRD]
+        return storage
+
+    @pytest.mark.asyncio
+    async def test_a_refused_bucket_listed_after_a_readable_one_is_named(self, connector, listing) -> None:
+        listing.failures[OTHER] = forbidden()
+
+        assert await connector.test_connection_and_access() is True
+
+        [sent] = notices(connector)
+        assert f"{OTHER} (Forbidden)" in sent["message"] and sent["severity"] == NotificationSeverity.WARNING
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_the_filter_excludes_does_not_make_init_pass(self, connector, listing, config) -> None:
+        connector.sync_filters = FilterCollection(
+            filters=[Filter(key="buckets", value=[BUCKET, OTHER], type=FilterType.MULTISELECT, operator="not_in")]
+        )
+        listing.failures[THIRD] = forbidden()
+
+        assert await connector.test_connection_and_access() is False
+
+        assert set(listing.probed) == {THIRD}
+
+    @pytest.mark.asyncio
+    async def test_unauthorized_at_init_is_not_told_to_grant_iam(self, connector, storage) -> None:
+        storage.failures[OTHER] = Unauthorized(RAW)
+
+        assert await connector.test_connection_and_access() is True
+
+        [sent] = notices(connector)
+        assert f"{OTHER} (Unauthorized)" in sent["message"]
+        assert "storage.objects.list" not in sent["message"] and "rejected" in sent["message"]
+
+    @pytest.mark.asyncio
+    async def test_unauthorized_in_a_sync_is_not_told_to_grant_iam(self, connector, storage, store) -> None:
+        store.put("a.txt")
+        storage.failures[OTHER] = Unauthorized(RAW)
+        storage.failures[THIRD] = forbidden()
+
+        await connector.run_sync()
+
+        [sent] = [n for n in notices(connector) if "cannot read" in n["message"]]
+        assert "rejected" in sent["message"] and "storage.objects.list" in sent["message"]
+        connector.notify.reset_mock()
+        storage.failures.pop(THIRD)
+
+        await connector.run_sync()
+
+        [sent] = [n for n in notices(connector) if "cannot read" in n["message"]]
+        assert "storage.objects.list" not in sent["message"] and "rejected" in sent["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_listed_bucket_set_that_only_answers_503_is_an_outage(self, connector, listing) -> None:
+        for name in (BUCKET, OTHER, THIRD):
+            listing.failures[name] = ServiceUnavailable(RAW)
+
+        with pytest.raises(ApiCallError) as raised:
+            await connector.test_connection_and_access()
+        assert raised.value.status_code == 503
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_list_that_answers_429_is_an_outage(self, connector, listing) -> None:
+        listing.list_buckets_error = TooManyRequests(RAW)
+
+        with pytest.raises(ApiCallError) as raised:
+            await connector.test_connection_and_access()
+        assert raised.value.status_code == 429
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_next_to_an_outage_is_still_false(self, connector, storage) -> None:
+        storage.failures[BUCKET] = ServiceUnavailable(RAW)
+        storage.failures[OTHER] = forbidden()
+        storage.failures[THIRD] = forbidden()
+
+        assert await connector.test_connection_and_access() is False
+
+    @pytest.mark.asyncio
+    async def test_the_probe_lists_off_the_event_loop_thread(self, connector, storage) -> None:
+        import threading
+
+        seen: list[int] = []
+        real = storage.list_blobs
+
+        def list_blobs(*args: object, **kwargs: object) -> _Listing:
+            seen.append(threading.get_ident())
+            return real(*args, **kwargs)
+
+        storage.list_blobs = list_blobs
+
+        assert await connector.test_connection_and_access() is True
+
+        assert seen and threading.get_ident() not in seen
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_sync_that_raises_logs_no_error_text(self, connector, storage, store, caplog) -> None:
+        store.put("a.txt")
+        failure = RuntimeError(f"write failed {RAW}")
+        real = connector._sync_bucket
+
+        async def sync_bucket(name: str) -> None:
+            if name == OTHER:
+                raise failure
+            await real(name)
+
+        connector._sync_bucket = sync_bucket
+        caplog.set_level(logging.DEBUG)
+
+        await connector.run_sync()
+        await connector.run_incremental_sync()
+
+        assert sum(r.getMessage() == "connector.bucket_sync_failed" for r in caplog.records) == 2
+        assert_text_free(caplog.records, PROJECT, ACCOUNT, "googleapis")
+
+    @pytest.mark.asyncio
+    async def test_a_listing_that_raises_logs_no_error_text(self, connector, storage, store, caplog) -> None:
+        store.put("a.txt")
+        failure = RuntimeError(f"socket closed {RAW}")
+        real = connector.data_source.list_blobs
+
+        async def list_blobs(bucket_name: str, **kwargs: object) -> object:
+            if bucket_name == OTHER:
+                raise failure
+            return await real(bucket_name=bucket_name, **kwargs)
+
+        connector.data_source.list_blobs = list_blobs
+        caplog.set_level(logging.DEBUG)
+
+        await connector.run_sync()
+
+        assert any(r.getMessage() == "connector.bucket_list_failed" for r in caplog.records)
+        assert_text_free(caplog.records, PROJECT, ACCOUNT, "googleapis")
+
+    @pytest.mark.asyncio
+    async def test_a_connection_test_that_raises_logs_no_error_text(self, connector, caplog) -> None:
+        failure = RuntimeError(f"connect failed {RAW}")
+        connector.data_source.list_blobs = AsyncMock(side_effect=failure)
+        caplog.set_level(logging.DEBUG)
+
+        assert await connector.test_connection_and_access() is False
+
+        assert any(r.getMessage() == "connector.connection_test_failed" for r in caplog.records)
+        assert_text_free(caplog.records, PROJECT, ACCOUNT, "googleapis")
