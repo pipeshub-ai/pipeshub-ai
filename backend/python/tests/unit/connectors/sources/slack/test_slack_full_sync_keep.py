@@ -77,7 +77,7 @@ class TestConnectorsKeepTheirDifferences:
         self, bots_indexed: bool, is_bot: bool, skipped: bool,
     ) -> None:
         host = SimpleNamespace(
-            indexing_filters=MagicMock(is_enabled=MagicMock(return_value=bots_indexed)),
+            _bot_messages_synced=MagicMock(return_value=bots_indexed),
             _is_bot_message=MagicMock(return_value=is_bot),
             logger=MagicMock(),
         )

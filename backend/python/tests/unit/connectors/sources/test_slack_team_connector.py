@@ -3231,6 +3231,79 @@ class TestProcessBurstSingleFileLink:
         assert recs == [] and defd == []
 
     @pytest.mark.asyncio
+    async def test_process_single_keeps_bot_message_under_manual_indexing(self) -> None:
+        # Manual indexing makes is_enabled() False for every indexing filter; the bot
+        # message must still be synced (unindexed), not dropped.
+        from app.connectors.core.registry.filters import (
+            Filter,
+            FilterCollection,
+            FilterType,
+        )
+        from app.connectors.sources.slack.team.connector import (
+            ProcessingContext,
+            RateLimiter,
+        )
+
+        c = _connector_pipeline_ready()
+        c.indexing_filters = FilterCollection(
+            filters=[
+                Filter(key="enable_manual_sync", value=True, type=FilterType.BOOLEAN, operator="is"),
+            ]
+        )
+        rl = RateLimiter(limits={2: 10, 3: 10, 4: 10}, headroom=1.0)
+        ctx = ProcessingContext("C1", {"C1": "rg"}, {}, {}, {"C1": "x"}, rl)
+        recs, _ = await c._process_single({"ts": "1.0", "bot_id": "B", "user": "UB", "text": "x"}, ctx)
+        assert len(recs) == 1
+
+    @pytest.mark.asyncio
+    async def test_process_single_skips_bot_when_disabled_under_manual_indexing(self) -> None:
+        from app.connectors.core.registry.filters import (
+            Filter,
+            FilterCollection,
+            FilterType,
+        )
+        from app.connectors.sources.slack.team.connector import (
+            ProcessingContext,
+            RateLimiter,
+        )
+
+        c = _connector_pipeline_ready()
+        c.indexing_filters = FilterCollection(
+            filters=[
+                Filter(key="enable_manual_sync", value=True, type=FilterType.BOOLEAN, operator="is"),
+                Filter(key="bot_messages", value=False, type=FilterType.BOOLEAN, operator="is"),
+            ]
+        )
+        rl = RateLimiter(limits={2: 10, 3: 10, 4: 10}, headroom=1.0)
+        ctx = ProcessingContext("C1", {"C1": "rg"}, {}, {}, {"C1": "x"}, rl)
+        recs, defd = await c._process_single({"ts": "1.0", "bot_id": "B", "text": "x"}, ctx)
+        assert recs == [] and defd == []
+
+    @pytest.mark.asyncio
+    async def test_process_single_defers_bot_thread_under_manual_indexing(self) -> None:
+        from app.connectors.core.registry.filters import (
+            Filter,
+            FilterCollection,
+            FilterType,
+        )
+        from app.connectors.sources.slack.team.connector import (
+            ProcessingContext,
+            RateLimiter,
+        )
+
+        c = _connector_pipeline_ready()
+        c.indexing_filters = FilterCollection(
+            filters=[
+                Filter(key="enable_manual_sync", value=True, type=FilterType.BOOLEAN, operator="is"),
+            ]
+        )
+        rl = RateLimiter(limits={2: 10, 3: 10, 4: 10}, headroom=1.0)
+        ctx = ProcessingContext("C1", {"C1": "rg"}, {}, {}, {"C1": "x"}, rl)
+        msg = {"ts": "1.0", "thread_ts": "1.0", "reply_count": 1, "bot_id": "B", "user": "UB", "text": "x"}
+        _recs, defd = await c._process_single(msg, ctx)
+        assert len(defd) == 1
+
+    @pytest.mark.asyncio
     async def test_process_single_with_edited_ts_and_files(self):
         from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes
         from app.connectors.sources.slack.team.connector import ProcessingContext, RateLimiter, SlackConnector

@@ -2447,9 +2447,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # Bot-indexing filter: skip the burst entirely when EVERY message in
         # it is bot-authored. Mixed bursts (any human user present) flow
         # through normally — bots are treated as users for indexing.
-        bot_messages_enabled = self.indexing_filters.is_enabled(
-            IndexingFilterKey.BOT_MESSAGES
-        )
+        bot_messages_enabled = self._bot_messages_synced()
         if not bot_messages_enabled and all(
             self._is_bot_message(m) for m in burst.messages
         ):
@@ -2621,7 +2619,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         # method, so a bot reply in a user thread is unaffected.
         if (
             self._is_bot_message(msg)
-            and not self.indexing_filters.is_enabled(IndexingFilterKey.BOT_MESSAGES)
+            and not self._bot_messages_synced()
         ):
             self.logger.debug(
                 f"[BotFilter] Skipping single bot message ts={ts} in "
@@ -3202,9 +3200,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
     def _pending_parent_skipped(self, channel_id: str, ts: str, parent: dict[str, Any]) -> bool:
         """A bot parent is not retried while bot messages are not indexed."""
-        if self.indexing_filters.is_enabled(
-            IndexingFilterKey.BOT_MESSAGES
-        ) or not self._is_bot_message(parent):
+        if self._bot_messages_synced() or not self._is_bot_message(parent):
             return False
         self.logger.info(
             f"Thread ts={ts} in {channel_id} has a bot parent and bot messages "
@@ -3306,9 +3302,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         caller must not advance its checkpoint. A thread whose replies Slack
         refused goes to the channel's pending threads instead.
         """
-        bot_messages_enabled = self.indexing_filters.is_enabled(
-            IndexingFilterKey.BOT_MESSAGES
-        )
+        bot_messages_enabled = self._bot_messages_synced()
         # `bot_message` subtype is dropped here only when the user has
         # disabled bot indexing — otherwise bot-parent threads must be
         # detectable so their growth is processed.
@@ -3804,9 +3798,7 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         Returns:
           Count of records that were updated (Cases A + B).
         """
-        bot_messages_enabled = self.indexing_filters.is_enabled(
-            IndexingFilterKey.BOT_MESSAGES
-        )
+        bot_messages_enabled = self._bot_messages_synced()
         # `bot_message` subtype is dropped only when the user disabled bot
         # indexing — otherwise bot edits and bot-parent thread growth must
         # be detected by this scan.
@@ -4612,6 +4604,14 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
         return related_for_urls([
             url for msg in msgs for url in self._extract_urls(msg.get("text", ""))
         ])
+
+    def _bot_messages_synced(self) -> bool:
+        """Whether bot messages are synced: the Index Bot Messages filter's own value.
+
+        ``is_enabled`` answers False for every indexing filter while manual indexing is
+        on, which would drop bot messages from the sync instead of storing them unindexed.
+        """
+        return bool(self.indexing_filters.get_value(IndexingFilterKey.BOT_MESSAGES, default=True))
 
     @staticmethod
     def _is_bot_message(msg: dict[str, Any]) -> bool:
