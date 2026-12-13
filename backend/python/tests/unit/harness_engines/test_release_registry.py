@@ -49,7 +49,7 @@ def test_rg1_the_packaged_allowlist_pins_opencode_by_binary_digest() -> None:
     assert version.version == "1.18.34"
     assert version.binary_digest == "sha256:4fa437184846977f1849ffb65fc19d32686dec85a455df3d37f69a2993f22182"
     assert release_images() == frozenset(
-        {"pxh-opencode-tools:1.18.34-ph7", "pxh-codex-tools:0.160.0-ph7", "pxh-claude-code-tools:2.1.319-ph7", "pxh-gemini-tools:0.63.0-ph7", "pxh-goose-tools:1.57.0-ph7", "pxh-qwen-tools:0.26.5-ph7", "pxh-dsh-tools:0.2.2-rc.1-l2-ph7"}
+        {"pxh-opencode-tools:1.18.34-ph7", "pxh-codex-tools:0.160.0-ph7", "pxh-claude-code-tools:2.1.319-ph7", "pxh-gemini-tools:0.63.0-ph7", "pxh-goose-tools:1.57.0-ph7", "pxh-qwen-tools:0.26.5-ph7", "pxh-dsh-tools:0.2.2-rc.1-l3-ph7"}
     )
 
 

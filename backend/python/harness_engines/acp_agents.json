@@ -558,7 +558,7 @@
       "name": "DeepSeek Harness",
       "agent": {"name": "deepseek-harness-acp", "version": "0.2.2-rc.1", "reportedVersion": "0.0.1"},
       "binary": {"path": "/usr/local/lib/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js", "digest": "sha256:b6640801a5a65aae9f53ca21bcce3b2ea28bd9e9554c939c1ff7c4448d91fa18"},
-      "image": "pxh-dsh-tools:0.2.2-rc.1-l2-ph7",
+      "image": "pxh-dsh-tools:0.2.2-rc.1-l3-ph7",
       "argv": ["--profile", "acp", "--patch", "/state/acp/dsh/patch.yml"],
       "modelApi": "chat_completions",
       "env": {"DSH_HOME": "/tmp/dsh-home", "DSH_AGENTS_HOME": "/state/acp/dsh-agents", "DSH_TELEMETRY_DISABLED": "1", "DSH_PERMISSION_MODE": "danger-full-access", "NARB_DISABLE_NATIVE_CACHE": "1"},

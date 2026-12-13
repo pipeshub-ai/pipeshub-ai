@@ -29,7 +29,7 @@ images), the relay (`pxh-relay`, built from `deployment/sandbox-images/opencode/
 bookworm packages its apt layer and the CPython base add (`git`, `ripgrep` and their dependencies), each unmodified
 and aggregated under its own licence in `/usr/share/doc/*/copyright`.
 
-`scan.sh` (`debian-layer-scan.sh acp-dsh`) scans those layers, never dsh's tree. On `pxh-dsh-tools:0.2.2-rc.1-l2-ph7`
+`scan.sh` (`debian-layer-scan.sh acp-dsh`) scans those layers, never dsh's tree. On `pxh-dsh-tools:0.2.2-rc.1-l3-ph7`
 (2026-11-11): 333 packages, 0 marker failures, 32 notices (the shared tools layer's dated approvals), verdict `fail`
 on 23 Debian packages no recorded approval covers, the same 23 Claude Code's image carries: `git`, `git-man`,
 `netbase` (GPL-2.0-only); `ca-certificates`, `libkeyutils1` (GPL-2.0-or-later); `libgdbm6`, `libgdbm-compat4`,

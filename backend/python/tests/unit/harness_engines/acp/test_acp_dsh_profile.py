@@ -100,7 +100,7 @@ class TestAcpDshShipped:
     def test_acp_dsh_1_the_profile_is_its_allowlist_entry_and_its_own_image(self) -> None:
         agent = _dsh()
         entry = next(r for r in release.release_allowlist() if r.version.kind == "acp-dsh")
-        assert entry.version == agent.engine and entry.image == agent.image == "pxh-dsh-tools:0.2.2-rc.1-l2-ph7"
+        assert entry.version == agent.engine and entry.image == agent.image == "pxh-dsh-tools:0.2.2-rc.1-l3-ph7"
         assert entry.name == agent.name == "DeepSeek Harness"
         assert (agent.agent_name, agent.agent_version) == ("deepseek-harness-acp", "0.2.2-rc.1")
         # Its ACP server reports 0.0.1 whatever the release (found on the binary); the pin is the release and digest.
