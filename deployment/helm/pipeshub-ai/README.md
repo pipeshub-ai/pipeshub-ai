@@ -183,7 +183,9 @@ longer reads that folder once `persistence.enabled` is on. Before upgrading, cop
 `<old volume>/<mountName>` to `/data/pipeshub/local-storage/<mountName>` on the
 data volume (the mount name is in the storage settings, `PipesHub` by default),
 or set `PIPESHUB_LOCAL_STORAGE_DIR` yourself in `extraEnv` to the folder of your
-volume.
+volume. An `extraEnv` entry for that name replaces the chart's value (the chart then
+also leaves `PIPESHUB_LOCAL_STORAGE_SHARED` unset; set it in `extraEnv` too if
+your folder is shared by every pod).
 
 ## MongoDB topology
 

@@ -74,6 +74,27 @@ class LocalStorageDir(unittest.TestCase):
         self.assert_on_the_volume(app_pod("-f", str(CHART / "values-cloud.yaml"), "--set", "config.sandboxMode=e2b"))
         self.assertIsNone(storage_dir(app_pod(*EKS)))  # values-eks.yaml runs without persistence
 
+    def test_extra_env_dir_is_the_only_one_rendered(self) -> None:
+        # A duplicate env name keeps the last value; the chart's came after extraEnv and discarded the operator's.
+        pod = app_pod("--set", "persistence.enabled=true", "--set", f"extraEnv[0].name={NAME}",
+                      "--set", "extraEnv[0].value=/mnt/custom")
+        names = [e["name"] for e in container(pod)["env"]]
+        self.assertEqual(names.count(NAME), 1)
+        self.assertEqual(storage_dir(pod), "/mnt/custom")
+
+    def test_extra_env_dir_off_the_volume_does_not_set_shared(self) -> None:
+        # The data volume's access mode says nothing about the folder the operator chose.
+        args = ["--set", "persistence.enabled=true", "--set", f"extraEnv[0].name={NAME}",
+                "--set", "extraEnv[0].value=/mnt/custom"]
+        pod = app_pod(*args)  # SECRETS carries ReadWriteMany
+        self.assertNotIn("PIPESHUB_LOCAL_STORAGE_SHARED", [e["name"] for e in container(pod)["env"]])
+
+    def test_without_extra_env_the_shared_flag_follows_the_volume(self) -> None:
+        pod = app_pod("--set", "persistence.enabled=true")
+        env = {e["name"]: e.get("value") for e in container(pod)["env"]}
+        self.assertEqual(env["PIPESHUB_LOCAL_STORAGE_SHARED"], "true")
+        self.assertEqual(env[NAME], "/data/pipeshub/local-storage")
+
     def test_the_notes_warn_only_without_persistence(self) -> None:
         self.assertIn(NOTE, notes(*DIND, "--set", "persistence.enabled=false"))
         self.assertIn(NOTE, notes(*EKS))
