@@ -33,33 +33,27 @@ export function usePersonJobs(): PersonJobs {
   const [older, setOlder] = useState<PersonRun[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  // Set by the first Load more, even one that found no rows (a page past deleted chats' jobs), so a refresh of the
-  // first page does not move the cursor back.
-  const [paged, setPaged] = useState(false);
-  const firstPage = useRef<PersonRun[] | null>(null);
-  // Bumped when the older pages restart: a Load more started before then answers for a cursor no longer held.
+  // The first page as last read (its rows' ids and its cursor), whether Load more has run since it was read, and a
+  // generation a restart bumps so a Load more started before it is dropped when it answers.
+  const firstPage = useRef<string | null>(null);
+  const paged = useRef(false);
   const generation = useRef(0);
 
+  // A first page that changed restarts the older pages from its own cursor: rows Load more read past its end may now
+  // sit between the two pages (a job pushed off it) or be gone (a deleted chat's), and only the server's next read can
+  // tell. An unchanged page keeps the cursor, so the walk past deleted chats' jobs is not read again.
   useEffect(() => {
     if (!data) return;
-    const before = firstPage.current;
-    firstPage.current = data.runs;
-    if (!paged) {
-      setCursor(data.nextCursor);
-      return;
+    const shape = JSON.stringify([data.runs.map((r) => r.runId), data.nextCursor]);
+    if (shape === firstPage.current) return;
+    firstPage.current = shape;
+    if (paged.current) {
+      paged.current = false;
+      generation.current += 1;
+      setOlder([]);
     }
-    // After Load more a refresh keeps the cursor past deleted chats' jobs, unless newer jobs may have pushed rows past
-    // the first page's end: then the rows between are the server's to list again (a pushed-off job comes back, a
-    // deleted chat's does not), so the older pages restart from the new end. An empty refresh moves nothing.
-    const was = before?.[before.length - 1];
-    const now = data.runs[data.runs.length - 1];
-    if (now === undefined) return;
-    const moved = was === undefined ? data.runs.length >= PERSON_JOBS_PAGE : listedBefore(now, was);
-    if (!moved) return;
-    generation.current += 1;
-    setOlder([]);
     setCursor(data.nextCursor);
-  }, [data, paged]);
+  }, [data]);
 
   const runs = useMemo(() => {
     const first = data?.runs ?? [];
@@ -70,6 +64,7 @@ export function usePersonJobs(): PersonJobs {
   const loadMore = useCallback(() => {
     if (!cursor || loadingMore) return;
     setLoadingMore(true);
+    paged.current = true;
     const started = generation.current;
     fetchMorePersonJobs(cursor, PERSON_JOBS_PAGE)
       .then((page) => {
@@ -79,7 +74,6 @@ export function usePersonJobs(): PersonJobs {
           return [...rows, ...page.runs.filter((r) => !known.has(r.runId))];
         });
         setCursor(page.nextCursor);
-        setPaged(true);
       })
       .catch(() => {
         // The rows already shown stay; Load more stays offered.
@@ -97,9 +91,4 @@ export function usePersonJobs(): PersonJobs {
     loadMore,
     retry: () => void mutate(),
   };
-}
-
-/** Whether `a` comes before `b` in the list's order: newest first, ties by run id, descending (as the server pages). */
-function listedBefore(a: PersonRun, b: PersonRun): boolean {
-  return a.createdAt > b.createdAt || (a.createdAt === b.createdAt && a.runId > b.runId);
 }
