@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 
@@ -8,6 +9,9 @@ from aiobotocore.session import AioSession
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+
+# Any partition (aws, aws-cn, aws-us-gov); STS checks the rest.
+_ROLE_ARN = re.compile(r"arn:[a-z0-9-]+:iam::\d{12}:role/\S+")
 
 
 def create_aio_session(
@@ -266,9 +270,14 @@ class S3Client(IClient):
                 raise ValueError("Access key ID and secret access key are required for S3 authentication")
 
             if auth_type == "IAM_ROLE":
-                role_arn = auth_config.get("roleArn", "")
+                role_arn = (auth_config.get("roleArn") or "").strip()
                 if not role_arn:
                     raise ValueError("Role ARN is required for S3 IAM role authentication")
+                if not _ROLE_ARN.fullmatch(role_arn):
+                    raise ValueError(
+                        "Role ARN is not an IAM role ARN; it should look like "
+                        "arn:aws:iam::<12-digit account ID>:role/<role name>"
+                    )
                 client = S3RESTClientViaAssumeRole(
                     access_key_id=access_key_id,
                     secret_access_key=secret_access_key,

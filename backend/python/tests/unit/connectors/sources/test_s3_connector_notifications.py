@@ -135,6 +135,12 @@ async def test_s3_iam_role_sts_access_denied_raises_connector_auth_error(
     kwargs = connector.notify.await_args.kwargs
     assert kwargs["type"] == NotificationType.CONNECTOR_AUTH_ERROR
     assert "AccessDenied" in kwargs["message"]
+    # Before: the reason came from list-buckets, with a hint to grant s3:ListAllMyBuckets.
+    assert "assume the IAM role" in kwargs["message"]
+    assert "trust policy" in kwargs["message"]
+    assert "ListAllMyBuckets" not in kwargs["message"]
+    # STS's message names the caller's ARN; only the code is shown.
+    assert "not authorized" not in kwargs["message"]
 
 
 def test_s3_registry_keeps_access_key_default_and_offers_iam_role() -> None:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import MimeTypes
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.sources.s3.base_connector import (
     S3CompatibleBaseConnector,
@@ -200,6 +201,15 @@ class TestS3ConnectorInit:
     async def test_init_fails_client_error(self, mock_build, s3_connector):
         mock_build.side_effect = Exception("Connection failed")
         assert await s3_connector.init() is False
+
+    @patch("app.connectors.sources.s3.connector.S3Client.build_from_services", new_callable=AsyncMock)
+    async def test_init_refused_settings_raise_their_reason(self, mock_build, s3_connector) -> None:
+        # Before: init returned False and the toggle showed only "Failed to initialize connector".
+        s3_connector.notify = AsyncMock()
+        mock_build.side_effect = ValueError("Role ARN is required for S3 IAM role authentication")
+        with pytest.raises(ConnectorInitError, match="Role ARN is required"):
+            await s3_connector.init()
+        assert "Role ARN is required" in s3_connector.notify.await_args.kwargs["message"]
 
     @patch("app.connectors.sources.s3.connector.S3Client.build_from_services", new_callable=AsyncMock)
     @patch("app.connectors.sources.s3.connector.S3DataSource")

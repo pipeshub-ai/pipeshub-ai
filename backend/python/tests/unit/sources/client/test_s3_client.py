@@ -468,3 +468,30 @@ class TestS3AssumeRole:
         mock_config_service.get_config = AsyncMock(return_value={"auth": auth})
         with pytest.raises(ValueError, match="Access key ID and secret"):
             await S3Client.build_from_services(logger, mock_config_service, "conn-42")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("role_arn", ["not-an-arn", "arn:aws:iam::12345:role/r", "arn:aws:s3:::bucket"])
+    async def test_build_from_services_iam_role_refuses_malformed_role_arn(
+        self, logger, mock_config_service, role_arn
+    ) -> None:
+        # Before: accepted, and the toggle later showed boto's "Parameter validation failed" text.
+        auth = {**self.ROLE_CONFIG["auth"], "roleArn": role_arn}
+        mock_config_service.get_config = AsyncMock(return_value={"auth": auth})
+        with pytest.raises(ValueError, match=r"not an IAM role ARN.*arn:aws:iam::<12-digit account ID>:role/"):
+            await S3Client.build_from_services(logger, mock_config_service, "conn-42")
+
+    @pytest.mark.asyncio
+    async def test_build_from_services_iam_role_strips_role_arn(self, logger, mock_config_service) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        arn = "arn:aws-us-gov:iam::123456789012:role/team/pipeshub-reader"
+        mock_config_service.get_config = AsyncMock(
+            return_value={"auth": {**self.ROLE_CONFIG["auth"], "roleArn": f"  {arn}\n"}}
+        )
+        fake_sts = _FakeSTS(datetime.now(timezone.utc) + timedelta(hours=1))
+        patcher, _ = _patch_sts(fake_sts)
+        with patcher:
+            client = await S3Client.build_from_services(logger, mock_config_service, "conn-42")
+            await (await client.get_session().get_credentials()).get_frozen_credentials()
+
+        assert fake_sts.calls[0]["RoleArn"] == arn

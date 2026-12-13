@@ -8,12 +8,15 @@ shared S3CompatibleBaseConnector to handle common functionality.
 from logging import Logger
 from urllib.parse import quote
 
+from botocore.exceptions import ClientError
+
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.connectors.core.constants import CONNECTOR_S3_INFO, IconPaths
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
@@ -43,7 +46,7 @@ from app.connectors.sources.s3.base_connector import (
     parse_parent_external_id,
 )
 from app.connectors.sources.s3.common.apps import S3App
-from app.sources.client.s3.s3 import S3Client
+from app.sources.client.s3.s3 import S3Client, S3RESTClientViaAssumeRole
 from app.sources.external.s3.s3 import S3DataSource
 from app.services.notification.types import (
     NotificationSeverity,
@@ -186,6 +189,7 @@ class S3Connector(S3CompatibleBaseConnector):
             filter_key="s3",
             base_console_url="https://s3.console.aws.amazon.com",
         )
+        self._s3_client: S3Client | None = None
 
     async def init(self) -> bool:
         """Initializes the S3 client using credentials from the config service."""
@@ -225,12 +229,18 @@ class S3Connector(S3CompatibleBaseConnector):
             return False
 
         try:
-            client = self._with_retry_budget(await S3Client.build_from_services(
-                logger=self.logger,
-                config_service=self.config_service,
-                connector_instance_id=self.connector_id,
-            ))
-            self.data_source = S3DataSource(client)
+            try:
+                self.data_source = await self._build_data_source()
+            except ValueError as e:
+                # Settings the client refuses (no or malformed role ARN): the toggle shows this reason, not a generic one.
+                self.logger.error(f"S3 connection settings refused: {e}")
+                await self.notify(
+                    type=NotificationType.CONNECTOR_SYNC_ERROR,
+                    severity=NotificationSeverity.ERROR,
+                    title=self._notification_title("Failed to initialize S3 client"),
+                    message=f"Failed to initialize S3 client: {e}",
+                )
+                raise ConnectorInitError(f"{self.display_name}: {e}") from e
 
             # Load connector filters
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -239,6 +249,8 @@ class S3Connector(S3CompatibleBaseConnector):
 
             self.logger.info("S3 client initialized successfully.")
             return True
+        except ConnectorInitError:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize S3 client: {e}", exc_info=True)
             await self.notify(
@@ -256,7 +268,34 @@ class S3Connector(S3CompatibleBaseConnector):
             config_service=self.config_service,
             connector_instance_id=self.connector_id,
         ))
+        self._s3_client = client
         return S3DataSource(client)
+
+    async def test_connection_and_access(self) -> bool:
+        """Check the IAM role can be assumed before the bucket checks run.
+
+        A refused AssumeRole otherwise surfaces through list-buckets, with its s3:ListAllMyBuckets hint.
+        """
+        rest_client = self._s3_client.get_client() if self._s3_client else None
+        if isinstance(rest_client, S3RESTClientViaAssumeRole):
+            try:
+                await rest_client._assume_role()
+            except ClientError as e:
+                # The code only: STS's message names the caller's ARN and account.
+                code = e.response.get("Error", {}).get("Code") or "Error"
+                reason = (
+                    f"could not assume the IAM role ({code}). Check the access key, that the role's "
+                    "trust policy lets this key assume it, and the External ID."
+                )
+                self.logger.error(f"S3 connection test failed: could not assume the IAM role ({code})")
+                await self.notify(
+                    type=NotificationType.CONNECTOR_AUTH_ERROR,
+                    severity=NotificationSeverity.ERROR,
+                    title=self._notification_title("Connection test failed"),
+                    message=reason,
+                )
+                raise ConnectorInitError(f"{self.display_name}: {reason}") from e
+        return await super().test_connection_and_access()
 
     def _generate_web_url(self, bucket_name: str, normalized_key: str) -> str:
         """Generate the web URL for an S3 object."""
