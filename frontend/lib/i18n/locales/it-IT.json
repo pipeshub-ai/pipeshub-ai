@@ -209,6 +209,7 @@
     "sandboxWait": "In attesa di una sandbox libera…",
     "engineVersionWait": "In pausa: in attesa di una versione compatibile del motore di coding…",
     "storeWait": "L'archivio file non risponde; l'attività riprenderà quando sarà di nuovo disponibile…",
+    "capabilityWait": "In attesa che un'app collegata o uno strumento usato da questo agente diventi disponibile…",
     "remoteImageBlocked": "Immagine esterna non caricata",
     "remoteImageFrom": "da {{host}}",
     "remoteImageLoad": "Carica immagine",
@@ -3569,7 +3570,7 @@
           "CAPS_TOO_LOW": "I server dei modelli locali sono troppo piccoli per questa modalità.",
           "SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La policy degli endpoint dei modelli blocca gli indirizzi di rete privati.",
-          "BELOW_DEPLOYMENT_FLOOR": "Questo deployment è impostato su una modalità Privata, quindi questa modalità non può essere scelta."
+          "BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi qui non si possono scegliere i Modelli cloud. Solo chi gestisce il server può cambiarlo."
         },
         "liveness": {
           "live": "Immediato",
@@ -3586,7 +3587,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Le modalità private non sono attive per questo deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "Le impostazioni delle modalità del server sono cambiate. Ricarica la pagina e riprova.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo deployment non consente quella modalità.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi non si possono scegliere i Modelli cloud. Chi gestisce il server può cambiarlo: su Docker Compose con ./install.sh --ai-mode cloud, altrimenti rimuovendo PIPESHUB_AI_MODE dall'ambiente del server e riavviandolo.",
           "AI_MODE_CARD_BLOCKED": "Questa modalità non può ancora essere scelta.",
           "AI_MODE_SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "AI_MODE_DIFF_CHANGED": "Le impostazioni dei modelli AI sono cambiate dopo questa anteprima. Esamina le modifiche aggiornate e conferma di nuovo.",
@@ -3704,7 +3705,8 @@
             "keepMax": "Risultati conservati",
             "sparseList": "Elenchi di ricerca per parole chiave"
           }
-        }
+        },
+        "howToChange": "Come cambiarlo"
       },
       "locality": {
         "label": "In esecuzione su questa rete (locale)",

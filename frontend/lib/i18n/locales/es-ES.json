@@ -3454,7 +3454,7 @@
           "CAPS_TOO_LOW": "Los servidores de modelos locales son demasiado pequeños para este modo.",
           "SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La política de endpoints de modelos bloquea las direcciones de red privadas.",
-          "BELOW_DEPLOYMENT_FLOOR": "Esta implementación está configurada en un modo privado, por lo que no se puede elegir este modo."
+          "BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que aquí no se pueden elegir Modelos en la nube. Solo quien administra el servidor puede cambiarlo."
         },
         "liveness": {
           "live": "Inmediato",
@@ -3471,7 +3471,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Los modos privados no están activados en esta implementación.",
           "AI_MODE_CONTRACT_MISMATCH": "La configuración de modos del servidor ha cambiado. Recarga la página e inténtalo de nuevo.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Esta implementación no permite ese modo.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Este servidor se instaló para exigir un modo privado, así que no se pueden elegir Modelos en la nube. Quien administra el servidor puede cambiarlo: en Docker Compose con ./install.sh --ai-mode cloud; si no, quitando PIPESHUB_AI_MODE del entorno del servidor y reiniciándolo.",
           "AI_MODE_CARD_BLOCKED": "Este modo aún no se puede elegir.",
           "AI_MODE_SETTINGS_LOCKED": "La configuración de modelos de IA de este espacio de trabajo se gestiona en otro lugar y aquí es de solo lectura.",
           "AI_MODE_DIFF_CHANGED": "La configuración de modelos de IA cambió desde esta vista previa. Revisa los cambios actualizados y vuelve a confirmar.",
@@ -3589,7 +3589,8 @@
             "keepMax": "Resultados conservados",
             "sparseList": "Listas de búsqueda por palabras clave"
           }
-        }
+        },
+        "howToChange": "Cómo cambiarlo"
       },
       "locality": {
         "label": "Se ejecuta en esta red (local)",
