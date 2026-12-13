@@ -30,6 +30,11 @@ class ProviderRateLimitedTooLongError(DocumentProcessingError):
         self.doc_id = doc_id
 
 
+class DependencyUnavailableTooLongError(ProviderRateLimitedTooLongError):
+    """A service the record needs (the parsing service) stayed unavailable for longer than ``RATE_LIMIT_MAX_WAIT_S`` in all.
+    Terminal, as its base: the record is failed with this message as its reason, and the waits were never counted as attempts."""
+
+
 class PasswordProtectedError(DocumentProcessingError):
     """The file is encrypted and needs a password to open.
 
