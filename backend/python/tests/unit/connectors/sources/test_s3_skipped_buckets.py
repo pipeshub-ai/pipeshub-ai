@@ -539,3 +539,74 @@ def test_a_huge_dotted_text_is_scanned_only_up_to_the_scan_limit(monkeypatch) ->
 
 def test_an_access_problem_keeps_its_code() -> None:
     assert _AccessProblem("words", "AccessDenied").code == "AccessDenied"
+
+
+class TestThePartialInitWarningFollowsTheCause:
+    """One unreadable bucket next to a readable one: the grant hint and access_denied only for AccessDenied."""
+
+    @staticmethod
+    def _source_with(code_text: str, status: int) -> MagicMock:
+        source = _source()
+
+        async def listing(Bucket, **_kwargs) -> MagicMock:
+            if Bucket == "b":
+                return _make_response(False, error=code_text, status_code=status)
+            return _make_response(True, data={})
+
+        source.list_objects_v2 = AsyncMock(side_effect=listing)
+        return source
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("text", "status", "code"), [
+        ("SlowDown: Please reduce your request rate.", 503, "SlowDown"),
+        ("RequestTimeTooSkewed: clocks differ", 403, "RequestTimeTooSkewed"),
+        ("ExpiredToken: The provided token has expired.", 400, "ExpiredToken"),
+    ])
+    async def test_a_code_a_grant_does_not_fix_gets_no_grant_hint(self, s3_connector, caplog, text, status, code) -> None:  # noqa: F811
+        _select(s3_connector, ["a", "b"])
+        s3_connector.data_source = self._source_with(text, status)
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.WARNING):
+            assert await s3_connector.test_connection_and_access() is True
+        kw = s3_connector.notify.await_args.kwargs
+        assert f"b ({code})" in kw["message"] and "s3:ListBucket" not in kw["message"]
+        assert "next sync" in kw["message"]
+        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        assert line.reason == "not_listed"
+
+    @pytest.mark.asyncio
+    async def test_a_missing_bucket_gets_only_the_name_check(self, s3_connector) -> None:  # noqa: F811
+        _select(s3_connector, ["a", "gone"])
+        s3_connector.data_source = _source(missing={"gone"})
+        s3_connector.notify = AsyncMock()
+        assert await s3_connector.test_connection_and_access() is True
+        message = s3_connector.notify.await_args.kwargs["message"]
+        assert "Check the name" in message and "s3:ListBucket" not in message
+
+    @pytest.mark.asyncio
+    async def test_access_denied_keeps_the_grant_hint(self, s3_connector, caplog) -> None:  # noqa: F811
+        _select(s3_connector, ["a", "b"])
+        s3_connector.data_source = _source(denied={"b"})
+        s3_connector.notify = AsyncMock()
+        with caplog.at_level(logging.WARNING):
+            assert await s3_connector.test_connection_and_access() is True
+        assert "s3:ListBucket" in s3_connector.notify.await_args.kwargs["message"]
+        line = next(r for r in caplog.records if r.getMessage() == "connector.bucket_skipped")
+        assert line.reason == "access_denied"
+
+
+class TestATruncatedPageWithoutAToken:
+    @pytest.mark.asyncio
+    async def test_it_counts_as_a_failed_folder_so_every_folder_failing_fails_the_run(self, s3_connector, caplog) -> None:  # noqa: F811
+        source = _source()
+
+        async def listing(Bucket, Prefix=None, **_kwargs) -> MagicMock:
+            if Prefix == "closed/":
+                return _make_response(False, error=DENIED, status_code=403)
+            return _make_response(True, data={"Contents": [], "IsTruncated": True})
+
+        source.list_objects_v2 = AsyncMock(side_effect=listing)
+        _prepare_run(s3_connector, source, ["a"])
+        _two_folders(s3_connector)
+        with pytest.raises(RuntimeError, match=r"sync failed for bucket\(s\): a"):
+            await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)

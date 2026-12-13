@@ -340,6 +340,13 @@ def _reason(response: object) -> str:
     return text if text else f"({code})"
 
 
+def _skip_reason(code: str) -> str:
+    """Why init skips a bucket or folder: refused (only AccessDenied), missing, or not listed for another reason."""
+    if code == _ACCESS_DENIED:
+        return "access_denied"
+    return "not_found" if code in _NOT_FOUND_CODES else "not_listed"
+
+
 class _AccessProblem(str):
     """The words of an access problem, with the store's error code kept apart for logs and notifications."""
 
@@ -386,6 +393,9 @@ class S3CompatibleBaseConnector(BaseConnector):
     S3-compatible object storage (AWS S3, MinIO, etc.). Subclasses must implement
     the abstract methods to provide storage-specific behavior.
     """
+
+    # What a key refused AccessDenied needs; a store whose keys are not IAM principals (R2) says its own.
+    access_grant_hint = "Give the key s3:ListBucket and s3:GetObject on the refused one(s)."
 
     # Keys per ListObjectsV2 page, the most S3 returns; batch_size stays the graph write size.
     list_page_size = 1000
@@ -1220,6 +1230,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                     continuation_token = objects_data.get("NextContinuationToken")
                     if has_more and not continuation_token:
                         self.logger.error(f"Listing of bucket {bucket_name} is truncated but has no continuation token")
+                        # A failed listing like any other: it counts when the folders are sorted.
+                        self._prefix_problems.setdefault((bucket_name, prefix), ("not_listed", "InvalidResponse"))
                         listing_failed = True
                         has_more = False
                         continue
@@ -1690,6 +1702,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         """One warning for the buckets and chosen folders the key cannot read, next to readable ones.
 
         Both map a name ("bucket" or "bucket/folder/") to the store's error code; no other text is shown.
+        The hint follows the cause: a grant only for AccessDenied, a name check for a missing bucket,
+        and "the next sync retries" for any other code (a throttle, a skewed clock, an expired token).
         """
         if not buckets and not folders:
             return
@@ -1698,18 +1712,24 @@ class S3CompatibleBaseConnector(BaseConnector):
         for name, code in sorted(skipped.items()):
             log_event(
                 self.logger, "connector.bucket_skipped", level=logging.WARNING,
-                connector_id=self.connector_id, bucket=name,
-                reason="not_found" if code in _NOT_FOUND_CODES else "access_denied", error_code=code,
+                connector_id=self.connector_id, bucket=name, reason=_skip_reason(code), error_code=code,
             )
-        missing = [n for n, c in skipped.items() if c in _NOT_FOUND_CODES]
-        hint = "Give the key s3:ListBucket and s3:GetObject on them."
-        if missing:
-            hint = f"Check the name of the missing one(s) ({', '.join(sorted(missing))}); otherwise {hint[0].lower()}{hint[1:]}"
+        reasons = {_skip_reason(c) for c in skipped.values()}
+        hints = []
+        if "not_found" in reasons:
+            missing = sorted(n for n, c in skipped.items() if c in _NOT_FOUND_CODES)
+            hints.append(f"Check the name of the missing one(s) ({', '.join(missing)}).")
+        if "access_denied" in reasons:
+            hints.append(self.access_grant_hint)
+        if "not_listed" in reasons:
+            hints.append("The others could not be listed; the next sync tries them again.")
         await self.notify(
-            type=NotificationType.CONNECTOR_AUTH_ERROR,
+            type=NotificationType.CONNECTOR_AUTH_ERROR if reasons & {"access_denied", "not_found"}
+            else NotificationType.CONNECTOR_SYNC_ERROR,
             severity=NotificationSeverity.WARNING,
             title=self._notification_title(f"Some {what} cannot be read"),
-            message=f"Skipped, the key cannot read: {', '.join(f'{n} ({c})' for n, c in sorted(skipped.items()))}. {hint}",
+            message=f"Skipped, the key cannot read: {', '.join(f'{n} ({c})' for n, c in sorted(skipped.items()))}. "
+            + " ".join(hints),
         )
 
     async def _bucket_folders_problem(

@@ -331,7 +331,8 @@ class TestPageWithoutContents:
         saved = {k: dict(v) for k, v in checkpoints.sync_points.items()}
 
         self._serve_one_empty_page(connector, token=None)
-        await connector.run_incremental_sync()
+        # The bucket's one listing failed, so nothing synced: the run fails and keeps every record.
+        await sync_fails(connector.run_incremental_sync)
 
         assert db.deleted == []
         assert {path(k) for k in ("a.txt", "b.txt", "c.txt", "d.txt", "e.txt")} <= db.paths()

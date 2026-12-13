@@ -202,6 +202,9 @@ class CloudflareR2Connector(S3CompatibleBaseConnector):
         url = f"{self.base_console_url}/{quote(bucket_name, safe='')}"
         return f"{url}?prefix={quote(path, safe='/')}" if path else url
 
+    # The partial-access warning's fix: an R2 API token has no IAM policy to grant.
+    access_grant_hint = _TOKEN_HINT
+
     async def _get_bucket_region(self, bucket_name: str) -> str:
         # R2 signs for "auto" whatever location a bucket reports, so asking would only spend a request.
         return R2_REGION

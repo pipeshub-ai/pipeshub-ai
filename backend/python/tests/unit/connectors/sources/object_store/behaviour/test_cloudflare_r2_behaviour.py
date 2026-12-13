@@ -238,7 +238,9 @@ class TestTokens:
 
         assert await connector.test_connection_and_access() is True
 
-        assert "other (AccessDenied)" in connector.notify.await_args.kwargs["message"]
+        message = connector.notify.await_args.kwargs["message"]
+        assert "other (AccessDenied)" in message
+        assert "Admin Read only" in message and "s3:" not in message
 
     @pytest.mark.asyncio
     async def test_a_token_refused_everywhere_logs_its_code(self, connector, source, caplog) -> None:
