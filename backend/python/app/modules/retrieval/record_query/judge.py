@@ -246,13 +246,15 @@ async def judge(
             except Exception:  # usage accounting never fails the judge
                 logger.debug("record query %s judge: usage not recorded", correlation_id, exc_info=True)
 
-    def late_call_ended(task: asyncio.Task) -> None:
+    def call_ended(task: asyncio.Task) -> None:
         _LATE_CALLS.discard(task)
         if not task.cancelled() and task.exception() is None and task.result() is not None:
             report_usage(task.result())
 
     # The deadline stops the wait, never the call: a cancelled call reports no usage, though the provider bills it.
     task = spawn_in_request(ask(), name="record_query_judge")
+    # Added before the wait's own callback, so a reply is reported once, before the wait resumes, whoever stops waiting.
+    task.add_done_callback(call_ended)
     try:
         # The model lookup is inside the deadline too.
         reply = await asyncio.wait_for(asyncio.shield(task), deadline_seconds or JUDGE_DEADLINE_SECONDS)
@@ -262,13 +264,11 @@ async def judge(
         if reply is None:
             outcome = JudgeOutcome(error="no_model")
         else:
-            report_usage(reply)
             verdicts, malformed = parse_reply(coerce_message_content_to_text(reply.content), candidates)
             outcome = JudgeOutcome(ran=True, verdicts=verdicts, malformed=malformed)
     finally:
-        if not task.done():  # past the deadline, or the caller was cancelled
+        if not task.done():  # past the deadline, or the caller was cancelled: kept until it ends
             _LATE_CALLS.add(task)
-            task.add_done_callback(late_call_ended)
     ms = int((time.monotonic() - started) * 1000)
     if outcome.ran:
         counts = Counter(j.verdict.value for j in outcome.verdicts.values())

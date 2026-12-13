@@ -191,6 +191,30 @@ async def test_a_call_past_its_deadline_still_ends_so_its_usage_is_recorded() ->
     assert ended.seen == ["end"] and len(usage) == 1 and not judge._LATE_CALLS
 
 
+async def test_a_reply_that_lands_as_the_caller_is_cancelled_is_still_reported_once() -> None:
+    released = asyncio.Event()
+    asked = asyncio.Event()
+
+    class _Gated(_Model):
+        async def ainvoke(self, messages: list[Any], config: Any = None) -> AIMessage:  # noqa: ANN401
+            asked.set()
+            await released.wait()
+            return AIMessage(content=_reply())
+
+    usage: list[Any] = []
+    caller = asyncio.ensure_future(judge.judge(_getter(_Gated()), CONDITIONS, _cands(1), on_llm_usage=usage.append))
+    await asked.wait()
+    released.set()  # the reply is ready in the same step the caller is cancelled
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    for _ in range(50):
+        if usage:
+            break
+        await asyncio.sleep(0.01)
+    assert len(usage) == 1 and not judge._LATE_CALLS
+
+
 async def test_the_call_is_labelled_as_the_judge_under_the_identity_the_turn_bound() -> None:
     model = _Model(_reply())
     usage: list[Any] = []
