@@ -78,26 +78,35 @@ def test_helm_app_calls_its_services_over_loopback() -> None:
 
 
 def _points_at_the_app(text: str) -> bool:
-    return "PIPESHUB_NODE_ENDPOINT" in text or bool(re.search(r"https?://pipeshub-ai:3000", text))
+    """A URL of the app's API by its Compose service name: another container that calls it crosses the network."""
+    return bool(re.search(r"https?://pipeshub-ai:3000\b", text))
 
 
-@pytest.mark.parametrize(
-    "path",
-    sorted(
-        p
-        for p in [*(DEPLOYMENT / "docker-compose").rglob("*.yml"), *(DEPLOYMENT / "helm").rglob("*.yaml")]
-        # The integration/ test stacks run log (the last test here), so their containers need no list.
-        if "tests" not in p.parts and "integration" not in p.parts
-    ),
-    ids=lambda p: str(p.relative_to(DEPLOYMENT)),
+def test_the_check_below_sees_a_container_sent_to_the_app_api() -> None:
+    assert _points_at_the_app("      - SERVICE_URL=${SERVICE_URL:-http://pipeshub-ai:3000}")
+    assert not _points_at_the_app("      - QUERY_BACKEND=http://localhost:8000")
+
+
+DEPLOYMENT_FILES = sorted(
+    p
+    for p in [*(DEPLOYMENT / "docker-compose").rglob("*.yml"), *(DEPLOYMENT / "helm").rglob("*.yaml")]
+    # The integration/ test stacks run log (the last test here), so their containers need no list.
+    if "tests" not in p.parts and "integration" not in p.parts
 )
-def test_a_container_sent_to_the_app_api_names_the_internal_routes_it_needs(path: Path) -> None:
-    """A file that points another container or pod at Node's API crosses the network, which blank (deny) refuses: it
-    must also say which internal routes that peer may reach (INTERNAL_ROUTES_TRUSTED_PATHS / internalRoutesTrustedPaths).
-    """
+
+
+@pytest.mark.parametrize("path", DEPLOYMENT_FILES, ids=lambda p: str(p.relative_to(DEPLOYMENT)))
+def test_a_container_sent_to_the_app_api_is_on_a_trusted_network(path: Path) -> None:
+    """A file that points another container or pod at Node's API crosses the network, which blank (deny) refuses unless
+    the app lists that network: it must name INTERNAL_ROUTES_TRUSTED_CIDRS (internalRoutesTrustedCidrs on Helm)."""
     text = path.read_text(encoding="utf-8")
     if _points_at_the_app(text):
-        assert "INTERNAL_ROUTES_TRUSTED_PATHS" in text or "internalRoutesTrustedPaths" in text, path
+        assert "INTERNAL_ROUTES_TRUSTED_CIDRS" in text or "internalRoutesTrustedCidrs" in text, path
+
+
+def test_the_scan_reads_the_compose_files_and_the_chart() -> None:
+    names = {p.name for p in DEPLOYMENT_FILES}
+    assert {"docker-compose.yml", "docker-compose.parsing.yml", "values.yaml"} <= names
 
 
 @pytest.mark.parametrize("name", ["docker-compose.integration.neo4j.yml", "docker-compose.integration.arango.yml"])
