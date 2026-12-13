@@ -88,8 +88,7 @@ const UNSAFE_DATA_ANYWHERE =
   /(?:^|;)data:(?!image\/(?:png|jpe?g|gif|webp)[;,])/;
 const UNSAFE_DATA_AT_START = /^data:(?!image\/(?:png|jpe?g|gif|webp)[;,])/;
 const UNQUOTED_CSS_URL = /url\(([^)]*)/g;
-const CSS_CONTINUATION = /\\(?:\r\n|[\n\r\f])/g;
-const CSS_ESCAPE = /\\(?:([0-9a-f]{1,6})[ \t\n\r\f]?|([\s\S]))/gi;
+const HEX_DIGIT = /^[0-9a-f]$/i;
 
 const isSpace = (c: string | undefined): boolean =>
   c === ' ' || c === '\t' || c === '\r' || c === '\n';
@@ -112,12 +111,23 @@ const asUrl = (text: string): string =>
   // eslint-disable-next-line no-control-regex
   text.replace(/[\x00-\x20\x7f]/g, '').toLowerCase();
 
-const decodeCss = (text: string): string =>
-  text
-    .replace(CSS_CONTINUATION, '')
-    .replace(CSS_ESCAPE, (_, hex?: string, char?: string) =>
-      hex ? character(parseInt(hex, 16)) : (char ?? ''),
-    );
+/**
+ * One CSS escape starting at the backslash at `at`, read as CSS reads it: up
+ * to six hex digits and one whitespace after them, a backslash-newline that
+ * adds nothing, or the next character as itself. Returns the text and where
+ * reading goes on.
+ */
+function cssEscape(css: string, at: number): [string, number] {
+  const next = css[at + 1];
+  if (next === undefined) return ['', at + 1];
+  if (next === '\n') return ['', at + 2];
+  if (!HEX_DIGIT.test(next)) return [next, at + 2];
+  let end = at + 1;
+  while (end < at + 7 && HEX_DIGIT.test(css[end] ?? '')) end += 1;
+  const code = parseInt(css.slice(at + 1, end), 16);
+  if (css[end] === ' ' || css[end] === '\t' || css[end] === '\n') end += 1;
+  return [character(code), end];
+}
 
 // An attribute is read for a scheme anywhere in it (animation values lists
 // hold several URLs); a CSS string or url() only at its start.
@@ -146,19 +156,29 @@ function checkCss(source: string): void {
     const c = css[i];
     if (c === '\\') {
       // An escaped quote or slash opens no string or comment.
-      plain += css.slice(i, i + 2);
-      i += 2;
+      const [text, next] = cssEscape(css, i);
+      plain += text;
+      i = next;
     } else if (c === '/' && css[i + 1] === '*') {
       const end = css.indexOf('*/', i + 2);
       if (end < 0) break;
       i = end + 2;
       plain += ' ';
     } else if (c === '"' || c === "'") {
+      // Escapes are read before a quote or newline can end the string.
+      let value = '';
       let j = i + 1;
       while (j < css.length && css[j] !== c && css[j] !== '\n') {
-        j += css[j] === '\\' ? 2 : 1;
+        if (css[j] === '\\') {
+          const [text, next] = cssEscape(css, j);
+          value += text;
+          j = next;
+        } else {
+          value += css[j];
+          j += 1;
+        }
       }
-      checkUrl(asUrl(decodeCss(css.slice(i + 1, j))), false);
+      checkUrl(asUrl(value), false);
       i = j + 1;
       plain += ' ';
     } else {
@@ -166,7 +186,7 @@ function checkCss(source: string): void {
       i += 1;
     }
   }
-  for (const [, url] of asUrl(decodeCss(plain)).matchAll(UNQUOTED_CSS_URL)) {
+  for (const [, url] of asUrl(plain).matchAll(UNQUOTED_CSS_URL)) {
     checkUrl(url ?? '', false);
   }
 }

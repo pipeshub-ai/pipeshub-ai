@@ -2212,6 +2212,17 @@ describe('OrgController - additional coverage', () => {
       })
     }
 
+    for (const [label, css, message] of [
+      ['a hex escape ended by a newline', 'a{fill:url("\\64\nata:image/svg+xml,x")}', 'data:'],
+      ['a hex escape before a line continuation', 'a{fill:url("\\64\\\nata:image/svg+xml,x")}', 'data:'],
+      ['a hex escape ended by a newline, for javascript:', 'a{fill:url("\\6a\navascript:alert(1)")}', 'javascript:'],
+      ['a hex escape before a line continuation, for javascript:', 'a{fill:url("\\6a\\\navascript:alert(1)")}', 'javascript:'],
+    ] as const) {
+      it(`reads a CSS string with ${label} the way CSS does`, () => {
+        expect(refusal(`<svg><style>${css}</style></svg>`)).to.include(message)
+      })
+    }
+
     it('accepts a CSS string that mentions url(), an aria label naming a scheme and a commented-out foreignObject', () => {
       const svg =
         '<svg><style>text{content:"url(data:example)"}</style>' +
