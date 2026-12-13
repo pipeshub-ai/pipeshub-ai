@@ -242,8 +242,11 @@ describeIfMongo(`fork conversation on a real MongoDB (transactions: ${useTransac
 
     const inMine = await seedChat(2, { projectId: mine._id })
     const inTheirs = await seedChat(2, { projectId: theirs._id })
-    expect(String(await resolveForkProjectId(inMine.source, String(orgId), String(owner)))).to.equal(String(mine._id))
-    expect(await resolveForkProjectId(inTheirs.source, String(orgId), String(owner))).to.equal(undefined)
+    // As the fork route resolves it: in the org of the request.
+    const resolve = (source: typeof inMine.source) =>
+      asRequestUser({ orgId: String(orgId), userId: String(owner) }, () => resolveForkProjectId(source, String(orgId), String(owner)))
+    expect(String(await resolve(inMine.source))).to.equal(String(mine._id))
+    expect(await resolve(inTheirs.source)).to.equal(undefined)
 
     const kept = await fork(inMine.source, String(inMine.messages[1]!._id), {
       sessionType: 'chat',
