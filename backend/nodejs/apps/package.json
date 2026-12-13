@@ -57,13 +57,13 @@
     "@types/sinon": "^22.0.1",
     "@types/slug": "^5.0.9",
     "@types/swagger-ui-express": "^4.1.8",
-    "@typescript-eslint/eslint-plugin": "^8.72.0",
-    "@typescript-eslint/parser": "^8.72.0",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
     "c8": "^12.0.0",
     "chai": "^6.3.0",
     "cluster-key-slot": "^1.1.2",
     "cross-env": "^10.1.0",
-    "eslint": "^10.13.0",
+    "eslint": "^10.16.0",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-prettier": "^5.5.7",
     "fast-check": "^4.10.2",
@@ -75,7 +75,7 @@
     "sinon": "^22.1.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.7.2",
-    "typescript-eslint": "^8.72.0"
+    "typescript-eslint": "^8.74.0"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1156.0",
@@ -135,6 +135,8 @@
     "bn.js": "4.12.3",
     "qs": "6.16.1",
     "fast-xml-parser": "5.12.1",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8",
     "@pipeshub-ai/mcp": {
       "@modelcontextprotocol/sdk": "1.32.0"
     },
