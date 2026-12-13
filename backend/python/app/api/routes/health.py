@@ -62,6 +62,7 @@ from app.utils.openai_hosts import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
     bedrock_access_denied_cause,
+    provider_denied_model,
     provider_error_code,
     provider_response_status,
 )
@@ -606,6 +607,13 @@ def _rejected_settings_message(
                 f"foundation model in every Region the profile routes to "
                 f"(arn:aws:bedrock:*::foundation-model/...).{extra}"
             )
+    if code == "auth_error" and exc is not None and provider_denied_model(exc):
+        # The key is fine: reading this as a rejected key sent admins to rotate a working one.
+        return (
+            f"{provider} won't let this API key use the model \"{model}\", or has no model by that name. "
+            "Enter the model name exactly as the proxy lists it (not a display name) and check that this "
+            "key may call it, then try again."
+        )
     if code == "auth_error":
         return (
             f"The API key for {name} was rejected by {provider}. "
