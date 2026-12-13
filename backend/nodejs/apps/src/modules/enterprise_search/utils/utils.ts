@@ -786,7 +786,12 @@ export const redactRunConversationFor = async (
   return {
     ...(owner === viewer.userId
       ? conversation
-      : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
+      : {
+          ...withoutOwnerOnlyFields(conversation),
+          sharedWith: undefined,
+          userId: undefined,
+          titleNamed: undefined,
+        }),
     // The title as the watcher may read it, as a fetch gives it: one made from a turn before their "From now on" is not.
     ...('title' in conversation && {
       title: conversationExtensions().views.displayTitle(

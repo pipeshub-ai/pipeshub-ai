@@ -34,6 +34,14 @@ describe("finishedTurn: a harness run's end carries the turn that ended", () => 
     expect((out.messages as Array<{ _id: string }>).map((m) => m._id)).to.deep.equal(['q2', 'c2', 'a2'])
   })
 
+  it("keeps the session's owner, members and whether its title was typed, which the watcher's title is judged by", async () => {
+    const sharedWith = [{ userId: 'u2', readsFrom: '2026-12-12T22:15:10Z' }]
+    const out = await finishedTurn({ ...SESSION, sharedWith, titleNamed: false }, newest)
+
+    expect(out).to.include({ userId: 'u1', titleNamed: false })
+    expect(out.sharedWith).to.deep.equal(sharedWith)
+  })
+
   it('a run with no answer among the rows carries none', async () => {
     const out = await finishedTurn(SESSION, [{ _id: 'q1', messageType: 'user_query', content: 'EARLIER question' }])
 

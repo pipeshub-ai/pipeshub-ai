@@ -43,7 +43,7 @@ export const finishedTurn = async (
               (answer['runId'] != null && m['runId'] === answer['runId']),
           )
           .reverse();
-  return (await attachPopulatedCitations(
+  const framed = (await attachPopulatedCitations(
     session,
     turn,
     [],
@@ -51,4 +51,7 @@ export const finishedTurn = async (
     undefined,
     'turn',
   )) as Record<string, unknown>;
+  // What the watcher's title is judged by (`displayTitle`), which the member view above drops; the stream's view keeps it for the owner alone.
+  const { userId, sharedWith, titleNamed } = session as Record<string, unknown>;
+  return { ...framed, userId, sharedWith, titleNamed };
 };
