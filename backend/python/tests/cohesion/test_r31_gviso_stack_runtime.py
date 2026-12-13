@@ -30,7 +30,9 @@ def _function(path: Path, name: str) -> str:
     return text[start : text.index("\n}\n", start) + 3]
 
 
-def _runtime_env(runtime: str | None, *, runtimes: str = '{"runc":{},"runsc":{}}', **env: str) -> subprocess.CompletedProcess[str]:
+def _runtime_env(
+    runtime: str | None, *, runtimes: str = '{"runc":{},"runsc":{}}', path_dir: Path | None = None, **env: str
+) -> subprocess.CompletedProcess[str]:
     with tempfile.TemporaryDirectory() as bin_dir:
         fake = Path(bin_dir) / "docker"
         fake.write_text(f"#!/bin/sh\necho '{runtimes}'\n", encoding="utf-8")
@@ -42,7 +44,7 @@ def _runtime_env(runtime: str | None, *, runtimes: str = '{"runc":{},"runsc":{}}
         )
         return subprocess.run(
             ["bash", "-c", script],
-            env={"PATH": f"{bin_dir}:{os.environ.get('PATH', '')}", **({"E2E_SANDBOX_RUNTIME": runtime} if runtime else {}),
+            env={"PATH": ":".join((*([str(path_dir)] if path_dir else []), bin_dir, os.environ.get("PATH", ""))), **({"E2E_SANDBOX_RUNTIME": runtime} if runtime else {}),
                  **env},
             capture_output=True,
             text=True,
@@ -87,6 +89,19 @@ def test_gvs7_the_stack_records_the_daemons_runsc_release_for_the_engine_floor(t
     broker = compose_services(E2E_COMPOSE)["sandbox-broker"]["environment"]
     assert broker["SANDBOX_RUNSC_RELEASE"] == "${E2E_RUNSC_RELEASE:-}"
     assert compose_services(BASE_COMPOSE)["sandbox-broker"]["environment"]["SANDBOX_RUNSC_RELEASE"] == "${SANDBOX_RUNSC_RELEASE:-}"
+
+
+def test_gvs7_a_runsc_registered_by_name_is_found_on_path(tmp_path: Path) -> None:
+    """Docker takes a runtime's path as an executable name too: the stack reads that runsc's release from PATH."""
+    runsc = tmp_path / "runsc"
+    runsc.write_text('#!/bin/sh\necho "runsc version release-20261130.0"\n', encoding="utf-8")
+    runsc.chmod(0o755)
+    done = _runtime_env("runsc", runtimes='{"runc":{},"runsc":{"path":"runsc","runtimeArgs":[]}}', path_dir=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "E2E_RUNSC_RELEASE=20261130.0" in done.stdout.splitlines()
+    missing = _runtime_env("runsc", runtimes='{"runc":{},"runsc":{"path":"no-such-runsc","runtimeArgs":[]}}')
+    assert missing.returncode == 0, missing.stderr
+    assert "E2E_RUNSC_RELEASE=" in missing.stdout.splitlines()
 
 
 def test_gvs7_runsc_on_a_daemon_without_it_stops_before_a_stack_comes_up() -> None:

@@ -38,6 +38,7 @@ from harness_core.sandbox.errors import (
     SandboxProviderUnavailable,
 )
 from harness_core.sandbox.ports import ReportsGvisorRelease, SandboxBroker, close_broker
+from harness_core.sandbox.types import RuntimeMode, gvisor_release
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -47,7 +48,6 @@ if TYPE_CHECKING:
     from harness_core.sandbox.types import (
         BrokerHealth,
         LeaseRef,
-        RuntimeMode,
         SandboxSpec,
     )
 
@@ -138,6 +138,9 @@ class BrokerSandboxProvider(Generic[B]):
     def __init__(self, broker: B, kind: SandboxProviderKind) -> None:
         self.broker = broker
         self._kind = kind
+        # The release the broker's last health said, for a broker that keeps none of its own (``ReportsGvisorRelease``
+        # is optional): wrapping it must not turn a reported release into an unknown one.
+        self._health_release: str | None = None
 
     @property
     def kind(self) -> SandboxProviderKind:
@@ -150,7 +153,9 @@ class BrokerSandboxProvider(Generic[B]):
         return self.broker.modes()
 
     def gvisor_release(self) -> str | None:
-        return self.broker.gvisor_release() if isinstance(self.broker, ReportsGvisorRelease) else None
+        if isinstance(self.broker, ReportsGvisorRelease):
+            return self.broker.gvisor_release()
+        return self._health_release if RuntimeMode.GVISOR in self.broker.modes() else None
 
     async def aclose(self) -> None:
         await close_broker(self.broker)
@@ -165,7 +170,9 @@ class BrokerSandboxProvider(Generic[B]):
         return await self.broker.reap(labels=labels, older_than_s=older_than_s)
 
     async def health(self) -> BrokerHealth:
-        return await self.broker.health()
+        health = await self.broker.health()
+        self._health_release = gvisor_release(health)
+        return health
 
     async def create(self, spec: SandboxSpec, *, lease: LeaseRef, key: str) -> SandboxHandle:
         return await self.broker.acquire(spec, lease=lease, idempotency_key=key)

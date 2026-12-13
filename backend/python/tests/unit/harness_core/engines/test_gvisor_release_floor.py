@@ -37,6 +37,7 @@ from harness_core.ids import RandomIds
 from harness_core.sandbox.errors import IsolationUnavailable
 from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
 from harness_core.sandbox.ports import broker_gvisor_release
+from harness_core.sandbox.provider import BrokerSandboxProvider, SandboxProviderKind
 from harness_core.sandbox.types import GVISOR_RELEASE, BrokerHealth, RuntimeMode
 from harness_core.testing.ids import SeededIds
 from harness_engines.release import release_default_wire
@@ -168,16 +169,48 @@ def _recording(world: World, modes: frozenset[RuntimeMode], release: str | None)
     return RecordingBroker(clock=world.clock, ids=SeededIds(), modes=modes, runsc_release=release)
 
 
-def test_gv13_failover_judges_the_gvisor_acquire_tries_first() -> None:
-    """A provider that missed this turn's health is judged by the release it reported, not the fallback's answer."""
+def test_gv13_failover_judges_every_provider_that_can_serve_an_engine_on_gvisor() -> None:
+    """Acquire moves to the next provider when one fails, so a fallback on an affected release could serve the engine
+    run: any refused or unknown release among the gVisor providers is the one judged. A provider that missed this
+    turn's health is judged by the release it reported."""
     world = World()
     primary = _recording(world, HARDENED, None)
     second = _recording(world, BOTH, FIXED)
     third = _recording(world, BOTH, "20261109.0")
+    later = _recording(world, BOTH, "20261207.4")
     failover = FailoverSandboxBroker([SandboxProvider("a", primary), SandboxProvider("b", second), SandboxProvider("c", third)])
-    assert failover.gvisor_release() == FIXED
-    assert broker_gvisor_release(failover, BrokerHealth(ok=True, modes=HARDENED)) == FIXED
+    assert failover.gvisor_release() == "20261109.0"
+    assert broker_gvisor_release(failover, BrokerHealth(ok=True, modes=HARDENED)) == "20261109.0"
+    assert engine_modes(failover.modes(), failover.gvisor_release()) == HARDENED
+    unknown = _recording(world, BOTH, None)
+    assert FailoverSandboxBroker([SandboxProvider("b", second), SandboxProvider("u", unknown)]).gvisor_release() is None
+    admitted = FailoverSandboxBroker([SandboxProvider("a", primary), SandboxProvider("b", second), SandboxProvider("l", later)])
+    assert admitted.gvisor_release() == FIXED
     assert FailoverSandboxBroker([SandboxProvider("a", primary)]).gvisor_release() is None
+
+
+class _HealthOnlyBroker:
+    """A broker that says its release only in health, not through ``ReportsGvisorRelease``."""
+
+    def __init__(self, release: str | None) -> None:
+        self._release = release
+
+    def modes(self) -> frozenset[RuntimeMode]:
+        return BOTH
+
+    async def health(self) -> BrokerHealth:
+        detail = {GVISOR_RELEASE: self._release} if self._release is not None else {}
+        return BrokerHealth(ok=True, modes=BOTH, detail=detail)
+
+
+async def test_gv13_wrapping_a_health_only_broker_keeps_the_release_its_health_said() -> None:
+    provider = BrokerSandboxProvider(_HealthOnlyBroker(FIXED), SandboxProviderKind.DOCKER)  # type: ignore[type-var]
+    assert provider.gvisor_release() is None
+    health = await provider.health()
+    assert provider.gvisor_release() == FIXED
+    assert broker_gvisor_release(provider, health) == FIXED
+    unknown = BrokerSandboxProvider(_HealthOnlyBroker(None), SandboxProviderKind.DOCKER)  # type: ignore[type-var]
+    assert broker_gvisor_release(unknown, await unknown.health()) is None
 
 
 def test_gv13_a_broker_that_keeps_no_release_is_read_from_its_health() -> None:
@@ -238,3 +271,66 @@ async def test_gv14_without_gvisor_the_broker_says_no_release() -> None:
     broker = _docker_broker(provider, await probe(provider), FIXED)  # type: ignore[arg-type]
     assert GVISOR_RELEASE not in (await broker.health()).detail
     assert broker.gvisor_release() is None
+
+
+class _Containers:
+    """The daemon's containers for ``api.containers``; removals go through the broker's ``_remove``, recorded."""
+
+    def __init__(self, listed: list[dict[str, Any]]) -> None:
+        self.listed = listed
+        self.removed: list[str] = []
+
+    def containers(self, **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return self.listed
+
+
+async def _gvisor_broker(listed: list[dict[str, Any]], release: str | None) -> tuple[DockerSandboxBroker, _Containers]:
+    provider = _Provider({"runc": {"path": "runc"}, "runsc": {"path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"]}})
+    caps = await probe(provider)  # type: ignore[arg-type]
+    api = _Containers(listed)
+    provider.client.api = api  # type: ignore[attr-defined]
+    broker = _docker_broker(provider, caps, release)
+
+    async def _remove(_sandbox_id: str, container_id: str | None) -> None:
+        api.removed.append(container_id or "")
+
+    broker._remove = _remove  # type: ignore[method-assign]
+    return broker, api
+
+
+def _running(broker: DockerSandboxBroker, mode: RuntimeMode, release: str | None, **labels: str) -> dict[str, Any]:
+    own = {broker._labels.managed: "1", broker._labels.sandbox_id: "sbx-old", broker._labels.mode: mode.value, **labels}
+    if release is not None:
+        own[broker._labels.runsc_release] = release
+    return {"Id": "c-old", "State": "running", "Labels": own}
+
+
+@pytest.mark.parametrize(
+    ("mode", "label", "current", "reusable"),
+    [
+        (RuntimeMode.GVISOR, FIXED, FIXED, True),
+        (RuntimeMode.GVISOR, "20261109.0", FIXED, False),
+        (RuntimeMode.GVISOR, None, FIXED, False),
+        (RuntimeMode.GVISOR, FIXED, None, False),
+        (RuntimeMode.GVISOR, None, None, True),
+        (RuntimeMode.DOCKER_HARDENED, None, FIXED, True),
+    ],
+)
+async def test_gv15_a_gvisor_sandbox_is_reused_only_under_the_release_it_started_on(
+    mode: RuntimeMode, label: str | None, current: str | None, reusable: bool
+) -> None:
+    """Replacing runsc on disk leaves a running Sentry on its old release: a gVisor sandbox started under another
+    release than the one recorded now (or before releases were recorded) is never adopted again."""
+    broker, _ = await _gvisor_broker([], current)
+    assert broker._on_current_runsc(_running(broker, mode, label)["Labels"]) is reusable
+    assert broker._release_label(mode) == (
+        {broker._labels.runsc_release: current} if mode is RuntimeMode.GVISOR and current is not None else {}
+    )
+
+
+async def test_gv15_adoption_removes_a_gvisor_sandbox_started_on_an_affected_release() -> None:
+    broker, api = await _gvisor_broker([], FIXED)
+    api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "k"})]
+    assert await broker._adopt("k", None) is None  # type: ignore[arg-type]
+    assert api.removed == ["c-old"]
+    assert not broker.holds("sbx-old")

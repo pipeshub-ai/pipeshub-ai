@@ -177,8 +177,17 @@ advisory to the same gap.
   refuses with `gvisor_unavailable` before any sandbox, and the override runs engines on hardened runc. Unknown is not
   none ([ADR-CAP-01](./ADR-CAP-01-unknown-is-not-none.md)), and here an unknown release is refused rather than
   admitted: admitting it would run untrusted code on a runtime that may have a published host escape, while refusing
-  costs an admin one installer run. A failover broker judges the gVisor provider acquire tries first, by the release
-  that provider last reported.
+  costs an admin one installer run. A failover broker is judged by every provider that offers gVisor, each by the
+  release it last reported: acquire moves to the next provider when one fails, so a refused or unknown release on any
+  of them refuses engines on gVisor.
+- **Reuse.** Replacing `runsc` on disk leaves a running sandbox on the Sentry it started with. Each gVisor sandbox
+  carries the release it started under (a container label), and the broker neither adopts nor hands out from its warm
+  pool one whose label differs from the release recorded now (or that has none): it is removed and the run gets a new
+  sandbox on the current release.
+- **Installer order and `--skip-gvisor`.** The installer reads the release whenever the daemon registers `runsc`,
+  including under `--skip-gvisor` (which skips only its own gVisor steps; the broker still offers a registered
+  `runsc`), and clears a recorded release once `runsc` is gone. A refusal it can already see (a `runsc` it will not
+  upgrade, at a refused release) stops the run before the Qdrant walk or anything else stops a service.
 - **Not changed.** `run_code` and sandboxed MCP servers keep the broker's own modes: they are not engine runs and keep
   their own floor; the broker still offers gVisor to them.
 

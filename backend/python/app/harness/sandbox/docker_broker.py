@@ -350,6 +350,12 @@ class _Labels:
         return f"{self.namespace}.memoryMb"
 
     @property
+    def runsc_release(self) -> str:
+        """The runsc release a gVisor sandbox started under. Replacing runsc on disk leaves a running Sentry on the
+        release it started with, so a sandbox of another release than the one recorded now is never reused."""
+        return f"{self.namespace}.runscRelease"
+
+    @property
     def seeds(self) -> str:
         """On a seeder: the sandbox it seeds. Never the id label, which would make it one of the sandbox's own
         containers to adopt, count as live or remove with its volumes."""
@@ -615,6 +621,18 @@ class DockerSandboxBroker:
     def gvisor_release(self) -> str | None:
         return self._release_detail(self._caps).get(GVISOR_RELEASE)
 
+    def _release_label(self, mode: RuntimeMode) -> dict[str, str]:
+        if mode is not RuntimeMode.GVISOR or self._runsc_release is None:
+            return {}
+        return {self._labels.runsc_release: self._runsc_release}
+
+    def _on_current_runsc(self, labels: Mapping[str, str]) -> bool:
+        """Whether a container may be reused under the runsc release recorded now: a gVisor one started under another
+        release (or before releases were recorded) keeps that release's Sentry, which may have a published escape."""
+        if labels.get(self._labels.mode) != RuntimeMode.GVISOR.value:
+            return True
+        return labels.get(self._labels.runsc_release, "") == (self._runsc_release or "")
+
     @property
     def _copy_mounts(self) -> bool:
         return self._copy_override if self._copy_override is not None else not self._caps.subpath
@@ -834,6 +852,7 @@ class DockerSandboxBroker:
             self._labels.created: str(created_at),
             self._labels.mode: shape.mode.value,
             self._labels.memory: str(shape.resources.memory_mb),
+            **self._release_label(shape.mode),
         }
         spec = shape.template(labels)
         container_id: str | None = None
@@ -911,7 +930,8 @@ class DockerSandboxBroker:
                     shape,
                     float(int(labels.get(self._labels.created, "0") or 0)),
                     ref=cast("str", info["Id"]),
-                    running=info.get("State") == "running",
+                    # A warm sandbox of another runsc release is not running for the pool: never handed out, trimmed.
+                    running=info.get("State") == "running" and self._on_current_runsc(labels),
                 )
             )
         return found
@@ -1141,6 +1161,10 @@ class DockerSandboxBroker:
             if info.get("State") != "running" or not sandbox_id:
                 await self._remove(sandbox_id, info["Id"])
                 continue
+            if not self._on_current_runsc(cast("dict[str, str]", info.get("Labels") or {})):
+                self._log.info("sandbox.runsc_release_changed", sandboxId=sandbox_id, keyDigest=key)
+                await self._remove(sandbox_id, info["Id"])
+                continue
             try:
                 binaries = await self._vouch(spec, cast("str", info["Id"]), sandboxId=sandbox_id)
             except SandboxRefusal:
@@ -1191,6 +1215,7 @@ class DockerSandboxBroker:
             self._labels.holder: lease.holder,
             self._labels.fence: str(lease.fence),
             self._labels.memory: str(spec.resources.memory_mb),
+            **self._release_label(spec.mode),
         }
         container_id: str | None = None
         try:

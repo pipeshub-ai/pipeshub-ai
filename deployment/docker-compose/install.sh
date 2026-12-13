@@ -1575,22 +1575,52 @@ refresh_gvisor() { # args: runtimes_json sudo_prefix("" | sudo) privilege(root|s
 # The release of the runsc Docker runs, as YYYYMMDD.N (empty when it cannot be
 # read), into GVISOR_RUNSC_RELEASE and exported as GVISOR_RELEASE_ENV for the
 # sandbox broker: Docker does not report a runtime's version, so this is how the
-# run-time engine floor learns it. Only while runsc is registered.
+# run-time engine floor learns it. Read whenever the daemon registers runsc, not
+# only when this run installs or checks it: the broker offers a registered runsc
+# even when --skip-gvisor skipped the installer's own steps.
 # persist_gvisor_release writes it to .env once the run goes on.
 record_gvisor_release() {
-  local path
+  local runtimes path
   GVISOR_RUNSC_RELEASE=""
-  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
-  path="$(runsc_runtime_path "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)")"
-  [[ -n "$path" ]] || path="$(command -v runsc || true)"
-  [[ -n "$path" ]] && GVISOR_RUNSC_RELEASE="$(runsc_release "$path")"
+  GVISOR_RUNSC_REGISTERED=false
+  runtimes="$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)"
+  if [[ "$runtimes" == *'"runsc"'* ]]; then
+    GVISOR_RUNSC_REGISTERED=true
+    path="$(runsc_runtime_path "$runtimes")"
+    [[ -n "$path" ]] || path="$(command -v runsc || true)"
+    [[ -n "$path" ]] && GVISOR_RUNSC_RELEASE="$(runsc_release "$path")"
+  fi
   printf -v "$GVISOR_RELEASE_ENV" '%s' "$GVISOR_RUNSC_RELEASE"
   export "${GVISOR_RELEASE_ENV?}"
 }
 
+# A release recorded earlier is cleared once runsc is gone, so .env never keeps
+# one the daemon no longer runs.
 persist_gvisor_release() {
-  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
-  persist_env_var "$GVISOR_RELEASE_ENV" "$GVISOR_RUNSC_RELEASE"
+  if ${GVISOR_RUNSC_REGISTERED:-false} || [[ -n "$(get_existing_val "$GVISOR_RELEASE_ENV" "")" ]]; then
+    persist_env_var "$GVISOR_RELEASE_ENV" "$GVISOR_RUNSC_RELEASE"
+  fi
+}
+
+# Whether ensure_gvisor will replace the registered runsc with the pinned
+# release: the installer's own, with root or sudo, gVisor steps not skipped.
+gvisor_upgrades_in_place() {
+  [[ "$(gvisor_choice)" == skip ]] && return 1
+  [[ "$(runsc_runtime_path "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)")" == "${GVISOR_BIN_DIR%/}/runsc" ]] \
+    || return 1
+  [[ "$(gvisor_privilege)" != none ]]
+}
+
+# Before anything is stopped (the Qdrant walk stops the app): a registered runsc
+# this run will not upgrade, at a release the engine floor refuses, stops the
+# run here, with the running stack untouched. One the installer upgrades in place
+# goes on, and prepare_sandbox_plane gates on the release it upgraded to.
+preflight_gvisor_engines() {
+  case "${SANDBOX_PLAN:-}" in broker|migrate) ;; *) return 0 ;; esac
+  [[ "$(engines_wanted)" == true ]] || return 0
+  record_gvisor_release
+  gvisor_upgrades_in_place && return 0
+  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Nothing was stopped or changed."
 }
 
 # Coding engines on a registered runsc below the release floor are refused here,
@@ -1601,7 +1631,7 @@ gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with
   local verdict
   GVISOR_GATE_REASON=""
   [[ "$1" == true ]] || return 0
-  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
+  ${GVISOR_RUNSC_REGISTERED:-false} || return 0
   verdict="$(gvisor_release_verdict "${GVISOR_RUNSC_RELEASE:-}")"
   [[ "$verdict" == ok ]] && return 0
   if [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-}" == true ]]; then
@@ -1637,18 +1667,33 @@ harden_gvisor() { # args: runtimes_json sudo_prefix("" | sudo)
   fi
 }
 
+# What this run was asked to do about gVisor: auto, install or skip.
+gvisor_choice() {
+  local choice="${PIPESHUB_GVISOR:-auto}"
+  $FLAG_INSTALL_GVISOR && choice=install
+  $FLAG_SKIP_GVISOR && choice=skip
+  echo "$choice"
+}
+
+# What this run may administer the host with: root, sudo or none.
+gvisor_privilege() {
+  if [[ $EUID -eq 0 ]]; then
+    echo root
+  elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || ! $FLAG_YES; }; then
+    echo sudo
+  else
+    echo none
+  fi
+}
+
 # Gathers the host facts for gvisor_plan, asks when interactive, installs.
 # Never fails the install: without gVisor sandboxes run on hardened runc.
 ensure_gvisor() { # args: sandbox_on(true|false)
-  local os=other privilege=none sudo="" plan runtimes choice="${PIPESHUB_GVISOR:-auto}"
-  $FLAG_INSTALL_GVISOR && choice=install
-  $FLAG_SKIP_GVISOR && choice=skip
+  local os=other privilege sudo="" plan runtimes choice
+  choice="$(gvisor_choice)"
   if $IS_LINUX; then os=linux; elif $IS_MACOS; then os=darwin; elif $IS_WINDOWS; then os=windows; fi
-  if [[ $EUID -eq 0 ]]; then
-    privilege=root
-  elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || ! $FLAG_YES; }; then
-    privilege=sudo; sudo=sudo
-  fi
+  privilege="$(gvisor_privilege)"
+  [[ "$privilege" == sudo ]] && sudo=sudo
   runtimes="$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)"
   plan="$(gvisor_plan "$choice" "$1" "$os" "$IS_WSL" "$ARCH" "$runtimes" \
     "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" \
@@ -3471,11 +3516,8 @@ if $ENGINES_ONLY; then
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi
   # The broker reports the release it was started with: a recorded release it does not have restarts it below.
   _engines_broker_release_differs=false
-  case "$GVISOR_STATE" in
-    present|present:unfiltered)
-      [[ -n "$_engines_broker_cid" && "$(engines_env_get "$_engines_broker_env" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] \
-        && _engines_broker_release_differs=true ;;
-  esac
+  [[ -n "$_engines_broker_cid" && "$(engines_env_get "$_engines_broker_env" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] \
+    && _engines_broker_release_differs=true
 
   _engines_plane_changed=false
   _engines_broker_started=false
@@ -6170,6 +6212,7 @@ if $_USE_BUILD; then
   fi
   # Before anything starts: Compose would start the pinned Qdrant on storage the walk has not yet upgraded. Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's cannot be undone.
+  preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
   env_file_set PIPESHUB_APP_PINNED ""
@@ -6225,6 +6268,7 @@ else
   # After the images are verified (a refused image must leave the running deployment and its storage untouched) and
   # before anything starts (Compose would start the pinned Qdrant on storage the walk has not yet upgraded). Before
   # MongoDB's fixes too: the walk can still be declined at its backup prompt, and MongoDB's conversion cannot be undone.
+  preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
   persist_requested_image_source

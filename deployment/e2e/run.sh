@@ -284,7 +284,10 @@ sandbox_runtime_env() {
 daemon_runsc_release() {
   local path
   path="$(docker info --format '{{json .Runtimes}}' 2>/dev/null | sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p')" || true
-  [[ -n "$path" && -x "$path" ]] || return 0
+  [[ -n "$path" ]] || return 0
+  # Docker takes a runtime's path as an executable name too, found on PATH.
+  [[ "$path" == */* ]] || path="$(command -v -- "$path" 2>/dev/null)" || return 0
+  [[ -x "$path" ]] || return 0
   { "$path" --version 2>/dev/null || true; } | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1
 }
 

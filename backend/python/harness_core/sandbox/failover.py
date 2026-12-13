@@ -19,6 +19,7 @@ import contextlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from harness_core.engines.isolation import gvisor_release_verdict
 from harness_core.logs import HarnessLog
 from harness_core.sandbox.errors import (
     BrokerUnavailable,
@@ -73,12 +74,17 @@ class FailoverSandboxBroker:
         return modes
 
     def gvisor_release(self) -> str | None:
-        """The release of the gVisor acquire tries first: the highest-priority provider that offers it."""
-        for provider in self._providers:
-            if RuntimeMode.GVISOR in provider.broker.modes():
-                broker = provider.broker
-                return broker.gvisor_release() if isinstance(broker, ReportsGvisorRelease) else None
-        return None
+        """The release the engine floor judges this broker's gVisor by. Acquire moves to the next provider when one
+        fails, so every provider that offers gVisor can serve an engine run: the first refused (or unknown) release
+        among them, else the highest-priority one's. A provider that missed this turn's health keeps the release it
+        last reported."""
+        releases = [
+            provider.broker.gvisor_release() if isinstance(provider.broker, ReportsGvisorRelease) else None
+            for provider in self._providers
+            if RuntimeMode.GVISOR in provider.broker.modes()
+        ]
+        refused = [release for release in releases if gvisor_release_verdict(release) != "ok"]
+        return (refused or releases or [None])[0]
 
     async def acquire(self, spec: SandboxSpec, *, lease: LeaseRef, idempotency_key: str) -> SandboxHandle:
         last: Exception | None = None

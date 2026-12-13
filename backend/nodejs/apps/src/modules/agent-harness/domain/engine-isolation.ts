@@ -28,10 +28,7 @@ export const GVISOR_MIN_RELEASE = GVISOR.minRelease;
 export const GVISOR_REQUIRED_MESSAGE = `Coding engines need the gVisor sandbox runtime, release ${GVISOR_MIN_RELEASE} or later, on this server — install guide: ${GVISOR_INSTALL_GUIDE}`;
 
 export type GvisorReleaseVerdict =
-  | 'ok'
-  | 'unknown'
-  | 'known_bad'
-  | 'below_minimum';
+  'ok' | 'unknown' | 'known_bad' | 'below_minimum';
 
 const RELEASE = /^(?:release-)?([0-9]{8})(?:\.([0-9]{1,4}))?$/;
 
@@ -45,7 +42,8 @@ export function parseGvisorRelease(raw: unknown): number | null {
 
 function known(raw: string): number {
   const release = parseGvisorRelease(raw);
-  if (release === null) throw new Error(`policy data: ${raw} is not a gVisor release`);
+  if (release === null)
+    throw new Error(`policy data: ${raw} is not a gVisor release`);
   return release;
 }
 

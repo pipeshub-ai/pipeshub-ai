@@ -17,7 +17,9 @@
 #   IN-4d the gVisor release floor (generated from policy/release.json): the
 #         escape chain's releases, older ones and an unknown one refuse coding
 #         engines (not a warning); the override and engines off go on; the
-#         daemon's release is recorded in .env for the broker
+#         daemon's release is recorded in .env for the broker, whenever runsc
+#         is registered (also under --skip-gvisor) and cleared once it is gone;
+#         a refusal comes before the Qdrant walk stops anything
 #   IN-5  migrate_sandbox_to_broker: switch once the broker is healthy, else
 #         keep the socket through the legacy overlay; after the switch no
 #         legacy proxy container keeps the socket (SOCKPROXY-1)
@@ -56,6 +58,7 @@ D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_servi
   remove_legacy_socket_proxies migrate_sandbox_to_broker gvisor_arch runsc_runtime_args runsc_runtime_path runsc_filters_syscalls
   gvisor_plan gvisor_sha512 runsc_release gvisor_release_normal gvisor_release_key gvisor_release_verdict
   gvisor_release_problem fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate harden_gvisor
+  gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
   ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
 for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val gen_secret; do
   body="$(extract_fn "$fn" "$INSTALLER")"
@@ -387,13 +390,13 @@ eq "a bare date is its .0" "$(gvisor_release_normal 20261130)" "20261130.0"
 eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release-x')" ""
 (
   : >"$LOG"; unset PIPESHUB_ENGINES_WITHOUT_GVISOR
-  GVISOR_STATE=present GVISOR_RUNSC_RELEASE=20261109.0
+  GVISOR_RUNSC_REGISTERED=true GVISOR_RUNSC_RELEASE=20261109.0
   if gvisor_engines_gate true; then fail "engines on an affected runsc are refused"; else pass "engines on an affected runsc are refused"; fi
   contains "with the release and what is wrong with it" "$GVISOR_GATE_REASON" \
     "Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2, releases with a published sandbox escape to the host"
   contains "and what to do" "$GVISOR_GATE_REASON" "Upgrade runsc to 20261130.0 or later (deployment/docker-compose/GVISOR.md)"
   contains "or how to go on without engines" "$GVISOR_GATE_REASON" "./install.sh --disable-engines"
-  GVISOR_STATE=present:unfiltered GVISOR_RUNSC_RELEASE=20261005.0
+  GVISOR_RUNSC_RELEASE=20261005.0
   if gvisor_engines_gate true; then fail "engines on a runsc below the minimum are refused"; else pass "engines on a runsc below the minimum are refused"; fi
   GVISOR_RUNSC_RELEASE=""
   if gvisor_engines_gate true; then fail "engines on a runsc of an unknown release are refused"; else pass "engines on a runsc of an unknown release are refused"; fi
@@ -402,9 +405,9 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   gvisor_engines_gate true && pass "the fixed release goes on" || fail "the fixed release goes on"
   GVISOR_RUNSC_RELEASE=20261109.0
   gvisor_engines_gate false && pass "an install without engines goes on" || fail "an install without engines goes on"
-  GVISOR_STATE=skip:docker_desktop
+  GVISOR_RUNSC_REGISTERED=false
   gvisor_engines_gate true && pass "no runsc stays the existing warning, not this refusal" || fail "no runsc stays the existing warning, not this refusal"
-  GVISOR_STATE=present
+  GVISOR_RUNSC_REGISTERED=true
   PIPESHUB_ENGINES_WITHOUT_GVISOR=true gvisor_engines_gate true && pass "the dev/test override goes on" || fail "the dev/test override goes on"
   contains "and says engines run on hardened runc" "$(cat "$LOG")" "PIPESHUB_ENGINES_WITHOUT_GVISOR=true (dev and test only): coding engines run on hardened runc instead"
 ) || fail "the release-gate cases run to the end"
@@ -421,15 +424,58 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   persist_gvisor_release
   eq "and recorded in .env for the broker, replacing the old one" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261130.0$' "$ENV_FILE")" "1"
   eq "and exported for this run's compose calls" "${SANDBOX_RUNSC_RELEASE:-}" "20261130.0"
-  GVISOR_STATE=skip:wsl; record_gvisor_release; persist_gvisor_release
-  eq "without runsc nothing is recorded" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261130.0$' "$ENV_FILE")" "1"
+  # --skip-gvisor skips the installer's own gVisor steps, not the broker's use of a registered runsc.
+  old_runsc "$RUNSC_AT" 20261109
+  GVISOR_STATE=skip:disabled; record_gvisor_release
+  eq "under --skip-gvisor a registered runsc's release is still read" "$GVISOR_RUNSC_RELEASE" "20261109.0"
+  if gvisor_engines_gate true; then fail "and engines on it are refused"; else pass "and engines on it are refused"; fi
+  persist_gvisor_release
+  eq "and the accepted release recorded earlier is replaced" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$ENV_FILE")" "1"
+  docker() { printf '{"runc":{}}'; }
+  record_gvisor_release; persist_gvisor_release
+  eq "once runsc is gone, the recorded release is cleared" "$(grep -c '^SANDBOX_RUNSC_RELEASE=$' "$ENV_FILE")" "1"
+  ENV_FILE="$TMP_ROOT/env-no-runsc"; printf 'DEPLOY_TYPE=slim\n' >"$ENV_FILE"
+  record_gvisor_release; persist_gvisor_release
+  eq "an install that never had runsc gets no line" "$(grep -c '^SANDBOX_RUNSC_RELEASE=' "$ENV_FILE")" "0"
 ) || fail "the release-record cases run to the end"
+(
+  ENV_FILE="$TMP_ROOT/env-preflight"; printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"
+  env_unquoted() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+  die() { echo "die: $*" >>"$LOG"; exit 3; }
+  FOREIGN_AT="$TMP_ROOT/pre-foreign/runsc"; old_runsc "$FOREIGN_AT" 20261109
+  RUNSC_AT="$FOREIGN_AT"
+  docker() { printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT"; }
+  runsc_runtime_path() { sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p' <<<"$1"; }
+  gvisor_privilege() { echo root; }
+  unset PIPESHUB_ENGINES_WITHOUT_GVISOR PIPESHUB_GVISOR
+  FLAG_SKIP_GVISOR=false FLAG_INSTALL_GVISOR=false ENGINES_REQUESTED=false SANDBOX_PLAN=broker
+  : >"$LOG"; ( preflight_gvisor_engines ); rc=$?
+  eq "a runsc the installer will not upgrade, at a refused release, stops the run before the walk" "$rc" "3"
+  contains "saying nothing was stopped" "$(cat "$LOG")" "Nothing was stopped or changed."
+  OWN_AT="${GVISOR_BIN_DIR%/}/runsc"; RUNSC_AT="$OWN_AT"
+  : >"$LOG"; ( preflight_gvisor_engines ); rc=$?
+  eq "the installer's own runsc, which it upgrades in place, goes on to prepare_sandbox_plane" "$rc" "0"
+  FLAG_SKIP_GVISOR=true; ( preflight_gvisor_engines ); rc=$?
+  eq "under --skip-gvisor it is not upgraded, so it stops here" "$rc" "3"
+  FLAG_SKIP_GVISOR=false; gvisor_privilege() { echo none; }; ( preflight_gvisor_engines ); rc=$?
+  eq "without root or sudo it is not upgraded, so it stops here" "$rc" "3"
+  RUNSC_AT="$FOREIGN_AT"; printf 'HARNESS_ENGINE_RUNS=false\n' >"$ENV_FILE"
+  ( preflight_gvisor_engines ); rc=$?
+  eq "an install without engines is not stopped" "$rc" "0"
+  printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"; SANDBOX_PLAN=docker
+  ( preflight_gvisor_engines ); rc=$?
+  eq "nor one without the sandbox broker" "$rc" "0"
+) || fail "the preflight cases run to the end"
+for launch in 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' 'pin_release_images "$_DO_PULL"'; do
+  order="$(awk -v at="$launch" 'index($0, at) {go=1} go && /^  (preflight_gvisor_engines|upgrade_qdrant_storage)$/ {print $1}' "$INSTALLER" | head -n 2 | tr '\n' ' ')"
+  eq "the release preflight comes before the Qdrant walk ($launch path)" "$order" "preflight_gvisor_engines upgrade_qdrant_storage "
+done
 (
   ENV_FILE="$TMP_ROOT/env-plane-gate"; printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"
   env_unquoted() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
   die() { echo "die: $*" >>"$LOG"; exit 3; }
   ensure_gvisor() { GVISOR_STATE=present; }
-  record_gvisor_release() { GVISOR_RUNSC_RELEASE=20261109.0; }
+  record_gvisor_release() { GVISOR_RUNSC_REGISTERED=true GVISOR_RUNSC_RELEASE=20261109.0; }
   : >"$LOG"; ENGINES_REQUESTED=false SANDBOX_PLAN=broker
   ( prepare_sandbox_plane ); rc=$?
   eq "an upgrade with engines on stops on an affected runsc" "$rc" "3"
