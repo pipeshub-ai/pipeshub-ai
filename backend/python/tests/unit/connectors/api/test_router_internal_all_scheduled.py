@@ -17,6 +17,7 @@ Covered:
 """
 
 import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -104,7 +105,7 @@ def _manual_sync() -> dict:
 
 
 @pytest.fixture(autouse=True)
-def _one_store_for_every_org():
+def _one_store_for_every_org() -> Iterator[None]:
     """Most tests here give every org the caller's store; the per-org tests at the end replace this."""
     with patch(
         "app.connectors.api.router.resolve_config_service",
