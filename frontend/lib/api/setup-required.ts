@@ -45,19 +45,13 @@ export function missingSetupOf(error: unknown): SetupKind[] | null {
 const watched = new WeakSet<AxiosInstance>();
 
 /**
- * A call the server refused for missing setup opens the setup card instead of
- * an error toast. Installed on every API client.
+ * A call the server refused for missing setup opens the setup card; each
+ * client's `rejectShown` leaves its error toast out. Installed on every API client.
  */
 export function watchSetupRequired(client: AxiosInstance): void {
   // Undefined while the client's module is still loading (vitest), or a stand-in without interceptors.
   if (!client?.interceptors || watched.has(client)) return;
   watched.add(client);
-  client.interceptors.request.use((config) => {
-    const caller = config.suppressErrorToast;
-    config.suppressErrorToast = (error: ProcessedError) =>
-      missingSetupOf(error) !== null || (typeof caller === 'function' ? caller(error) : caller === true);
-    return config;
-  });
   client.interceptors.response.use(undefined, (error: unknown) => {
     const missing = missingSetupOf(error);
     if (missing) useSetupRequiredStore.getState().show(missing, null);

@@ -466,7 +466,9 @@ export const getStorageConfig =
         (await keyValueStoreService.get<string>(configPaths.storageService)) ||
         '{}';
 
-      const parsedConfig = parseKvObject(storageConfig);
+      const parsedConfig = parseKvObject(storageConfig) as Partial<
+        Record<string, string>
+      >;
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
@@ -488,7 +490,7 @@ export const getStorageConfig =
           ).decrypt(encryptedS3Config);
 
           const { accessKeyId, secretAccessKey, region, bucketName } =
-            JSON.parse(s3Config);
+            JSON.parse(s3Config) as Partial<Record<string, string>>;
           const useIamRole =
             resolveS3Credentials({ accessKeyId, secretAccessKey }).kind !==
             'explicit';
@@ -527,7 +529,7 @@ export const getStorageConfig =
               configManagerConfig.algorithm,
               configManagerConfig.secretKey,
             ).decrypt(encryptedAzureBlobConfig),
-          );
+          ) as Partial<Record<string, string>>;
 
           const {
             endpointProtocol,
@@ -570,7 +572,10 @@ export const getStorageConfig =
         const localConfig = parsedConfig.local;
         res
           .status(200)
-          .json({ storageType, ...JSON.parse(localConfig || '{}') })
+          .json({
+            storageType,
+            ...(JSON.parse(localConfig || '{}') as object),
+          })
           .end();
         return;
       }
