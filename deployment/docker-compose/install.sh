@@ -1611,18 +1611,6 @@ gvisor_upgrades_in_place() {
   [[ "$(gvisor_privilege)" != none ]]
 }
 
-# Before anything is stopped (the Qdrant walk stops the app): a registered runsc
-# this run will not upgrade, at a release the engine floor refuses, stops the
-# run here, with the running stack untouched. One the installer upgrades in place
-# goes on, and prepare_sandbox_plane gates on the release it upgraded to.
-preflight_gvisor_engines() {
-  case "${SANDBOX_PLAN:-}" in broker|migrate) ;; *) return 0 ;; esac
-  [[ "$(engines_wanted)" == true ]] || return 0
-  record_gvisor_release
-  gvisor_upgrades_in_place && return 0
-  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Nothing was stopped or changed."
-}
-
 # Coding engines on a registered runsc below the release floor are refused here,
 # not only at run time: the run stops before engines are turned on, with what to
 # do. No runsc at all stays a warning (engines_warn_without_gvisor), and the
@@ -1640,6 +1628,18 @@ gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with
   fi
   GVISOR_GATE_REASON="Docker's gVisor (runsc) ${GVISOR_RUNSC_RELEASE:-of an unknown release} $(gvisor_release_problem "$verdict"). Upgrade runsc to ${GVISOR_MIN_RELEASE} or later (deployment/docker-compose/GVISOR.md) and re-run, or turn coding engines off with ./install.sh --disable-engines"
   return 1
+}
+
+# Before anything is stopped (the Qdrant walk stops the app): a registered runsc
+# this run will not upgrade, at a release the engine floor refuses, stops the
+# run here, with the running stack untouched. One the installer upgrades in place
+# goes on, and prepare_sandbox_plane gates on the release it upgraded to.
+preflight_gvisor_engines() {
+  case "${SANDBOX_PLAN:-}" in broker|migrate) ;; *) return 0 ;; esac
+  [[ "$(engines_wanted)" == true ]] || return 0
+  record_gvisor_release
+  gvisor_upgrades_in_place && return 0
+  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Nothing was stopped or changed."
 }
 
 # Re-registers an installed runsc with its syscall filter, keeping the
