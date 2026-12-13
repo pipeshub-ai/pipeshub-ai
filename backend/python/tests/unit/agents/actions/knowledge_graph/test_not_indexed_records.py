@@ -561,3 +561,14 @@ def test_the_note_and_the_on_demand_parse_agree_on_what_a_read_parses() -> None:
     from app.modules.pipeline.parse_now import ELIGIBLE_STATUSES
 
     assert ELIGIBLE_STATUSES == READABLE_ON_REQUEST
+
+
+def test_a_folder_found_by_lookup_offers_no_read() -> None:
+    from app.agents.actions.knowledge_graph.resolver import _record_to_match
+
+    folder = {"id": PR_ID, "recordName": "Specs", "indexingStatus": OFF, "isFile": False}
+    match = _record_to_match(folder, "Specs")
+    text = render_lookup_result(LookupResult(matches=[match], ambiguous=False, not_found_identifiers=[]))
+
+    assert "it is a folder" in text
+    assert "fetch_record" not in text
