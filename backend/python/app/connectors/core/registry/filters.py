@@ -1369,7 +1369,6 @@ async def load_connector_filters(
     try:
         config = await config_service.get_config(config_path, raise_on_error=True)
     except Exception as e:
-        log.error(f"Failed to fetch config for {connector_id}: {e}")
         raise FilterSettingsUnavailableError(f"The saved filters of connector {connector_id} could not be read") from e
 
     # Handle missing or disabled config
