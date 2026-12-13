@@ -150,15 +150,15 @@ describe('configuration_manager/validator/validators', () => {
       return next.firstCall.args[0] as { statusCode?: number; message?: string } | undefined
     }
 
-    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', '', 'x'.repeat(65), 'a\u0000b', 'a\u001fb']) {
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', '', 'a\u0000b', 'a\u001fb', '.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', 'x'.repeat(256), 'é'.repeat(128)]) {
       it(`refuses ${JSON.stringify(mountName)} with a 400 that says what a mount name may hold`, async () => {
         const error = await save({ storageType: 'local', mountName })
         expect(error?.statusCode).to.equal(400)
-        expect(error?.message).to.include('A mount name is 1 to 64 characters and names one folder')
+        expect(error?.message).to.include('A mount name is one folder name of at most 255 bytes')
       })
     }
 
-    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(64), undefined]) {
+    for (const mountName of ['PipesHub', 'Team Files', '.hidden', 'a.b', 'x'.repeat(255), 'é'.repeat(127) + 'a', undefined]) {
       it(`accepts ${JSON.stringify(mountName)}`, async () => {
         expect(await save({ storageType: 'local', mountName })).to.equal(undefined)
       })

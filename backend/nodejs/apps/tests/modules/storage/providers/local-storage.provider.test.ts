@@ -65,7 +65,7 @@ describe('LocalStorageAdapter', () => {
     })
 
     // A stored mount name that is not one folder name: the adapter refuses to start rather than use another folder.
-    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'x'.repeat(65), 'a\u0000b', 'a\u001fb']) {
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'a\u0000b', 'a\u001fb', '.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', 'x'.repeat(256), 'é'.repeat(128)]) {
       it(`refuses the mount name ${JSON.stringify(mountName)}`, () => {
         sinon.stub(os, 'homedir').returns('/home/user')
         expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
@@ -75,7 +75,7 @@ describe('LocalStorageAdapter', () => {
       })
     }
 
-    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(64)]) {
+    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(255), 'é'.repeat(127) + 'a']) {
       it(`keeps the mount name ${JSON.stringify(mountName)} as one folder`, () => {
         sinon.stub(os, 'homedir').returns('/home/user')
         const adapter = new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)
@@ -1318,7 +1318,31 @@ describe('LocalStorageAdapter: a stored mount name that is refused reaches the a
     const req: any = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', get: sinon.stub() }
     ErrorMiddleware.handleError()(refusal() as any, req, res, sinon.stub())
     expect(res.json.firstCall.args[0].error.message).to.equal(INVALID_LOCAL_MOUNT_NAME)
-    expect(INVALID_LOCAL_MOUNT_NAME).to.include('move the files already stored under the old name')
+    expect(INVALID_LOCAL_MOUNT_NAME).to.include('cannot be opened under the new name')
+  })
+
+  // What the message promises: a document keeps the file URL it was saved with, so moving its file under a new
+  // mount name does not open it again.
+  it('does not open a document saved under another mount name, even with its file moved to the new one', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'mount-name-'))
+    try {
+      sinon.stub(os, 'homedir').returns(home)
+      const moved = new LocalStorageAdapter({ mountName: 'New', baseUrl: 'http://localhost:3000' } as any)
+      const relative = path.join('org-1', 'PipesHub', 'a.txt')
+      const target = path.join((moved as any).mountPath, relative)
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, 'kept')
+      const savedUnderOldName = `file://${path.join(path.dirname((moved as any).mountPath), 'Old', relative)}`
+      let error: unknown
+      try {
+        await moved.getBufferFromStorageService({ local: { localPath: savedUnderOldName } } as any)
+      } catch (e) {
+        error = e
+      }
+      expect(error).to.be.instanceOf(StorageError)
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
   })
 
   it('is not replaced by the generic line when a file is saved', async () => {

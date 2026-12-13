@@ -1,14 +1,20 @@
-/** The default mount name is "PipesHub"; 64 leaves room for any readable folder name and keeps stored paths short. */
-export const LOCAL_MOUNT_NAME_MAX = 64;
+/** The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes: no name that works on disk is refused. */
+export const LOCAL_MOUNT_NAME_MAX_BYTES = 255;
 
-export const LOCAL_MOUNT_NAME_RULE = `A mount name is 1 to ${String(LOCAL_MOUNT_NAME_MAX)} characters and names one folder: no /, \\ or :, not . or .., and no control characters.`;
+export const LOCAL_MOUNT_NAME_RULE = `A mount name is one folder name of at most ${String(LOCAL_MOUNT_NAME_MAX_BYTES)} bytes: no /, \\ or :, no control characters, not starting with a space and not ending with a space or a dot.`;
 
-/** The error for a stored mount name that breaks the rule: it names the setting and the fix, files included. */
-export const INVALID_LOCAL_MOUNT_NAME = `The local storage mount name (mountName in the storage settings) is not valid. ${LOCAL_MOUNT_NAME_RULE} Save the storage settings again with a valid mount name, then move the files already stored under the old name into the new mount folder: they are not moved for you.`;
+/** The error for a stored mount name that breaks the rule: it names the setting and the fix, and what happens to stored files. */
+export const INVALID_LOCAL_MOUNT_NAME = `The local storage mount name (mountName in the storage settings) is not valid. ${LOCAL_MOUNT_NAME_RULE} Save the storage settings again with a valid mount name, then upload again the files you need: files stored under the old name stay in their old folder and cannot be opened under the new name.`;
 
-// Counted in code points (the u flag), as the query service counts them, so both accept the same names.
+// Each refused for being a separator, a Windows drive or stream mark, a control character, or not text (a lone
+// surrogate, which UTF-8 cannot hold).
 // eslint-disable-next-line no-control-regex
-const ONE_FOLDER_NAME = /^[^/\\:\u0000-\u001f\u007f-\u009f]{1,64}$/u;
+const FORBIDDEN = /[/\\:\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u;
+// Windows drops trailing dots and spaces from a folder name (`.. .` is `..`), and padding with a space, ASCII or not,
+// makes two names look the same.
+const SPACE =
+  '[ \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]';
+const BAD_ENDS = new RegExp(`^${SPACE}|(?:${SPACE}|\\.)$`, 'u');
 
 /**
  * Whether a local storage mount name is one folder name, so the mount stays inside the storage folder. The query
@@ -16,6 +22,7 @@ const ONE_FOLDER_NAME = /^[^/\\:\u0000-\u001f\u007f-\u009f]{1,64}$/u;
  */
 export const isValidLocalMountName = (name: unknown): name is string =>
   typeof name === 'string' &&
-  name !== '.' &&
-  name !== '..' &&
-  ONE_FOLDER_NAME.test(name);
+  name !== '' &&
+  !FORBIDDEN.test(name) &&
+  !BAD_ENDS.test(name) &&
+  Buffer.byteLength(name, 'utf8') <= LOCAL_MOUNT_NAME_MAX_BYTES;

@@ -541,18 +541,23 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     return storage_type in ("local", "LOCAL")
 
 
-LOCAL_MOUNT_NAME_MAX = 64
+# The most a local filesystem holds in one folder name (NAME_MAX), in UTF-8 bytes, as Node's local-mount-name.ts.
+LOCAL_MOUNT_NAME_MAX_BYTES = 255
 _LOCAL_MOUNT_NAME_RULE = (
-    f"A mount name is 1 to {LOCAL_MOUNT_NAME_MAX} characters and names one folder: no /, \\ or :, not . or .., "
-    "and no control characters."
+    f"A mount name is one folder name of at most {LOCAL_MOUNT_NAME_MAX_BYTES} bytes: no /, \\ or :, no control "
+    "characters, not starting with a space and not ending with a space or a dot."
 )
 _INVALID_MOUNT_NAME = (
     f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
-    "Save the storage settings again with a valid mount name, then move the files already stored under the old name "
-    "into the new mount folder: they are not moved for you."
+    "Save the storage settings again with a valid mount name, then upload again the files you need: files stored "
+    "under the old name stay in their old folder and cannot be opened under the new name."
 )
-# One folder name, counted in code points as Node counts them (isValidLocalMountName in local-mount-name.ts).
-_ONE_FOLDER_NAME = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]{1,%d}" % LOCAL_MOUNT_NAME_MAX)
+# The same characters Node refuses (isValidLocalMountName): separators, a Windows drive or stream mark, control
+# characters and lone surrogates.
+_FORBIDDEN_IN_MOUNT_NAME = re.compile("[/\\\\:\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+# Windows drops trailing dots and spaces from a folder name, and a space at either end makes two names look the same.
+_SPACE = "[ \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_BAD_MOUNT_NAME_ENDS = re.compile(f"^{_SPACE}|(?:{_SPACE}|\\.)\\Z")
 
 
 def _stored_mount_name(storage_cfg: dict | None) -> object:
@@ -572,8 +577,10 @@ def _is_valid_mount_name(mount_name: object) -> bool:
     """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder."""
     return (
         isinstance(mount_name, str)
-        and mount_name not in (".", "..")
-        and _ONE_FOLDER_NAME.fullmatch(mount_name) is not None
+        and mount_name != ""
+        and _FORBIDDEN_IN_MOUNT_NAME.search(mount_name) is None
+        and _BAD_MOUNT_NAME_ENDS.search(mount_name) is None
+        and len(mount_name.encode("utf-8")) <= LOCAL_MOUNT_NAME_MAX_BYTES
     )
 
 

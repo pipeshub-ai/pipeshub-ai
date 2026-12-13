@@ -698,12 +698,16 @@ class TestConnectorPathResolution:
             root = _resolve_mount_root("MyMountName")
         assert "MyMountName" in root
 
-    @pytest.mark.parametrize("mount", ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "m" * 65, "a\x00b", "a\x1fb", "a\x85b"])
+    @pytest.mark.parametrize(
+        "mount",
+        ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "a\x00b", "a\x1fb", "a\x85b",
+         ".. .", "...", " ", "a.", "a ", " a", ".. ", "a\u00a0", "m" * 256, "\u00e9" * 128],
+    )
     def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str) -> None:
         with patch("platform.system", return_value="Linux"), pytest.raises(ValueError, match="mount name"):
             _resolve_mount_root(mount)
 
-    @pytest.mark.parametrize("mount", ["PipesHub", "Team Files", "m" * 64])
+    @pytest.mark.parametrize("mount", ["PipesHub", "Team Files", ".hidden", "a.b", "m" * 255, "\u00e9" * 127 + "a"])
     def test_a_mount_name_of_one_folder_is_kept(self, mount: str) -> None:
         with patch("platform.system", return_value="Linux"):
             assert os.path.basename(_resolve_mount_root(mount)) == mount
