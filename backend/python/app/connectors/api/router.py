@@ -1770,6 +1770,20 @@ def _require_filter_sections_are_objects(filters: object) -> None:
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key} has {', '.join(misplaced)} outside values; send it as filters.{key}.values.<name>",
             )
+        # The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict): saved,
+        # it would read as unset, and a manual-indexing switch saved that way would leave indexing on.
+        # shortcut: indexing filters only, as sync filters (folder paths and the like) still have callers that
+        # send no type; extend to sync once those send one.
+        incomplete = [] if key != "indexing" else sorted(
+            name for name, entry in (values or {}).items()
+            if isinstance(entry, dict) and ("operator" in entry or "value" in entry)
+            and not ("operator" in entry and "type" in entry)
+        )
+        if incomplete:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"filters.{key}.values has {', '.join(incomplete)} without operator or type; send both",
+            )
 
 
 def _saved_sync_values(config: object) -> dict[str, Any]:

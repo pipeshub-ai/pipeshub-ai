@@ -60,6 +60,28 @@ def test_a_filter_saved_beside_values_is_a_400() -> None:
     )
 
 
+def test_a_filter_without_type_or_operator_is_a_400() -> None:
+    for entry in ({"operator": "is", "value": True}, {"type": "boolean", "value": True}):
+        with pytest.raises(HTTPException) as exc_info:
+            _require_filter_sections_are_objects({"indexing": {"values": {"enable_manual_sync": entry}}})
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == (
+            "filters.indexing.values has enable_manual_sync without operator or type; send both"
+        )
+
+
+def test_sync_filters_without_type_are_still_accepted() -> None:
+    _require_filter_sections_are_objects({"sync": {"values": {"folder_paths": {"operator": "in", "value": ["a"]}}}})
+
+
+def test_complete_and_unset_filters_are_accepted() -> None:
+    _require_filter_sections_are_objects({
+        "indexing": {"values": {"enable_manual_sync": {"key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True}}},
+        # The dashboard's never-configured row: an empty operator, a type and a range of nulls.
+        "sync": {"values": {"modified": {"operator": "", "type": "datetime", "value": {"start": None, "end": None}}}},
+    })
+
+
 def test_keys_beside_values_that_are_not_filters_are_accepted() -> None:
     _require_filter_sections_are_objects(
         {"sync": {"values": {}, "schema": {"fields": []}}, "indexing": {"values": {}, "note": "x"}}
