@@ -7512,6 +7512,22 @@ const writtenByServiceAgent = (row: ReaderRow | undefined): boolean => {
   );
 };
 
+/**
+ * What a service agent's run read as the agent, by its label: every source it was shown searching as the agent's own
+ * identity (`direct.saVrids`). Undefined when no service agent's run wrote the row.
+ */
+export const readAsServiceAgent = (
+  row: ReaderRow | undefined,
+): ReadonlySet<string> | undefined => {
+  if (!writtenByServiceAgent(row)) return undefined;
+  const direct = ((row as Plain).provenance as Plain).direct as Plain;
+  return new Set(
+    listOf<unknown>(direct.saVrids).filter(
+      (id): id is string => typeof id === 'string',
+    ),
+  );
+};
+
 /** The filter lists a question saved before `mentioned` was stored keeps: its folders and records, as its chat shows them. */
 const NAMED_BEFORE_THE_FLAG = new Set([
   'recordGroups',
@@ -7525,7 +7541,7 @@ const NAMED_BEFORE_THE_FLAG = new Set([
  * question saved before `mentioned` was stored, where no node says either way, keeps its folders and records (what its
  * chat shows as named, `mentionedNodes`) and drops its apps and collections.
  */
-const namedByAsker = (filters: unknown): unknown => {
+export const namedByAsker = (filters: unknown): unknown => {
   if (!isPlain(filters)) return filters;
   const flagged = Object.values(filters).some(
     (nodes) =>

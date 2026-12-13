@@ -54,7 +54,9 @@ import {
   cardStubsOf,
   holdsSteps,
   idOf as idOfValue,
+  namedByAsker,
   othersTextPart,
+  readAsServiceAgent,
   readerView,
   rowAuthorOf,
   unlabelledAnswers,
@@ -870,6 +872,12 @@ export interface RedactOptions<M> {
    * conversation being read). Never for the history sent to the model.
    */
   provenance?: boolean;
+  /**
+   * Judge the viewer's own answer a service agent's run wrote as any other: with what the run read as the agent, and
+   * the agent's own knowledge in its turn's question filters. The history sent to the model does, where such an answer
+   * goes by its label (`unemptiedServiceAnswers`).
+   */
+  agentReadsCount?: boolean;
 }
 
 /**
@@ -1199,6 +1207,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   // citation that cannot be read at all (its row is gone) is unknown, never "record-free".
   const usedBy = (
     m: M,
+    // What a service agent's run read as the agent (`readAsServiceAgent`): not the viewer's to have lost.
+    agentRead?: ReadonlySet<string>,
   ): { ids: string[]; urls: string[]; unknown: boolean; denied: boolean } => {
     const ids: string[] = [];
     const urls: string[] = [];
@@ -1230,6 +1240,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       }
       const id = recordIdOf(c);
       const url = webUrlOf(c);
+      if (id !== undefined && agentRead?.has(id) === true) continue;
       if (id !== undefined) ids.push(id);
       else if (url !== undefined) {
         if (!readable.unmatched.has(url)) urls.push(url);
@@ -1240,6 +1251,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     for (const e of m.referenceData ?? []) {
       if (!e) continue;
       const id = e.recordId ?? refMeta(e) ?? '';
+      if (id !== '' && agentRead?.has(id) === true) continue;
       if (id !== '') ids.push(id);
       else if (
         (e.webUrl ?? '') !== '' &&
@@ -1260,30 +1272,54 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const turnDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
     { ids: [], urls: [], denied: false },
   ];
+  // The same, with only the sources the asker named with @ among the questions' filters (`namedByAsker`).
+  const namedDeps: Array<{ ids: string[]; urls: string[]; denied: boolean }> = [
+    { ids: [], urls: [], denied: false },
+  ];
   let turn = 0;
+  const addTo = (
+    into: typeof turnDeps,
+    { ids, urls, denied }: (typeof turnDeps)[number],
+  ): void => {
+    const deps = into[turn] ?? { ids: [], urls: [], denied: false };
+    deps.ids.push(...ids);
+    deps.urls.push(...urls);
+    deps.denied ||= denied;
+    into[turn] = deps;
+  };
   for (const m of messages) {
     if (startsTurn(m)) {
       turn += 1;
       turnDeps[turn] = { ids: [], urls: [], denied: false };
+      namedDeps[turn] = { ids: [], urls: [], denied: false };
     }
     if (m.messageType === 'user_query') {
-      const { ids, urls, denied } = usedBy(m);
-      const deps = turnDeps[turn] ?? { ids: [], urls: [], denied: false };
-      deps.ids.push(...ids);
-      deps.urls.push(...urls);
-      deps.denied ||= denied;
-      turnDeps[turn] = deps;
+      const all = usedBy(m);
+      const named = usedBy({
+        ...m,
+        appliedFilters: namedByAsker(m.appliedFilters),
+      });
+      addTo(turnDeps, all);
+      addTo(namedDeps, { ...named, denied: named.denied || all.denied });
     }
     turnOf.push(turn);
   }
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
-    const own = usedBy(m);
-    const ids = [...own.ids, ...(turnDeps[t]?.ids ?? [])];
-    const urls = [...own.urls, ...(turnDeps[t]?.urls ?? [])];
+    // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
+    // judged without what its label says the run read as the agent and without the agent's own knowledge in its
+    // turn's question filters. Sources the asker named with @, files, and anything else the answer names still count.
+    const agentRead =
+      opts.agentReadsCount !== true && !isOthers(m)
+        ? readAsServiceAgent(m)
+        : undefined;
+    const own = usedBy(m, agentRead);
+    const deps = (agentRead === undefined ? turnDeps : namedDeps)[t];
+    const ids = [...own.ids, ...(deps?.ids ?? [])];
+    const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
-      turnDeps[t]?.denied === true ||
+      deps?.denied === true ||
       ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
@@ -1930,6 +1966,7 @@ export const historyForModel = async <M extends ViewerMessage>(
     await redactMessagesFor(appConfig, viewer, messages, () => viewer.userId, {
       known,
       timeoutMs: HISTORY_CHECK_TIMEOUT_MS,
+      agentReadsCount: true,
     })
   ).map((m) =>
     (m as { answerHidden?: unknown }).answerHidden !== undefined
