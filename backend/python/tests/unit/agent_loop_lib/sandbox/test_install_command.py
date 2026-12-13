@@ -162,3 +162,7 @@ async def test_npm_a_version_request_after_the_bare_name_still_reaches_npm(tmp_p
         assert (await sandbox.install_packages(specs, "typescript")).success
     # A later pin replaces the earlier one in the tree, so going back to the earlier pin installs again.
     assert sent == [["exceljs"], ["exceljs@4.4.0"], ["exceljs@3.10.0"], ["exceljs@4.4.0"]]
+    sent.clear()
+    for specs in (["left-pad@1.3.0", "left-pad"], ["left-pad@1.3.0"]):
+        assert (await sandbox.install_packages(specs, "typescript")).success
+    assert sent == [["left-pad@1.3.0", "left-pad"]]

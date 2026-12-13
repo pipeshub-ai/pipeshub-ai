@@ -1089,7 +1089,12 @@ class DockerCodingSandbox(CodingSandboxBackend):
 
         if success:
             for spec in to_install:
-                self._installed[language][canonical_package_key(package_name(spec, language), language)] = canonical_package_key(spec, language)
+                name_key, spec_key = canonical_package_key(package_name(spec, language), language), canonical_package_key(spec, language)
+                if spec_key == name_key:
+                    # A bare name next to a pin of the same package in one batch does not replace the pin's record.
+                    self._installed[language].setdefault(name_key, spec_key)
+                else:
+                    self._installed[language][name_key] = spec_key
         return InstallResult(
             success=success,
             installed=[package_name(s, language) for s in to_install] if success else [],
