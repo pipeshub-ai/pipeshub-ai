@@ -3155,9 +3155,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         if after_key is not None and sort_field != "_key":
             raise ValueError("after_key needs sort_field='_key'")
+        _checked_names(collection_to_label(collection), sort_field, *(filters or ()), *(return_fields or ()))      # refused before the read, not answered as an empty page
         if sort_field is not None and sort_field not in _PAGED_SORT_FIELDS:
             raise ValueError(f"not a sort field of a paged read: {sort_field!r}")
-        _checked_names(collection_to_label(collection), sort_field, *(filters or ()), *(return_fields or ()))      # refused before the read, not answered as an empty page
         try:
             label = collection_to_label(collection)
             order_filters = filters
