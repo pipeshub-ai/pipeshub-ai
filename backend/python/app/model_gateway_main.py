@@ -48,6 +48,7 @@ from app.harness.placement import model_regions
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import worker_live_layer
 from app.harness.run_policy.select import org_access_policies as policy_source
+from app.harness.run_usage import gateway_usage
 from app.harness.telemetry import harness_tracer
 from app.telemetry.modules.harness_gateway_metrics import BackendGatewayMetrics
 from app.telemetry.pusher import MetricsPusher
@@ -231,6 +232,8 @@ async def create_gateway(
         cut_calls=CutCalls.from_env(),
         # G-48 (WP-100, HARNESS_MODEL_FALLBACK): an engine's call moves to the run's pinned alternate as the loop's kernel moves.
         fallback=model_fallback_enabled(),
+        # Each call checked and recorded beyond the run's ledger, where the build does so (``GatewayUsage``).
+        usage=gateway_usage(),
     )
 
 
@@ -245,6 +248,8 @@ async def run_gateway(port: int | None = None) -> None:
     await check_main_redis_eviction_policy(config_service, services.logger(), "model_gateway")
     # The budget's tokenizer, loaded off the event loop while the gateway starts (R14-LOOP).
     _ = preload_in_background()
+    usage = gateway_usage()
+    await usage.start(config_service)
     server = ModelGatewayServer(
         await create_gateway(config_service, container=services),
         metrics=BackendGatewayMetrics(),
@@ -268,6 +273,7 @@ async def run_gateway(port: int | None = None) -> None:
     finally:
         await pusher.stop()
         await server.stop()
+        await usage.stop()
         shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
         if asyncio.iscoroutine(shutdown):
             await shutdown

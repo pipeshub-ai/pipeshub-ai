@@ -54,6 +54,7 @@ from harness_core.gateway.refusal_reports import (
     RefusalReporter,
     SecretHidden,
 )
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayCall, GatewayUsage
 from harness_core.gateway.wire import WireCall, WireRequest
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.responses import TokenUsage
@@ -274,10 +275,17 @@ class _Subject:
 
     tenant: str
     run_key: str
+    # The run's session (its conversation): what a call's usage is recorded against (``GatewayUsage``).
+    session: str = ""
+
+    def usage_call(self, actor: str | None, route: ResolvedRoute) -> GatewayCall:
+        """This run's call as ``GatewayUsage`` is asked and told of it: the org, the run, the session, in that order."""
+        org_id, run_id, session = dataclasses.astuple(self)
+        return GatewayCall(org_id, run_id, session, actor, route)
 
 
 def _subject(binding: RunAttemptBinding) -> _Subject:
-    return _Subject(binding.tenant, binding.run_id)
+    return _Subject(binding.tenant, binding.run_id, binding.scope)
 
 
 @dataclass(slots=True)
@@ -345,8 +353,11 @@ class ModelGateway:
         gate: ProviderAdmission | None = None,
         cut_calls: CutCalls | None = None,
         fallback: bool = False,
+        usage: GatewayUsage | None = None,
     ) -> None:
-        """``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
+        """``usage``: where each call is also checked before it is reserved and recorded once it ends, beyond the run's
+        ledger (``GatewayUsage``); unset, the ledger alone.
+        ``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
         next route the run's pin names for that failure (G-48, WP-100), by the kernel's own ``ModelPolicy``; the run's
         later calls go there at once and the move is reported for the run's journal (``model.fallback``). Off, as
         E3 shipped: a call is served on its route or fails.
@@ -383,6 +394,7 @@ class ModelGateway:
         self._rates = OutputRates(self._cut.default_tps)
         self._reconciling: set[asyncio.Task[None]] = set()
         self._fallback = fallback
+        self._usage = usage or NO_GATEWAY_USAGE
         # Per run: the index of the grant's route its calls were moved to.
         self._moved: dict[tuple[str, str], int] = {}
 
@@ -506,6 +518,7 @@ class ModelGateway:
             )
             if refused is not None:
                 raise refused
+        await self._usage.admit(subject.usage_call(grant.actor, resolved))
         span = trace.span or self._tracer.start(genai.CHAT, kind="client")
         span.rename(f"{genai.CHAT} {granted.route.model}")
         span.set(
@@ -981,6 +994,8 @@ class ModelGateway:
         used = ledger_usage(
             usage, input_estimate=call.input_estimate, streamed=streamed, model=pricing, streamed_tokens=produced
         )
+        # shortcut: a cut call is recorded at its estimate; the provider's later report corrects the ledger only.
+        await self._record_usage(call, usage, estimated=estimated)
         settled = await self._settled(
             call,
             amount,
@@ -1025,6 +1040,13 @@ class ModelGateway:
                 tokens=settled.remaining.committed.tokens,
                 overshootMicroUsd=max(0, amount.usd_micros - call.reservation.granted.usd_micros),
             )
+
+    async def _record_usage[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        # Before the ledger is charged, and never in its way: a failure here must not leave the call uncharged.
+        try:
+            await self._usage.record(call.subject.usage_call(call.grant.actor, call.resolved), usage, estimated=estimated)
+        except Exception as exc:
+            call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
     def _saw_prompt[R: WireRequest](self, call: _Call[R], usage: TokenUsage) -> None:
         if usage.cache_read_tokens <= 0:

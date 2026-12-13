@@ -51,6 +51,9 @@ class ResolvedRoute:
     # G-45: the provider limit this route's calls count against (``upstream_key``: provider, account, endpoint);
     # empty, the provider's own (``provider_key(access.provider)``).
     admission_key: str = ""
+    # The host's configured entry the route was built from, without its credentials: what a build prices and records
+    # a call by (``GatewayUsage``). Empty: the host names none.
+    configured: Mapping[str, object] = field(default_factory=dict, repr=False, compare=False)
 
 
 class RunModelGrants(Protocol):
