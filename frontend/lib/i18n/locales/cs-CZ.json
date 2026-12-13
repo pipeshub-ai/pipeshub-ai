@@ -5165,7 +5165,6 @@
         "upToDate": "Aktuální",
         "upToDateAgo": "Aktuální · synchronizováno {{time}}",
         "withFailures": "{{base}} · nelze indexovat: {{n, number}}",
-        "withEnrichmentFailures": "{{base}} · bez shrnutí AI: {{n, number}}",
         "lastFailed": "Poslední synchronizace selhala: {{reason}}",
         "skipped": "Poslední synchronizace byla přeskočena: desktopová aplikace nebyla připojena",
         "stopped": "Poslední synchronizace byla zastavena před dokončením",
@@ -5236,8 +5235,6 @@
         },
         "attention": {
           "title": "Vyžaduje pozornost",
-          "aiClassify": "Shrnutí AI a témata se nepodařilo přidat",
-          "aiEntities": "Osoby, organizace a místa se nepodařilo získat",
           "permissions": "Oprávnění"
         },
         "records": {

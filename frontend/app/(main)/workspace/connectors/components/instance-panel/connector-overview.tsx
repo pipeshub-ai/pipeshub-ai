@@ -249,8 +249,6 @@ export function ConnectorOverview({
     attentionGroups = [{ indexingStatus: 'FAILED', reason: null, count: records.failed }];
   }
   const notIndexedGroups = byReason.filter((g) => NOT_INDEXED.includes(g.indexingStatus as IndexingStatus));
-  const classifyFailed = classification?.failed ?? 0;
-  const entitiesFailed = entities?.failed ?? 0;
   const permissionProblems = permissionProblemCount(permissions.data);
 
   const failure = !view || view.run ? null
@@ -270,49 +268,13 @@ export function ConnectorOverview({
       </Button>
     ) : null;
 
-  const retryButton = (label: string, onClick: () => void, isBusy: boolean) => (
-    <IndexActionButton
-      label={t('workspace.connectors.overview.enrichment.retry')}
-      ariaLabel={label}
-      icon="replay"
-      color="orange"
-      iconColor="var(--orange-11)"
-      onClick={onClick}
-      disabled={indexActionsBusy}
-      loading={isBusy}
-      locked={locked}
-    />
-  );
-
   // One list of what needs someone, biggest first.
-  const problems: { key: string; text: string; count: number; action: React.ReactNode }[] = [
-    ...attentionGroups.map((g) => ({
-      key: `${g.indexingStatus}:${g.reason}`,
-      text: g.reason || t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }),
-      count: g.count,
-      action: viewButton([g.indexingStatus as IndexingStatus]),
-    })),
-    ...(classifyFailed > 0 ? [{
-      key: 'classify',
-      text: t(`${K}.attention.aiClassify`),
-      count: classifyFailed,
-      action: actions ? retryButton(
-        `${t('workspace.connectors.overview.retryFailedClassification')} (${classifyFailed})`,
-        actions.onRetryClassification,
-        busy?.retryClassification ?? false,
-      ) : null,
-    }] : []),
-    ...(entitiesFailed > 0 ? [{
-      key: 'entities',
-      text: t(`${K}.attention.aiEntities`),
-      count: entitiesFailed,
-      action: actions ? retryButton(
-        `${t('workspace.connectors.overview.retryFailedEntities')} (${entitiesFailed})`,
-        actions.onRetryEntities,
-        busy?.retryEntities ?? false,
-      ) : null,
-    }] : []),
-  ].sort((a, b) => b.count - a.count);
+  const problems = attentionGroups.map((g) => ({
+    key: `${g.indexingStatus}:${g.reason}`,
+    text: g.reason || t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }),
+    count: g.count,
+    action: viewButton([g.indexingStatus as IndexingStatus]),
+  })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
   const hasAttention = problems.length > 0 || permissionProblems > 0;
   const hasDetails = notIndexedGroups.length > 0 || Boolean(classification) || Boolean(!loading && stats?.byRecordType?.length);
@@ -320,7 +282,7 @@ export function ConnectorOverview({
   return (
     <Flex direction="column" gap="6">
       <Flex direction="column" gap="3">
-        {view ? <ConnectorProgressLine view={view} source={source} enrichmentFailed={classifyFailed} /> : null}
+        {view ? <ConnectorProgressLine view={view} source={source} /> : null}
         {failure ? (
           <Box style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-3)', backgroundColor: 'var(--red-a2)', border: '1px solid var(--red-a5)' }}>
             <Flex direction="column" gap="1">
@@ -528,6 +490,12 @@ export function ConnectorOverview({
                 entities={entities}
                 open={enrichmentOpen}
                 onOpenChange={setEnrichmentOpen}
+                onRetryFailedClassification={actions?.onRetryClassification}
+                onRetryFailedEntities={actions?.onRetryEntities}
+                isRetryClassificationBusy={busy?.retryClassification ?? false}
+                isRetryEntitiesBusy={busy?.retryEntities ?? false}
+                retryDisabled={indexActionsBusy}
+                retryLocked={locked}
               />
             ) : null}
 

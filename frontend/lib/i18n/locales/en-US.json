@@ -5035,7 +5035,6 @@
         "upToDate": "Up to date",
         "upToDateAgo": "Up to date · synced {{time}}",
         "withFailures": "{{base}} · {{n, number}} couldn't be indexed",
-        "withEnrichmentFailures": "{{base}} · {{n, number}} without AI summary",
         "lastFailed": "Last sync failed: {{reason}}",
         "skipped": "Last sync was skipped: the desktop app wasn't connected",
         "stopped": "Last sync was stopped before it finished",
@@ -5106,8 +5105,6 @@
         },
         "attention": {
           "title": "Needs attention",
-          "aiClassify": "The AI summary and topics couldn't be added",
-          "aiEntities": "People, organizations and places couldn't be extracted",
           "permissions": "Permissions"
         },
         "records": {

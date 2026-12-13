@@ -4997,7 +4997,6 @@
         "upToDate": "已是最新",
         "upToDateAgo": "已是最新 · 同步於 {{time}}",
         "withFailures": "{{base}} · {{n, number}} 個項目無法建立索引",
-        "withEnrichmentFailures": "{{base}} · {{n, number}} 個項目沒有 AI 摘要",
         "lastFailed": "上次同步失敗：{{reason}}",
         "skipped": "已略過上次同步：桌面應用程式未連線",
         "stopped": "上次同步在完成前已停止",
@@ -5068,8 +5067,6 @@
         },
         "attention": {
           "title": "需要處理",
-          "aiClassify": "無法加入 AI 摘要和主題",
-          "aiEntities": "無法擷取人物、組織和地點",
           "permissions": "權限"
         },
         "records": {

@@ -114,20 +114,6 @@ describe('describeConnectorProgress', () => {
     expect(withFailures.text).toContain('withFailures');
   });
 
-  it('warns about searchable records missing their AI details only once the sync and indexing are done', () => {
-    const upToDate = view({ lastRun: run({ outcome: 'succeeded', finishedAt: NOW }) });
-    const line = describeConnectorProgress(t, upToDate, 'Drive', NOW, 7);
-    expect(line.tone).toBe('warn');
-    expect(line.text).toContain('withEnrichmentFailures');
-    expect(line.text).toContain('"n":7');
-
-    const draining = view({
-      lastRun: run({ outcome: 'succeeded', finishedAt: NOW }),
-      indexing: { waiting: 5, inProgress: 0, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false },
-    });
-    expect(describeConnectorProgress(t, draining, 'Drive', NOW, 7).text).not.toContain('withEnrichmentFailures');
-  });
-
   it('handles a connector that is off, being removed, queued or never synced', () => {
     expect(describeIt(view({ isActive: false })).tone).toBe('off');
     expect(describeIt(view({ status: 'DELETING' })).text).toBe('removing');

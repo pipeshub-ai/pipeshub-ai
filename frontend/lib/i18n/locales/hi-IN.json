@@ -4911,7 +4911,6 @@
         "upToDate": "अप-टू-डेट",
         "upToDateAgo": "अप-टू-डेट · {{time}} सिंक हुआ",
         "withFailures": "{{base}} · इंडेक्स नहीं हो सके: {{n, number}}",
-        "withEnrichmentFailures": "{{base}} · AI सारांश के बिना: {{n, number}}",
         "lastFailed": "पिछला सिंक विफल रहा: {{reason}}",
         "skipped": "पिछला सिंक छोड़ दिया गया: डेस्कटॉप ऐप कनेक्ट नहीं था",
         "stopped": "पिछला सिंक पूरा होने से पहले रोक दिया गया",
@@ -4982,8 +4981,6 @@
         },
         "attention": {
           "title": "ध्यान देने की ज़रूरत है",
-          "aiClassify": "AI सारांश और विषय नहीं जोड़े जा सके",
-          "aiEntities": "लोग, संगठन और स्थान नहीं निकाले जा सके",
           "permissions": "अनुमतियाँ"
         },
         "records": {

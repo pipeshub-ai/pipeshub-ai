@@ -66,6 +66,7 @@ function stats(indexingStatus: Record<string, number>, total?: number): Connecto
 const toastTitles = () => toasts().map((t) => t.title);
 
 const section = (name: string) => within(screen.getByRole('region', { name }));
+const showDetails = () => fireEvent.click(section('Records').getByRole('button', { name: 'Show details' }));
 
 const finishedRun = (n: number): SyncRun => ({
   runId: `r${n}`,
@@ -223,28 +224,26 @@ describe('OverviewTab: one place for each thing', () => {
     expect(screen.getAllByText('Needs attention')).toHaveLength(1);
   });
 
-  it('puts records that lack their AI details under Needs attention, with the retry', async () => {
+  it('keeps AI enrichment failures out of Needs attention and the status line, with the retry under the details', async () => {
     const data = stats({ COMPLETED: 9 });
     data.stats.extractionStatus = { COMPLETED: 2, FAILED: 7 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     getConnectorProgress.mockResolvedValue(idleProgress());
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
 
-    const attention = section('Needs attention');
-    expect(attention.getByText("The AI summary and topics couldn't be added")).toBeTruthy();
-    expect(attention.getByRole('button', { name: /Retry failed classification \(7\)/ })).toBeTruthy();
-    // No record failed to index, so there is nothing to reindex.
-    expect(screen.queryByRole('button', { name: /Reindex failed/ })).toBeNull();
-    expect(await screen.findByText(/7 without AI summary$/)).toBeTruthy();
+    expect(await screen.findByText(/^Up to date/)).toBeTruthy();
+    expect(screen.queryByText(/AI summary/)).toBeNull();
+    expect(screen.queryByText('Needs attention')).toBeNull();
+    showDetails();
+    expect(screen.getByRole('button', { name: /Retry failed classification \(7\)/ })).toBeTruthy();
   });
 
   it('starts with the three biggest problems and shows the rest on request', () => {
     const data = stats({ COMPLETED: 5, FAILED: 10 });
-    data.stats.extractionStatus = { FAILED: 50 } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
-    data.byReason = [4, 3, 2, 1].map((count) => ({ indexingStatus: 'FAILED', reason: `Reason ${count}`, count }));
+    data.byReason = [5, 4, 3, 2, 1].map((count) => ({ indexingStatus: 'FAILED', reason: `Reason ${count}`, count }));
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
 
     const attention = section('Needs attention');
-    expect(attention.getByText("The AI summary and topics couldn't be added")).toBeTruthy();
+    expect(attention.getByText('Reason 5')).toBeTruthy();
     expect(attention.getByText('Reason 4')).toBeTruthy();
     expect(attention.getByText('Reason 3')).toBeTruthy();
     expect(attention.queryByText('Reason 2')).toBeNull();
@@ -361,6 +360,7 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -385,6 +385,7 @@ describe('OverviewTab: actions', () => {
 
     noFailedEntities.stats.entitiesStatus = { COMPLETED: 5, FAILED: 0 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={noFailedEntities} />);
+    showDetails();
 
     expect(screen.queryByRole('button', { name: /Retry failed entity extraction/ })).toBeNull();
   });
@@ -402,6 +403,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { COMPLETED: 1, FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -418,6 +420,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -438,6 +441,7 @@ describe('OverviewTab: actions', () => {
       FAILED: 2,
     } as ConnectorStatsResponse['data']['stats']['extractionStatus'];
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedClassification} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed classification \(2\)/ }));
 
@@ -453,6 +457,7 @@ describe('OverviewTab: actions', () => {
 
     withFailedEntities.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailedEntities} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 
@@ -466,6 +471,7 @@ describe('OverviewTab: actions', () => {
     withFailures.stats.extractionStatus = { FAILED: 2 };
     withFailures.stats.entitiesStatus = { FAILED: 4 };
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={withFailures} />);
+    showDetails();
 
     fireEvent.click(screen.getByRole('button', { name: /Retry failed entity extraction \(4\)/ }));
 

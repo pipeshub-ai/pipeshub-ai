@@ -4921,7 +4921,6 @@
         "upToDate": "Aktuell",
         "upToDateAgo": "Aktuell · synchronisiert {{time}}",
         "withFailures": "{{base}} · nicht indiziert: {{n, number}}",
-        "withEnrichmentFailures": "{{base}} · ohne KI-Zusammenfassung: {{n, number}}",
         "lastFailed": "Letzte Synchronisierung fehlgeschlagen: {{reason}}",
         "skipped": "Letzte Synchronisierung übersprungen: Die Desktop-App war nicht verbunden",
         "stopped": "Letzte Synchronisierung wurde vor dem Ende angehalten",
@@ -4992,8 +4991,6 @@
         },
         "attention": {
           "title": "Erfordert Aufmerksamkeit",
-          "aiClassify": "KI-Zusammenfassung und Themen konnten nicht hinzugefügt werden",
-          "aiEntities": "Personen, Organisationen und Orte konnten nicht extrahiert werden",
           "permissions": "Berechtigungen"
         },
         "records": {

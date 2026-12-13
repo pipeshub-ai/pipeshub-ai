@@ -4974,7 +4974,6 @@
         "upToDate": "Actualizado",
         "upToDateAgo": "Actualizado · sincronizado {{time}}",
         "withFailures": "{{base}} · no se han podido indexar: {{n, number}}",
-        "withEnrichmentFailures": "{{base}} · sin resumen de IA: {{n, number}}",
         "lastFailed": "La última sincronización falló: {{reason}}",
         "skipped": "Se omitió la última sincronización: la aplicación de escritorio no estaba conectada",
         "stopped": "La última sincronización se detuvo antes de terminar",
@@ -5045,8 +5044,6 @@
         },
         "attention": {
           "title": "Requiere atención",
-          "aiClassify": "No se han podido añadir el resumen de IA ni los temas",
-          "aiEntities": "No se han podido extraer personas, organizaciones ni lugares",
           "permissions": "Permisos"
         },
         "records": {

@@ -21,14 +21,12 @@ const TONE: Record<ProgressTone, { icon: string; color: string }> = {
 export function ConnectorProgressLine({
   view,
   source,
-  enrichmentFailed = 0,
 }: {
   view: ConnectorProgress;
   source: string;
-  enrichmentFailed?: number;
 }) {
   const { t } = useTranslation();
-  const line = describeConnectorProgress(t, view, source, undefined, enrichmentFailed);
+  const line = describeConnectorProgress(t, view, source);
   const tone = TONE[line.tone];
   return (
     <Flex direction="column" gap="1" style={{ minWidth: 0 }}>
