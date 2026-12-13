@@ -3262,9 +3262,13 @@ class RecordEventHandler(BaseEventService):
 
 
 
-            # A Force reindex the event is, or the record holds, was asked for and runs.
+            # A Force reindex the event is, or the record holds, was asked for and runs. A fields-only record costs
+            # nothing: it is marked done below.
             asked_for = refresh_run is not None and (refresh_run.refresh or refresh_run.seen or refresh_run.intent_id)
-            if not parse_now and not asked_for and auto_indexing_turned_off(event_type, payload, record):
+            if (
+                not parse_now and not asked_for and record.get("recordType") not in FIELDS_ONLY_RECORD_TYPES
+                and auto_indexing_turned_off(event_type, payload, record)
+            ):
                 self.logger.debug("Skipping indexing for record %s: automatic indexing was turned off after it was queued", record_id)
                 note(outcome="skipped", reason="auto_index_off")
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
