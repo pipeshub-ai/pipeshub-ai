@@ -274,10 +274,10 @@ describe('internal-route-guard middleware', () => {
   });
   it('warns on an unknown mode and falls back to log', () => {
     const logger = { warn: sinon.stub() };
-    expect(resolveInternalRouteMode('enforce', logger as any)).to.equal('log');
+    expect(resolveInternalRouteMode('enforce', logger as any, {})).to.equal('log');
     expect(logger.warn.calledOnce).to.equal(true);
-    expect(resolveInternalRouteMode('', logger as any)).to.equal('log');
-    expect(resolveInternalRouteMode(' LOG ', logger as any)).to.equal('log');
+    expect(resolveInternalRouteMode('', logger as any, {})).to.equal('log');
+    expect(resolveInternalRouteMode(' LOG ', logger as any, {})).to.equal('log');
     expect(logger.warn.calledOnce).to.equal(true);
   });
 
