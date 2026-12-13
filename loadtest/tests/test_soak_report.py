@@ -596,6 +596,18 @@ def test_a_climb_before_the_first_mark_is_still_judged(tmp_path: Path) -> None:
     assert v.verdict == "fail"
 
 
+def test_a_long_phase_whose_samples_stop_early_is_not_waved_off(tmp_path: Path) -> None:
+    """Too few floors in a phase long enough to judge means the series stopped being sampled, not that the phase was
+    short: an 8 h run whose app rows end after 20 minutes is not a pass because the datastore beside it stayed flat."""
+    rows = [fx.cgroup("db", k, anon_mb=100) for k in range(5760)]
+    for k in range(240):
+        rows.append(fx.sample("app", "indexing", 10, 100, k, rss_mb=400, cpu_s=0.01 * k))
+        rows.append(fx.cgroup("app", k, anon_mb=100))
+    v = soak_report.build(fx.write_run(tmp_path / "split", rows, ticks=5760), _real_thresholds())
+    assert v.verdict != "pass", [(c.name, c.status, c.detail[:90]) for c in v.checks]
+    assert "inconclusive" in _status(v, "leak service:indexing [run:run]")
+
+
 def test_a_container_whose_probe_never_answered_leaves_the_run_inconclusive(tmp_path: Path) -> None:
     gaps = [
         {"type": "gap", "container": "db", "t": T + k * 60, "reason": "python_probe_unanswered"} for k in range(360)

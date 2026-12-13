@@ -341,7 +341,13 @@ def growth(
     lim = limits or Limits()
     fl = floors(series, warmup_s, bucket_s)
     n = len(fl)
+    # The phase's own length (its start and end marks), not first to last sample: a 6 h phase is 6 h.
+    span = (
+        phase_s if phase_s is not None else (max(t for t, _ in series) - min(t for t, _ in series) if series else 0.0)
+    )
     if n < lim.min_floors:
+        # Too few floors in a phase shorter than min_phase_s is a short phase. In a phase long enough to judge it means
+        # the series stopped being sampled, which is not waved off.
         return Growth(
             "inconclusive",
             "short",
@@ -349,7 +355,7 @@ def growth(
             f"Minimum run {warmup_s + lim.min_floors * bucket_s:.0f} s at this warm-up and bucket",
             floors=n,
             min_run_s=warmup_s + lim.min_floors * bucket_s,
-            too_short=True,
+            too_short=bool(min_phase_s) and span < min_phase_s,
         )
     vals = [v for _, v in fl]
     med = statistics.median(vals)
@@ -476,8 +482,7 @@ def growth(
             )
             return result
         # a pass needs a phase long enough to say it. Fails above still fire on a short phase; a pass does not.
-        # The phase's own length (its start and end marks), not first to last sample: a 6 h phase is 6 h.
-        judged_s = phase_s if phase_s is not None else max(t for t, _ in series) - min(t for t, _ in series)
+        judged_s = span
         if min_phase_s and judged_s < min_phase_s:
             result.verdict = "inconclusive"
             result.too_short = True
