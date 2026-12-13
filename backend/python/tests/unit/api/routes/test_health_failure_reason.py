@@ -175,6 +175,23 @@ async def test_provider_text_naming_internals_is_dropped() -> None:
         assert "said:" not in body["message"], leaked
 
 
+async def test_provider_text_naming_a_local_file_path_is_dropped() -> None:
+    from google.auth.exceptions import DefaultCredentialsError
+
+    body = await _check_as("gemini", DefaultCredentialsError("File /home/app/creds/sa.json was not found."))
+    assert "said:" not in body["message"]
+    assert "sa.json" not in json.dumps(body)
+    for leaked in ("cannot read /var/run/secrets/token", r"cannot open C:\keys\sa.json"):
+        _, body = await _check(_openai_error(openai.InternalServerError, 500, leaked))
+        assert "said:" not in body["message"], leaked
+
+
+async def test_provider_text_with_an_api_path_is_kept() -> None:
+    reason = "Invalid URL (POST /v1/chat/completions); see https://platform.openai.com/docs/app/usage"
+    _, body = await _check(_openai_error(openai.InternalServerError, 500, reason))
+    assert 'said: "Invalid URL (POST /v1/chat/completions)' in body["message"]
+
+
 class _StatuslessProviderError(Exception):
     pass
 

@@ -392,8 +392,11 @@ _HOSTED_PROVIDER_KEYS = frozenset(
 )
 # The SDKs those providers answer through; an exception from any other package is not their answer.
 _PROVIDER_SDK_PACKAGES = ("openai", "anthropic", "google", "botocore", "azure")
+# Also a local file path: google-auth's "File <path> was not found", or an absolute Unix or Windows path.
 _INTERNAL_TEXT = re.compile(
-    r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b",
+    r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b"
+    r"|\bfile \S+ (?:was not found|does not exist)"
+    r"|(?<![\w/.:])/(?:home|root|etc|var|tmp|usr|opt|srv|app|proc|run|mnt|Users)/|\b[a-z]:\\",
     re.IGNORECASE,
 )
 # Candidate IP literals, v4 or v6 (bracketed or with a port); `ipaddress` decides which are addresses.
