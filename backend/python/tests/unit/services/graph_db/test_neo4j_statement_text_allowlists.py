@@ -17,7 +17,7 @@ def _provider() -> Neo4jProvider:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sort_field", ["recordName", "updatedAtTimestamp", "createdAtTimestamp"])
+@pytest.mark.parametrize("sort_field", ["createdAt", "recordName", "updatedAtTimestamp", "createdAtTimestamp"])
 async def test_a_paged_read_refuses_a_sort_field_off_the_allowlist(sort_field: str) -> None:
     p = _provider()
     with pytest.raises(ValueError, match="sort field"):
