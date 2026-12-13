@@ -44,17 +44,27 @@ const leaks = (rendered: string): string[] =>
 
 describe('Logger: credential-named metadata fields', () => {
   let processLogger: Logger | undefined;
+  const cleanups: Array<() => void> = [];
   before(() => {
     processLogger = (Logger as any).instance;
   });
   after(() => {
     (Logger as any).instance = processLogger;
   });
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    for (const undo of cleanups.splice(0)) undo();
+  });
 
   it('the full Logger path writes none of them', () => {
     const logger = new Logger({ service: 'credential-field-names' });
     const winstonLogger = (logger as any).logger;
+    // Another test in the same worker may have raised the shared level.
+    const priorLevel = winstonLogger.level;
+    winstonLogger.level = 'info';
+    cleanups.push(() => {
+      winstonLogger.level = priorLevel;
+    });
     const captured: any[] = [];
     sinon.stub(winstonLogger, 'log').callsFake((info: any) => {
       captured.push(info);
