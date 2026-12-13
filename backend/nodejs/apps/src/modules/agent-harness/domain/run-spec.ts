@@ -695,8 +695,11 @@ function grantedKnowledge(
   const ownKb = new Set(own(true));
   const collections = (apps ?? []).filter((id) => ownKb.has(id));
   const knowledge = {
-    apps: narrowed(own(false), apps && apps.filter((id) => !ownKb.has(id))),
-    kb: narrowed(own(true), collections.length > 0 ? [...(kb ?? []), ...collections] : kb),
+    apps: narrowed(own(false), apps?.filter((id) => !ownKb.has(id)) ?? null),
+    kb: narrowed(
+      own(true),
+      collections.length > 0 ? [...(kb ?? []), ...collections] : kb,
+    ),
     strictScope: true,
     ...selection,
   };
