@@ -15,6 +15,7 @@ from app.modules.indexing.vector_membership_backfill import (
 )
 from app.services.messaging.config import RedisConfig
 from app.services.redis.lease_outcome import LeaseOutcome
+from tests.support.log_capture import logged_line
 from tests.support.redis_provider_matrix import PROVIDERS
 
 if TYPE_CHECKING:
@@ -133,7 +134,7 @@ async def test_a_full_redis_that_refuses_the_lease_script_is_reported_as_memory_
         assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
         assert not await lock.try_acquire()
     assert not client.closed and lock._redis is client  # Redis answered: the connection is fine
-    assert "memory limit" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "memory limit", lock.key)
 
 
 async def test_any_other_lease_error_is_not_held_and_drops_the_connection() -> None:
@@ -182,19 +183,20 @@ async def test_the_memory_cap_is_logged_once_per_window_per_lease(caplog: pytest
     other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), RedisConfig(host="h", port=1), "c", key="test:other")
     other._redis = _Refusing(full)  # type: ignore[assignment]
 
-    def warnings() -> int:
-        return sum("memory limit" in m for m in caplog.messages)
-
     with caplog.at_level(logging.WARNING):
         for _ in range(5):
             assert await a.acquire() is LeaseOutcome.MEMORY_CAPPED
             assert await b.acquire() is LeaseOutcome.MEMORY_CAPPED
-        assert warnings() == 1
+        logged_line(caplog.records, logging.WARNING, "memory limit", "test:leader")  # one line for ten tries
+        caplog.clear()
         assert await other.acquire() is LeaseOutcome.MEMORY_CAPPED
-        assert warnings() == 2  # another lease key has its own window
+        logged_line(caplog.records, logging.WARNING, "memory limit", "test:other")  # another lease key has its own window
+        caplog.clear()
+        assert await a.acquire() is LeaseOutcome.MEMORY_CAPPED
+        assert not caplog.records  # same window: silent
         now[0] += 601
         await a.acquire()
-        assert warnings() == 3
+        logged_line(caplog.records, logging.WARNING, "memory limit", "test:leader")
 
 
 class _PgLease:

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -43,12 +44,11 @@ log = logging.getLogger("retention-memcap-it")
 
 
 @pytest.fixture(params=list(MEMCAP_PORTS))
-async def full_redis(request: pytest.FixtureRequest) -> AsyncIterator[Redis]:
+async def full_redis(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Redis]:
     """The capped Redis, emptied before and after. Unreachable with REDIS_IT_HOST set is a failure, not a skip."""
     host = it_backends.endpoint("REDIS_IT_HOST")
     variable, default = MEMCAP_PORTS[request.param]
     port = int(os.environ.get(variable, default))
-    _current_port[0] = port
     client = Redis(host=host, port=port, decode_responses=True)
     try:
         await asyncio.wait_for(client.ping(), timeout=10.0)
@@ -60,6 +60,7 @@ async def full_redis(request: pytest.FixtureRequest) -> AsyncIterator[Redis]:
     if policy != "noeviction" or not 0 < limit <= 64 * 1024 * 1024:
         await client.aclose()
         pytest.fail(f"{host}:{port} is not the capped test Redis (maxmemory={limit}, policy={policy})")
+    monkeypatch.setattr(sys.modules[__name__], "_current_port", [port])  # undone with the test
     await client.flushall()
     yield client
     await client.flushall()

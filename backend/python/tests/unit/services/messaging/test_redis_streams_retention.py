@@ -13,6 +13,7 @@ from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.redis_streams.producer import RedisStreamsProducer
 from app.services.messaging.redis_streams.retention import StreamRetention, _id_key
 from app.services.redis.lease_outcome import LeaseOutcome
+from tests.support.log_capture import logged_line
 
 S = "record-events.0"
 log = logging.getLogger("retention-test")
@@ -436,7 +437,7 @@ async def test_a_lease_refused_at_the_memory_cap_still_trims_behind_the_consumer
     assert trimmed[S] > 0
     kept = [i for i, _ in await redis.xrange(S)]
     assert all(i in kept for i in ids[-5:])  # the pending ones
-    assert len([m for m in caplog.messages if "memory limit" in m]) == 1
+    logged_line(caplog.records, logging.WARNING, "memory limit")  # exactly one over the two passes
 
 
 async def test_a_lease_held_by_someone_else_trims_nothing(redis) -> None:
@@ -449,7 +450,7 @@ async def test_a_held_lease_trims_without_the_cap_warning(redis, caplog) -> None
     await _acked_backlog(redis, 400, pending=0)
     with caplog.at_level(logging.WARNING):
         assert (await StreamRetention(redis, log, OutcomeLease(LeaseOutcome.HELD)).trim_once([S]))[S] > 0
-    assert "memory limit" not in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 class _Adversary:
