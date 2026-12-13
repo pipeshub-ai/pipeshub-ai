@@ -6,6 +6,7 @@ import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { getConnectorConfig } from './utils';
 import { RecordProvenance } from '../../../search-results/record-provenance';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
@@ -73,7 +74,7 @@ export function ReferenceCard({
     !isAttachment &&
     (isCollectionSource ||
       isLocalFsSource ||
-      (!citation.hideWeburl && !!citation.webUrl));
+      (!citation.hideWeburl && !!safeRecordUrl(citation.webUrl)));
 
   // ── handlers ──────────────────────────────────────────────────────────
   const handleOpenInSource = async () => {
