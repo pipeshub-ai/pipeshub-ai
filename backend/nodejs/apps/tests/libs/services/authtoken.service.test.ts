@@ -180,11 +180,11 @@ describe('AuthTokenService', () => {
 
   describe('verifyScopedToken', () => {
     it('should verify a valid scoped token with matching scope', async () => {
-      const payload = { userId: 'user1', scopes: ['token:refresh', 'send:mail'] };
+      const payload = { userId: 'user1', scopes: [TokenScopes.FETCH_CONFIG, 'send:mail'] };
       const token = service.generateScopedToken(payload);
-      const decoded = await service.verifyScopedToken(token, 'token:refresh');
+      const decoded = await service.verifyScopedToken(token, TokenScopes.FETCH_CONFIG);
       expect(decoded.userId).to.equal('user1');
-      expect(decoded.scopes).to.include('token:refresh');
+      expect(decoded.scopes).to.include(TokenScopes.FETCH_CONFIG);
     });
 
     it('should throw UnauthorizedError for non-matching scope', async () => {
@@ -203,7 +203,7 @@ describe('AuthTokenService', () => {
       const payload = { userId: 'user1' }; // no scopes field
       const token = service.generateScopedToken(payload);
       try {
-        await service.verifyScopedToken(token, 'token:refresh');
+        await service.verifyScopedToken(token, TokenScopes.FETCH_CONFIG);
         expect.fail('Should have thrown');
       } catch (error) {
         expect(error).to.be.instanceOf(UnauthorizedError);
