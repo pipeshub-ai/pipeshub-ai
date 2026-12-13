@@ -1,7 +1,10 @@
 """Values the shared tests read here instead of hard-coding, where a build of the
 product may differ. A build that differs replaces this one file."""
 
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 # The keys fetch_full_record gives a SQL table's foreign-key neighbours under.
 FK_PARENT_FIELD = "fk_parent_record_ids"
@@ -186,3 +189,77 @@ def agent_context_extras(*, owner_key: str) -> dict[str, object]:
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the
 # whole install.
 WORKER_SETTINGS_PER_ORG = False
+
+
+def waiting_status_writers_extra() -> tuple[dict[tuple[str, str], str], frozenset[tuple[str, str]]]:
+    """Writers of QUEUED/NOT_STARTED this build adds to ``tests/unit/test_waiting_status_writers_stamp_the_clock.py``: those
+    that set no ``queuedAtTimestamp`` ((path under ``app/``, function) -> why), and those that set it. Here none."""
+    return {}, frozenset()
+
+
+def path_value_error_baseline_extra() -> dict[str, int]:
+    """Counts this build sets in ``BASELINE`` of ``tests/unit/utils/test_no_path_values_in_api_errors.py`` (path under ``app/``
+    -> count), each replacing the shared count of a file this build changes. Here none."""
+    return {}
+
+
+def extra_edge_collections() -> frozenset[str]:
+    """The edge collections this build adds through ``app.edition.extra_edge_schemas`` (``tests/unit/services/graph_db/
+    test_extra_edge_schemas.py``). Here none."""
+    return frozenset()
+
+
+def connectors_exact_open_path() -> str:
+    """An exact open path of the connectors service other than ``/health`` (``tests/unit/api/middlewares/test_websocket_auth.py``)."""
+    return "/drive/webhook"
+
+
+def refused_record_group_reindex_code() -> int:
+    """What ``reindex_record_group_records`` answers a caller who may not reach the record group."""
+    return 403
+
+
+def golden_snapshot(path: Path) -> Path:
+    """The snapshot a golden test compares with: ``path``, or this build's own copy of it where its output differs. Here
+    ``path``."""
+    return path
+
+
+@pytest.fixture
+def edition_chat_driver() -> None:
+    """What a test that drives a chat route below its route guard (``tests/integration/test_chat_turn_*``,
+    ``test_private_chat_turn_e2e.py``) needs from this build beyond ``loop_caller_verified``. Here nothing."""
+
+
+def route_config_updates_to_set_config(config_service: object) -> None:
+    """For a test that reads a connector's configuration writes off a mocked ``config_service.set_config``: the writes this
+    build makes with ``update_config`` land there too. Here every such write is a ``set_config``."""
+
+
+def rig_config_nodes_extra() -> dict[str, object]:
+    """Configuration nodes this build's reads need in the rigs' fake configuration service (``tests/support/config_service.py``),
+    as they stand on a fresh install. Here none."""
+    return {}
+
+
+async def rig_update_config(config: object, key: str, value: object, **_kwargs: object) -> bool:
+    """``update_config`` of the rigs' fake configuration service, as this build's ``ConfigurationService.update_config``
+    takes it: here the new value."""
+    return await config.set_config(key, value)  # type: ignore[attr-defined]
+
+
+def rig_unscoped_key(key: str) -> str | None:
+    """The install-wide key the rigs' fake configuration service answers an org's read of ``key`` with, or ``None`` when
+    ``key`` is not an org's key. Here every read is install-wide."""
+    return None
+
+
+async def compare_and_set_value(store: object, key: str, expected: object, new: object) -> bool:
+    """``new`` under ``key`` only if the stored value still equals ``expected`` (``None``: only if nothing is stored)."""
+    return await store.compare_and_set(key, expected, new)  # type: ignore[attr-defined]
+
+
+def raw_llm_readers_extra() -> frozenset[str]:
+    """Modules this build adds to ``RAW_LLM_READERS`` in ``tests/unit/harness/test_wp49_meter_all.py`` (paths under
+    ``backend/python``): each reads the provider's model without handing it on. Here none."""
+    return frozenset()
