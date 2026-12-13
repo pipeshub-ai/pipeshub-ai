@@ -169,6 +169,7 @@ test('CJ-E2: a job that asks reads Needs you; the dot, the badge and the Needs y
   await shoot(page, 'e2-needs-you-card-desktop-light');
 
   // The sidebar's Tasks entry opens the page on Needs you, because something waits (D6).
+  await expect(tasksEntry(page)).toHaveAttribute('href', /view=needs-you/, { timeout: 30_000 });
   await tasksEntry(page).click();
   await expect(page).toHaveURL(/\/jobs\/?\?view=needs-you/);
   await expect(jobsTab(page, 'Needs you')).toHaveAttribute('aria-selected', 'true');

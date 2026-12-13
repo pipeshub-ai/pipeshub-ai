@@ -83,6 +83,8 @@ test('QA-J2: a code job waits on the person in Jobs and Needs you, runs its writ
   // Away from the chat: the Jobs page lists the job as needing the person; Needs you names its ask and the job.
   await page.goto(JOBS.all);
   await expect(jobsSection(page, 'Needs you').locator(`[data-run-id="${jobRunId}"]`)).toBeVisible({ timeout: 60_000 });
+  // The sidebar's waiting count loads apart from the list: Tasks opens Needs you once it counts the ask.
+  await expect(tasksEntry(page)).toHaveAttribute('href', /view=needs-you/, { timeout: 30_000 });
   await tasksEntry(page).click();
   const ask = needsYouRows(page).and(page.locator(`[data-run-id="${jobRunId}"]`));
   await expect(ask).toHaveCount(1, { timeout: 30_000 });
