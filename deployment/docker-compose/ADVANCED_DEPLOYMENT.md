@@ -647,7 +647,7 @@ Every store starts only with its credential, and the app refuses to start agains
 
 | Store | Credential | Notes |
 |---|---|---|
-| Redis | `REDIS_PASSWORD` | `--requirepass` always; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
+| Redis | `REDIS_PASSWORD` | `--requirepass` when the password is set; `docker compose exec redis redis-cli` signs in by itself (`REDISCLI_AUTH`). |
 | Qdrant | `QDRANT_API_KEY` | |
 | MongoDB | `MONGO_PASSWORD` | Kept on the volume: never change it in `.env` alone. |
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
@@ -655,9 +655,9 @@ Every store starts only with its credential, and the app refuses to start agains
 
 On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn.
 
-Compose refuses to render with an empty `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` or `KAFKA_PASSWORD`.
-`KAFKA_PASSWORD` is required even with Redis Streams, because Compose renders every profile. `install.sh` generates all
-of them. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
+`install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. Compose renders
+with any of them empty, and that store then has no login: the app refuses to start against it unless
+`STORE_AUTH_CHECK=warn`. `./install.sh --upgrade` fills in any that an older `.env` lacks and says which; MongoDB's and the graph
 database's passwords are the exception, because those stores keep theirs on their volume.
 
 **Upgrading a manual (`cp env.template .env`) install:** set the missing values, each from `openssl rand -hex 24`,
@@ -693,7 +693,7 @@ A request counts as internal only when its source address is loopback (`127.0.0.
 
 A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
 
-The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as `log`.
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so it follows the profile: a typo denies on a hardened install.
 
 These routes also require their scoped token.
 

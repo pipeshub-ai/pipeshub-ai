@@ -19,9 +19,12 @@ export const resolveInternalRouteMode = (
   if (mode === 'deny') return 'deny';
   if (mode === 'log') return 'log';
   if (mode) {
-    logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; following the security profile', {
-      value: raw,
-    });
+    logger?.warn(
+      'Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; following the security profile',
+      {
+        value: raw,
+      },
+    );
   }
   return hardenedProfile(env) ? 'deny' : 'log';
 };
