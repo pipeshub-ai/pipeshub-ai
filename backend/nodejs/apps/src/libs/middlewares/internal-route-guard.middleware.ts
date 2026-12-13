@@ -1,6 +1,7 @@
 import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
 import { Logger } from '../services/logger.service';
+import { pathForLog } from './access-log.middleware';
 
 export type InternalRouteMode = 'log' | 'deny';
 
@@ -163,6 +164,12 @@ const routeFamily = (path: string): string => {
   return [head, ...rest].join('/').slice(0, 200);
 };
 
+/** The peer's address family for the log throttle: an IPv4-mapped IPv6 peer counts as IPv4. */
+const addressFamily = (addr: string | undefined): string => {
+  const family = addr === undefined ? 0 : isIP(normalize(addr));
+  return family === 4 ? 'ipv4' : family === 6 ? 'ipv6' : 'unknown';
+};
+
 const isInList = (list: BlockList, addr: string | undefined): boolean => {
   if (!addr) return false;
   const ip = normalize(addr);
@@ -195,7 +202,8 @@ export const createInternalRouteGuard = (
 ): RequestHandler => {
   const lastLogged = new Map<string, number>();
 
-  // Keyed by route family and by who sent it, so trusted traffic (parsing pods) never hides a public or forwarded request.
+  // Keyed by route family and by who sent it (forwarded, trusted, address family), so trusted traffic (parsing pods)
+  // never hides a public or forwarded request, nor an IPv4 peer an IPv6 one.
   const shouldLog = (path: string, source: string): boolean => {
     const key = `${routeFamily(path)}|${source}`;
     const now = Date.now();
@@ -245,7 +253,7 @@ export const createInternalRouteGuard = (
     if (
       shouldLog(
         req.path,
-        `${forwarded ? 'forwarded' : 'direct'}|${trustedPeer ? 'trusted' : 'untrusted'}`,
+        `${forwarded ? 'forwarded' : 'direct'}|${trustedPeer ? 'trusted' : 'untrusted'}|${addressFamily(peer)}`,
       )
     ) {
       logger.warn(
@@ -257,7 +265,8 @@ export const createInternalRouteGuard = (
             mode === 'deny'
               ? 'internal_route_public_refused'
               : 'internal_route_public_observed',
-          path: req.path,
+          // Before routing: non-id segments (an email in /users/internal/<email>) are logged as a marker, never as sent.
+          path: pathForLog(req),
           reason,
         },
       );

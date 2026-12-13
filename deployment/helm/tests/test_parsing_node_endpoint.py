@@ -17,6 +17,13 @@ from test_parsing_drain import ON, parsing_pod, render_error, sets
 from test_parsing_probes import CHART, SECRETS
 
 
+def app_env(*args: str) -> dict:
+    """The application container's env from a render with the given extra helm arguments."""
+    out = subprocess.run(["helm", "template", "ci", str(CHART), *SECRETS, *args], check=True, capture_output=True, text=True).stdout
+    main = next(d for d in yaml.safe_load_all(out) if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+    return {e["name"]: e.get("value") for c in main["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai" for e in c.get("env", [])}
+
+
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
 class ParsingNodeEndpoint(unittest.TestCase):
     def test_points_at_the_application_service_not_localhost(self) -> None:
@@ -39,12 +46,17 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "http://169.254.169.254", "http://0.0.0.0:3001", "http://a b:3001", "http://host:", "http://host:99999", "ftp://x:1",
             "http://host:3001/path", "http://host:3001/?x=1", "http://host#f", "node.internal:8443", "http://-bad.example", "http://[fe80::1]:3001",
             "http://999.1.1.1:3001", "http://224.0.0.1",
+            # IPv6 the service refuses: multicast, unspecified in any spelling, link-local, mapped, metadata, malformed
+            "http://[ff02::1]:3001", "http://[ff0e::5]", "http://[0:0:0:0:0:0:0:0]:3001", "http://[::0]:3001", "http://[::]:3001",
+            "http://[fe80::1]", "http://[FEBF::1]", "http://[::ffff:10.0.0.5]:3001", "http://[::ffff:a00:5]", "http://[fd00:ec2::254]",
+            "http://[fd00:ec2:0:0:0:0:0:254]", "http://[fd00:12345::1]:3001", "http://[1::2::3]", "http://[1:2:3:4:5:6:7:8:9]",
+            "http://[1:2:3]", "http://[fd00::1.2.3.256]",
         ):
             err = render_error(*ON, *sets("parsing.nodeEndpoint=" + bad))
             self.assertIn("parsing.nodeEndpoint", err, bad)
 
     def test_ordinary_custom_node_endpoints_render(self) -> None:
-        for good in ("http://rel-pipeshub-ai:3001", "https://node.internal:8443", "http://10.96.28.158:3001", "https://node.internal", "http://[fd00::5]:3001", "http://svc-1a:3001/"):
+        for good in ("http://rel-pipeshub-ai:3001", "https://node.internal:8443", "http://10.96.28.158:3001", "https://node.internal", "http://[fd00::5]:3001", "http://svc-1a:3001/", "http://[2001:db8::1]:3001", "http://[FD00:0:0:0:0:0:0:5]", "http://[64:ff9b::10.0.0.5]:3001"):
             _, env = parsing_pod(*ON, *sets("parsing.nodeEndpoint=" + good))
             self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], good.rstrip("/"))
 
@@ -89,6 +101,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
             "8.8.8.0/24", "999.1.1.1/16", "10.999.0.0/16", "11.0.0.0/8", "10.0.0.0/7", "172.32.0.0/16", "172.15.0.0/16",
             "172.16.0.0/11", "192.169.0.0/16", "192.168.0.0/15", "100.128.0.0/10", "100.63.0.0/16", "169.254.0.0/16",
             "64.0.0.0/2", "2001:db8::/32", "fe80::/10", "fc00::/6", "fd00::/129", "10.244.0.0/33", "010.0.0.0/8",
+            "fd00:12345::/32", "fd00::1::/64", "fd00:1:2:3:4:5:6:7:8/64", "fd00:1:2:3/64", "fdg0::/16", "::ffff:10.0.0.0/104",
         )
         for entry in bad:
             for mode in (self.DENY, ()):  # refused whatever the mode: the guard would drop it
@@ -96,7 +109,7 @@ class ParsingNodeEndpoint(unittest.TestCase):
                 self.assertIn("is not accepted", err, entry)
 
     def test_private_cidrs_are_accepted_in_any_mode(self) -> None:
-        for entry in ("10.244.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "172.31.255.0/24", "192.168.0.0/16", "100.64.0.0/10", "100.127.0.0/16", "fd00::/8", "fc00::/7", "fd12:3456::/32"):
+        for entry in ("10.244.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "172.31.255.0/24", "192.168.0.0/16", "100.64.0.0/10", "100.127.0.0/16", "fd00::/8", "fc00::/7", "fd12:3456::/32", "FD00:0:0:0:0:0:0:0/64", "fd00::10.0.0.0/120"):
             for mode in (self.DENY, ()):
                 parsing_pod(*ON, *sets(*mode, self.NP, "config.internalRoutesTrustedCidrs=" + entry))
         parsing_pod(*ON, *sets(*self.DENY, self.NP, "config.internalRoutesTrustedCidrs=10.244.0.0/16\\,fd00::/8"))
@@ -111,9 +124,23 @@ class ParsingNodeEndpoint(unittest.TestCase):
         for entry in ("/api/v1/document/internal/paid-results/", "/api/v1/org/internal/platform-root", "/x/internal", "/api/v1/document/internal/paid-results/\\,/api/v1/org/internal/trial"):
             parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths=" + entry))
 
-    def test_trusted_paths_default_to_the_paid_result_prefix_and_may_not_be_empty_in_deny(self) -> None:
-        err = render_error(*ON, *sets(*self.DENY, self.CIDR, self.NP, "config.internalRoutesTrustedPaths="))
-        self.assertIn("internalRoutesTrustedPaths", err)
+    def test_trusted_paths_default_to_the_paid_result_prefix_with_parsing(self) -> None:
+        for extra in ((), ("config.internalRoutesTrustedPaths=",), ("config.internalRoutesTrustedPaths= ",)):
+            with self.subTest(extra=extra):
+                _, env = parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP, *extra))
+                self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
+
+    def test_without_parsing_trusted_cidrs_keep_every_internal_route_as_before(self) -> None:
+        """No parsing pods, nothing to narrow for: the variable is not rendered, so a deny install with trusted CIDRs keeps
+        the reach it had (the guard reads an unset list as every internal route and warns at start). A list the operator
+        sets is rendered with or without parsing."""
+        for mode in (self.DENY, ()):
+            env = app_env(*sets(*mode, self.CIDR))
+            self.assertNotIn("INTERNAL_ROUTES_TRUSTED_PATHS", env)
+            self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "10.244.0.0/16")
+            env = app_env(*sets(*mode, self.CIDR, "config.internalRoutesTrustedPaths=/api/v1/org/internal/trial"))
+            self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/org/internal/trial")
+        self.assertEqual(app_env(*ON)["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
 
     def test_default_install_keeps_the_guard_in_log_mode(self) -> None:
         # No deny, no CIDRs: nothing new is required and the application pods' guard settings are as they were.
@@ -123,6 +150,17 @@ class ParsingNodeEndpoint(unittest.TestCase):
         self.assertEqual(env["INTERNAL_ROUTES_PUBLIC_ACCESS"], "log")
         self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "")
         self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
+
+    def test_a_blank_node_endpoint_is_the_default_and_keeps_the_app_egress_rule(self) -> None:
+        out = subprocess.run(
+            ["helm", "template", "ci", str(CHART), *SECRETS, *ON, *sets(self.NP), "--set-string", "parsing.nodeEndpoint=   "],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        docs = [d for d in yaml.safe_load_all(out) if d]
+        egress = next(d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "ci-pipeshub-ai-parsing")["spec"]["egress"]
+        self.assertTrue(any(r.get("ports") == [{"protocol": "TCP", "port": 3001}] for r in egress))
+        _, env = parsing_pod(*ON, "--set-string", "parsing.nodeEndpoint=   ")
+        self.assertEqual(env["PIPESHUB_NODE_ENDPOINT"], "http://ci-pipeshub-ai:3001")
 
     def test_a_custom_node_endpoint_gets_no_app_egress_rule(self) -> None:
         out = subprocess.run(

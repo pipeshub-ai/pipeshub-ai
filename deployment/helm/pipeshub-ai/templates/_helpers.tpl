@@ -1393,6 +1393,50 @@ true
 {{- end -}}
 
 {{/*
+An IPv6 address (no brackets, no zone) as eight four-digit lowercase hex groups joined by ":", or "" when it is not one
+(a group of more than four digits, two "::", too many or too few groups, a bad dotted IPv4 tail). The checks on IPv6
+addresses below read this form, so an address the API or the service would drop is refused at render.
+*/}}
+{{- define "pipeshub-ai.ipv6Expand" -}}
+{{- $a := lower (toString .) -}}
+{{- $ok := and (regexMatch "^[0-9a-f:.]+$" $a) (contains ":" $a) (not (contains ":::" $a)) (le (len (regexSplit "::" $a -1)) 2) -}}
+{{- $tail := list -}}
+{{- if and $ok (contains "." $a) -}}
+{{- $v4 := regexFind "[^:]*$" $a -}}
+{{- if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $v4 -}}
+{{- $o := splitList "." $v4 -}}
+{{- range $o -}}{{- if gt (atoi .) 255 -}}{{- $ok = false -}}{{- end -}}{{- end -}}
+{{- $tail = list (printf "%02x%02x" (atoi (index $o 0)) (atoi (index $o 1))) (printf "%02x%02x" (atoi (index $o 2)) (atoi (index $o 3))) -}}
+{{- $a = trimSuffix $v4 $a -}}
+{{- if not (hasSuffix "::" $a) -}}{{- $a = trimSuffix ":" $a -}}{{- end -}}
+{{- else -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ok -}}
+{{- $halves := regexSplit "::" $a -1 -}}
+{{- $left := list -}}
+{{- $right := list -}}
+{{- if index $halves 0 -}}{{- $left = splitList ":" (index $halves 0) -}}{{- end -}}
+{{- if and (eq (len $halves) 2) (index $halves 1) -}}{{- $right = splitList ":" (index $halves 1) -}}{{- end -}}
+{{- $right = concat $right $tail -}}
+{{- range concat $left $right -}}{{- if not (regexMatch "^[0-9a-f]{1,4}$" .) -}}{{- $ok = false -}}{{- end -}}{{- end -}}
+{{- $n := add (len $left) (len $right) -}}
+{{- $zeros := list -}}
+{{- if eq (len $halves) 2 -}}
+{{- if gt $n 7 -}}{{- $ok = false -}}{{- else -}}{{- range until (int (sub 8 $n)) -}}{{- $zeros = append $zeros "0" -}}{{- end -}}{{- end -}}
+{{- else if ne $n 8 -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- if $ok -}}
+{{- $out := list -}}
+{{- range concat $left $zeros $right -}}{{- $out = append $out (trunc -4 (printf "0000%s" .)) -}}{{- end -}}
+{{- join ":" $out -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS). Each entry is checked by the rule the
 guard applies (parseTrustedCidrs): an address and a prefix length of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16,
 100.64/10 or fc00::/7. The guard drops an entry that is not, so a value refused here would otherwise render, and its calls
@@ -1419,7 +1463,7 @@ would be refused at runtime. (Stricter than the guard in one way: no IPv4-mapped
 {{- $ok = true -}}
 {{- end -}}
 {{- end -}}
-{{- else if and (regexMatch "^[fF][cCdD][0-9a-fA-F]{0,2}:[0-9a-fA-F:]*$" $addr) (not (contains ":::" $addr)) (le (len (regexSplit "::" $addr -1)) 2) (ge $bits 7) (le $bits 128) -}}
+{{- else if and (regexMatch "^f[cd]" (include "pipeshub-ai.ipv6Expand" $addr)) (ge $bits 7) (le $bits 128) -}}
 {{- $ok = true -}}
 {{- end -}}
 {{- end -}}
@@ -1437,10 +1481,16 @@ config.internalRoutesTrustedPaths for the Node guard (INTERNAL_ROUTES_TRUSTED_PA
 each entry starts with "/", has an /internal/ segment (or ends in /internal), and has no "..", "%", backslash or "//". An
 entry ending in "/" is a prefix, any other is that exact path. The guard drops an entry that is not, and a list left
 empty trusts no path, so a value refused here would render and then be refused at runtime.
+Empty: the paid-result prefix when parsing.enabled (the one family the parsing pods call), else "" and the variable is
+not rendered, so a trusted-CIDR peer keeps every internal route as before (the guard warns about that at start).
 */}}
 {{- define "pipeshub-ai.internalRoutesTrustedPaths" -}}
 {{- $out := list -}}
-{{- range (splitList "," (.Values.config.internalRoutesTrustedPaths | default "" | toString)) -}}
+{{- $raw := .Values.config.internalRoutesTrustedPaths | default "" | toString | trim -}}
+{{- if and (not $raw) .Values.parsing.enabled -}}
+{{- $raw = "/api/v1/document/internal/paid-results/" -}}
+{{- end -}}
+{{- range (splitList "," $raw) -}}
 {{- $p := trim . -}}
 {{- if $p -}}
 {{- if not (and (hasPrefix "/" $p) (regexMatch "(?i)/internal(/|$)" $p) (not (regexMatch "(\\.\\.|%|\\\\|//)" $p))) -}}
@@ -1472,7 +1522,9 @@ multicast. The service ignores a value it refuses and the pod would fall back to
 {{- else if regexMatch ":[0-9]+$" $auth -}}{{- if gt (atoi (regexFind "[0-9]+$" $auth)) 65535 -}}{{- $bad = "its port is out of range" -}}{{- end -}}
 {{- end -}}
 {{- if and (not $bad) (hasPrefix "[" $host) -}}
-{{- if not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host) -}}{{- $bad = "its IPv6 host is malformed" -}}{{- else if regexMatch "(?i)^\\[(fe[89ab][0-9a-f]:|::\\]|::ffff:|fd00:ec2::254)" $host -}}{{- $bad = "its host is a link-local, unspecified, mapped or metadata address" -}}{{- end -}}
+{{- $v6 := include "pipeshub-ai.ipv6Expand" (trimAll "[]" $host) -}}
+{{- if or (not (regexMatch "^\\[[0-9a-fA-F:.]+\\]$" $host)) (not $v6) -}}{{- $bad = "its IPv6 host is malformed" -}}
+{{- else if or (regexMatch "^(fe[89ab]|ff)" $v6) (eq $v6 "0000:0000:0000:0000:0000:0000:0000:0000") (hasPrefix "0000:0000:0000:0000:0000:ffff:" $v6) (eq $v6 "fd00:0ec2:0000:0000:0000:0000:0000:0254") -}}{{- $bad = "its host is a link-local, unspecified, multicast, mapped or metadata address" -}}{{- end -}}
 {{- else if not $bad -}}
 {{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\\.?$" $host) -}}{{- $bad = "its host is not a valid name or address" -}}
 {{- else if regexMatch "^(0|[1-9][0-9]{0,2})(\\.(0|[1-9][0-9]{0,2})){3}$" $host -}}
@@ -1995,8 +2047,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.internalRoutesPublicAccess | default "log" | quote }}
             - name: INTERNAL_ROUTES_TRUSTED_CIDRS
               value: {{ include "pipeshub-ai.internalRoutesTrustedCidrs" . | quote }}
+            {{- with include "pipeshub-ai.internalRoutesTrustedPaths" . }}
             - name: INTERNAL_ROUTES_TRUSTED_PATHS
-              value: {{ include "pipeshub-ai.internalRoutesTrustedPaths" . | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             
             # Internal service URLs
             - name: QUERY_BACKEND

@@ -66,7 +66,8 @@ BATCH_REPROBE_MAX_S = 300.0
 #: endpoint or a blocked network path shows here and nowhere else).
 CACHE_CALLS_FAILED = METRICS_BACKEND.counter(
     "pipeshub_paid_cache_storage_calls_failed_total",
-    "Paid-result storage calls that failed after their retries (not reported to the indexing brake), by reason",
+    "Paid-result storage calls that failed after their retries (not reported to the indexing brake), by reason: connect, "
+    "timeout, or disconnect (the connection dropped or the body broke off or arrived malformed)",
     ["reason"],
 )
 PURGE_REQUESTS = METRICS_BACKEND.counter(

@@ -40,6 +40,9 @@ _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 #: The endpoints document is written by the Node app with the address it listens on from its own pod ("http://localhost:3001").
 #: A pod that runs no Node (a parsing pod) reads the same document and would call itself; the chart gives such a pod the
 #: application Service's address in this variable, and these entries follow it. Pods that run Node leave it unset.
+#: A value the configuration store holds (a JSON document, or a scalar from the environment fallback).
+ConfigValue = str | int | float | bool | dict | list | None
+
 NODE_ENDPOINT_ENV = "PIPESHUB_NODE_ENDPOINT"
 NODE_SERVED_ENDPOINTS = ("nodejs", "iam", "cm", "storage", "es", "tokenBackend")
 
@@ -50,6 +53,9 @@ _DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 def _refusal_reason(raw: str) -> str | None:
     """Why *raw* is not an acceptable http(s) origin, or None when it is. The text never quotes the value (it may hold a password)."""
+    # urlsplit drops tabs and newlines and trims spaces, so it would accept a string it did not parse as given.
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in raw):
+        return "it contains whitespace or a control character"
     try:
         parts = urlsplit(raw)
         _ = parts.port  # raises on a port that is not 0-65535
@@ -122,9 +128,7 @@ def _origin(url: str) -> tuple[str, str, int] | None:
     return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
 
 
-def with_node_endpoint(
-    document: str | int | float | bool | dict | list | None, url: str,
-) -> str | int | float | bool | dict | list | None:
+def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
     """A copy of the endpoints document with the Node-served entries at ``url`` (the argument may be a cache entry)."""
     if document is not None and not isinstance(document, dict):
         return document
@@ -208,10 +212,10 @@ class ConfigurationService:
 
         self.logger.debug("✅ ConfigurationService initialized successfully")
 
-    async def get_config(self, key: str, default: str | int | float | bool | dict | list | None = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> str | int | float | bool | dict | list | None:
+    async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
         value = await self._get_config_stored(
-            key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
+            key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
         )
         if key == config_node_constants.ENDPOINTS.value and getattr(self, "_sealed_endpoints_in", None) is None:
             url = node_endpoint_override(self.logger, self._announced())
@@ -237,7 +241,7 @@ class ConfigurationService:
         override = node_endpoint_override()
         if override is None:
             return url
-        stored = await self._get_config_stored(config_node_constants.ENDPOINTS.value, None, True)
+        stored = await self._get_config_stored(config_node_constants.ENDPOINTS.value, None, use_cache=True)
         entry = stored.get("storage") if isinstance(stored, dict) else None
         signed_with = entry.get("endpoint") if isinstance(entry, dict) else None
         wanted = _origin(signed_with) if isinstance(signed_with, str) else None
@@ -249,7 +253,7 @@ class ConfigurationService:
         # Rebuilt from parsed parts, never spliced by offset: only the origin changes.
         return urlunsplit((target.scheme, target.netloc, parts.path, parts.query, parts.fragment))
 
-    async def _get_config_stored(self, key: str, default: str | int | float | bool | dict | list | None = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> str | int | float | bool | dict | list | None:
+    async def _get_config_stored(self, key: str, default: ConfigValue = None, *, use_cache: bool = False, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get configuration value with LRU cache and environment variable fallback.
 
         `use_cache=True` is safe for org-level config: writes from any process

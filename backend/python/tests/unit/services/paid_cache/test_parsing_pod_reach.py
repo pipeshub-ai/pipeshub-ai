@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -15,7 +15,13 @@ from app.modules.transformers.blob_storage import BlobStorage
 from app.services.paid_cache import call_failures
 from app.services.paid_cache.store import NodePaidResultStore
 from app.services.parsing.load import render_metrics
-from app.services.resource_governor.feedback import DownstreamFeedback, set_default_downstream_feedback
+from app.services.resource_governor.feedback import (
+    DownstreamFeedback,
+    set_default_downstream_feedback,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 APP = "http://rel-pipeshub-ai:3001"
 URL = "http://127.0.0.1:1/api/v1/document/internal/paid-results/r1/files/a.json"
@@ -55,6 +61,9 @@ async def test_a_refused_file_transfer_does_not_feed_the_brake_and_is_counted(ca
 @pytest.mark.parametrize(("error", "reason"), [
     (aiohttp.ServerDisconnectedError(), "disconnect"),
     (aiohttp.ClientOSError(104, "reset"), "disconnect"),
+    # The body broke off before its declared length, or arrived in a form that cannot be read: the transfer broke.
+    (aiohttp.ClientPayloadError("Response payload is not completed"), "disconnect"),
+    (aiohttp.ClientPayloadError("Can not decode content-encoding: gzip"), "disconnect"),
     (TimeoutError(), "timeout"),
 ])
 async def test_disconnects_and_timeouts_are_counted_too(error: Exception, reason: str, _feedback: DownstreamFeedback) -> None:
@@ -118,9 +127,14 @@ async def test_a_config_service_that_cannot_rewrite_is_never_skipped_silently(mo
             seen.append(record.getMessage())
 
     logger = logging.getLogger("reach-loud")
-    logger.addHandler(Handler())
-    blob = BlobStorage(logger=MagicMock(), config_service=object(), graph_provider=MagicMock())
-    store = NodePaidResultStore(blob, logger)
-    for _ in range(3):
-        assert await store._reach("http://localhost:3001/x") == "http://localhost:3001/x"
+    handler = Handler()
+    logger.addHandler(handler)
+    try:
+        blob = BlobStorage(logger=MagicMock(), config_service=object(), graph_provider=MagicMock())
+        store = NodePaidResultStore(blob, logger)
+        for _ in range(3):
+            assert await store._reach("http://localhost:3001/x") == "http://localhost:3001/x"
+    finally:
+        logger.removeHandler(handler)  # the logger is process-wide; a later run must not write into this list
     assert sum("cannot rewrite" in m for m in seen) == 1
+    assert handler not in logger.handlers

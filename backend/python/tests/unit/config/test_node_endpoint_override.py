@@ -10,8 +10,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.service import config_node_constants
 from app.config.configuration_service import ConfigurationService
+from app.config.constants.service import config_node_constants
+from tests.support.log_capture import assert_not_logged
 
 ENDPOINTS = config_node_constants.ENDPOINTS.value
 APP = "http://rel-pipeshub-ai:3001"
@@ -65,6 +66,8 @@ async def test_the_stored_document_is_not_mutated(monkeypatch: pytest.MonkeyPatc
     "http://2852039166:3001", "http://0x7f.0.0.1:3001", "http://0xa9fea9fe", "http://0251.0376.0251.0376:3001",
     "http://169.254.169.254.:3001", "http://127.1:3001", "http://a b:3001", "http://host:", "http://-bad.example:3001",
     "http://under_score:3001", "http://a..b:3001",
+    # urlsplit drops tabs and newlines inside the value, so the parsed origin is not the string that would be used.
+    "http://app\n.internal:3001", "http://app.internal\t:3001", "http://app.internal:30\r01", "http://app\x7f.internal:3001",
 ])
 async def test_unset_or_malformed_changes_nothing(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("PIPESHUB_NODE_ENDPOINT", value)
@@ -120,7 +123,8 @@ async def test_a_refused_value_is_warned_about_once_with_its_reason_and_never_qu
     lines = [r.getMessage() for r in records if "PIPESHUB_NODE_ENDPOINT" in r.getMessage()]
     assert len(lines) == 1, lines
     assert "user information" in lines[0]
-    assert "s3cret" not in lines[0] and "evil.example" not in lines[0]
+    # The whole record (message, arguments, extra fields, any traceback), not only its message.
+    assert_not_logged(records, "s3cret", "evil.example")
 
 
 async def test_an_accepted_value_is_named_once_by_host(monkeypatch: pytest.MonkeyPatch) -> None:

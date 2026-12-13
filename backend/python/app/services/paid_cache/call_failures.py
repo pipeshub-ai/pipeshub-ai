@@ -12,6 +12,9 @@ import threading
 
 import aiohttp
 
+#: connect: no connection was made. timeout: the call or a read outlasted its limit. disconnect: the transfer broke after
+#: it started, either the connection dropped (the server closed it, a reset) or the body did not arrive intact (cut short,
+#: malformed chunked encoding or compression): in each case the reply could not be used.
 REASONS = ("connect", "timeout", "disconnect")
 
 _lock = threading.Lock()
@@ -24,7 +27,7 @@ def reason_for(error: BaseException) -> str | None:
         return "connect"
     if isinstance(error, TimeoutError):  # asyncio.TimeoutError is TimeoutError since 3.11
         return "timeout"
-    if isinstance(error, (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError)):
+    if isinstance(error, (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, aiohttp.ClientPayloadError)):
         return "disconnect"
     return None
 

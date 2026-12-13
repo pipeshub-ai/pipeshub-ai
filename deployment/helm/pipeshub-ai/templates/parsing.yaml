@@ -14,9 +14,6 @@ so its calls to the paid-result routes would be answered 404. The pod network is
 {{- if not (include "pipeshub-ai.internalRoutesTrustedCidrs" .) }}
 {{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny needs config.internalRoutesTrustedCidrs: the parsing pods call the Node API's internal routes from their pod addresses, which the guard refuses unless the pod network is listed (the cluster's pod CIDR, not the Service CIDR). Set it, or keep \"log\"" }}
 {{- end }}
-{{- if not (include "pipeshub-ai.internalRoutesTrustedPaths" .) }}
-{{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny needs config.internalRoutesTrustedPaths: a list that is empty trusts no path (the parsing pods' calls would be refused), and the paid-result prefix is what they call" }}
-{{- end }}
 {{- if not (include "pipeshub-ai.networkPolicyEnabled" .) }}
 {{- fail "parsing.enabled with config.internalRoutesPublicAccess=deny and config.internalRoutesTrustedCidrs needs networkPolicy.enabled=true: the pod network is trusted for the paid-result routes, and only a NetworkPolicy (enforced by the cluster's CNI) keeps other pods, nodes and load balancers in that range out. Enable it, or keep \"log\" until the cluster's CNI enforces NetworkPolicy" }}
 {{- end }}
@@ -334,7 +331,7 @@ spec:
   egress:
     {{- include "pipeshub-ai.np.dnsEgress" . | nindent 4 }}
     {{- include "pipeshub-ai.np.storeEgress" (dict "root" . "component" "parsing") | nindent 4 }}
-    {{- if not .Values.parsing.nodeEndpoint }}
+    {{- if not (.Values.parsing.nodeEndpoint | default "" | toString | trim) }}
     # The application pods' Node API (PIPESHUB_NODE_ENDPOINT): storage routes and the configuration it serves.
     - to:
         - podSelector:

@@ -345,8 +345,13 @@ async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeyp
 
     from app.modules.transformers import blob_storage as blob_storage_module
     from app.modules.transformers.blob_storage import BlobStorage
-    from app.services.resource_governor.feedback import DownstreamFeedback, set_default_downstream_feedback
+    from app.services.paid_cache import call_failures
+    from app.services.resource_governor.feedback import (
+        DownstreamFeedback,
+        set_default_downstream_feedback,
+    )
 
+    call_failures.reset()
     feedback = DownstreamFeedback()
     set_default_downstream_feedback(feedback)
     monkeypatch.setattr(blob_storage_module.asyncio, "sleep", AsyncMock())
@@ -360,5 +365,7 @@ async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeyp
         assert feedback.drain().is_empty
         # What the brake no longer sees is counted, so a misrouted path still shows.
         failed.inc.assert_called_once_with("connect")
+        assert call_failures.snapshot()["connect"] == 1
     finally:
         set_default_downstream_feedback(None)
+        call_failures.reset()  # the in-process count is process-wide; leave it as found

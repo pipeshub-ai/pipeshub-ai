@@ -763,10 +763,11 @@ config:
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
   internalRoutesTrustedCidrs: ""
   # Comma-separated /internal/ paths that a peer in internalRoutesTrustedCidrs may reach: an entry ending in "/"
-  # is a prefix, any other is that exact path. The default is the one family the parsing pods call (the paid-result
-  # cache); every other internal route stays loopback-only. Each entry needs an /internal/ segment and no "..", "%",
-  # backslash or "//". A list that is set but empty (or has no usable entry) trusts NO path.
-  internalRoutesTrustedPaths: "/api/v1/document/internal/paid-results/"
+  # is a prefix, any other is that exact path; every other internal route stays loopback-only. Each entry needs an
+  # /internal/ segment and no "..", "%", backslash or "//". Empty (the default): with parsing.enabled, the one family
+  # the parsing pods call (/api/v1/document/internal/paid-results/); without it, nothing is set and a peer in
+  # internalRoutesTrustedCidrs reaches every internal route, as before (the API warns about that at start).
+  internalRoutesTrustedPaths: ""
   # With parsing.enabled, "deny" and trusted CIDRs, networkPolicy.enabled must be on: the CIDR (the pod network) admits every
   # pod, node and load-balancer address in it, and only a NetworkPolicy narrows that to the parsing pods. The cluster's CNI
   # must enforce NetworkPolicy (kindnet and flannel on their own do not; Calico, Cilium, the EKS and GKE policy engines

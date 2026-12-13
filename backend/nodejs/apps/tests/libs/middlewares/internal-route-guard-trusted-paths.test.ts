@@ -24,6 +24,7 @@ function run(
 ) {
   const logger = { warn: sinon.stub(), info: sinon.stub() };
   const req: any = {
+    baseUrl: '',
     path,
     headers: o.headers ?? {},
     socket: { remoteAddress: o.ip },
@@ -192,6 +193,48 @@ describe('internal-route-guard: trusted CIDRs must be private address space', ()
     for (const [cidrs, ip] of privateRanges) {
       expect(accepted(cidrs, ip), `${cidrs} ${ip}`).to.equal(true);
     }
+  });
+});
+
+describe('internal-route-guard: the refusal line logs the path as pathForLog shows it', () => {
+  it('an email in a refused trusted-peer path is logged as a marker, never as sent', () => {
+    const r = run('deny', '/api/v1/users/internal/alice@example.test', {
+      ip: '10.244.1.7',
+      cidrs: '10.244.0.0/16',
+      paths: PAID,
+    });
+    expect(r.res.statusCode).to.equal(404);
+    const [, meta] = r.logger.warn.firstCall.args;
+    expect(meta.reason).to.equal('path_not_trusted');
+    expect(meta.path).to.equal('/api/v1/users/internal/[not an id]');
+    expect(JSON.stringify(r.logger.warn.args)).to.not.include('alice');
+  });
+  it('an untrusted peer path keeps its id segments', () => {
+    const r = run('log', '/api/v1/x/internal/0123456789abcdef01234567', {
+      ip: '8.8.8.8',
+    });
+    const [, meta] = r.logger.warn.firstCall.args;
+    expect(meta.path).to.equal('/api/v1/x/internal/0123456789abcdef01234567');
+  });
+});
+
+describe('internal-route-guard: log mode throttles by address family too', () => {
+  const hit = (guard: any, ip: string) =>
+    void guard(
+      { baseUrl: '', path: `${PAID}rec-1/a.json`, headers: {}, socket: { remoteAddress: ip } } as any,
+      {} as any,
+      sinon.stub() as unknown as NextFunction,
+    );
+  it('an IPv4 line does not hide an IPv6 one; a mapped IPv4 peer shares the IPv4 slot', () => {
+    const logger = { warn: sinon.stub(), info: sinon.stub() };
+    const guard = createInternalRouteGuard(logger as any, 'log');
+    hit(guard, '8.8.8.8');
+    hit(guard, '::ffff:8.8.4.4');
+    expect(logger.warn.callCount).to.equal(1);
+    hit(guard, '2001:4860::8888');
+    expect(logger.warn.callCount).to.equal(2);
+    hit(guard, '2001:4860::8844');
+    expect(logger.warn.callCount).to.equal(2);
   });
 });
 
