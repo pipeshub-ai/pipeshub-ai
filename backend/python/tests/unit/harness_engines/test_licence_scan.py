@@ -490,7 +490,7 @@ def test_ls18_an_npm_bundle_engine_is_scanned_only_as_an_image_layer(tmp_path: P
 def test_ls17_the_tools_layer_manifest_passes_and_an_upgrade_does_not(tmp_path: Path) -> None:
     components = json.loads(TOOLS_MANIFEST.read_text())["components"]
     report = _layer(tmp_path, {"x": b"x"}, components)
-    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 220)
+    assert (report.verdict, report.blocked, report.packages) == ("pass_with_notices", [], 221)
     assert sum(1 for n in report.notices if "approval" in n) == 22 + 3 + 10
     bumped = [{**c, "version": "12.4.0"} if c["name"] == "pillow" else c for c in components]
     blocked = {b["package"] for b in _layer(tmp_path, {"x": b"x"}, bumped).blocked}

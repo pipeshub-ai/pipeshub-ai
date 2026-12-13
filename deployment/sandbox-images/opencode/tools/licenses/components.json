@@ -774,6 +774,12 @@
    "ecosystem": "npm"
   },
   {
+   "name": "@isaacs/nonrecursive-glob-match",
+   "version": "1.1.0",
+   "licence": "BlueOak-1.0.0",
+   "ecosystem": "npm"
+  },
+  {
    "name": "@noble/ciphers",
    "version": "1.3.0",
    "licence": "MIT",
@@ -852,6 +858,12 @@
    "ecosystem": "npm"
   },
   {
+   "name": "balanced-match",
+   "version": "4.0.4",
+   "licence": "MIT",
+   "ecosystem": "npm"
+  },
+  {
    "name": "base64-js",
    "version": "0.0.8",
    "licence": "MIT",
@@ -877,13 +889,13 @@
   },
   {
    "name": "brace-expansion",
-   "version": "1.1.21",
+   "version": "2.1.7",
    "licence": "MIT",
    "ecosystem": "npm"
   },
   {
    "name": "brace-expansion",
-   "version": "2.1.7",
+   "version": "5.1.2",
    "licence": "MIT",
    "ecosystem": "npm"
   },
@@ -914,12 +926,6 @@
   {
    "name": "compress-commons",
    "version": "4.1.2",
-   "licence": "MIT",
-   "ecosystem": "npm"
-  },
-  {
-   "name": "concat-map",
-   "version": "0.0.1",
    "licence": "MIT",
    "ecosystem": "npm"
   },
@@ -1014,15 +1020,9 @@
    "ecosystem": "npm"
   },
   {
-   "name": "fs.realpath",
-   "version": "1.0.0",
-   "licence": "ISC",
-   "ecosystem": "npm"
-  },
-  {
    "name": "glob",
-   "version": "7.2.3",
-   "licence": "ISC",
+   "version": "14.0.7",
+   "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },
   {
@@ -1059,12 +1059,6 @@
    "name": "immediate",
    "version": "3.0.6",
    "licence": "MIT",
-   "ecosystem": "npm"
-  },
-  {
-   "name": "inflight",
-   "version": "1.0.6",
-   "licence": "ISC",
    "ecosystem": "npm"
   },
   {
@@ -1193,6 +1187,12 @@
    "ecosystem": "npm"
   },
   {
+   "name": "lru-cache",
+   "version": "11.5.4",
+   "licence": "BlueOak-1.0.0",
+   "ecosystem": "npm"
+  },
+  {
    "name": "minimalistic-assert",
    "version": "1.0.1",
    "licence": "ISC",
@@ -1200,14 +1200,20 @@
   },
   {
    "name": "minimatch",
-   "version": "3.1.5",
-   "licence": "ISC",
+   "version": "11.0.10",
+   "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },
   {
    "name": "minimatch",
    "version": "5.1.9",
    "licence": "ISC",
+   "ecosystem": "npm"
+  },
+  {
+   "name": "minipass",
+   "version": "7.1.3",
+   "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },
   {
@@ -1247,9 +1253,9 @@
    "ecosystem": "npm"
   },
   {
-   "name": "path-is-absolute",
-   "version": "1.0.1",
-   "licence": "MIT",
+   "name": "path-scurry",
+   "version": "3.0.3",
+   "licence": "BlueOak-1.0.0",
    "ecosystem": "npm"
   },
   {
