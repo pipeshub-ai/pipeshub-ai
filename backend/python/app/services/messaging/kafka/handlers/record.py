@@ -1771,7 +1771,8 @@ class RecordEventHandler(BaseEventService):
 
     async def _parked_while_off_on_manual(self, record: dict) -> bool:
         """Whether a record parked while its connector was off belongs to a connector with manual indexing on. Unknown
-        is not "auto": the stranded sweep sends the record again once the mode reads."""
+        is not "auto" while the stranded sweep can send the record again once the mode reads; with the sweep off nothing
+        would (the turn-on re-queue marks the record QUEUED after it publishes), so it is indexed as before."""
         connector_id = gating_connector_id(record)
         if (
             record.get("reason") != CONNECTOR_OFF or connector_id is None
@@ -1781,8 +1782,12 @@ class RecordEventHandler(BaseEventService):
         try:
             return await manual_indexing_on(self.config_service, connector_id)
         except Exception as e:
-            self.logger.warning("Could not read the indexing mode of connector %s: %s", connector_id, e)
-            return True
+            hold = messaging_env.stranded_record_republish_after_seconds > 0
+            self.logger.warning(
+                "Could not read the indexing mode of connector %s (%s): %s",
+                connector_id, "left for the stranded sweep" if hold else "indexing the record", e,
+            )
+            return hold
 
     async def _trigger_next_queued_duplicate(
         self, record_id: str, virtual_record_id, *, fail_copies_on_error: bool = True,

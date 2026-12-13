@@ -3117,6 +3117,17 @@ class TestConnectorActiveCheck:
         on_event.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_a_record_parked_while_off_is_indexed_on_an_unreadable_mode_when_the_stranded_sweep_is_off(self) -> None:
+        # Nothing would send it again: the turn-on re-queue marks it QUEUED after it publishes.
+        with patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=0):
+            on_event = await self._run_on_active_connector(
+                {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF},
+                RuntimeError("config store down"),
+            )
+        on_event.assert_called_once()
+
+    @pytest.mark.asyncio
     async def test_connector_active_proceeds_normally(self):
         handler = _make_handler()
         gp = handler.event_processor.graph_provider
