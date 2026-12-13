@@ -151,7 +151,7 @@ the bare name is no longer allowed; digest and binary pins still hold:
 | Gemini CLI | `pxh-gemini-tools:0.63.0-ph7` |
 | Goose | `pxh-goose-tools:1.57.0-ph7` |
 | Qwen Code | `pxh-qwen-tools:0.26.5-ph7` |
-| DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-ph7` |
+| DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-l2-ph7` |
 
 Claude Code has one row per version this release accepts; you need the image of only the one your admin's
 `claude` binary is, and new conversations use the newest one present.

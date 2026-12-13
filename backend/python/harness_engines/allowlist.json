@@ -127,11 +127,11 @@
       "version": "0.2.2-rc.1",
       "name": "DeepSeek Harness",
       "binaryDigest": "sha256:b6640801a5a65aae9f53ca21bcce3b2ea28bd9e9554c939c1ff7c4448d91fa18",
-      "image": "pxh-dsh-tools:0.2.2-rc.1-ph7",
+      "image": "pxh-dsh-tools:0.2.2-rc.1-l2-ph7",
       "variants": {
-        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image.",
-        "engine": "pxh-dsh:0.2.2-rc.1",
-        "tools": "pxh-dsh-tools:0.2.2-rc.1-ph7"
+        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image. The -l2 in the tags is the dependency lock's revision: change it whenever asset.lock changes, so a host never runs an image built from an earlier lock under the same tag.",
+        "engine": "pxh-dsh:0.2.2-rc.1-l2",
+        "tools": "pxh-dsh-tools:0.2.2-rc.1-l2-ph7"
       },
       "asset": {
         "name": "dsh-0.2.2-rc.1.tgz",

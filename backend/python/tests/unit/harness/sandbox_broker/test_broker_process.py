@@ -235,7 +235,7 @@ def test_br4_the_broker_allows_the_legacy_image_and_every_pinned_engine_image() 
             "pxh-gemini-tools:0.63.0-ph7",
             "pxh-goose-tools:1.57.0-ph7",
             "pxh-qwen-tools:0.26.5-ph7",
-            "pxh-dsh-tools:0.2.2-rc.1-ph7",
+            "pxh-dsh-tools:0.2.2-rc.1-l2-ph7",
         }
     )
     policy = HardeningPolicy(user="1000:1000", allowed_networks=frozenset(), volume_allowed=lambda _: False, allowed_images=images)
