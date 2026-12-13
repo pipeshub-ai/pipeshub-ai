@@ -2003,15 +2003,19 @@ class DataSourceEntitiesProcessor:
             await notify_connector_permissions_changed(connector_id, org_id or self.org_id or None)
 
     @contextlib.asynccontextmanager
-    async def _drop_access_after(self, connector_ids: set[str]) -> AsyncIterator[None]:
+    async def _drop_access_after(self, connector_ids: set[str], org_id: str | None = None) -> AsyncIterator[None]:
         """Drop ``connector_ids`` once the transaction inside this has ended,
         even when it raised. On Neo4j without explicit transactions an edge
         delete commits on its own, so a write that failed after it has already
-        taken the access away, and the retry finds no edge left to report."""
+        taken the access away, and the retry finds no edge left to report.
+        ``org_id``: as for ``_access_changed``."""
         try:
             yield
         finally:
-            await self._access_changed(connector_ids)
+            if org_id is None:
+                await self._access_changed(connector_ids)
+            else:
+                await self._access_changed(connector_ids, org_id)
 
     async def set_access_limit(self, connector_id: str, limit: AccessLimit) -> None:
         """Limit who reaches this connector to ``limit``, whatever links exist.
@@ -3341,6 +3345,72 @@ class DataSourceEntitiesProcessor:
             return (person_id, CollectionNames.PEOPLE.value)
 
         return None
+
+    @retry_on_deadlock()
+    async def add_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+        """Add direct grants to a stored record and keep every grant it has. Its group, inherit edge and access rule
+        are left as they are: for a caller that knows some grants are missing but cannot name every stored one, so a
+        rewrite (``on_updated_record_permissions``) would drop those. Principals resolve as in every grant write.
+        Raises on failure, so the caller can try again. The access cache is dropped even when the write fails after
+        a grant (see ``_drop_access_after``): the next run finds that grant stored and adds nothing."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
+        if not permissions or await self.skips_permission_writes(record.connector_id):
+            return
+        widened_connectors: set[str] = set()
+        try:
+            async with self._drop_access_after(widened_connectors, record.org_id), self._sync_transaction() as tx_store:
+                if _owned_elsewhere(
+                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
+                ):
+                    self.logger.error(
+                        "Not adding permissions to record %s: it is a record of another connector or org", record.id,
+                    )
+                    return
+                widened_connectors.add(record.connector_id)
+                await self._handle_record_permissions(record, permissions, tx_store, replace=False)
+        except Exception as e:
+            # The class only: a driver's error text can quote the stored values.
+            self._log_failure(f"Failed to add permissions to record {record.id}: {type(e).__name__}", e)
+            raise
+
+    @retry_on_deadlock()
+    async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
+        """Delete the direct grants into a stored record from the given principals (``<collection>/<key>`` of a user,
+        group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
+        stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
+        and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
+        if not principals or await self.skips_permission_writes(record.connector_id):
+            return
+        named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}
+        edges = [
+            {"from_id": key, "from_collection": collection, "to_id": record.id,
+             "to_collection": CollectionNames.RECORDS.value}
+            for collection, _, key in (principal.partition("/") for principal in principals)
+            if collection in named and key
+        ]
+        if not edges:
+            return
+        narrowed_connectors: set[str] = set()
+        try:
+            async with self._drop_access_after(narrowed_connectors, record.org_id), self._sync_transaction() as tx_store:
+                if _owned_elsewhere(
+                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
+                ):
+                    self.logger.error(
+                        "Not removing permissions from record %s: it is a record of another connector or org", record.id,
+                    )
+                    return
+                narrowed_connectors.add(record.connector_id)
+                await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value)
+        except Exception as e:
+            # The class only: a driver's error text can quote the stored values.
+            self._log_failure(f"Failed to remove permissions from record {record.id}: {type(e).__name__}", e)
+            raise
 
     @retry_on_deadlock()
     async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:

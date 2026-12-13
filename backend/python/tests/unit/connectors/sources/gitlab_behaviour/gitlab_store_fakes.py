@@ -32,6 +32,11 @@ def principal(permission: Permission) -> str:
     return f"group:{permission.external_id}"
 
 
+def user_key(email: str) -> str:
+    """The graph key of the PipesHub user with this address: never their user id."""
+    return f"key-{email.lower()}"
+
+
 class FakeRecordsDb:
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
@@ -62,17 +67,110 @@ class FakeRecordsDb:
         # Record types whose graph read fails, and whether the full sync in progress noted a gap.
         self.fail_type_reads: set[str] = set()
         self.full_sync_gap = False
+        # One USER_APP_RELATION per PipesHub user (by address), its source id overwritten by a later link.
+        self.links: dict[str, str] = {}
+        # (user key, source id) of each withdrawn user per call, and whether the call dropped their grants.
+        self.withdrawals: list[tuple[list[tuple[str, str]], bool]] = []
+        self.fail_link_reads = False
+        self.fail_withdrawals = 0
+        # Re-judged tickets written through on_updated_record_permissions, and the principal reads the diff made.
+        self.permission_rewrites: list[str] = []
+        self.permission_adds: list[str] = []
+        self.permission_removals: list[str] = []
+        self.resolve_calls: list[dict[str, Any]] = []
+        # Addresses a lookup that creates nothing does not reach: a user node that names no org.
+        self.unreachable_addresses: set[str] = set()
+        self.unlicensed = False
+        self.fail_identity_reads = False
 
     # ------------------------------------------------------------------ reads
 
     async def get_user_by_user_id(self, user_id: str, **_: object) -> SimpleNamespace | None:
+        if self.fail_identity_reads:
+            raise ConnectionError("graph unavailable")
         email = self.creators.get(user_id)
-        return SimpleNamespace(id=user_id, email=email) if email else None
+        return SimpleNamespace(id=user_key(email), user_id=user_id, email=email) if email else None
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict[str, Any]:
         """No instance here records authenticatedBy, so the creator authenticated it."""
+        if self.fail_identity_reads:
+            raise ConnectionError("graph unavailable")
         email = self.creators.get(created_by or "")
-        return {"_key": created_by, "email": email} if email else {}
+        return {"_key": user_key(email), "userId": created_by, "email": email} if email else {}
+
+    async def get_app_user_links(self, connector_id: str) -> list[SimpleNamespace]:
+        if self.fail_link_reads:
+            raise ConnectionError("graph unavailable")
+        return [SimpleNamespace(id=user_key(email), source_user_id=sid, email=email) for email, sid in self.links.items()]
+
+    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
+        if await self.skips_permission_writes(connector_id):
+            return
+        if self.fail_withdrawals:
+            self.fail_withdrawals -= 1
+            raise ConnectionError("graph unavailable")
+        self.withdrawals.append(([(u.id, u.source_user_id) for u in users], drop_grants))
+        for u in users:
+            email = next((e for e in self.links if user_key(e) == u.id), None)
+            if email is None:
+                continue
+            del self.links[email]
+            for sid in [sid for sid, a in self.app_users.items() if a.email.lower() == email]:
+                del self.app_users[sid]
+            if drop_grants:
+                for store in (self.record_permissions, self.record_group_permissions):
+                    for key, permissions in store.items():
+                        store[key] = [p for p in permissions if not (
+                            p.entity_type == EntityType.USER and str(p.email).lower() == email)]
+
+    def withdrawn_ids(self, *, drop_grants: bool | None = None) -> list[str]:
+        """The source ids every withdrawal so far named, in order."""
+        return [sid for users, dropped in self.withdrawals for _, sid in users
+                if drop_grants is None or dropped == drop_grants]
+
+    def can_read(self, email: str, external_record_id: str) -> bool:
+        """A grant reaches a PipesHub user only through their link to the connector."""
+        return email in self.links and email in self.access(external_record_id)
+
+    async def _resolve_principal(
+        self, email: str, tx_store: object, create_if_missing: bool = True,
+        *, account: tuple[str | None, str | None] | None = None,
+    ) -> tuple[str, str] | None:
+        self.resolve_calls.append({"email": email, "create_if_missing": create_if_missing, "account": account})
+        if not create_if_missing and email.lower() in self.unreachable_addresses:
+            return None
+        return user_key(email), "users"
+
+    async def get_typed_records_by_ids(self, record_ids: list[str], **_: object) -> dict[str, Record]:
+        return {r.id: r for r in self.records.values() if r.id in set(record_ids)}
+
+    async def add_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+        if await self.skips_permission_writes(record.connector_id):
+            return
+        self.permission_adds.append(record.external_record_id)
+        stored = self.record_permissions.setdefault(record.external_record_id, [])
+        held = {principal(p) for p in stored}
+        stored.extend(p for p in permissions if principal(p) not in held)
+
+    async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
+        if await self.skips_permission_writes(record.connector_id):
+            return
+        self.permission_removals.append(record.external_record_id)
+
+        def node(p: Permission) -> str:
+            if p.entity_type == EntityType.USER:
+                return f"users/{user_key(str(p.email))}"
+            group = self.user_groups.get(str(p.external_id))
+            return f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"
+
+        key = record.external_record_id
+        self.record_permissions[key] = [p for p in self.record_permissions.get(key, []) if node(p) not in principals]
+
+    async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+        if await self.skips_permission_writes(record.connector_id):
+            return
+        self.permission_rewrites.append(record.external_record_id)
+        self.record_permissions[record.external_record_id] = list(permissions)
 
     async def link_authenticator_to_source_user(
         self, connector_id: str, created_by: str | None, email: str | None, source_user_id: str | None,
@@ -151,7 +249,7 @@ class FakeRecordsDb:
         return bool(stored)
 
     async def skips_permission_writes(self, connector_id: str | None) -> bool:
-        return False  # licensed
+        return self.unlicensed
 
     # ------------------------------------------------------------------ writes
 
@@ -170,7 +268,7 @@ class FakeRecordsDb:
                 if record.source_updated_at is None:
                     record.source_updated_at = existing.source_updated_at
             self.records[record.external_record_id] = record
-            self.record_permissions[record.external_record_id] = list(permissions or [])
+            self._write_permissions(record, permissions or [], existing is not None)
             self._saw("records", record.external_record_id)
             self._saw("recordGroups", record.external_record_group_id)
             if record.parent_external_record_id in self.records:
@@ -192,6 +290,7 @@ class FakeRecordsDb:
     async def on_new_app_users(self, users: list[AppUser]) -> None:
         for user in users:
             self.app_users[user.source_user_id] = user
+            self.links[user.email.lower()] = user.source_user_id
 
     async def on_new_user_groups(self, groups: list[tuple[AppUserGroup, list[Any]]]) -> None:
         for group, _members in groups:
@@ -219,7 +318,17 @@ class FakeRecordsDb:
         self._saw("records", record.external_record_id)
         self.records[record.external_record_id] = record
         if permissions is not None:
-            self.record_permissions[record.external_record_id] = list(permissions)
+            self._write_permissions(record, permissions, True)
+
+    def _write_permissions(self, record: Record, permissions: list[Permission], existing: bool) -> None:
+        """A record that only adds keeps its stored grants (the processor's ``adds_permissions``); any other write
+        replaces them."""
+        key = record.external_record_id
+        if existing and getattr(record, "adds_permissions", False) and not getattr(record, "rewrite_permissions", False):
+            stored = list(self.record_permissions.get(key, []))
+            self.record_permissions[key] = stored + [p for p in permissions if p not in stored]
+        else:
+            self.record_permissions[key] = list(permissions)
 
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync or self.full_sync_seen is not None
@@ -347,7 +456,8 @@ class FakeCheckpointStore:
 
     async def update_sync_point(self, key: str, data: dict[str, Any], **_: object) -> None:
         self.writes.append((key, dict(data)))
-        self.points[key] = {**self.points.get(key, {}), **data}
+        # Fields merge into the stored point and None removes one, as on every store.
+        self.points[key] = {k: v for k, v in {**self.points.get(key, {}), **data}.items() if v is not None}
 
     async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
         """Compare-and-set as the stores do it: nothing is written for a missing point or a field that differs
@@ -381,6 +491,8 @@ class FakeDataStore:
 
     def __init__(self, db: FakeRecordsDb) -> None:
         self.db = db
+        self.fail_reads = False
+        self.edge_reads = 0
 
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncIterator[FakeDataStore]:
@@ -395,6 +507,8 @@ class FakeDataStore:
         *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         """Every stored node matching all the filters, as the graph stores answer them."""
+        if self.fail_reads:
+            raise ConnectionError("graph unavailable")
         if collection == "recordGroups":
             nodes = [{"id": g.id, "connectorId": g.connector_id, "externalGroupId": g.external_group_id,
                       "name": g.name} for g in self.db.record_groups.values()]
@@ -410,6 +524,43 @@ class FakeDataStore:
             # `_key` is the node's id, as both graph stores answer it.
             found = [{f: n.get("id" if f == "_key" else f) for f in return_fields} for n in found]
         return found
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field: str, values: list, return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Ticket documents by key: the author and assignee ids the issue write stored."""
+        assert collection == "tickets" and field == "_key"
+        wanted = set(values)
+        return [{"_key": r.id, "reporter_source_id": getattr(r, "reporter_source_id", None),
+                 "assignee_source_id": list(getattr(r, "assignee_source_id", None) or [])}
+                for r in self.db.records.values() if r.id in wanted]
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+        """A record's own permission edges, their ends named as Neo4j names them (no ``_from``)."""
+        assert edge_collection == "permission"
+        if self.fail_reads:
+            raise ConnectionError("graph unavailable")
+        self.edge_reads += 1
+        record = self.db.record_by_id(node_id.split("/", 1)[1])
+        edges = []
+        for p in self.db.record_permissions.get(record.external_record_id, []) if record else []:
+            if p.entity_type == EntityType.USER:
+                source = f"users/{user_key(str(p.email))}"
+            elif p.entity_type == EntityType.GROUP:
+                group = self.db.user_groups.get(str(p.external_id))
+                source = f"groups/{group.id}" if group else f"groups/missing-{p.external_id}"
+            else:
+                source = f"organizations/{self.db.org_id}"
+            collection, key = source.split("/", 1)
+            edges.append({"from_collection": collection, "from_id": key, "to_collection": "records",
+                          "to_id": node_id.split("/", 1)[1], "role": p.type.value, "type": p.entity_type.value})
+        return edges
+
+    async def get_user_group_by_external_id(
+        self, connector_id: str, external_id: str, **_: object,
+    ) -> AppUserGroup | None:
+        return self.db.user_groups.get(external_id)
 
     async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> dict[str, Any] | None:
         r = self.db.record_by_id(key)
@@ -434,8 +585,15 @@ class FakeConfigService:
 
     def __init__(self, configs: dict[str, dict[str, Any]]) -> None:
         self.configs = configs
+        self.fail_lists = False
+        self.fail_paths: set[str] = set()
+        # How many compare-and-sets lose to another writer, who writes ``rival`` (by key) first.
+        self.lose_cas = 0
+        self.rival: dict[str, Any] = {}
 
     async def get_config(self, path: str, *_: object, **__: object) -> dict[str, Any] | None:
+        if path in self.fail_paths:
+            raise ConnectionError("config store unavailable")
         config = self.configs.get(path)
         return copy.deepcopy(config)
 
@@ -446,7 +604,25 @@ class FakeConfigService:
         return True
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
+        if self.fail_lists:
+            raise ConnectionError("config store unavailable")
         return [k for k in self.configs if k.startswith(directory)]
+
+    async def set_config(self, path: str, value: Any, **_: object) -> bool:  # noqa: ANN401
+        self.configs[path] = copy.deepcopy(value)
+        return True
+
+    async def compare_and_set_config(self, path: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        if path in self.fail_paths:
+            raise ConnectionError("config store unavailable")
+        if self.lose_cas:
+            self.lose_cas -= 1
+            self.configs[path] = copy.deepcopy(self.rival.get(path, self.configs.get(path)))
+            return False
+        if self.configs.get(path) != expected:
+            return False
+        self.configs[path] = copy.deepcopy(new)
+        return True
 
 
 class FakeTokenRefresher:

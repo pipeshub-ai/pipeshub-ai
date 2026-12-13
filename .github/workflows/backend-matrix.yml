@@ -222,6 +222,9 @@ on:
       # (tests/integration/gitlab_simulated): any change to the connector or its clients.
       - 'backend/python/tests/integration/gitlab_simulated/**'
       - 'backend/python/app/connectors/sources/gitlab/**'
+      # Its check of stored confidential issues, also on each graph store
+      # (tests/integration/graph_db/test_gitlab_confidential_rejudge_real_backends.py).
+      - 'backend/python/app/ee/permission_sync/gitlab.py'
       - 'backend/python/app/connectors/sources/gitlab_personal/**'
       - 'backend/python/app/sources/external/gitlab/**'
       - 'backend/python/app/sources/client/gitlab/**'
