@@ -331,7 +331,7 @@ describe('R51-COMPAT: a refresh that keeps its token', () => {
 
 
 // A refresh token reaches the rotation service only after the refresh route verified it. These cases run that whole
-// path: a token signed with the scoped key itself starts no session, and one that names a session needs it to be live.
+// path: a token signed with the scoped key starts no session and renews none, whatever session it names.
 describe('a refresh token signed with the scoped key', () => {
   const secret = 'scoped-secret-for-the-refresh-path-tests';
   let store: InMemorySessionFamilies;
@@ -384,15 +384,16 @@ describe('a refresh token signed with the scoped key', () => {
     });
   }
 
-  it('still refreshes and rotates when its session is live', async () => {
+  it('is refused even when its session is live, and the session is left as it was', async () => {
     const started = await sessions.start('u1', 'o1');
     const { sid, jti, sst } = claimsOf(started.refreshToken);
     const raw = rawToken({ sid, jti, sst });
-    const rotated = await refresh(raw, true);
-    expect(rotated.outcome).to.equal('rotated');
-    // the replacement carries the derived key, which a service holding only the scoped secret cannot sign with
-    expect(() => jwt.verify(rotated.refreshToken, secret)).to.throw('invalid signature');
-    expect((await refresh(rotated.refreshToken, true)).outcome).to.equal('rotated');
+    for (const rotating of [true, false]) {
+      expect(await refusal(() => refresh(raw, rotating))).to.be.instanceOf(UnauthorizedError);
+    }
+    expect(await store.get('o1', sid as string)).to.include({ currentTokenId: jti, previousTokenId: null, revokedAt: null });
+    // the token the sign-in issued is signed with the user-action key and still rotates
+    expect((await refresh(started.refreshToken, true)).outcome).to.equal('rotated');
   });
 
   it('ends the family when the replaced token comes back, as ever', async () => {

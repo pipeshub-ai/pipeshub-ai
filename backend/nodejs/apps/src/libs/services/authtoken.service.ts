@@ -3,7 +3,7 @@ import { injectable } from 'inversify';
 import { createPublicKey, createSecretKey, KeyObject } from 'node:crypto';
 import { UnauthorizedError } from '../errors/http.errors';
 import { withCause } from '../errors/base.error';
-import { isUserActionScope, TokenScopes } from '../enums/token-scopes.enum';
+import { isUserActionScope } from '../enums/token-scopes.enum';
 import { deriveUserActionSecret } from '../utils/jwtKeys';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { Request } from 'express';
@@ -73,15 +73,6 @@ function isSignatureMismatch(error: unknown): boolean {
   );
 }
 
-function isSessionBound(claims: TokenPayload): boolean {
-  return (
-    typeof claims.sid === 'string' &&
-    claims.sid !== '' &&
-    typeof claims.jti === 'string' &&
-    claims.jti !== ''
-  );
-}
-
 @injectable()
 export class AuthTokenService {
   private readonly jwtSecret: string;
@@ -134,11 +125,6 @@ export class AuthTokenService {
     scope: string,
     audience?: string,
   ): Promise<TokenPayload> {
-    if (scope === TokenScopes.TOKEN_REFRESH) {
-      return settled(() =>
-        this.withScope(this.verifyRefreshToken(token, audience), scope),
-      );
-    }
     // A user-action scope verifies only with the user-action key; any other
     // scope verifies with the scoped key.
     const keys = isUserActionScope(scope)
@@ -150,38 +136,6 @@ export class AuthTokenService {
         scope,
       ),
     );
-  }
-
-  /**
-   * A refresh token verifies with the user-action key. One signed with the
-   * scoped key is a token issued before the key split, and only a session-bound
-   * one (it names its family with `sid` and `jti`) is still honoured: the
-   * rotation service then requires that family to be live. A session-less token
-   * signed with the scoped key is refused. Remove the fallback once the longest
-   * of those has expired everywhere (REFRESH_TOKEN_EXPIRY, 30d by default).
-   */
-  private verifyRefreshToken(token: string, audience?: string): TokenPayload {
-    try {
-      return this.verifyWithKeys(
-        token,
-        [this.userActionVerificationKey],
-        this.scopedJwtAlgorithms,
-        audience,
-      );
-    } catch (error) {
-      const cause = (error as { cause?: unknown }).cause;
-      if (!isSignatureMismatch(cause)) throw error;
-    }
-    const decoded = this.verifyWithKeys(
-      token,
-      [this.scopedJwtVerificationKey],
-      this.scopedJwtAlgorithms,
-      audience,
-    );
-    if (!isSessionBound(decoded)) {
-      throw new UnauthorizedError('Invalid token');
-    }
-    return decoded;
   }
 
   /**

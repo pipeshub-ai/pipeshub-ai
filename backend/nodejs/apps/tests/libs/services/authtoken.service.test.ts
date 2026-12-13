@@ -318,7 +318,7 @@ describe('AuthTokenService', () => {
       }
     });
 
-    it('should reject a raw-key token of every user-action scope except a session-bound refresh', async () => {
+    it('should reject a raw-key token of every user-action scope', async () => {
       for (const scope of USER_ACTION_TOKEN_SCOPES) {
         const token = jwt.sign({ userId: 'user1', scopes: [scope] }, scopedJwtSecret, {
           expiresIn: '1h',
@@ -346,7 +346,7 @@ describe('AuthTokenService', () => {
       await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
     });
 
-    it('should reject a raw-key refresh token that names only half a session', async () => {
+    it('should reject a raw-key refresh token that names half a session', async () => {
       for (const half of [{ sid: 's1' }, { jti: 't1' }, { sid: '', jti: 't1' }, { sid: 's1', jti: 1 }]) {
         const token = service.generateScopedToken({
           userId: 'user1',
@@ -357,15 +357,14 @@ describe('AuthTokenService', () => {
       }
     });
 
-    it('should leave a raw-key refresh token that names its session to the family check', async () => {
+    it('should reject a raw-key refresh token even when it names a session', async () => {
       const token = service.generateScopedToken({
         userId: 'user1',
         scopes: [TokenScopes.TOKEN_REFRESH],
         sid: 's1',
         jti: 't1',
       });
-      const decoded = await service.verifyScopedToken(token, TokenScopes.TOKEN_REFRESH);
-      expect(decoded).to.include({ sid: 's1', jti: 't1' });
+      await expectRejected(token, TokenScopes.TOKEN_REFRESH, 'Invalid token');
     });
 
     it('should still accept a derived-key refresh token that names no session', async () => {
@@ -424,14 +423,14 @@ describe('AuthTokenService', () => {
       }
     });
 
-    it('should give the expiry, not the signature mismatch, as the cause for an expired legacy token', async () => {
+    it('should give the signature mismatch as the cause for an expired raw-key refresh token', async () => {
       const token = service.generateScopedToken(
         { userId: 'user1', scopes: [TokenScopes.TOKEN_REFRESH], sid: 's1', jti: 't1' },
         '-1s',
       );
       const error = await rejection(token);
       expect(error).to.be.instanceOf(UnauthorizedError);
-      expect(error.cause).to.be.instanceOf(jwt.TokenExpiredError);
+      expect((error.cause as Error).message).to.equal('invalid signature');
     });
   });
 
