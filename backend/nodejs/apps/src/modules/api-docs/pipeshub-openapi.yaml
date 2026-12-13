@@ -46118,7 +46118,11 @@ paths:
 
         - Maximum file size: 2MB
         - Must be an organization admin
-        - SVG files are validated — script tags, event handlers, javascript: protocols, and embedded iframes are rejected
+        - SVG files are read as XML, in UTF-8 only, and rejected when they contain a script element (in any namespace),
+          an event handler, a javascript: link (also when spelled with character or entity references or with whitespace
+          inside the scheme), a data: URL in a URL attribute or in CSS other than a PNG, JPEG, GIF or WebP image, an
+          iframe, object, embed or foreignObject element, a processing instruction other than the XML declaration (such
+          as xml-stylesheet), or a DTD that could change them
 
       operationId: uploadOrganizationLogo
       security:
@@ -46167,7 +46171,20 @@ paths:
             - The file is sent under a field other than `file`
             - File type not allowed (must be PNG, JPEG, WebP, GIF, or SVG)
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
-            - SVG contains dangerous content (script tags, event handlers, javascript: protocols, iframe/object/embed tags)
+            - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
+              only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
+              handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
+              than the XML declaration (such as xml-stylesheet).
+              It is also refused for a javascript: link or a data: URL other than a PNG, JPEG, GIF or WebP image. These
+              are found however they are encoded, in any attribute except text ones (id, class, title, alt, lang, role,
+              aria-*), and in CSS strings and url() of style elements and attributes, with comments, escapes and line
+              continuations resolved. Entity declarations are refused when they are parameter or external entities,
+              have a name outside ASCII letters, digits, `_`, `.`, `:` and `-`, build on other entities, or hold
+              markup, and so is an ATTLIST declaration. Also refused: entities that expand past 2,000,000 characters,
+              a file that is not UTF-8, a file over 1,000,000 UTF-16 code units (a character outside the Basic
+              Multilingual Plane, such as most emoji, counts as two), and a file that is not well-formed (an unclosed
+              comment, CDATA section, tag or element, an end tag that does not match, more than one root element, or
+              an unquoted attribute value).
 
             The upload is checked before the admin check, so a non-admin also gets this 400 for a bad upload.
 
