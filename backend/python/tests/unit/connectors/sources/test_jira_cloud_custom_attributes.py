@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -43,7 +45,13 @@ def _connector(response: MagicMock) -> object:
     async def delete_config(key: str) -> bool:
         return saved.pop(key, None) is not None
 
+    async def update_config(key: str, mutate: Callable[[object], object], *_: object, **__: object) -> bool:
+        updated = mutate(saved.get(key))
+        saved[key] = await updated if inspect.isawaitable(updated) else updated
+        return True
+
     connector.config_service.set_config = set_config
+    connector.config_service.update_config = update_config
     connector.config_service.delete_config = delete_config
     connector.config_service.list_keys_in_directory = list_keys_in_directory
     connector.config_service.get_config = get_config
@@ -111,6 +119,7 @@ async def test_a_field_list_that_cannot_be_read_or_saved_leaves_the_sync_without
         connector.data_source.get_fields = AsyncMock(side_effect=ConnectionError("down"))
     if failure == "not_saved":
         connector.config_service.set_config = AsyncMock(return_value=False)
+        connector.config_service.update_config = AsyncMock(return_value=False)
     connector._attribute_fields = {"stale": object()}
     await connector._load_attribute_fields()
     assert connector._attribute_fields == {}
