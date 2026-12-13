@@ -34,16 +34,20 @@ class _Capture(logging.Handler):
 
 @pytest.fixture
 def log_lines() -> Iterator[list[str]]:
-    """Every line the module logs, debug included. App loggers do not propagate, so caplog would miss them."""
+    """Every line the query tool and the SQL clients log, debug included. App loggers do not propagate, so
+    caplog would miss them."""
     handler = _Capture()
-    old_level = execute_query.logger.level
-    execute_query.logger.addHandler(handler)
-    execute_query.logger.setLevel(logging.DEBUG)
+    loggers = [execute_query.logger, mariadb_module.logger, postgres_module.logger]
+    old_levels = [log.level for log in loggers]
+    for log in loggers:
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
     try:
         yield handler.lines
     finally:
-        execute_query.logger.removeHandler(handler)
-        execute_query.logger.setLevel(old_level)
+        for log, level in zip(loggers, old_levels):
+            log.removeHandler(handler)
+            log.setLevel(level)
 
 
 class _PostgresClient:
@@ -120,6 +124,23 @@ async def test_query_text_and_rows_stay_out_of_the_logs(
     assert "sha256=" in logged
     assert f"connector_id={CONNECTOR_ID}" in logged
     assert f"row_count={len(rows)}" in logged
+
+
+async def test_mariadb_client_logs_no_query_text(log_lines: list[str]) -> None:
+    """The real client, not a stand-in: its own debug line about the statement holds no query text."""
+    client = object.__new__(mariadb_module.MariaDBClient)
+    client._pool = None
+
+    async def connect() -> None:
+        pass
+
+    client.connect = connect  # the pool stays unset, so the call stops right after logging
+    with pytest.raises(RuntimeError, match="pool not initialized"):
+        await client.execute_query_raw(QUERY)
+
+    assert any("execute_query_raw" in line for line in log_lines), "expected the client to log the call"
+    leaked = [line for line in log_lines if MARKER in line]
+    assert not leaked, f"query text reached the MariaDB client's logs: {leaked}"
 
 
 def test_query_log_ref_is_stable_and_holds_no_text() -> None:
