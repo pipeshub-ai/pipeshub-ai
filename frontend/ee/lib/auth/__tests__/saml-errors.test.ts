@@ -25,6 +25,7 @@ describe('getSamlErrorDescription', () => {
       'Sign-in could not be completed. Please start again from the login page',
     );
     expect(getSamlErrorDescription('response_unsigned')).toContain('turn on response signing');
+    expect(getSamlErrorDescription('idp_initiated_unavailable')).toContain('Start from the sign-in page');
   });
 
   it('never shows text from the address: anything outside the fixed codes reads as unknown', () => {
