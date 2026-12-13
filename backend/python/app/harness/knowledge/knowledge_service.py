@@ -270,7 +270,12 @@ class KnowledgeService:
             people_clauses_or_answer,
         )
         from app.agents.actions.knowledge_graph.ops.search import execute_search
+        from app.agents.actions.knowledge_graph.ops.search_budget import limit_error
 
+        # Before the people lookup, whose own replies would otherwise answer a call with an invalid limit.
+        invalid_limit = limit_error(request.limit)
+        if invalid_limit is not None:
+            return invalid_limit
         state = self._state(call)
         people, answer = await people_clauses_or_answer(state, request.people)  # type: ignore[arg-type]
         if answer is not None:

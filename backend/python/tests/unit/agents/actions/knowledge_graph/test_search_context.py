@@ -83,7 +83,8 @@ def _state(**extra: Any) -> dict[str, Any]:  # noqa: ANN401
 
 
 async def _search(
-    state: dict[str, Any], records: dict[str, Any], units: list[dict[str, Any]], **patches: Any,  # noqa: ANN401
+    state: dict[str, Any], records: dict[str, Any], units: list[dict[str, Any]], limit: int | None = None,
+    **patches: Any,  # noqa: ANN401
 ) -> str | list[Any]:
     async def flatten(_results, _blob, _org, _mm, vr_map, *_a, **_kw) -> list[dict[str, Any]]:
         vr_map.update(records)
@@ -94,8 +95,8 @@ async def _search(
             patch(f"{_SEARCH}.BlobStorage"):
         if "cap" in patches:
             with patch(f"{_SEARCH}.DEFAULT_MAX_RESULT_CHARS", patches["cap"]):
-                return await execute_search(state, "annual fee")
-        return await execute_search(state, "annual fee")
+                return await execute_search(state, "annual fee", limit=limit)
+        return await execute_search(state, "annual fee", limit=limit)
 
 
 def _five_records() -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -263,6 +264,7 @@ class TestGrepHitOnARecordTheFitDrops:
     async def _search_with_grep(
         state: dict[str, Any], grep_hits: list[dict[str, Any]], records: dict[str, Any] | None = None,
         units: list[dict[str, Any]] | None = None, merged: list[dict[str, Any]] | None = None, cap: int = 3_000,
+        limit: int | None = None,
     ) -> str | list[Any]:
         if records is None:
             records, units = _five_records()
@@ -274,7 +276,7 @@ class TestGrepHitOnARecordTheFitDrops:
 
         with patch(f"{_SEARCH}.run_pattern_match_with_llm_grep", AsyncMock(return_value=grep_hits)), \
                 patch(f"{_SEARCH}.merge_pattern_match_results", side_effect=merge):
-            return await _search(state, records, units, cap=cap)
+            return await _search(state, records, units, limit=limit, cap=cap)
 
     @pytest.mark.asyncio
     async def test_the_dropped_record_is_named_and_can_be_fetched(self) -> None:
@@ -295,6 +297,20 @@ class TestGrepHitOnARecordTheFitDrops:
         delta = RetrievalContextLedger().take_delta(state)
         dropped = next(r for r in delta.records if r.virtualRecordId == "v4")
         assert dropped.blockIndices == []
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_limit_removed_is_not_named_by_its_grep_hit(self) -> None:
+        """The limit asked for the best records only: a lower-ranked one is not one the fit left out."""
+        state = _state(config_service=MagicMock(), include_retrieval_context=True)
+        grep = [{"virtual_record_id": "v4", "match_count": 3, "match_preview": "INV-4242 total"}]
+
+        result = await self._search_with_grep(state, grep, limit=1)
+
+        assert isinstance(result, str)
+        assert "v0 xxx" in result
+        assert "rec-v4" not in result and "INV-4242" not in result
+        assert "rec-v4" not in state["known_record_ids"]
+        assert "v4" not in state.get("retrieved_by", {})
 
     @pytest.mark.asyncio
     async def test_naming_many_dropped_records_still_fits_the_result(self) -> None:

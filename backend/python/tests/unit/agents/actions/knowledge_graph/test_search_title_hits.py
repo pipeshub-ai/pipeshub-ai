@@ -176,6 +176,23 @@ class TestContentAndTitleHits:
         assert "r2" not in (state.get("known_record_ids") or set())
 
 
+class TestALimit:
+    @pytest.mark.asyncio
+    async def test_records_by_name_fill_only_what_the_content_leaves(self) -> None:
+        matches = [_match(f"t{i}", f"Plan {i}") for i in range(5)]
+        result, _, _ = await _search(_found(), matches, limit=3)
+        assert CONTENT_TEXT in result
+        assert result.count("Record ID: t") == 2
+
+        result, _, _ = await _search(_found(), matches, limit=1)
+        assert CONTENT_TEXT in result and "Record ID: t" not in result
+
+    @pytest.mark.asyncio
+    async def test_records_by_name_alone_are_kept_to_the_limit(self) -> None:
+        result, _, _ = await _search(_empty(), [_match(f"t{i}", f"Plan {i}") for i in range(5)], limit=2)
+        assert result.count("Record ID: t") == 2
+
+
 class TestOnlyUnindexedRecordsMatch:
     @pytest.mark.asyncio
     async def test_it_is_not_an_empty_result(self) -> None:

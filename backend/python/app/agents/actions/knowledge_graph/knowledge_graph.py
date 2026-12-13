@@ -1090,8 +1090,18 @@ class KnowledgeGraph:
         response_format: str | None = None,
         people: list[dict[str, Any]] | None = None,
         limit: int | None = None,
+        maxItems: int | None = None,
     ) -> str | list[Part] | tuple[bool, str] | ToolOutput:
         """Semantic search, through the stateless knowledge service (C3.17) as the run's principal and scope."""
+        # Not advertised: models send ``maxItems`` as the record cap. Refused, the call searched nothing and the
+        # retry dropped the cap, so it is taken as ``limit``.
+        if maxItems is not None:
+            if limit is not None and limit != maxItems:
+                return _failed_if_error(json.dumps({
+                    "status": "error",
+                    "message": f"limit ({limit!r}) and maxItems ({maxItems!r}) disagree; send limit only.",
+                }))
+            limit = maxItems
         from app.harness.knowledge.knowledge_service import (
             KnowledgeCall,
             KnowledgeService,

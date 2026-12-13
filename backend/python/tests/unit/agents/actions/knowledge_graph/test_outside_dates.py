@@ -339,6 +339,15 @@ class TestADatedSearch:
         assert {"rec-release", "rec-retro", "rec-summary"} <= state["known_record_ids"]
 
     @pytest.mark.asyncio
+    async def test_a_limit_counts_the_records_outside_the_dates(self) -> None:
+        result = await _run(_state(_Index(_THE_WEEK)), **_DATES, limit=3)
+        assert "Doc standup" in result and "Doc chat" in result
+        assert "rec-release" in result and "rec-retro" not in result and "rec-summary" not in result
+
+        result = await _run(_state(_Index(_THE_WEEK)), **_DATES, limit=2)
+        assert "Also matching, but written outside your dates" not in result and "rec-release" not in result
+
+    @pytest.mark.asyncio
     async def test_the_extra_search_keeps_every_filter_but_the_dates(self) -> None:
         index = _Index(_THE_WEEK)
         state = _state(index, recordGroups=["g1"], **{STRICT_SCOPE_FILTER_KEY: True, "entityFilters": {"x": ["y"]}})

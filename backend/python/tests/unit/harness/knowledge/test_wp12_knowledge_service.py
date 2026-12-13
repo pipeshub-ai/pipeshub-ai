@@ -354,6 +354,22 @@ async def test_the_search_tool_offers_limit_and_shows_only_the_best_records() ->
 
     out_of_range = await _call(endpoint, SEARCH, query="launch plan", limit=0)
     assert "limit must be" in out_of_range.text, out_of_range.text
+    # Checked before the people lookup, whose own replies would answer first.
+    with_people = await _call(endpoint, SEARCH, query="launch plan", limit=0, people=[{"person": "nobody-at-all", "roles": ["author"]}])
+    assert "limit must be" in with_people.text, with_people.text
+
+
+async def test_the_search_tool_takes_max_items_as_its_limit() -> None:
+    endpoint, _ = _gateway(chat_state("alice", FakeRetrieval()))
+    (schema,) = [t for t in endpoint.granted_tools() if t.name == SEARCH]
+    assert "maxItems" not in schema.input_schema["properties"]  # type: ignore[operator]
+
+    best = await _call(endpoint, SEARCH, query="launch plan", maxItems=1)
+    assert not best.is_error, best.text
+    assert "ALPHA7319" in best.text and "SLACK4410" not in best.text and "KB5501" not in best.text, best.text
+    assert not (await _call(endpoint, SEARCH, query="launch plan", maxItems=1, limit=1)).is_error
+    disagree = await _call(endpoint, SEARCH, query="launch plan", maxItems=1, limit=2)
+    assert disagree.is_error and "disagree" in disagree.text, disagree.text
 
 
 # ---- KN-08 (C3.23): untrusted provenance and the session taint ----

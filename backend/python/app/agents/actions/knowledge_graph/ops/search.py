@@ -1001,7 +1001,7 @@ async def _execute_search(
                     + " by name.\n\n"
                 )
                 block, shown = render_title_block(
-                    unindexed, max_chars - len(head), get_record_id_shortener_if_enabled(state),
+                    unindexed[:limit], max_chars - len(head), get_record_id_shortener_if_enabled(state),
                 )
                 if shown:
                     _remember_by_name(shown)
@@ -1370,9 +1370,14 @@ async def _execute_search(
                 logger_instance.warning(
                     "Pattern match merge failed, continuing with semantic results only: %s", exc,
                 )
+        # What a limit leaves for the records named after the content: outside the dates, then by name.
+        room: int | None = None
         if limit is not None:
-            shown_records = len({unit.get("virtual_record_id") for unit in knowledge.ranked})
-            pm_record_entries = pm_record_entries[:max(0, limit - shown_records)]
+            kept = {unit.get("virtual_record_id") for unit in knowledge.ranked}
+            # A record the limit removed is not one the fit left out: its grep hit must not name it again.
+            loaded_grep_hits = [hit for hit in loaded_grep_hits if hit["virtual_record_id"] in kept]
+            pm_record_entries = pm_record_entries[:max(0, limit - len(kept))]
+            room = max(0, limit - len(kept) - len(pm_record_entries))
 
         # Grep hits can all be dropped by the merge (permissions, time range);
         # that is still an empty search and must answer like one.
@@ -1452,6 +1457,7 @@ async def _execute_search(
             entities_skipped=entities_skipped,
         )
         # Closes the result; a line at the top points there.
+        outside_dates = outside_dates[:room]
         outside_dates_text = _outside_dates_text()
         if outside_dates_text:
             entity_notes += outside_dates_pointer(len(outside_dates))
@@ -1571,6 +1577,8 @@ async def _execute_search(
             # not for a record the content already shows.
             _, content_record_ids = shown_ids(final_results, shown_records)
             by_name_only = [m for m in unindexed if m.record_id not in content_record_ids]
+            if room is not None:
+                by_name_only = by_name_only[:max(0, room - len(outside_dates))]
             block, shown_by_name = render_title_block(
                 by_name_only, result_max_chars - len(text) - len(outside_dates_text), record_id_shortener,
             )
