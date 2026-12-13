@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sys
 import threading
 import time
 import uuid
@@ -36,7 +37,8 @@ if TYPE_CHECKING:
 
     from app.services.messaging.config import StreamMessage
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
+# P2 watches its pods for 90 s, P3 sleeps 63 s and P4 32 s: past the repository's default 30 s, with margin to clean up.
+pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.timeout(300)]
 HOST = "127.0.0.1"
 PORT = 6389
 FAIR = FairSchedulerConfig(enabled=True, key_fields=("orgId", "connectorId"), max_buffered_messages=50, max_per_entity_messages=50)
@@ -62,17 +64,20 @@ class Probe(logging.Handler):
 
 
 @pytest.fixture(autouse=True)
-def _redis_endpoint(redis_available: tuple[str, int]) -> None:
-    global HOST, PORT
-    HOST, PORT = redis_available
+def _redis_endpoint(redis_available: tuple[str, int], monkeypatch: pytest.MonkeyPatch) -> None:
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "HOST", redis_available[0])
+    monkeypatch.setattr(module, "PORT", redis_available[1])
 
 
 @pytest.fixture
 async def redis_client() -> AsyncIterator[Redis]:
     client = Redis(host=HOST, port=PORT, decode_responses=True)
-    await asyncio.wait_for(client.ping(), timeout=5)  # fails, never skips
-    yield client
-    await client.aclose()
+    try:
+        await asyncio.wait_for(client.ping(), timeout=5)  # fails, never skips
+        yield client
+    finally:
+        await client.aclose()
 
 
 def _event(record_id: str, ext: str = "pdf") -> dict[str, str]:
@@ -146,10 +151,14 @@ def ids() -> tuple[str, str]:
 def probe() -> Probe:
     h = Probe()
     root = logging.getLogger("handback-it")
+    level = root.level
     root.addHandler(h)
     root.setLevel(logging.DEBUG)
-    yield h
-    root.removeHandler(h)
+    try:
+        yield h
+    finally:
+        root.removeHandler(h)
+        root.setLevel(level)
 
 
 async def _publish(redis_client: Redis, stream: str, group: str, n: int, prefix: str = "h") -> list[str]:
@@ -162,8 +171,8 @@ async def test_p1_an_idle_peer_takes_the_braked_pods_overflow(redis_client: Redi
     await _publish(redis_client, stream, group, 10)
     a = Worker("A", stream, group, heavy_limit=2, blocks=True)
     b = Worker("B", stream, group, heavy_limit=6, blocks=False)
-    await a.start()
     try:
+        await a.start()
         assert await _until(lambda: len(a.started) >= 2, 20), a.started
         await asyncio.sleep(1.0)
         await b.start()
@@ -196,16 +205,17 @@ async def test_p2_two_saturated_pods_do_not_ping_pong(redis_client: Redis, ids, 
     await _publish(redis_client, stream, group, 16)
     a = Worker("A", stream, group, heavy_limit=2, blocks=True)
     b = Worker("B", stream, group, heavy_limit=2, blocks=True)
-    await a.start()
-    await asyncio.sleep(0.5)
-    await b.start()
     ages: list[tuple[float, float, float]] = []
-    assert await _until(lambda: len(a.started) >= 2 and len(b.started) >= 2, 30), (a.started, b.started)
-    await asyncio.sleep(10)  # let the start-up hand-backs settle; from here both pods are saturated
-    handed_before = (probe.handed("handback-it.A"), probe.handed("handback-it.B"))
-    xlen_before = await redis_client.xlen(stream)
-    t0 = time.monotonic()
+    handed_before, xlen_before, handed, xlen = (0, 0), 0, (0, 0), 0
     try:
+        await a.start()
+        await asyncio.sleep(0.5)
+        await b.start()
+        assert await _until(lambda: len(a.started) >= 2 and len(b.started) >= 2, 30), (a.started, b.started)
+        await asyncio.sleep(10)  # let the start-up hand-backs settle; from here both pods are saturated
+        handed_before = (probe.handed("handback-it.A"), probe.handed("handback-it.B"))
+        xlen_before = await redis_client.xlen(stream)
+        t0 = time.monotonic()
         for _ in range(18):  # 90 s
             await asyncio.sleep(5)
             ages.append((round(time.monotonic() - t0), a.consumer.queue_age()["oldest_not_started_s"], b.consumer.queue_age()["oldest_not_started_s"]))
@@ -231,8 +241,8 @@ async def test_p3_a_single_pod_and_a_ghost_consumer_never_cause_a_shed(redis_cli
     stream, group = ids
     await _publish(redis_client, stream, group, 8)
     a = Worker("A", stream, group, heavy_limit=2, blocks=True)
-    await a.start()
     try:
+        await a.start()
         await asyncio.sleep(35)
         alone = probe.handed("handback-it.A")
         # A consumer of a pod that just went away (listed in XINFO CONSUMERS, idle below claim_min_idle_ms): no live peer exists.
@@ -259,8 +269,8 @@ async def test_p4_a_running_record_is_not_reported_as_queued(redis_client: Redis
     stream, group = ids
     await _publish(redis_client, stream, group, 1)
     a = Worker("A", stream, group, heavy_limit=2, blocks=True)
-    await a.start()
     try:
+        await a.start()
         assert await _until(lambda: len(a.started) == 1, 20)
         await asyncio.sleep(32)
         age = a.consumer.queue_age()

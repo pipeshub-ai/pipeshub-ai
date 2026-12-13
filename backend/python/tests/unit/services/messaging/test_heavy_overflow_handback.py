@@ -49,7 +49,7 @@ def _consumer(peers: bool = True, peer_free: int = 10) -> IndexingRedisStreamsCo
     consumer.running = True
     consumer.redis = AsyncMock()
     consumer.redis.xinfo_consumers.return_value = [{"name": "peer", "pending": 0, "idle": 10, "inactive": 10}] if peers else []
-    consumer.redis.mget.return_value = [str(peer_free).encode()] if peers else []  # what the peer published as free heavy permits
+    consumer.redis.get.return_value = str(peer_free).encode() if peers else None  # what the peer published as free heavy permits
     consumer._requeue_message = AsyncMock()
     return consumer
 
@@ -132,7 +132,7 @@ async def test_a_saturated_fleet_hands_nothing_back_and_a_gone_peer_counts_for_n
     """A peer that publishes no free permits (saturated) or published none lately (gone, still listed) takes nothing."""
     for published in ([b"0"], [None]):
         consumer = _consumer()
-        consumer.redis.mget.return_value = published
+        consumer.redis.get.return_value = published[0]
         consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
         monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
         await _buffer_heavy(consumer, 6, age=60.0)
@@ -151,7 +151,7 @@ async def test_only_what_the_peers_report_free_is_handed_back_and_a_pod_never_co
     await _buffer_heavy(consumer, 9, age=60.0)
     await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
     assert consumer._requeue_message.await_count == 3
-    asked = consumer.redis.mget.await_args.args[0]
+    asked = [call.args[0] for call in consumer.redis.get.await_args_list]
     assert asked == ["heavy_free:g:peer"]                    # its own key is never read
 
 
@@ -222,10 +222,10 @@ async def test_what_the_peer_took_frees_room_again_and_old_hand_backs_are_forgot
     shed = consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow
     await shed()
     assert consumer._requeue_message.await_count == 2
-    consumer.redis.mget.return_value = [b"0"]                    # it started both: its free count fell to 0
+    consumer.redis.get.return_value = b"0"                    # it started both: its free count fell to 0
     consumer._last_heavy_shed = 0.0
     await shed()
-    consumer.redis.mget.return_value = [b"2"]                    # one finished: 2 free again, nothing of ours in flight
+    consumer.redis.get.return_value = b"2"                    # one finished: 2 free again, nothing of ours in flight
     consumer._last_heavy_shed = 0.0
     await shed()
     assert consumer._requeue_message.await_count == 4
@@ -402,3 +402,81 @@ async def test_class_admission_big_entries_are_handed_back_like_heavy_ones(monke
     finally:
         monkeypatch.delenv("PARSE_ADMISSION", raising=False)
         wiring.reset_for_tests()
+
+
+async def test_peer_capacity_is_read_with_per_key_gets_so_a_cluster_is_not_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Redis Cluster the peers' keys fall in different slots and MGET refuses them; two peers still give room."""
+    consumer = _consumer()
+    consumer.redis.xinfo_consumers.return_value = [
+        {"name": "peer-1", "pending": 0, "idle": 10}, {"name": "peer-2", "pending": 0, "idle": 10},
+    ]
+    consumer.redis.mget.side_effect = RuntimeError("keys in different slots")
+    consumer.redis.get.return_value = b"3"
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 9, age=60.0)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 6          # 3 free on each of 2 peers
+    assert consumer.redis.mget.await_count == 0
+
+
+@pytest.mark.parametrize("field", ["_heavy_sheds", "_retry_not_before"])
+async def test_a_malformed_shed_field_does_not_abort_the_purge(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    """A payload value that is not a number must neither raise inside the purge nor lose the entries already taken out."""
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 6, age=60.0)
+    scheduler = consumer._scheduler
+    items = scheduler.purge(lambda _item: True)
+    for stream, message_id, fields, parsed, at in items:
+        if message_id == "1-0":
+            parsed.payload[field] = "bad"
+        scheduler.enqueue(consumer.key_extractor.extract(parsed), (stream, message_id, fields, parsed, at))
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._scheduler.pending_count + consumer._requeue_message.await_count == 6   # nothing lost
+    assert consumer._requeue_message.await_count >= 3
+    assert consumer.redis.xack.await_count == consumer._requeue_message.await_count
+
+
+async def test_a_published_copy_is_counted_even_when_the_ack_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The copy is out, the original stays pending and buffered: it carries the count, so the cap bounds the copies."""
+    consumer = _consumer(peer_free=1)
+    consumer.redis.xack.side_effect = RuntimeError("ack lost")
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 3, age=60.0)
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 1
+    kept = consumer._scheduler.purge(lambda _i: True)
+    assert sorted(i[3].payload.get("_heavy_sheds") or 0 for i in kept) == [0, 0, 1]
+    # the peer is charged for the copy that went out, so a second pass sends nothing more against the same report
+    _last, outstanding, _at = next(iter(consumer._shed_sent.values()))
+    assert outstanding == 1
+
+
+async def test_a_parked_entry_counts_in_the_queue_age() -> None:
+    consumer = _consumer()
+    consumer.redis.xinfo_groups.return_value = []
+    await _buffer_heavy(consumer, 1, age=1.0)
+    (item,) = consumer._scheduler.purge(lambda _i: True)
+    now_ms = int(time.time() * 1000)
+    item[3].payload["_first_enqueued_ms"] = now_ms - 200_000
+    consumer._deferred_entries.append((item[0], item[1], item[2], item[3], consumer.key_extractor.extract(item[3]), time.monotonic()))
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert 195 <= consumer.queue_age()["oldest_not_started_s"] <= 215
+
+
+async def test_the_fifo_loop_refreshes_the_queue_age() -> None:
+    """Without the fair scheduler the read phase never runs; the loop's own turn still reads the age."""
+    consumer = _consumer()
+    consumer._scheduler = None
+    refresh = AsyncMock(side_effect=lambda: setattr(consumer, "running", False))
+    consumer._IndexingRedisStreamsConsumer__refresh_queue_age = refresh
+    consumer._wait_out_backpressure = AsyncMock()
+    consumer._drain_pending = AsyncMock()
+    consumer._IndexingRedisStreamsConsumer__refresh_held_ownership = AsyncMock()
+    consumer._IndexingRedisStreamsConsumer__retry_unhanded_when_due = AsyncMock()
+    with contextlib.suppress(Exception):
+        await consumer._consume_loop()
+    refresh.assert_awaited()

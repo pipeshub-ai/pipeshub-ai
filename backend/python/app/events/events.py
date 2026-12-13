@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -291,10 +292,30 @@ def inline_settle_budget_seconds() -> float:
     return value if value > 0 else INLINE_SETTLE_BUDGET_SECONDS
 
 
+_DEDUP_DEADLINE: contextvars.ContextVar[asyncio.Timeout | None] = contextvars.ContextVar("dedup_deadline", default=None)
+
+
 async def within_dedup_budget[T](awaitable: Awaitable[T]) -> T:
     """Await the duplicate check for at most ``dedup_step_timeout_seconds()``; a ``TimeoutError`` ends it, the check cancelled."""
-    async with asyncio.timeout(dedup_step_timeout_seconds()):
-        return await awaitable
+    async with asyncio.timeout(dedup_step_timeout_seconds()) as deadline:
+        token = _DEDUP_DEADLINE.set(deadline)
+        try:
+            return await awaitable
+        finally:
+            _DEDUP_DEADLINE.reset(token)
+
+
+def extend_dedup_deadline(seconds: float) -> None:
+    """Give the duplicate check at least ``seconds`` more, once its attach has committed.
+
+    The attach is cancelled at the deadline and restores the record's identity, but past the commit that would turn an
+    indexed duplicate into a failed one; the settle that follows is bounded by its own budget, so it gets its own time.
+    """
+    deadline = _DEDUP_DEADLINE.get()
+    if deadline is None or (when := deadline.when()) is None:
+        return
+    loop_now = asyncio.get_running_loop().time()
+    deadline.reschedule(max(when, loop_now + seconds))
 
 
 class AttachAborted(IndexingError):
@@ -2840,6 +2861,7 @@ class EventProcessor:
         due times (follower job, sweep) carry anything this does not finish."""
         if self.settle_owed_copy is None:
             return
+        extend_dedup_deadline(2 * inline_settle_budget_seconds() + 1.0)  # the attach is committed: its deadline no longer applies
         for owed_stage in ("classify", "entities"):
             marker = OWED_FIELDS[owed_stage][0]
             if not doc.get(marker):

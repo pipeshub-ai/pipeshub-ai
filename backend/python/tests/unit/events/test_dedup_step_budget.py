@@ -301,3 +301,36 @@ async def test_the_scope_ends_with_its_body_and_nests_without_leaving_anything()
     assert await run_holding_record_lease("copy-1", inside) is True
     assert await run_holding_record_lease(None, inside) is False
     assert not holds_record_lease("copy-1")
+
+
+async def test_the_settle_after_a_committed_attach_is_not_cut_by_the_dedup_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The attach commits just inside the deadline and its inline settle then runs past it: the duplicate stays indexed."""
+    monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "0.3")
+    monkeypatch.setenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS", "1")
+    ep, _p, _gp, _event = _setup({"virtualRecordId": None, **dict.fromkeys(_marker(), None)}, event_type="newRecord")
+    settled: list[str] = []
+
+    async def settle_owed_copy(_copy_id: str, stage: str) -> None:
+        await asyncio.sleep(0.25)
+        settled.append(stage)
+
+    ep.settle_owed_copy = settle_owed_copy
+
+    async def attach_then_settle() -> str:
+        await asyncio.sleep(0.2)  # committed at 0.2 of 0.3 s
+        await ep._settle_owed_inline({"id": "copy-1", "classifyOwed": True})
+        return "attached"
+
+    assert await events.within_dedup_budget(attach_then_settle()) == "attached"
+    assert settled == ["classify"]
+
+
+async def test_an_attach_that_has_not_committed_is_still_cut_by_the_dedup_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "0.1")
+
+    async def never_commits() -> None:
+        await asyncio.sleep(3600)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(events.within_dedup_budget(never_commits()), timeout=5)
+    events.extend_dedup_deadline(5)  # outside any budget: nothing to extend, no error

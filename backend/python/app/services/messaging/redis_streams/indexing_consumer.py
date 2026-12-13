@@ -154,6 +154,9 @@ _HEAVY_FREE_HEARTBEAT_SECONDS = 5.0
 _HEAVY_SHED_OUTSTANDING_SECONDS = 3 * _HEAVY_SHED_DELAY_SECONDS
 # How often the age of the oldest event not yet finished is read from the broker, and the age past which it is warned about.
 _QUEUE_AGE_REFRESH_SECONDS = 15.0
+# How many unread entries each refresh looks at. A hand-back keeps the time it first queued, so an old one can sit
+# behind newer ids; the scan is bounded, so one further back than this is not seen until it is read.
+_QUEUE_AGE_UNREAD_SCAN = 100
 _QUEUE_AGE_WARN_SECONDS = 300.0
 _QUEUE_AGE_WARN_EVERY_SECONDS = 60.0
 _PENDING_SCAN_MAX_PAGES = 20
@@ -276,6 +279,21 @@ def _headroom(capacity: int) -> int:
 
 def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def _number(value: object, default: float, bad: float | None = None) -> float:
+    """A payload field read as a number: *default* when it is absent, *bad* (else *default*) when it is not a number, so a
+    malformed value never raises."""
+    if value is None or value == "":
+        return default
+    fallback = default if bad is None else bad
+    if isinstance(value, bool):
+        return fallback
+    try:
+        result = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return fallback
+    return result if result == result else fallback  # NaN is not a number
 
 
 def _payload_of(fields: Mapping[Any, Any]) -> dict[str, Any]:
@@ -3653,7 +3671,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             if not names:
                 return {}
             ordered = sorted(names)
-            values = await self.redis.mget([self._heavy_free_key(name) for name in ordered])  # type: ignore[union-attr]
+            # One GET per peer, not MGET: on Redis Cluster the keys fall in different slots and MGET refuses them.
+            values = await asyncio.gather(*(self.redis.get(self._heavy_free_key(name)) for name in ordered))  # type: ignore[union-attr]
             now = time.monotonic()
             room: dict[str, int] = {}
             for name, value in zip(ordered, values or [], strict=False):
@@ -3722,9 +3741,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     return False
                 if wiring.as_tier(concurrency.dispatch_tier(self, parsed)) is not ParseTier.HEAVY:
                     return False
-                if float(parsed.payload.get("_retry_not_before") or 0.0) > wall:
+                if _number(parsed.payload.get("_retry_not_before"), 0.0) > wall:
                     return False  # already waiting out a delay of its own
-                if int(parsed.payload.get("_heavy_sheds") or 0) >= _HEAVY_SHED_MAX_PER_ENTRY:
+                if _number(parsed.payload.get("_heavy_sheds"), 0.0, bad=float(_HEAVY_SHED_MAX_PER_ENTRY)) >= _HEAVY_SHED_MAX_PER_ENTRY:
                     kept += 1
                     return False  # moved enough: this pod keeps it
                 kept += 1
@@ -3734,17 +3753,24 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 return True
 
             removed = scheduler.purge(overflow)
-            handed = 0
+            handed = published = 0
             for stream_name, message_id, fields, parsed, _buffered_at in removed:
                 self._held_entries.discard((stream_name, message_id))
+                sheds = int(_number(parsed.payload.get("_heavy_sheds"), 0.0)) + 1
+
+                def sent(entry: StreamMessage = parsed, count: int = sheds) -> None:
+                    nonlocal published
+                    published += 1
+                    entry.payload["_heavy_sheds"] = count  # a copy is out: the original, if its ack fails, counts it too
+
                 if await self.__hand_back_entry(
                     stream_name, message_id, parsed, _HEAVY_SHED_DELAY_SECONDS, precision=False,
-                    extra={"_heavy_sheds": int(parsed.payload.get("_heavy_sheds") or 0) + 1},
+                    extra={"_heavy_sheds": sheds}, on_published=sent,
                 ):
                     handed += 1
                 else:
                     self.__rebuffer_failed_hand_back(stream_name, message_id, fields, parsed, _HEAVY_SHED_DELAY_SECONDS)
-            left = handed
+            left = published
             for name, share in peers.items():  # count what went out against the reports it was sized from
                 if not left:
                     break
@@ -3817,6 +3843,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 scheduler.purge(look)  # removes nothing: it only visits each buffered entry
             for (stream, message_id), carried in tuple(self._dispatched.items()):
                 note(stream, carried if carried else self._enqueued_ms(message_id, {}))
+            for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
+                note(parked[0], self._enqueued_ms(parked[1], parked[3].payload if parked[3] is not None else {}))
             for stream in self.config.topics:
                 info = next(
                     (g for g in await self.redis.xinfo_groups(stream) if _text(g.get("name", g.get(b"name"))) == self.config.group_id),
@@ -3825,7 +3853,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if info is None:
                     continue
                 last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
-                for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=5):
+                for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
                     note(stream, self._enqueued_ms(_text(entry_id), _payload_of(fields)))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
@@ -3875,7 +3903,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
     async def __hand_back_entry(
         self, stream_name: str, message_id: str, message: StreamMessage | None, delay: float, *,
-        precision: bool = True, extra: dict[str, Any] | None = None,
+        precision: bool = True, extra: dict[str, Any] | None = None, on_published: Callable[[], None] | None = None,
     ) -> bool:
         """Re-queue one entry with no attempt counted, then acknowledge it. A failed publish leaves it pending for recovery.
 
@@ -3899,6 +3927,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         except Exception:
             self.logger.warning("Could not hand back %s; it stays pending", message_id, exc_info=True)
             return False
+        if on_published is not None:
+            on_published()
         try:
             await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore[union-attr]
         except Exception:
@@ -4110,6 +4140,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     # First, so a consumer held back by full gates still keeps
                     # its running entries fresh and is not taken for stopped.
                     await self.__refresh_held_ownership()
+                    await self.__refresh_queue_age()
                     await self.__retry_unhanded_when_due()
                     # Before the look at capacity: nothing awaits between here and the wait below, so any finish
                     # from now on ends that wait, and one from an earlier turn cannot.

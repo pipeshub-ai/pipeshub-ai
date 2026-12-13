@@ -136,9 +136,10 @@ async def finish_after_indexing_complete(event_gen: AsyncIterator[object]) -> No
 _PENDING_TASKS_PER_INDEX_SLOT = 2
 _MIN_PENDING_INDEXING_TASKS = 64
 _MAX_PENDING_INDEXING_TASKS = 256
-# Read-ahead floor for a tier whose own ceiling is derived (see
-# ``_tier_ceiling``): enough queued tasks to refill its gate the moment a
+# Read-ahead floor for a cost class whose own ceiling is derived (see
+# ``_class_ceiling``): enough queued tasks to refill its gate the moment a
 # permit frees, even when the pool has been braked to a couple of permits.
+# (``_tier_ceiling`` has its own floor of two.)
 _MIN_PENDING_PER_TIER = 8
 # Tiers whose queued tasks park for the length of a heavy-parse queue. Their
 # read-ahead is held to their own gate depth: a heavy record dispatched past
