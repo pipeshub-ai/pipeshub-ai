@@ -690,9 +690,13 @@ function grantedKnowledge(
     definition.knowledge
       .filter((item) => item.isKb === isKb)
       .map((item) => item.connectorId);
+  // A collection may arrive under `apps` like any other app (the composer sends it there): move it to `kb`, the bucket
+  // it is checked against, as main's `resolve_agent_filters` does. Left in `apps`, it matched nothing.
+  const ownKb = new Set(own(true));
+  const collections = (apps ?? []).filter((id) => ownKb.has(id));
   const knowledge = {
-    apps: narrowed(own(false), apps),
-    kb: narrowed(own(true), kb),
+    apps: narrowed(own(false), apps && apps.filter((id) => !ownKb.has(id))),
+    kb: narrowed(own(true), collections.length > 0 ? [...(kb ?? []), ...collections] : kb),
     strictScope: true,
     ...selection,
   };
