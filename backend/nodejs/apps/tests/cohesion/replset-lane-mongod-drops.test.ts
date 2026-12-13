@@ -1,5 +1,7 @@
 import { expect } from 'chai';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 /**
@@ -44,5 +46,53 @@ describe('the replica-set lane keeps mongod alive through the itest suites', () 
 
   it('fails the lane when dropped tables pile up open behind the suites', () => {
     expect(afterMocha).to.include('storageEngine.dropPendingIdents');
+  });
+
+  describe('waiting for the dropped tables to close', () => {
+    // The wait as the script has it, from its first read to its verdict, run with a stand-in mongod and sleep.
+    const wait = afterMocha.slice(afterMocha.indexOf('pending=-1'), afterMocha.indexOf('# Failed suites are reported'));
+
+    /** Runs the wait with `answers` as the successive counts mongod reports; returns its exit status and sleeps. */
+    const runWait = (answers: number[]): { status: number; sleeps: number } => {
+      const dir = mkdtempSync(join(tmpdir(), 'replset-wait-'));
+      try {
+        writeFileSync(join(dir, 'answers'), `${answers.join('\n')}\n`);
+        const script = [
+          'set -euo pipefail',
+          `dir='${dir}'`,
+          'mongosh_admin() { local n; n=$(cat "$dir/reads" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$dir/reads"; sed -n "${n}p" "$dir/answers"; }',
+          'sleep() { echo x >> "$dir/sleeps"; }',
+          wait,
+          'exit 0',
+        ].join('\n');
+        let status = 0;
+        try {
+          execFileSync('bash', ['-c', script], { stdio: 'pipe' });
+        } catch (error) {
+          status = (error as { status: number }).status;
+        }
+        let sleeps = 0;
+        try {
+          sleeps = readFileSync(join(dir, 'sleeps'), 'utf8').trim().split('\n').length;
+        } catch {
+          sleeps = 0;
+        }
+        return { status, sleeps };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    it('passes at once when the count is already low', () => {
+      expect(runWait([10])).to.deep.equal({ status: 0, sleeps: 0 });
+    });
+
+    it('reads the count again after the last wait, and passes when it fell during it', () => {
+      expect(runWait([...Array(24).fill(900), 10])).to.deep.equal({ status: 0, sleeps: 24 });
+    });
+
+    it('fails after two minutes when the count stays high', () => {
+      expect(runWait(Array(25).fill(900))).to.deep.equal({ status: 1, sleeps: 24 });
+    });
   });
 });

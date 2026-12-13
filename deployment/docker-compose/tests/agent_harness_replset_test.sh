@@ -109,13 +109,16 @@ if [[ "${AGENT_HARNESS_RUN_NODE_ADMISSION_TEST:-false}" == "true" ]]; then
   fi
   # The last suite's own drops are still pending (their window is the 10 s above, then a checkpoint): wait for
   # them. What this catches is the pile of ~25000 that stays for the 300 s of the default window.
+  # Read again after every wait, the last one included: 24 waits of 5 s between 25 reads.
   pending=-1
-  for _ in $(seq 1 24); do
+  for attempt in $(seq 1 25); do
     pending=$(mongosh_admin 'print(Number(db.serverStatus().storageEngine.dropPendingIdents))')
     if [[ "${pending}" =~ ^[0-9]+$ ]] && (( pending <= 500 )); then
       break
     fi
-    sleep 5
+    if (( attempt < 25 )); then
+      sleep 5
+    fi
   done
   if [[ ! "${pending}" =~ ^[0-9]+$ ]] || (( pending > 500 )); then
     echo "mongod holds ${pending} tables of dropped collections and indexes open two minutes after the suites" >&2
