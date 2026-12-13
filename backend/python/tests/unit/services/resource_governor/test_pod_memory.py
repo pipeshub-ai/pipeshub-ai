@@ -1001,3 +1001,41 @@ def test_the_models_in_child_processes_turn_the_guard_to_observe() -> None:
     assert asyncio.run(mode({"LOCAL_DOCLING_PARSE_WORKERS": "1"})) == "enforce"
     for extra in ({"LOCAL_DOCLING_PARSE_WORKERS": "2"}, {"LOCAL_DOCLING_PARSE_WORKERS": " 3 "}, {"LOCAL_DOCLING_PARSE_WORKERS": "auto"}, {"DOCLING_UVICORN_WORKERS": "2"}):
         assert asyncio.run(mode(extra)) == "observe", extra
+
+
+@pytest.mark.asyncio
+async def test_the_same_file_from_two_callers_is_two_requests_and_the_waiter_gets_in() -> None:
+    """Copies of one file (same reader, size, pages) from another caller must make way for the one that has waited."""
+    pod, _, clock = _leftovers_pod(used_mib=1349)
+    stream = await pod.admit("pdf", 42_000, 30, request_key="other-0")
+    assert isinstance(stream, Ticket)
+    for _ in range(13):  # B's copy of the same 30-page PDF waits beside A's and keeps coming back under its own key
+        assert isinstance(await pod.admit("pdf", 157_000, 49, request_key="b"), Full)
+        clock.advance(5)
+    stream.release()
+    # A's next file is a twin of B's by price and shape, but another request: it makes way
+    assert isinstance(await pod.admit("pdf", 157_000, 49, request_key="a-next"), Full)
+    got = await pod.admit("pdf", 157_000, 49, request_key="b")
+    assert isinstance(got, Ticket)
+
+
+@pytest.mark.asyncio
+async def test_twins_in_the_stream_do_not_starve_a_waiter_for_hours() -> None:
+    pod, _, clock = _leftovers_pod(used_mib=1349, limit_mib=2560)
+    waited = None
+    held = None
+    for step in range(1200):  # 100 minutes: A sends the same file again and again (each its own request), B retries every 5 s
+        if held is None:
+            held = await pod.admit("xlsx", 32 * MIB, None, request_key=f"a-{step}")
+            if not isinstance(held, Ticket):
+                held = None
+        got = await pod.admit("xlsx", 32 * MIB, None, request_key="b")
+        if isinstance(got, Ticket):
+            waited = step * 5
+            got.release()
+            break
+        clock.advance(5)
+        if held is not None and step % 4 == 3:
+            held.release()
+            held = None
+    assert waited is not None and waited < 600, waited

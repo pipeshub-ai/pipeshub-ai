@@ -354,14 +354,16 @@ class PodMemoryGuard:
         except Exception:
             return DoclingView(ready=False, models_loaded=False, start_id=None)
 
-    async def admit(self, reader: str | None, size_bytes: int, pages: int | None = None) -> Admission:
+    async def admit(self, reader: str | None, size_bytes: int, pages: int | None = None, *, request_key: str | None = None) -> Admission:
         if self.mode is Mode.OFF:
             return None
         footprint = self._footprint.peak_bytes(reader, size_bytes, pages)
         if footprint is None:
             return None
         measured = self._footprint.measured(reader, size_bytes, pages)
-        key = (reader, size_bytes, pages)
+        # A request is known by the key its caller sent (one per record), else by what it asks for: the same file from two
+        # callers is then two requests, and one's admission does not give up the other's place.
+        key = ("request", request_key) if request_key else (reader, size_bytes, pages)
         if self.mode is Mode.OBSERVE:
             return await self._observe(footprint, measured=measured)
         async with self._admit_lock:

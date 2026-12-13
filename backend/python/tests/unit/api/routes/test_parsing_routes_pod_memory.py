@@ -171,3 +171,23 @@ async def test_only_an_enforcing_guard_counts_a_pdfs_pages(mode: str, counts: bo
     guard.mode = Mode(mode)
     pages = await route._pdf_page_count("pdf", b"%PDF-", guard)
     assert bool(calls) is counts and (pages == 7) is counts
+
+
+def test_the_request_key_reaches_the_guard_and_is_bounded() -> None:
+    app, guard, _, _ = _app(4096, 1200)
+    seen: list[object] = []
+    original = guard.admit
+
+    async def spy(reader, size, pages=None, *, request_key=None) -> object:
+        seen.append(request_key)
+        return await original(reader, size, pages, request_key=request_key)
+
+    guard.admit = spy  # type: ignore[method-assign]
+    with TestClient(app) as client:
+        for key in ("rec-1", "x" * 500, ""):
+            client.post(
+                "/api/v1/parse", files={"file": ("a.pdf", b"%PDF-1.4", "application/pdf")},
+                data={"mime_type": "application/pdf", "extension": "pdf", "provider": "default", "request_key": key},
+            )
+        _post(client)  # an old client sends none
+    assert seen == ["rec-1", "x" * 128, None, None]

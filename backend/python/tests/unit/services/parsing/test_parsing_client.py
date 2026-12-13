@@ -726,3 +726,15 @@ async def test_a_marked_answer_never_counts_as_delivered_or_breaker_failure() ->
             await client.parse(file_content=b"d", record_name="a.csv", mime_type="text/csv", extension="csv")
     assert getattr(raised_e.value, "drained", None) is True and raised_e.value.delivered is True
 
+
+
+@pytest.mark.asyncio
+async def test_each_parse_names_its_request_for_the_services_memory_guard() -> None:
+    """The key is stable inside one call (a 429 and its retry are one request) and differs between calls."""
+    client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1)
+    post = AsyncMock(return_value=_make_response(200, _success_response()))
+    with patch.object(client, "_post_multipart", new=post):
+        for _ in range(2):
+            await client.parse(file_content=b"data", record_name="test.csv", mime_type="text/csv", extension="csv")
+    keys = [call.kwargs["data"]["request_key"] for call in post.await_args_list]
+    assert len(keys) == 2 and all(len(k) >= 16 for k in keys) and keys[0] != keys[1]
