@@ -937,6 +937,7 @@
       "collectionExists": "Sie haben bereits eine Sammlung namens \"{{name}}\". Wählen Sie einen anderen Namen."
     },
     "sourcesNotReady": "Einige Quellen werden noch vorbereitet und sind noch nicht aufgeführt ({{count}}). Versuchen Sie es gleich noch einmal.",
+    "fewerThanOverview": "Diese Liste ist kürzer als die Zahl beim Connector, weil einige Datensätze an Orten liegen, die Ihr Konto nicht öffnen kann.",
     "sourcePreparing": "Diese Quelle wird vorbereitet… Ihre Einträge erscheinen hier gleich.",
     "selectionActionsNotice": "Zuerst indexieren",
     "selectionActionsNoticeEnterprise": "Auszuwählen, welche markierten Elemente zuerst indexiert werden, ist Teil der Enterprise Edition.",

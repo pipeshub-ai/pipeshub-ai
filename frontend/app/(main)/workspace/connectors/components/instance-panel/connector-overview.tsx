@@ -208,7 +208,8 @@ export function ConnectorOverview({
   stats?: ConnectorStatsResponse['data'] | null;
   statsLoading?: boolean;
   actions?: OverviewActions;
-  onViewRecords?: (statuses?: IndexingStatus[]) => void;
+  /** `expected` is how many records the clicked number counted, so the list can say why it shows fewer. */
+  onViewRecords?: (statuses?: IndexingStatus[], expected?: number) => void;
   /** Shown under the status line: what the connector itself asks of its admin. */
   notices?: React.ReactNode;
   /** Shown at the end of Records, e.g. the code graph's state. */
@@ -261,19 +262,26 @@ export function ConnectorOverview({
     t(`workspace.connectors.overview.lastRun.${line.key}`, { count: line.count }),
   );
 
-  const viewButton = (statuses: IndexingStatus[]) =>
+  const viewButton = (statuses: IndexingStatus[], expected: number) =>
     onViewRecords ? (
-      <Button size="1" variant="ghost" onClick={() => onViewRecords(statuses)} style={{ flexShrink: 0 }}>
+      <Button size="1" variant="ghost" onClick={() => onViewRecords(statuses, expected)} style={{ flexShrink: 0 }}>
         {t(`${K}.viewRecords`)}
       </Button>
     ) : null;
 
+  // The records list filters by status, not reason, so a row links to its records only when no other row
+  // in its list shares its status.
+  const rowLink = (groups: ReasonGroup[], g: ReasonGroup) =>
+    groups.filter((o) => o.indexingStatus === g.indexingStatus).length === 1
+      ? viewButton([g.indexingStatus as IndexingStatus], g.count)
+      : null;
+  const attentionStatuses = [...new Set(attentionGroups.map((g) => g.indexingStatus as IndexingStatus))];
   // One list of what needs someone, biggest first.
   const problems = attentionGroups.map((g) => ({
     key: `${g.indexingStatus}:${g.reason}`,
     text: g.reason || t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }),
     count: g.count,
-    action: viewButton([g.indexingStatus as IndexingStatus]),
+    action: rowLink(attentionGroups, g),
   })).sort((a, b) => b.count - a.count);
   const shownProblems = allProblems ? problems : problems.slice(0, ROWS_SHOWN);
   const hasAttention = problems.length > 0 || permissionProblems > 0;
@@ -355,18 +363,21 @@ export function ConnectorOverview({
         <Section
           title={t(`${K}.attention.title`)}
           action={
-            actions && records && records.failed > 0 ? (
-              <IndexActionButton
-                label={t(`${K}.actions.reindexFailed`, { n: records.failed })}
-                icon="error_outline"
-                color="orange"
-                iconColor="var(--orange-11)"
-                onClick={actions.onReindexFailed}
-                disabled={indexActionsBusy}
-                loading={busy?.reindexFailed}
-                locked={locked}
-              />
-            ) : null
+            <Flex align="center" gap="3">
+              {problems.some((p) => !p.action) ? viewButton(attentionStatuses, attentionGroups.reduce((sum, g) => sum + g.count, 0)) : null}
+              {actions && records && records.failed > 0 ? (
+                <IndexActionButton
+                  label={t(`${K}.actions.reindexFailed`, { n: records.failed })}
+                  icon="error_outline"
+                  color="orange"
+                  iconColor="var(--orange-11)"
+                  onClick={actions.onReindexFailed}
+                  disabled={indexActionsBusy}
+                  loading={busy?.reindexFailed}
+                  locked={locked}
+                />
+              ) : null}
+            </Flex>
           }
         >
           {problems.length ? (
@@ -427,7 +438,7 @@ export function ConnectorOverview({
               label={t(`${K}.records.searchable`)}
               value={records.completed}
               sub={t(`${K}.records.ofTotal`, { total: records.total })}
-              onClick={onViewRecords ? () => onViewRecords(['COMPLETED']) : undefined}
+              onClick={onViewRecords ? () => onViewRecords(['COMPLETED'], records.completed) : undefined}
             />
             <Stat
               label={t(`${K}.records.indexing`)}
@@ -441,12 +452,12 @@ export function ConnectorOverview({
               label={t(`${K}.count.failed`)}
               value={failed}
               valueColor={failed > 0 ? 'var(--red-11)' : undefined}
-              onClick={onViewRecords ? () => onViewRecords(['FAILED']) : undefined}
+              onClick={onViewRecords ? () => onViewRecords(['FAILED'], failed) : undefined}
             />
             <Stat
               label={t(`${K}.records.notIndexed`)}
               value={notIndexed}
-              onClick={onViewRecords ? () => onViewRecords(NOT_INDEXED) : undefined}
+              onClick={onViewRecords ? () => onViewRecords(NOT_INDEXED, notIndexed) : undefined}
             />
           </Grid>
         ) : null}
@@ -477,7 +488,7 @@ export function ConnectorOverview({
                       key={`${g.indexingStatus}:${g.reason}`}
                       text={[t(`${K}.status.${g.indexingStatus}`, { defaultValue: g.indexingStatus }), g.reason].filter(Boolean).join(': ')}
                       count={g.count}
-                      action={viewButton([g.indexingStatus as IndexingStatus])}
+                      action={rowLink(notIndexedGroups, g)}
                     />
                   ))}
                 </Flex>

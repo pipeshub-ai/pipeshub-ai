@@ -955,6 +955,7 @@
       "collectionExists": "\"{{name}}\" 컬렉션이 이미 있습니다. 다른 이름을 선택하세요."
     },
     "sourcesNotReady": "일부 소스가 아직 준비 중이라 목록에 표시되지 않습니다({{count}}). 잠시 후 다시 시도하세요.",
+    "fewerThanOverview": "일부 레코드가 내 계정으로 열 수 없는 곳에 있어서, 이 목록은 커넥터에 표시된 개수보다 적습니다.",
     "sourcePreparing": "이 소스를 준비하는 중입니다… 잠시 후 항목이 여기에 표시됩니다.",
     "selectionActionsNotice": "먼저 인덱싱",
     "selectionActionsNoticeEnterprise": "선택한 항목 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",

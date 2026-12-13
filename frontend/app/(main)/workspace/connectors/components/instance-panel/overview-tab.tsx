@@ -91,7 +91,7 @@ export function OverviewTab({
 
   // Navigate to All Records page with filters for this connector
   const navigateToRecords = useCallback(
-    (indexingStatuses?: IndexingStatus[]) => {
+    (indexingStatuses?: IndexingStatus[], expected?: number) => {
       const connectorId = instance._key;
       if (!connectorId) return;
 
@@ -102,6 +102,7 @@ export function OverviewTab({
       if (indexingStatuses && indexingStatuses.length > 0) {
         params.set('indexingStatus', indexingStatuses.join(','));
       }
+      if (expected) params.set('expected', String(expected));
 
       // Close the panel and navigate
       closeInstancePanel();

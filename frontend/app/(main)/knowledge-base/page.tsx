@@ -80,6 +80,8 @@ import {
   parseAllRecordsParams,
   buildFilterUrl,
   buildNavUrl as buildNavUrlFn,
+  parseOverviewCount,
+  listsFewerThanOverview,
 } from './url-params';
 import { getIsAllRecordsMode, buildNavUrl as buildCleanNavUrl, pushKbUrl, replaceKbUrl } from './utils/nav';
 import { FOLDER_REINDEX_DEPTH, REINDEX_SELF_DEPTH, SIDEBAR_PAGINATION_PAGE_SIZE } from './constants';
@@ -155,6 +157,8 @@ function KnowledgeBasePageContent() {
   const { t } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
+  // Read once: the URL sync rewrites the address from the filters and drops it.
+  const [overviewCount] = useState(() => parseOverviewCount(searchParams));
   const canCreateCollection = useUserPermission('createCollection');
   const canEditCollection = useUserPermission('editCollection');
   const canDeleteCollection = useUserPermission('deleteCollection');
@@ -3298,6 +3302,13 @@ function KnowledgeBasePageContent() {
         {isAllRecordsMode && (allRecordsTableData?.notReady?.length ?? 0) > 0 && (
           <Flex role="status" px="4" py="2">
             <Text size="2" color="gray">{t('kb.sourcesNotReady', { count: allRecordsTableData?.notReady?.length ?? 0 })}</Text>
+          </Flex>
+        )}
+
+        {isAllRecordsMode &&
+          listsFewerThanOverview(overviewCount, allRecordsFilter, allRecordsSearchQuery, allRecordsTableData?.pagination) && (
+          <Flex role="status" px="4" py="2">
+            <Text size="2" color="gray">{t('kb.fewerThanOverview')}</Text>
           </Flex>
         )}
 

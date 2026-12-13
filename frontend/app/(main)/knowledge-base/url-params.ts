@@ -411,3 +411,44 @@ export function buildNavUrl(
 export function hasFilterParams(filter: KnowledgeBaseFilter | AllRecordsFilter): boolean {
   return Object.keys(filter).length > 0;
 }
+
+/** How many records a connector's Overview counted for the link it opened; only that Overview sets it. */
+export const PARAM_EXPECTED = 'expected';
+
+export interface OverviewCount {
+  count: number;
+  connectorIds: string;
+  indexingStatus: string;
+}
+
+/** The Overview's count and the filter it opened, read once when the page opens (the URL sync drops the param). */
+export function parseOverviewCount(searchParams: URLSearchParams): OverviewCount | null {
+  const count = Number(searchParams.get(PARAM_EXPECTED));
+  if (!Number.isInteger(count) || count <= 0) return null;
+  return {
+    count,
+    connectorIds: searchParams.get('connectorIds') ?? '',
+    indexingStatus: searchParams.get('indexingStatus') ?? '',
+  };
+}
+
+/**
+ * True when the list shows fewer records than the Overview counted for the same filter. The Overview counts
+ * every record the connector synced; the list holds only those the reader can open.
+ */
+export function listsFewerThanOverview(
+  expected: OverviewCount | null,
+  filter: AllRecordsFilter,
+  searchQuery: string,
+  pagination: { totalItems: number; totalCapped?: boolean } | undefined,
+): boolean {
+  if (!expected || !pagination || pagination.totalCapped || searchQuery.trim()) return false;
+  const { connectorIds, indexingStatus, ...rest } = filter;
+  const otherFilters = Object.values(rest).some((v) => (Array.isArray(v) ? v.length > 0 : v != null && v !== ''));
+  return (
+    !otherFilters &&
+    (connectorIds ?? []).join(',') === expected.connectorIds &&
+    (indexingStatus ?? []).join(',') === expected.indexingStatus &&
+    pagination.totalItems < expected.count
+  );
+}

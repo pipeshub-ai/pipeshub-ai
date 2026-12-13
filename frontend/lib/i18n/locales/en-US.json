@@ -959,6 +959,7 @@
       "collectionExists": "You already have a collection named \"{{name}}\". Choose a different name."
     },
     "sourcesNotReady": "Some sources are still being prepared and are not listed yet ({{count}}). Try again in a moment.",
+    "fewerThanOverview": "This list is shorter than the connector's count because some records are in places your account can't open.",
     "sourcePreparing": "Preparing this source… Its items will show here in a moment.",
     "selectionActionsNotice": "Index first",
     "selectionActionsNoticeEnterprise": "Choosing which selected items are indexed first is part of the Enterprise Edition.",

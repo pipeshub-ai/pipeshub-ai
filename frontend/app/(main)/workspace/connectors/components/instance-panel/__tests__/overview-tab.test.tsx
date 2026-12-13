@@ -142,7 +142,7 @@ describe('OverviewTab: record status', () => {
     const open = (label: string) => {
       routerPush.mockClear();
       fireEvent.click(records.getByText(label).closest('button')!);
-      return decodeURIComponent(routerPush.mock.calls[0][0]).split('indexingStatus=')[1];
+      return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('indexingStatus');
     };
 
     expect(records.getByText('15')).toBeTruthy();
@@ -187,9 +187,31 @@ describe('OverviewTab: record status', () => {
     fireEvent.click(section('Needs attention').getByRole('button', { name: 'View records' }));
 
     expect(routerPush).toHaveBeenCalledWith(
-      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED'
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED&expected=3'
     );
     expect(useConnectorsStore.getState().isInstancePanelOpen).toBe(false);
+  });
+
+  it('links a row to its records only when the status alone picks them out', () => {
+    const data = stats({ COMPLETED: 5, FAILED: 5, ENABLE_MULTIMODAL_MODELS: 1 });
+    data.byReason = [
+      { indexingStatus: 'FAILED', reason: 'Access denied', count: 3 },
+      { indexingStatus: 'FAILED', reason: 'Temporary problem', count: 2 },
+      { indexingStatus: 'ENABLE_MULTIMODAL_MODELS', reason: null, count: 1 },
+    ];
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={data} />);
+
+    const links = section('Needs attention').getAllByRole('button', { name: 'View records' });
+    // One for the whole list, one for the only multimodal row; none for the two failure reasons.
+    expect(links).toHaveLength(2);
+    fireEvent.click(links[0]);
+    expect(routerPush).toHaveBeenLastCalledWith(
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED%2CENABLE_MULTIMODAL_MODELS&expected=6'
+    );
+    fireEvent.click(links[1]);
+    expect(routerPush).toHaveBeenLastCalledWith(
+      '/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=ENABLE_MULTIMODAL_MODELS&expected=1'
+    );
   });
 
   it('hides the sync actions while sync is off', () => {

@@ -955,6 +955,7 @@
       "collectionExists": "你已有名為「{{name}}」的集合。請換一個名稱。"
     },
     "sourcesNotReady": "部分來源仍在準備中，尚未列出（{{count}}）。請稍後再試。",
+    "fewerThanOverview": "此清單比連接器顯示的數量少，因為有些記錄位於您的帳戶無法開啟的位置。",
     "sourcePreparing": "正在準備此來源… 其中的項目稍後將顯示在這裡。",
     "selectionActionsNotice": "優先索引",
     "selectionActionsNoticeEnterprise": "選擇先為哪些已選項目建立索引屬於企業版。",

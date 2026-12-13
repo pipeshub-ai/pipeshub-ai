@@ -993,6 +993,7 @@
       "collectionExists": "Kolekci s názvem \"{{name}}\" už máte. Zvolte jiný název."
     },
     "sourcesNotReady": "Některé zdroje se ještě připravují a zatím nejsou uvedeny ({{count}}). Zkuste to za chvíli znovu.",
+    "fewerThanOverview": "Tento seznam je kratší než počet u konektoru, protože některé záznamy jsou v místech, která váš účet nemůže otevřít.",
     "sourcePreparing": "Připravujeme tento zdroj… Jeho položky se tu za chvíli zobrazí.",
     "selectionActionsNotice": "Indexovat jako první",
     "selectionActionsNoticeEnterprise": "Výběr, které vybrané položky se indexují jako první, je součástí edice Enterprise.",
