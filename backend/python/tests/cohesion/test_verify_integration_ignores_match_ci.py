@@ -30,3 +30,14 @@ def test_verify_sh_ignores_what_the_ci_integration_job_ignores() -> None:
     ci = ignores_after((REPO_ROOT / ".github" / "workflows" / "unit-test.yml").read_text(), "tests/integration \\")
     assert verify
     assert verify == ci, f"only in verify.sh: {sorted(verify - ci)}; only in CI: {sorted(ci - verify)}"
+
+
+SKIP_PRECHECK = re.compile(r"exists (scripts/\w+)\.py\b.*?\[\[ ! -e (scripts/[\w.]+) \]\]")
+
+
+def test_a_skip_marker_is_named_after_the_guard_it_skips() -> None:
+    """A tree opts out of a guard with `<guard script>.skip` next to it, so the marker's name says what it turns off."""
+    found = SKIP_PRECHECK.findall((REPO_ROOT / "scripts" / "verify.sh").read_text())
+    assert found, "verify.sh has no guard step with a skip marker"
+    for script, marker in found:
+        assert marker == f"{script}.skip", f"{marker} skips {script}.py; name it {script}.skip"
