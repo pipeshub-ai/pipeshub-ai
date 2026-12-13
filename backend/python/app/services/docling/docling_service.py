@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from app.capacity.admission import docling_demand, parse_class, reserve_or_adopt
 from app.capacity.member_budget import AdmissionTimeout, Permit
-from app.core.org_context import spawn_in_request
+from app.core.org_context import spawn_detached, spawn_in_request
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
     docling_worker_count,
@@ -104,7 +104,7 @@ class DoclingService:
         if docling_worker_count() > 1:
             self.logger.warning("DOCLING_PRELOAD_MODELS is ignored: DOCLING_UVICORN_WORKERS is above 1, each worker loads its own")
             return
-        task = asyncio.ensure_future(self.processor.warm_up())
+        task = spawn_detached(self.processor.warm_up(), name="docling-preload")
 
         def _done(finished: asyncio.Future) -> None:
             if not finished.cancelled() and finished.exception() is not None:
