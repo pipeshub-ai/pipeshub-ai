@@ -51,13 +51,20 @@ describe('Mongo store fence', () => {
     return { state, c: new Col('things') }
   }
 
-  it('reads the fence from the primary with a 2 s deadline, then (while moving) writes with timeoutMS 5000', async () => {
+  it('reads the fence from the primary with a 2 s deadline, then (while moving) writes with maxTimeMS 5000', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.insertOne({ a: 1 })
-    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', timeoutMS: FENCE_READ_DEADLINE_MS }])
-    expect(state.log[1]).to.deep.equal(['insertOne', { a: 1 }, { comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: WRITE_TIMEOUT_MS }])
+    expect(state.log[0]).to.deep.equal(['fence-read', FENCE_COLLECTION, { _id: 'fence' }, { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS }])
+    expect(state.log[1]).to.deep.equal(['insertOne', { a: 1 }, { comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: WRITE_TIMEOUT_MS }])
     expect(FENCE_READ_DEADLINE_MS).to.equal(2000)
     expect(WRITE_TIMEOUT_MS).to.equal(5000)
+  })
+
+  it('a fence read that gets no answer within its deadline is unreadable, so the write is refused (the driver ignores timeoutMS from 7.8)', async () => {
+    const f = fresh()
+    const settled = await f.withinMs(new Promise<never>(() => undefined), 5).then(() => 'answered', (e: Error) => e.message)
+    expect(settled).to.equal('no answer within 5 ms')
+    expect(await f.withinMs(Promise.resolve('doc'), 50)).to.equal('doc')
   })
 
   it('an active store puts no deadline on any write (a long updateMany is not cut short); a store being moved does; both tag the write', async () => {
@@ -69,7 +76,7 @@ describe('Mongo store fence', () => {
     expect(active.state.log.filter((l) => l[0] !== 'fence-read')).to.deep.equal([['updateMany', {}, { $set: { b: 1 } }, tag], ['deleteMany', {}, tag], ['bulkWrite', [], tag]])
     const moving = setup({ mode: 'draining' })
     await moving.c.updateMany({}, { $set: { b: 1 } })
-    expect(moving.state.log[1]).to.deep.equal(['updateMany', {}, { $set: { b: 1 } }, { ...tag, timeoutMS: 5000 }])
+    expect(moving.state.log[1]).to.deep.equal(['updateMany', {}, { $set: { b: 1 } }, { ...tag, maxTimeMS: 5000 }])
   })
 
   it('tags a write inside a transaction, and whatever kind of comment the caller passed (none, string, object)', async () => {
@@ -187,9 +194,9 @@ describe('Mongo store fence', () => {
   it('keeps the options the caller passed and a timeout it set; skips the deadline inside a transaction (while the store is being moved)', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.insertOne({}, { ordered: false })
-    expect(state.log[1]?.[2]).to.deep.equal({ ordered: false, comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: 5000 })
-    await c.insertOne({}, { timeoutMS: 100 })
-    expect(state.log[3]?.[2]).to.deep.equal({ timeoutMS: 100, comment: { tag: FENCED_WRITE_COMMENT } })
+    expect(state.log[1]?.[2]).to.deep.equal({ ordered: false, comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: 5000 })
+    await c.insertOne({}, { maxTimeMS: 100 })
+    expect(state.log[3]?.[2]).to.deep.equal({ maxTimeMS: 100, comment: { tag: FENCED_WRITE_COMMENT } })
     const session = { inTransaction: () => true }
     await c.insertOne({}, { session })
     expect(state.log[5]?.[2]).to.deep.equal({ session, comment: { tag: FENCED_WRITE_COMMENT } })
@@ -198,7 +205,7 @@ describe('Mongo store fence', () => {
   it('pads omitted arguments so the options land in place (deleteMany())', async () => {
     const { state, c } = setup({ mode: 'draining' })
     await c.deleteMany()
-    expect(state.log[1]).to.deep.equal(['deleteMany', undefined, { comment: { tag: FENCED_WRITE_COMMENT }, timeoutMS: 5000 }])
+    expect(state.log[1]).to.deep.equal(['deleteMany', undefined, { comment: { tag: FENCED_WRITE_COMMENT }, maxTimeMS: 5000 }])
   })
 
   it('refuses every write while read-only, and answers a retired store with the fenced error; nothing is written', async () => {

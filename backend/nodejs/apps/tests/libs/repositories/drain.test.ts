@@ -35,7 +35,6 @@ describe('commitWithin', () => {
     let thrown: unknown
     await commitWithin(session as never, 5).catch((e) => { thrown = e })
     expect(thrown).to.be.instanceOf(Error)
-    expect(command.firstCall.args[0]).to.deep.equal({ killSessions: [lsid] })
-    expect(command.firstCall.args[1]).to.have.property('timeoutMS')
+    expect(command.firstCall.args[0]).to.deep.equal({ killSessions: [lsid], maxTimeMS: 5000 })
   })
 })

@@ -19,8 +19,8 @@ import { docstoreMetrics } from './metrics';
  * (bulk-operation builders, `db.command`, `$merge`/`$out` are not: a lint bans them in `src`; `client.bulkWrite` goes through
  * `fencedClientBulkWrite`):
  *  1. it first reads the fence from the primary, with a 2 s deadline for the read, and refuses unless `active`;
- *  2. while the store is being moved (`draining`) it carries `timeoutMS: 5000`, so a write blocked on the server fails (and is not
- *     retried) instead of landing after the fence moved. An `active` store puts no deadline on a write: a long multi-document
+ *  2. while the store is being moved (`draining`) it carries `maxTimeMS: 5000`, so the server stops a write blocked there (and it
+ *     is not retried) instead of letting it land after the fence moved. An `active` store puts no deadline on a write: a long multi-document
  *     write cut off by a client timeout could be left half applied;
  *  3. it carries the server-side `comment` FENCED_WRITE_COMMENT (in a transaction too), so the cutover can see in `$currentOp`
  *     which writes are still running.
@@ -30,6 +30,25 @@ import { docstoreMetrics } from './metrics';
 export const FENCE_COLLECTION = 'docstore_fence';
 export const FENCE_READ_DEADLINE_MS = 2_000;
 export const WRITE_TIMEOUT_MS = 5_000;
+
+/**
+ * `work`, or a rejection after `ms`. The driver's `timeoutMS` is a no-op from mongodb 7.8, and `maxTimeMS` bounds only the
+ * server's work, not a stall in front of it (server selection, a dead socket): this is the client-side half of a read's deadline.
+ */
+export async function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`no answer within ${String(ms)} ms`));
+    }, ms);
+  });
+  work.catch(() => undefined); // a late failure of the abandoned work is not an unhandled rejection
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** `draining`: writes still proceed, but no new chat turn starts (see drain.ts). */
 type Mode = 'active' | 'draining' | 'readonly' | 'retired';
@@ -219,12 +238,15 @@ async function readFenceMode(
   const t0 = process.hrtime.bigint();
   let doc: Awaited<ReturnType<FenceReader['findOne']>>;
   try {
-    doc = await db
-      .collection(FENCE_COLLECTION)
-      .findOne(
-        { _id: 'fence' },
-        { readPreference: 'primary', timeoutMS: FENCE_READ_DEADLINE_MS },
-      );
+    doc = await withinMs(
+      db
+        .collection(FENCE_COLLECTION)
+        .findOne(
+          { _id: 'fence' },
+          { readPreference: 'primary', maxTimeMS: FENCE_READ_DEADLINE_MS },
+        ),
+      FENCE_READ_DEADLINE_MS,
+    );
   } catch (e) {
     Logger.getInstance({ service: 'MongoFence' }).error('fence unreadable', {
       error: (e as Error).message,
@@ -372,7 +394,7 @@ export function installMongoFence(collectionClass: {
 }
 
 interface WriteOptions {
-  timeoutMS?: number;
+  maxTimeMS?: number;
   comment?: unknown;
   session?: { inTransaction(): boolean };
 }
@@ -386,7 +408,7 @@ function fencedWriteOptions<O extends WriteOptions>(
   // inside a transaction the deadline belongs to the transaction, not to a statement; and only a store that is being moved has one
   const bounded =
     mode === 'draining' &&
-    opts.timeoutMS === undefined &&
+    opts.maxTimeMS === undefined &&
     !opts.session?.inTransaction();
   const comment = isFencedWriteComment(opts.comment)
     ? opts.comment
@@ -397,7 +419,7 @@ function fencedWriteOptions<O extends WriteOptions>(
   return {
     ...opts,
     comment,
-    ...(bounded ? { timeoutMS: WRITE_TIMEOUT_MS } : {}),
+    ...(bounded ? { maxTimeMS: WRITE_TIMEOUT_MS } : {}),
   };
 }
 
