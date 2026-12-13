@@ -926,6 +926,58 @@ class TestActivityLabels:
         assert _github_file_change_label({}) == "? (?)"
 
 
+class TestLogsCarryNoUserText:
+    """Titles, bodies, descriptions and commit messages are the user's text and can hold secrets: logs keep lengths."""
+
+    MARKER = "zq-log-marker-5c2e07"
+
+    @pytest.fixture
+    def log_lines(self) -> Iterator[list[str]]:
+        import logging
+
+        from app.agents.actions.github import github as github_module
+
+        lines: list[str] = []
+
+        class _Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                lines.append(self.format(record))
+
+        handler = _Capture(level=logging.DEBUG)
+        log = github_module.logger
+        old_level = log.level
+        log.addHandler(handler)
+        log.setLevel(logging.DEBUG)
+        try:
+            yield lines
+        finally:
+            log.removeHandler(handler)
+            log.setLevel(old_level)
+
+    @pytest.mark.asyncio
+    async def test_issue_comment_and_pull_request_text_stays_out_of_the_logs(self, github, api, log_lines) -> None:
+        m = self.MARKER
+        api.on("GET", REPO_PATH, (200, repo()))
+        api.on("POST", rf"{REPO_PATH}/issues", (201, issue(42, "Login fails")))
+        ok(await github.create_issue("acme", "web", f"title {m}", body=f"token is {m}"))
+        assert m in json.dumps(api.calls("POST")[0].body)  # GitHub still gets the text
+
+        api.on("GET", rf"{REPO_PATH}/issues/42", (200, issue(42)), (200, issue(42)), (200, issue(42)))
+        api.on("PATCH", rf"{REPO_PATH}/issues/42", (200, issue(42)))
+        ok(await github.update_issue("acme", "web", 42, title=f"new {m}", body=f"new {m}"))
+
+        api.on("POST", rf"{REPO_PATH}/issues/42/comments", (201, {"id": 10, "body": "x"}))
+        ok(await github.create_issue_comment("acme", "web", 42, f"comment {m}"))
+
+        api.on("POST", rf"{REPO_PATH}/pulls", (201, pull(7)))
+        ok(await github.create_pull_request("acme", "web", f"pr {m}", head="feature", base="main", body=f"pr body {m}"))
+
+        assert log_lines, "expected the tools to log their calls"
+        leaked = [line for line in log_lines if m in line]
+        assert not leaked, f"user text reached the logs: {leaked}"
+        assert any("body_len" in line for line in log_lines)
+
+
 class TestCutListings:
     def test_a_cut_listing_says_so(self, github) -> None:
         body = ok(github._handle_response(GitHubResponse(success=True, data=[{"id": 1}], truncated=True), "Listed"))
