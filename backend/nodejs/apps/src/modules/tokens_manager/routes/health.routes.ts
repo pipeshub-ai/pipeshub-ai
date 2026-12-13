@@ -143,7 +143,7 @@ export interface HealthStatus {
     // `postgres` when KV_STORE_TYPE and MESSAGE_BROKER are both postgres.
     // Read from the process env, not the KV deployment config.
     redisMode: string;
-    // PIPESHUB_HARDENED as this process reads it: `open` keeps the defaults of a release before it.
+    // PIPESHUB_HARDENED as this process reads it: `compatibility` keeps the defaults of a release before it.
     securityProfile: SecurityProfile;
   };
   build: BuildInfo;

@@ -1289,13 +1289,13 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(jsonArg.deployment).to.have.property('redisMode')
     })
 
-    it('reports the security profile the process runs, open or hardened', async () => {
+    it('reports the security profile the process runs, compatibility or hardened', async () => {
       const saved = process.env.PIPESHUB_HARDENED
       const axiosModule = require('axios')
       sinon.stub(axiosModule, 'get').resolves({ status: 200 })
       const handler = findHandler('/', 'get')
       try {
-        for (const [value, expected] of [['true', 'hardened'], ['false', 'open'], [undefined, 'open']] as const) {
+        for (const [value, expected] of [['true', 'hardened'], ['false', 'compatibility'], [undefined, 'compatibility']] as const) {
           if (value === undefined) delete process.env.PIPESHUB_HARDENED
           else process.env.PIPESHUB_HARDENED = value
           const res = mockRes()

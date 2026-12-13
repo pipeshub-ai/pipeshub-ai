@@ -208,11 +208,13 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
 
     it('warn starts and logs each finding once, then one summary', async () => {
       const logged: Record<string, unknown>[] = [];
+      const messages: string[] = [];
       const findings = await enforceStoreAuth(
         { ...COMPLETE, STORE_AUTH_CHECK: 'warn', QDRANT_API_KEY: '' },
-        { warn: (_m, meta) => logged.push(meta ?? {}) },
+        { warn: (m, meta) => { messages.push(m); logged.push(meta ?? {}); } },
         { redis: open, qdrant: open },
       );
+      expect(messages[2]).to.include('STORE_AUTH_CHECK=warn is set, so it starts with qdrant, redis open');
       expect(findings.map((f) => f.store)).to.deep.equal(['qdrant', 'redis']);
       expect(logged.map((m) => m.store)).to.deep.equal(['qdrant', 'redis', undefined]);
       expect(logged[2]).to.deep.equal({
@@ -222,7 +224,7 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       });
     });
 
-    it('the open profile logs one summary warning at start, even with every store closed', async () => {
+    it('the compatibility profile logs one summary warning at start, even with every store closed', async () => {
       const logged: Array<[string, Record<string, unknown>]> = [];
       const compat: Partial<typeof COMPLETE> = { ...COMPLETE };
       delete compat.PIPESHUB_HARDENED;
@@ -234,9 +236,10 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(logged).to.have.length(1);
       expect(logged[0]![0]).to.include('PIPESHUB_HARDENED=true');
       expect(logged[0]![0]).to.include('./install.sh --upgrade');
+      expect(logged[0]![0]).to.not.include('STORE_AUTH_CHECK=warn');
       expect(logged[0]![1]).to.deep.equal({
         securityEvent: 'security_profile_open',
-        profile: 'open',
+        profile: 'compatibility',
         openStores: [],
       });
     });

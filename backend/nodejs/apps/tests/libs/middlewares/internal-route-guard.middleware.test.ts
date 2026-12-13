@@ -284,8 +284,8 @@ describe('internal-route-guard middleware', () => {
     const profiles: Array<[string, string | undefined]> = [
       ['hardened', 'true'],
       ['hardened (ON)', 'ON'],
-      ['open (unset)', undefined],
-      ['open (false)', 'false'],
+      ['compatibility (unset)', undefined],
+      ['compatibility (false)', 'false'],
     ];
     const cases: Array<[string | undefined, 'log' | 'deny']> = [
       [undefined, 'deny'],

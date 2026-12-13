@@ -319,8 +319,8 @@ interface WarnLogger {
 }
 
 /**
- * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the open profile
- * or with an open store also logs one summary warning that says how to close both.
+ * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the compatibility
+ * profile or with an open store also logs one summary warning that says how to close both.
  */
 export async function enforceStoreAuth(
   env: Env,
@@ -341,10 +341,16 @@ export async function enforceStoreAuth(
     });
   }
   const profile = securityProfile(env);
-  if (profile === 'open' || findings.length > 0) {
+  if (profile === 'compatibility' || findings.length > 0) {
+    // Only reached with findings when STORE_AUTH_CHECK=warn: say that this switch is what keeps the stores open.
+    const escape =
+      findings.length > 0
+        ? ` STORE_AUTH_CHECK=warn is set, so it starts with ${findings.map((f) => f.store).join(', ')} open; remove it once each has its credential.`
+        : '';
     logger.warn(
-      'PipesHub is running with the open security profile or a store that accepts clients without a credential. ' +
-        'Set PIPESHUB_HARDENED=true and a password for every store: ./install.sh --upgrade does both on Docker Compose.',
+      'PipesHub is running with the compatibility security profile or a store that accepts clients without a credential. ' +
+        'Set PIPESHUB_HARDENED=true and a password for every store: ./install.sh --upgrade does both on Docker Compose.' +
+        escape,
       {
         securityEvent: 'security_profile_open',
         profile,
