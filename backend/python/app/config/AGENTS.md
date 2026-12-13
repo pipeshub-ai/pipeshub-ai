@@ -21,7 +21,7 @@ flowchart LR
 
 | File | What it does |
 | --- | --- |
-| `configuration_service.py` | `ConfigurationService` (`get_config`, `set_config`, `create_config_if_absent`, `update_config`, `delete_config`) and `delete_config_confirmed` |
+| `configuration_service.py` | `ConfigurationService` (`get_config`, `set_config`, `create_config_if_absent`, `compare_and_set_config`, `update_config`, `delete_config`) and `delete_config_confirmed` |
 | `key_value_store.py` | `KeyValueStore`: the contract every backend implements |
 | `key_value_store_factory.py` | `KeyValueStoreFactory`: builds a backend by `StoreType` |
 | `providers/encrypted_store.py` | `EncryptedKeyValueStore`: picks the backend, encrypts values, lists the plaintext keys |
@@ -38,7 +38,10 @@ By default, "the store could not be read" and "the key is not set" give the same
 `set_config`, `update_config` and `delete_config` catch a store failure, log it once (`config.set.failed`, `config.update.failed`, `config.delete.failed`) and return `False`. A caller that answers the failure itself (a route, so an outage answers 503) passes `set_config(..., raise_on_error=True)`: the store's error is raised unlogged, and a store that answers `False` without raising is still `False`. `delete_config` also returns `False` for a key that wasn't there. If you need to know the key is gone, call `delete_config_confirmed`. It re-reads with `raise_on_error=True` when the delete answered `False`, so a key with an env fallback that was already gone answers `False` while those variables are set. A `True` from the delete is returned without a re-read, so a later `get_config` can still answer the env fallback. `create_config_if_absent` doesn't catch failures: it raises. Pinned by `TestDeleteConfig` and `TestDeleteConfigConfirmed`.
 
 **Claim a key with `create_config_if_absent`.**
-Root AGENTS.md ("Logging and errors") says there is no compare-and-set. `create_config_if_absent` creates the key only if nobody has. `True` means this call created it, and `False` means another value is already there. With `ttl_seconds` it is a lease a crashed holder can't keep, not a fence: a holder that runs past the TTL loses the key to the next caller and can't tell, and its delete then removes that caller's claim. So it cannot guard work that must never overlap; keep the work well inside the TTL, which a long pause can still outrun. `ConfigurationService` has no atomic check-and-delete, so a holder cannot safely confirm it still owns the key before acting or deleting it. Pinned by `tests/unit/config/test_key_value_store_contract.py`, which runs `create_key(..., overwrite=False)` against the stores in its `ALL_STORES`.
+`create_config_if_absent` creates the key only if nobody has. `True` means this call created it, and `False` means another value is already there. With `ttl_seconds` it is a lease a crashed holder can't keep, not a fence: a holder that runs past the TTL loses the key to the next caller and can't tell, and its delete then removes that caller's claim. So it cannot guard work that must never overlap; keep the work well inside the TTL, which a long pause can still outrun. `ConfigurationService` has no atomic check-and-delete, so a holder cannot safely confirm it still owns the key before acting or deleting it. Pinned by `tests/unit/config/test_key_value_store_contract.py`, which runs `create_key(..., overwrite=False)` against the stores in its `ALL_STORES`.
+
+**Rewrite a stored value with `compare_and_set_config`.**
+A read, a change and `set_config` can lose another process's write made in between. Read with `get_config(key, use_cache=False, raise_on_error=True)`, change the value, then call `compare_and_set_config(key, expected, new)`; `False` means another writer got there first, so read again and retry (`expected=None` means the key must be absent). Every store makes the swap atomic: a Lua script or `SET NX` on Redis, one transaction on etcd, one conditional statement on PostgreSQL. The stores compare decoded values (the encrypted stores compare plaintext, not ciphertext), and a writer that put the same value back in between is not noticed. A store failure raises `ConnectionError`, never `False`, so a retry loop cannot spin on an outage. The key is evicted from the cache either way and an invalidation is published on a win. Pinned by `TestCompareAndSetContract` in `tests/unit/config/test_key_value_store_contract.py` and `TestCompareAndSetConfig` in `tests/unit/config/test_configuration_service.py`.
 
 **Cache only what every writer invalidates.**
 `use_cache=True` is safe for org-level config, because writes from Python and from the Node admin API publish an invalidation for the key. Don't cache credential paths whose tokens are refreshed out of band. Pass `keep_in_cache=False` for keys that are many, large or short-lived, so they don't push org config out of the LRU. For a cached key you act on, pass `max_age_seconds`, which bounds how stale a hit may be if the invalidation subscription has died.
@@ -88,6 +91,7 @@ Set the type's `since` (indexable) or `route_since` (dispatch branch) to the new
 1. Name it in `constants/service.py` (`config_node_constants`) if more than one module reads it.
 2. If Node reads it as plaintext, add it to `UNENCRYPTED_KEYS` or `UNENCRYPTED_PREFIXES`.
 3. If two processes may create it at once, use `create_config_if_absent`.
+4. If two processes may rewrite it (a list or an object), use `compare_and_set_config`.
 
 ### Adding a key-value backend
 
