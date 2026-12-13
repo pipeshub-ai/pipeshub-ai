@@ -231,8 +231,10 @@ class TestSync:
 
         await connector.run_sync()
 
-        text = str(notices(connector)) + " ".join(r.getMessage() + str(r.__dict__.get("error_code")) for r in skipped(caplog))
+        text = str(notices(connector))
         assert PROJECT not in text and ACCOUNT not in text and "googleapis" not in text
+        # Every line, its fields and its stack, not only the skip lines.
+        assert_text_free(caplog.records, PROJECT, ACCOUNT, "googleapis")
 
     @pytest.mark.asyncio
     async def test_a_missing_bucket_is_not_called_access_denied(self, connector, storage, store, caplog) -> None:
