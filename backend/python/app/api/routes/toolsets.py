@@ -95,6 +95,7 @@ from app.utils.oauth_config import (
     extract_oauth_error_message,
     get_oauth_config,
     is_destination_field,
+    reuses_secret_for_new_destination,
     schema_field_defaults,
     validate_oauth_destinations,
 )
@@ -1055,6 +1056,18 @@ async def _create_or_update_toolset_oauth_config(
                 if cfg.get("_id") == oauth_config_id and cfg.get("orgId") == org_id:
                     if "config" not in cfg:
                         cfg["config"] = {}
+                    typed = {k: v for k, v in auth_config.items() if not is_redacted_placeholder(v)}
+                    try:
+                        registry_urls = _get_oauth_config_from_registry(toolset_type, registry)
+                        directory_id = str(typed.get("tenantId") or "").strip()
+                        defaults = {
+                            "authorizeUrl": _apply_tenant_to_microsoft_oauth_url(registry_urls.authorize_url, directory_id),
+                            "tokenUrl": _apply_tenant_to_microsoft_oauth_url(registry_urls.token_url, directory_id),
+                        }
+                    except Exception:
+                        defaults = {}
+                    if reuses_secret_for_new_destination(typed, cfg["config"], defaults):
+                        raise InvalidAuthConfigError(CREDENTIAL_REENTRY_MESSAGE)
                     # Enrich with infrastructure fields
                     enriched = await _prepare_toolset_auth_config(
                         auth_config, toolset_type, registry, config_service, base_url
@@ -1909,7 +1922,8 @@ async def _update_personal_instance(
         stored = instance.get("auth") or {}
         incoming = _validate_dict(value=body.get("authConfig"), field_name="authConfig", allow_empty=True)
         settings = await _validated_personal_settings(
-            request, toolset_type, auth_type, _keep_stored_secrets(incoming, stored)
+            request, toolset_type, auth_type,
+            _keep_stored_secrets(incoming, stored, _declared_destination_fields(request, toolset_type, auth_type), _declared_field_defaults(request, toolset_type, auth_type)),
         )
         _refuse_unusable_settings(toolset_type, auth_type, settings)
         oauth_client_changed = auth_type == "OAUTH" and any(
@@ -2052,7 +2066,10 @@ async def update_toolset_instance(
         auth_config = _validate_dict(
             value=body.get("authConfig"), field_name="authConfig", allow_empty=True
         )
-        instance["auth"] = _keep_stored_secrets(auth_config, instance.get("auth"))
+        instance["auth"] = _keep_stored_secrets(
+            auth_config, instance.get("auth"), _declared_destination_fields(request, toolset_type, auth_type),
+            _declared_field_defaults(request, toolset_type, auth_type),
+        )
         _refuse_unusable_settings(toolset_type, auth_type, instance["auth"])
         _refuse_unreachable_addresses(request, toolset_type, auth_type, instance["auth"])
 
@@ -3790,6 +3807,7 @@ async def get_agent_toolsets(
         include_has_credentials=True,
         include_auth_key_for_registry=True,
         expose_non_oauth_auth=expose_non_oauth_auth_fields,
+        mask_non_oauth_auth=True,
         toolset_type_filter=toolset_type,
     )
 
@@ -3828,6 +3846,8 @@ async def authenticate_agent_toolset(
 
     if not auth:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Credentials are required.")
+    if any(is_redacted_placeholder(v) for v in auth.values()):
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="A masked value cannot be saved. Enter the value again.")
     _refuse_undeclared_auth_fields(request, instance, auth)
     _refuse_unusable_settings(instance.get("toolsetType", ""), instance.get("authType", ""), auth)
 
@@ -3892,6 +3912,14 @@ async def update_agent_toolset_credentials(
         if not existing_auth or not isinstance(existing_auth, dict):
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="No existing credentials found for this instance. Please authenticate first.")
 
+        # GET /agents/{agent_key}/toolsets lists the saved values masked, and the edit form sends the mask back.
+        if any(is_redacted_placeholder(v) for v in auth.values()):
+            auth = _keep_stored_secrets(
+                auth,
+                existing_auth.get("auth"),
+                _declared_destination_fields(request, instance.get("toolsetType", ""), instance.get("authType", "")),
+                _declared_field_defaults(request, instance.get("toolsetType", ""), instance.get("authType", "")),
+            )
         existing_auth["auth"] = auth
         existing_auth["updatedAt"] = get_epoch_timestamp_in_ms()
         existing_auth["agentKey"] = agent_key  # track which agent these creds belong to

@@ -862,10 +862,32 @@ def test_every_service_installs_redaction_at_startup() -> None:
         ("account_id", False),
         ("accountIdentifier", False),
         ("AccountKind", False),
+        ("serviceAccountJson", True),
+        ("awsAccessSecretKey", True),
+        ("identityForwardingServiceApiKey", True),
     ],
 )
 def test_account_key_is_a_credential_name(name: str, expected: bool) -> None:
     assert is_credential_name(name) is expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CONNECTION_STRING", "ConnectionString", "connection-string", "dbConnectionString", "MongoDBConnectionString",
+        "PASSPHRASE", "sshKeyPassphrase", "SMTPPassphrase", "serviceAccountJSON", "SERVICE_ACCOUNT_JSON",
+        "gcpServiceAccountJson", "service-account-json", "GCPServiceAccountJSON", "serviceAccountKey", "DBPassword",
+        "AWSAccessKey", "AWSSecretKey", "awsSecretAccessKey", "privateKeyPem", "apiKey", "API_KEY", "x-api-key",
+    ],
+)
+def test_credential_names_are_found_whatever_their_spelling(name: str) -> None:
+    """Snake, kebab, camel, upper case, and an acronym glued to the credential word."""
+    assert is_credential_name(name) is True
+
+
+@pytest.mark.parametrize("name", ["account", "accountId", "serviceAccountEmail", "jsonBody", "connection", "keyCount"])
+def test_names_that_only_look_like_credentials_stay_readable(name: str) -> None:
+    assert is_credential_name(name) is False
 
 
 class TestRedactErrorForLog:
