@@ -96,14 +96,22 @@ async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one()
     [
         ({"generation": "g-1", "createdAtTimestamp": 0}, True),
         ({"generation": None, "createdAtTimestamp": 0}, False),
+        ({"generation": None, "createdAtTimestamp": 10, "createdBy": "user-b-key"}, True),
+        ({"generation": None, "createdAtTimestamp": 10, "createdBy": "user-c-key"}, False),
         (None, False),
     ],
-    ids=["same-creation", "another-creation", "not-read"],
+    ids=["same-creation", "another-creation", "first-generation-on-an-edit", "another-author", "not-read"],
 )
 async def test_a_link_from_before_generations_is_kept_only_while_one_creation_held_the_name(earlier: dict | None, kept: bool) -> None:
     """A link with no generation is kept only when the creation read before the link was read is the one there now.
-    The link's time is not compared: one stamped far later than the creation, by a clock that is ahead, is checked."""
-    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-1", "createdAtTimestamp": 10}}
+    The link's time is not compared: one stamped far later than the creation, by a clock that is ahead, is checked.
+    A skill from before generations that got its first on an edit between the reads (same time and author) is the
+    same creation, kept though switched off."""
+    docs = {
+        "org-1_theirs": {
+            **_doc("theirs", created_by="user-b-key"), "status": "disabled", "generation": "g-1", "createdAtTimestamp": 10,
+        },
+    }
     provider = _provider(docs)
     provider.batch_create_edges = AsyncMock(return_value=True)
     with bind(_caller_in("org-1")):
@@ -130,7 +138,7 @@ async def test_a_skill_created_again_while_the_save_reads_its_links_is_checked_a
             "agent-1", ["theirs"], "user-a-key", provider, _LOG,
             already_linked={"theirs": {"createdAtTimestamp": 10**15}}, earlier_creations=earlier,
         )
-    assert earlier == {"theirs": {"generation": "g-1", "createdAtTimestamp": 0}}
+    assert earlier == {"theirs": {"generation": "g-1", "createdAtTimestamp": 0, "createdBy": "user-a-key"}}
     assert linked == []
 
 

@@ -40,7 +40,12 @@ const roundTrips = (editor: Editor, markdown: string): boolean =>
   markdownOf(editor).trimEnd() === markdown.trimEnd();
 
 /** `markdown` without the blank lines and line breaks at its end; spaces on its last line stay. */
-const withoutTrailingLines = (markdown: string): string => markdown.replace(/[ \t]*(\n[ \t]*)+$/, '');
+const withoutTrailingLines = (markdown: string): string => {
+  // A backwards scan, not a regex: a long run of spaces with no newline after it would make a regex retry from each.
+  let end = markdown.length;
+  while (end > 0 && ' \t\n'.includes(markdown[end - 1])) end -= 1;
+  return markdown.indexOf('\n', end) === -1 ? markdown : markdown.slice(0, end);
+};
 
 const extensionsFor = (placeholder?: string) => [
   StarterKit.configure({

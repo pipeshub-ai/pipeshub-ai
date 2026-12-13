@@ -1344,10 +1344,15 @@ def _links_creation(
     """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
     links carried the generation counts when `earlier`, the creation read before the read that found the link, is this
     same one: a skill's delete takes its links with it, so a link found while one creation held the name throughout
-    was made to it. No clock is compared."""
+    was made to it. A skill from before generations gets its first on an edit, which keeps its creation's time and
+    author; a skill created again under the name has its own."""
     if link.get("toGeneration"):
         return link["toGeneration"] == creation.get("generation")
-    return earlier is not None and earlier.get("generation") == creation.get("generation")
+    if earlier is None:
+        return False
+    if earlier.get("generation") is None and creation.get("generation") is not None:
+        return all(earlier.get(f) == creation.get(f) for f in ("createdAtTimestamp", "createdBy"))
+    return earlier.get("generation") == creation.get("generation")
 
 
 async def _create_skill_edges(
