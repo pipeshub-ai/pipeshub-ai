@@ -116,3 +116,55 @@ services:
         limits:
           memory: 2G
           pids: 4096
+
+  redis-memcap-messaging-it:
+    <<: [*hardened, *read-only-root]
+    # The image entrypoint drops to the redis user (SETUID, SETGID); with no volume
+    # an earlier redis wrote, there is nothing to hand over.
+    cap_add: [SETUID, SETGID]
+    image: redis:7.2-alpine@sha256:82403a0812a51faf6779f8d0dbe25ea85279ec7d49d24a3c78a65e9d8a87fa5f
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    container_name: redis-memcap-messaging-it
+    ports:
+      - "6390:6379"
+    # A small cap that never evicts, as the chart's broker Redis runs: the retention lease test fills it to the limit.
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "24mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 4096
+
+  redis62-memcap-messaging-it:
+    <<: [*hardened, *read-only-root]
+    # The image entrypoint drops to the redis user (SETUID, SETGID); with no volume
+    # an earlier redis wrote, there is nothing to hand over.
+    cap_add: [SETUID, SETGID]
+    image: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    container_name: redis62-memcap-messaging-it
+    ports:
+      - "6391:6379"
+    # The oldest engine the chart supports, at the same cap: before Redis 7 a script's out-of-memory error has another shape.
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "24mb", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 4096

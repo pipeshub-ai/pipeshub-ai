@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
+from redis.asyncio import Redis
 
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.services.messaging.config import RedisConfig
+from app.services.redis.lease_outcome import LeaseOutcome
 from tests.support.redis_provider_matrix import PROVIDERS
 
 if TYPE_CHECKING:
@@ -100,3 +102,138 @@ async def test_a_released_lease_goes_to_the_next_replica(provider: FakeRedisConn
     assert await _holder(provider) == "a"
     await a.release()
     assert await b.try_acquire()
+
+
+class _Refusing(Redis):
+    """A Redis client every command of which fails with ``error``: a full, never-evicting Redis refusing the lease script."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+        self.closed = False
+
+    async def execute_command(self, *_args: object, **_options: object) -> object:
+        raise self.error
+
+    async def aclose(self, *_args: object, **_kwargs: object) -> None:
+        self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def _fresh_memory_cap_log_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.modules.indexing.vector_membership_backfill._memory_cap_logged_at", {})
+
+
+async def test_a_full_redis_that_refuses_the_lease_script_is_reported_as_memory_capped(caplog: pytest.LogCaptureFixture) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    lock = _lock("a")
+    lock._redis = client = _Refusing(OutOfMemoryError("command not allowed when used memory > 'maxmemory'."))  # type: ignore[assignment]
+    with caplog.at_level(logging.WARNING):
+        assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
+        assert not await lock.try_acquire()
+    assert not client.closed and lock._redis is client  # Redis answered: the connection is fine
+    assert "memory limit" in caplog.text
+
+
+async def test_any_other_lease_error_is_not_held_and_drops_the_connection() -> None:
+    lock = _lock("a")
+    lock._redis = client = _Refusing(ConnectionError("reset"))  # type: ignore[assignment]
+    assert await lock.acquire() is LeaseOutcome.NOT_HELD
+    assert client.closed and lock._redis is None
+
+
+async def test_outcomes_for_a_free_a_held_and_a_taken_lease(provider: FakeRedisConnectionProvider) -> None:
+    a, b = _lock("a"), _lock("b")
+    assert await a.acquire() is LeaseOutcome.HELD
+    assert await a.acquire() is LeaseOutcome.HELD
+    assert await b.acquire() is LeaseOutcome.NOT_HELD
+
+
+async def test_the_out_of_memory_text_before_redis_7_is_also_memory_capped() -> None:
+    """Redis 6.2 rewraps an error from a command inside a script as a plain ResponseError."""
+    from redis.exceptions import ResponseError
+
+    lock = _lock("a")
+    lock._redis = _Refusing(ResponseError(  # type: ignore[assignment]
+        "Error running script (call to f_3446): @user_script:7: @user_script: 7: -OOM command not allowed when used memory > 'maxmemory'.",
+    ))
+    assert await lock.acquire() is LeaseOutcome.MEMORY_CAPPED
+
+
+async def test_another_response_error_is_not_memory_capped() -> None:
+    from redis.exceptions import ResponseError
+
+    lock = _lock("a")
+    lock._redis = client = _Refusing(ResponseError("READONLY You can't write against a read only replica."))  # type: ignore[assignment]
+    assert await lock.acquire() is LeaseOutcome.NOT_HELD
+    assert client.closed
+
+
+async def test_the_memory_cap_is_logged_once_per_window_per_lease(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    now = [1000.0]
+    monkeypatch.setattr("app.modules.indexing.vector_membership_backfill.time.monotonic", lambda: now[0])
+    full = OutOfMemoryError("command not allowed when used memory > 'maxmemory'.")
+    a, b = _lock("a"), _lock("b")  # the same lease key, as the tasks of one process
+    a._redis = _Refusing(full)  # type: ignore[assignment]
+    b._redis = _Refusing(full)  # type: ignore[assignment]
+    other = VectorMembershipBackfillLeaderLock(logging.getLogger("test"), RedisConfig(host="h", port=1), "c", key="test:other")
+    other._redis = _Refusing(full)  # type: ignore[assignment]
+
+    def warnings() -> int:
+        return sum("memory limit" in m for m in caplog.messages)
+
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            assert await a.acquire() is LeaseOutcome.MEMORY_CAPPED
+            assert await b.acquire() is LeaseOutcome.MEMORY_CAPPED
+        assert warnings() == 1
+        assert await other.acquire() is LeaseOutcome.MEMORY_CAPPED
+        assert warnings() == 2  # another lease key has its own window
+        now[0] += 601
+        await a.acquire()
+        assert warnings() == 3
+
+
+class _PgLease:
+    def __init__(self, held: bool) -> None:
+        self.held = held
+
+    async def try_acquire(self) -> bool:
+        return self.held
+
+
+async def test_the_postgres_lease_is_held_or_not_held_and_never_memory_capped() -> None:
+    for held, expected in ((True, LeaseOutcome.HELD), (False, LeaseOutcome.NOT_HELD)):
+        lock = _lock("a")
+        lock._pg = _PgLease(held)  # type: ignore[assignment]
+        assert await lock.acquire() is expected
+        assert await lock.try_acquire() is held
+
+
+async def test_an_unreachable_redis_is_not_held_not_memory_capped() -> None:
+    """The ping fails before the lease script is tried: nothing says Redis is full."""
+    from unittest.mock import patch
+
+    down = _Refusing(ConnectionError("refused"))
+
+    class Provider:
+        def create_client(self, _options: object) -> Redis:
+            return down
+
+    lock = _lock("a")
+    with patch("app.services.redis.connection_provider_factory.get_redis_provider", return_value=Provider()):
+        assert await lock.acquire() is LeaseOutcome.NOT_HELD
+    assert lock._redis is None
+
+
+def test_a_lease_outcome_has_no_truth_value() -> None:
+    """Every member would be truthy, so `if not await lock.acquire()` would run two leaders."""
+    for outcome in LeaseOutcome:
+        with pytest.raises(TypeError, match="no truth value"):
+            bool(outcome)
+        with pytest.raises(TypeError):
+            if not outcome:
+                pass
