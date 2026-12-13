@@ -545,6 +545,27 @@ async def test_an_orgless_call_keeps_no_org_or_caller_a_subclass_named() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("caller_org", "sent_pcp"),
+    [("org-1", {"org": "org-1", "sub": "caller"}), ("org-2", None)],
+    ids=["caller-of-this-org", "caller-of-another-org"],
+)
+async def test_only_the_client_names_the_caller(caller_org: str, sent_pcp: dict | None) -> None:
+    client = _ClaimingClient(
+        config_service=_SecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE
+    )
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with (
+        patch("app.services.base_client.encode_pcp", return_value={"org": caller_org, "sub": "caller"}),
+        patch.object(client, "_make_client", return_value=mock_httpx),
+    ):
+        await client._post_json("/test", {}, org_id="org-1")
+
+    assert _sent_claims(mock_httpx).get("pcp") == sent_pcp
+
+
+@pytest.mark.asyncio
 async def test_scoped_client_without_config_service_raises_before_any_request() -> None:
     client = _ConcreteClient(service_scope=TokenScopes.DOCUMENT_PARSE)
     mock_httpx = _recording_httpx(_make_response(200))
