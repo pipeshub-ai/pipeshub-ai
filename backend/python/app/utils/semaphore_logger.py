@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 import time
 from typing import Optional
 
@@ -12,39 +13,66 @@ class SemaphoreLogger:
 
     _logger: Optional[logging.Logger] = None
     _enabled: bool = True
+    _init_lock = threading.Lock()
 
     @classmethod
     def _get_logger(cls) -> logging.Logger:
-        """Get or create the semaphore logger instance."""
-        if cls._logger is None:
-            # Check if debug logging is enabled
-            enabled = os.getenv('SEMAPHORE_DEBUG_ENABLED', 'true').lower() == 'true'
-            cls._enabled = enabled
+        """Get or create the semaphore logger instance.
 
-            # Create logger
-            cls._logger = logging.getLogger('semaphore_debug')
-            cls._logger.setLevel(logging.DEBUG)
-            cls._logger.propagate = False
+        Never raises: when the log file cannot be created (read-only or missing
+        working directory, permissions), the logger adds no handler of its own and
+        propagates to the application's logging configuration, so the app's level
+        and handlers decide what is shown. One WARNING says the file log is
+        unavailable. ``cls._logger`` is set only once the logger is fully
+        configured, and the build runs under a lock, so concurrent first callers
+        get exactly one handler.
+        """
+        if cls._logger is not None:
+            return cls._logger
+
+        with cls._init_lock:
+            if cls._logger is not None:
+                return cls._logger
+
+            # Check if debug logging is enabled
+            cls._enabled = os.getenv('SEMAPHORE_DEBUG_ENABLED', 'true').lower() == 'true'
+
+            logger = logging.getLogger('semaphore_debug')
+            fallback_reason: Optional[Exception] = None
 
             # Prevent duplicate handlers
-            if not cls._logger.handlers:
-                # Ensure log directory exists
-                log_dir = "logs"
-                os.makedirs(log_dir, exist_ok=True)
+            if not logger.handlers:
+                try:
+                    log_dir = "logs"
+                    os.makedirs(log_dir, exist_ok=True)
+                    file_handler = logging.FileHandler(
+                        os.path.join(log_dir, "semaphore_debug.log"), encoding="utf-8"
+                    )
+                except Exception as exc:  # OSError and anything else: logging must not break requests
+                    fallback_reason = exc
+                else:
+                    # Format: [TIMESTAMP] [SEMAPHORE] [MESSAGE_ID] [ACTION] - Details
+                    file_handler.setFormatter(logging.Formatter(
+                        "%(asctime)s.%(msecs)03d [SEMAPHORE] %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S"
+                    ))
+                    logger.addHandler(file_handler)
 
-                # Create file handler
-                log_file = os.path.join(log_dir, "semaphore_debug.log")
-                file_handler = logging.FileHandler(log_file, encoding="utf-8")
-
-                # Format: [TIMESTAMP] [SEMAPHORE] [MESSAGE_ID] [ACTION] - Details
-                formatter = logging.Formatter(
-                    "%(asctime)s.%(msecs)03d [SEMAPHORE] %(message)s",
-                    datefmt="%Y-%m-%d %H:%M:%S"
+            if fallback_reason is None:
+                logger.setLevel(logging.DEBUG)
+                logger.propagate = False
+            else:
+                # No handler of our own: the app's logging configuration decides.
+                logger.setLevel(logging.NOTSET)
+                logger.propagate = True
+                logger.warning(
+                    "semaphore debug log file unavailable (%s); "
+                    "semaphore events follow the application's logging configuration",
+                    fallback_reason,
                 )
-                file_handler.setFormatter(formatter)
-                cls._logger.addHandler(file_handler)
 
-        return cls._logger
+            cls._logger = logger
+            return logger
 
     @classmethod
     def log_semaphore_acquire_attempt(
