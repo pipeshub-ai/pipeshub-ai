@@ -1,17 +1,24 @@
 import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
 import { Logger } from '../services/logger.service';
+import { hardenedProfile } from '../utils/security-profile';
 
 export type InternalRouteMode = 'log' | 'deny';
 
-/** `deny` (any case, surrounding spaces ignored) enforces; anything else observes, and an unknown value is warned about. */
+/**
+ * `deny` (any case, surrounding spaces ignored) enforces and `log` observes. An unset or blank value
+ * follows the security profile: `deny` when it is hardened, `log` otherwise. An unknown value is
+ * warned about and observes.
+ */
 export const resolveInternalRouteMode = (
   raw: string | undefined,
   logger?: Logger,
+  env: NodeJS.ProcessEnv = process.env,
 ): InternalRouteMode => {
   const mode = (raw ?? '').trim().toLowerCase();
   if (mode === 'deny') return 'deny';
-  if (mode && mode !== 'log') {
+  if (!mode) return hardenedProfile(env) ? 'deny' : 'log';
+  if (mode !== 'log') {
     logger?.warn('Unknown INTERNAL_ROUTES_PUBLIC_ACCESS value; using log', {
       value: raw,
     });
