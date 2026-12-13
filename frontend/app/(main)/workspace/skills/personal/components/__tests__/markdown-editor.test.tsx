@@ -125,3 +125,79 @@ describe('MarkdownEditor', () => {
     expect(editor.schema.marks.underline).toBeUndefined();
   });
 });
+
+// A table, an image and a task list have no node in this editor: parsing them would flatten or drop them.
+const UNREPRESENTABLE_BODY = [
+  '# Report rules',
+  '',
+  '| Region | Owner | SLA |',
+  '| --- | --- | --- |',
+  '| North | Asha | 4h |',
+  '',
+  '![logo](https://example.com/logo.png)',
+  '',
+  '- [ ] check totals',
+  '',
+  'Line<br/>break and <b>bold</b>.',
+  '',
+  '> quoted line',
+].join('\n');
+
+describe('MarkdownEditor keeps what the author did not change', () => {
+  it('shows a body it cannot represent as markdown source, with a warning, and never rewrites it', async () => {
+    const onChange = vi.fn();
+    // The drawer opens on an empty form and loads the skill into it.
+    const { container, rerender } = renderEditor('', onChange);
+    await getEditor(container);
+    rerender(h(Theme, null, h(MarkdownEditor, { value: UNREPRESENTABLE_BODY, onChange })));
+
+    const source = await waitFor(() => {
+      const el = container.querySelector('textarea');
+      expect(el).not.toBeNull();
+      return el as HTMLTextAreaElement;
+    });
+    expect(source.value).toBe(UNREPRESENTABLE_BODY);
+    expect(container.querySelector('[role="note"]')).not.toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.change(source, { target: { value: `${UNREPRESENTABLE_BODY}\n\nmore` } });
+    expect(onChange).toHaveBeenLastCalledWith(`${UNREPRESENTABLE_BODY}\n\nmore`);
+  });
+
+  it('starts in source mode when mounted with such a body', async () => {
+    const { container, onChange } = renderEditor(UNREPRESENTABLE_BODY);
+    await waitFor(() => expect(container.querySelector('textarea')?.value).toBe(UNREPRESENTABLE_BODY));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps inline HTML and a final blockquote as written, in the rich editor', async () => {
+    const body = '# Notes\n\nLine<br/>break and <b>bold</b>.\n\n> quoted line';
+    const { container, onChange } = renderEditor(body);
+    const editor = await getEditor(container);
+
+    expect(markdownOf(editor)).toBe(body);
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('stores typed < and > as typed', async () => {
+    const { container, onChange } = renderEditor('');
+    const editor = await getEditor(container);
+
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText('if a < b and c > d use <b>'));
+    });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('if a < b and c > d use <b>'));
+  });
+
+  it('reads pasted markdown as markdown instead of escaping it', async () => {
+    const { container, onChange } = renderEditor('');
+    const editor = await getEditor(container);
+
+    const text = '## Heading\n\n- item';
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    await waitFor(() => expect(onChange).toHaveBeenLastCalledWith('## Heading\n\n- item'));
+  });
+});

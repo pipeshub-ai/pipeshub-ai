@@ -284,6 +284,14 @@
       "values": {}
     },
     {
+      "id": "money-amounts-stay-text",
+      "body": "Flag deals above $500,000 or $1.2M; budget $3,000, fee $45. First: $1.",
+      "arguments": [],
+      "args": "a",
+      "expected": "Flag deals above $500,000 or $1.2M; budget $3,000, fee $45. First: a.",
+      "values": {}
+    },
+    {
       "id": "unicode",
       "body": "Résumé for $who: $ARGUMENTS",
       "arguments": [

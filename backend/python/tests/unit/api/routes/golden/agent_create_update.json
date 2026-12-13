@@ -8342,6 +8342,16 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
@@ -14775,6 +14785,16 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
@@ -15102,6 +15122,16 @@
     {}
    ],
    [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
+   ],
+   [
     "delete_all_edges_for_node",
     [
      "agentInstances/private",
@@ -15362,6 +15392,16 @@
      "<collections>"
     ],
     {}
+   ],
+   [
+    "get_edges_from_node",
+    [
+     "agentInstances/private",
+     "agentHasSkill"
+    ],
+    {
+     "raise_on_error": true
+    }
    ],
    [
     "delete_all_edges_for_node",

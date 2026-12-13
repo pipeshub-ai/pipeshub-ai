@@ -38,7 +38,8 @@ GET_ROUTES = {
     "export_skill": {"get_skill"},
     "get_skill_usage": {"get_referential_usage"},
     "list_versions": {"list_versions"},
-    "get_version": {"get_version"},
+    # Who only uses a shared skill reads its current version alone.
+    "get_version": {"get_version", "get_skill"},
     "get_resource": {"load_resource"},
     "get_pending_candidates": {"get_pending_candidates"},
 }

@@ -105,6 +105,27 @@ async def test_d9_pinned_skills_that_cannot_be_loaded_are_capability_lost() -> N
     assert lost.value.missing == ("skill:xlsx",)
 
 
+async def test_a_run_whose_pinned_skill_is_gone_fails_after_one_short_recheck() -> None:
+    """A skill is read from PipesHub's own store, so one that is gone does not come back by waiting: the run is
+    re-checked once, briefly, then fails, instead of waiting 30 s + 2 min + 8 min."""
+    clock = ManualClock()
+    journal = w.pipeshub_journal(clock=clock, lease_ms=30_000)
+    spec = w.pinned_spec(tool_ids=[], skills=["xlsx"])
+    journal.admit("run-1", org_id=w.ORG, session_id="ses-1", spec=spec, input_text="make a sheet")
+    driver = RunDriver(
+        journal=journal,
+        assembler=w.ClaimAssembler(PipesHubRuntimeAssembler(w.Services(), model_factory=w.model_factory(_port()))),
+        clock=clock,
+    )
+
+    first = await driver.run_claimed(await w.claim_next(journal))
+    assert (first.status, first.reason) == ("yielded", "capability_wait")
+    _ = clock.advance(16)
+    second = await driver.run_claimed(await w.claim_next(journal))
+    assert second.status == "failed"
+    assert journal.status("run-1") == "failed"
+
+
 @pytest.mark.parametrize(
     ("change", "error_type"),
     [

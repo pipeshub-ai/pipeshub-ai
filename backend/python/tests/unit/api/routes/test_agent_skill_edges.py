@@ -56,6 +56,26 @@ async def test_a_disabled_or_deprecated_skill_is_not_newly_linked() -> None:
     assert await _linked(docs, "user-a-key", ["off", "old", "legacy"]) == ["legacy"]
 
 
+async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_status_or_owner() -> None:
+    """Saving an agent kept only active skills it could link anew: a disabled one lost its link for good."""
+    docs = {
+        "org-1_off": {**_doc("off"), "status": "disabled"},
+        "org-1_old": {**_doc("old"), "status": "deprecated"},
+        "org-1_theirs": _doc("theirs", created_by="user-b-key"),
+        "org-1_new-off": {**_doc("new-off"), "status": "disabled"},
+    }
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["off", "old", "theirs", "new-off"], "user-a-key", provider, _LOG,
+            already_linked={"off", "old", "theirs"},
+        )
+    assert linked == ["off", "old", "theirs"], "a name the agent did not have is still checked"
+    (edges, _collection), _kwargs = provider.batch_create_edges.await_args
+    assert [e["_to"] for e in edges] == ["agentSkills/org-1_off", "agentSkills/org-1_old", "agentSkills/org-1_theirs"]
+
+
 async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agents_write() -> None:
     docs = {"org-1_mine": _doc("mine"), "org-2_mine": {**_doc("mine"), "orgId": "org-2"}}
     provider = _provider(docs)

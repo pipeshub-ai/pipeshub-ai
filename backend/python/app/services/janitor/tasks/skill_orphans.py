@@ -2,8 +2,8 @@
 
 A version belongs to the live skill of its name. It is an orphan when the org has no skill of that name, or when it
 is older than that skill (left by an earlier skill of the same name, deleted before deletes took the versions with
-them). Orphans older than ``orphanGraphNodeMinAgeDays`` go, as do candidates older than ``skillCandidateMaxAgeDays``.
-Ships in dry run.
+them). Orphans older than ``orphanGraphNodeMinAgeDays`` go, with the stored files only they name, as do candidates
+older than ``skillCandidateMaxAgeDays``. Ships in dry run.
 """
 
 from __future__ import annotations
@@ -58,6 +58,9 @@ class SkillOrphansTask:
             else:
                 cutoff = ctx.now_ms - _window(ctx, CANDIDATE_AGE_ENV, "skillCandidateMaxAgeDays")
                 doomed = [k for d in page if _older(d, cutoff) and (k := _key(d))]
+            if doomed and not ctx.dry_run and phase == _VERSIONS:
+                gone = set(doomed)
+                doomed = await _purge_files(graph, org, [d for d in page if _key(d) in gone], ctx.logger)
             if doomed and not ctx.dry_run:
                 await graph.delete_nodes(doomed, phase)
             result.deleted = len(doomed)
@@ -86,6 +89,31 @@ async def orphan_versions(graph: IGraphDBProvider, org_id: str, versions: list[d
         if skill_born is None or version["createdAtTimestamp"] < skill_born:
             doomed.append(key)
     return doomed
+
+
+async def _purge_files(graph: IGraphDBProvider, org_id: str, versions: list[dict[str, Any]], logger: Any) -> list[str]:  # noqa: ANN401
+    """Purges the stored files only ``versions`` name and returns their keys, to delete. A file the live skill of the
+    name or a version kept of it names stays. When a purge fails no version is deleted, so the next pass tries again
+    rather than leave files nothing names."""
+    from app.agents.agent_loop.skills.resource_blobs import purge_many
+
+    keys = {_key(v) for v in versions}
+    files = _files(versions)
+    for name in {v.get("name") for v in versions}:
+        live = await graph.get_nodes_by_filters(_SKILLS, {"orgId": org_id, "name": name}, raise_on_error=True)
+        kept = await graph.get_nodes_by_filters(_VERSIONS, {"orgId": org_id, "name": name}, raise_on_error=True)
+        files -= _files([*(live or []), *(v for v in kept or [] if _key(v) not in keys)])
+    try:
+        await purge_many(org_id, files)
+    except Exception:
+        logger.warning("janitor %s: files of org %s could not all be purged; versions kept for the next pass", NAME, org_id, exc_info=True)
+        return []
+    return sorted(keys)
+
+
+def _files(docs: list[dict[str, Any]]) -> set[str]:
+    """The blob documents holding the files ``docs`` name (none for a document from before blob storage)."""
+    return {str(d) for doc in docs for d in doc.get("resourceDocIds") or [] if d}
 
 
 def _window(ctx: JanitorContext, env: str, key: str) -> int:

@@ -5945,6 +5945,7 @@
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
         "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "bodySourceMode": "Zobrazeno jako zdrojový Markdown: text obsahuje formátování, které by editor změnil (např. tabulku, obrázek, seznam úkolů nebo HTML). Uloží se přesně tak, jak je napsán.",
         "uploading": "Nahrávání {{percent}} %",
         "creating": "Vytváření…",
         "closeWhileSaving": "Dovednost se ukládá. Zavřít to půjde, až bude hotovo.",

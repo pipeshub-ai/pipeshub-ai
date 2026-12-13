@@ -1334,6 +1334,7 @@ async def _create_skill_edges(
     graph_provider: IGraphDBProvider,
     logger: Logger,
     transaction: str | None = None,
+    already_linked: Iterable[str | None] = (),
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1345,9 +1346,14 @@ async def _create_skill_edges(
     can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
+
+    A name in `already_linked` (the agent's links before this save) is linked again without those checks: a save
+    keeps what the agent has, so a skill switched off, deprecated or owned by someone else stays assigned, and the
+    run decides whether to use it (`skills.offer`).
     """
     if not skill_names:
         return []
+    kept = frozenset(already_linked)
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
     from app.core.org_context import current_org_id
@@ -1361,7 +1367,7 @@ async def _create_skill_edges(
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = await store.get_status(name, transaction=transaction)
+        status = SkillStatus.ACTIVE.value if name in kept else await store.get_status(name, transaction=transaction)
         if status is None:
             log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue

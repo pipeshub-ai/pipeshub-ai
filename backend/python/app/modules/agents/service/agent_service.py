@@ -1122,6 +1122,9 @@ class AgentService:
                     read=[CollectionNames.AGENT_SKILLS.value],
                     write=[CollectionNames.AGENT_HAS_SKILL.value],
                 )
+                linked = await graph_provider.get_edges_from_node(
+                    agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id, raise_on_error=True,
+                )
                 await graph_provider.delete_all_edges_for_node(
                     agent_full_id, CollectionNames.AGENT_HAS_SKILL.value, transaction=transaction_id,
                 )
@@ -1129,6 +1132,7 @@ class AgentService:
                     await _create_skill_edges(
                         agent_id, skill_names, user_key, graph_provider, logger,
                         transaction=transaction_id,
+                        already_linked={edge.get("skillName") for edge in linked},
                     )
                 await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None

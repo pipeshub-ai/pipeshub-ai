@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Node, type Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Markdown, type MarkdownStorage } from 'tiptap-markdown';
-import { Flex, IconButton, Separator, Tooltip } from '@radix-ui/themes';
+import { Flex, IconButton, Separator, Text, TextArea, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useTranslation } from 'react-i18next';
 
@@ -15,6 +16,28 @@ declare module '@tiptap/core' {
     markdown: MarkdownStorage;
   }
 }
+
+// tiptap-markdown's text serializer turns `<` and `>` into `&lt;` and `&gt;`. With `html: false` markdown-it
+// reads `<` as text, so the text is written as typed and inline HTML in a body stays as it was.
+const RawText = Node.create({
+  name: 'text',
+  group: 'inline',
+  addStorage() {
+    return {
+      markdown: {
+        serialize(state: { text: (text: string) => void }, node: { text: string }) {
+          state.text(node.text);
+        },
+      },
+    };
+  },
+});
+
+const markdownOf = (editor: Editor): string => editor.storage.markdown.getMarkdown();
+
+/** Whether `markdown`, as loaded, serializes back to itself: if not, the rich editor would rewrite it on save. */
+const roundTrips = (editor: Editor, markdown: string): boolean =>
+  markdownOf(editor).trimEnd() === markdown.trimEnd();
 
 // ========================================
 // Props
@@ -50,6 +73,13 @@ export function MarkdownEditor({
   // (e.g. switching skills) vs. our own `onUpdate` echoing back — avoids a
   // feedback loop that would otherwise reset the cursor on every keystroke.
   const lastEmitted = useRef<string>(value);
+  const { t } = useTranslation();
+  // A body the rich editor cannot represent (a table, an image, a task list…) is edited as markdown source
+  // instead, so that it is never rewritten without the author changing it.
+  const [sourceMode, setSourceMode] = useState(false);
+  // Until the loaded body is checked, an update is tiptap-markdown re-parsing it on create, not the author.
+  const checked = useRef(false);
+  const sourceModeRef = useRef(false);
 
   const editor = useEditor({
     extensions: [
@@ -58,9 +88,12 @@ export function MarkdownEditor({
         link: { openOnClick: false, autolink: true },
         // Markdown has no underline syntax, so an underline would be lost on save.
         underline: false,
+        text: false,
       }),
+      RawText,
       Placeholder.configure({ placeholder: placeholder ?? 'Describe how to perform this skill…' }),
-      Markdown.configure({ html: false, transformCopiedText: true }),
+      // Pasted plain text is read as markdown, so a pasted `## Heading` becomes a heading, not `\## Heading`.
+      Markdown.configure({ html: false, transformCopiedText: true, transformPastedText: true }),
     ],
     content: value,
     editable,
@@ -69,7 +102,10 @@ export function MarkdownEditor({
     // as the selection moves.
     shouldRerenderOnTransaction: true,
     onUpdate: ({ editor: e }) => {
-      const markdown = e.storage.markdown.getMarkdown();
+      if (!checked.current || sourceModeRef.current) return;
+      const markdown = markdownOf(e);
+      // A transaction the author did not make (e.g. a trailing paragraph added on load) leaves the text as it was.
+      if (markdown.trimEnd() === lastEmitted.current.trimEnd()) return;
       lastEmitted.current = markdown;
       onChange(markdown);
     },
@@ -77,9 +113,14 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (!editor) return;
-    if (value === lastEmitted.current) return;
-    lastEmitted.current = value;
-    editor.commands.setContent(value, { emitUpdate: false });
+    if (value === lastEmitted.current && checked.current) return;
+    if (value !== lastEmitted.current) {
+      lastEmitted.current = value;
+      editor.commands.setContent(value, { emitUpdate: false });
+    }
+    checked.current = true;
+    sourceModeRef.current = !roundTrips(editor, value);
+    setSourceMode(sourceModeRef.current);
   }, [value, editor]);
 
   useEffect(() => {
@@ -87,6 +128,26 @@ export function MarkdownEditor({
   }, [editable, editor]);
 
   if (!editor) return null;
+
+  if (sourceMode) {
+    return (
+      <Flex direction="column" gap="2" style={{ flex: 1 }}>
+        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+          {t('workspace.skills.editorPanel.bodySourceMode')}
+        </Text>
+        <TextArea
+          aria-label={placeholder ?? t('workspace.skills.editorPanel.bodySourceMode')}
+          value={value}
+          readOnly={!editable}
+          onChange={(e) => {
+            lastEmitted.current = e.target.value;
+            onChange(e.target.value);
+          }}
+          style={{ minHeight, flex: 1, fontFamily: 'var(--code-font-family)' }}
+        />
+      </Flex>
+    );
+  }
 
   return (
     <Flex
