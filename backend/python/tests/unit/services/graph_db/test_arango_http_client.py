@@ -1884,24 +1884,26 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         # A caller's timeout bounds its whole wait (a lease may run out after it): the read counts, and no write starts late.
         class StalledRead(MockResponse):
             async def __aenter__(self):
-                await asyncio.sleep(5)
+                await asyncio.Event().wait()  # never answers
                 return self
 
         session = MagicMock()
         session.get.return_value = StalledRead(200, json_data={"schema": None})
         session.put.return_value = MockResponse(200)
-        loop = asyncio.get_running_loop()
-        started = loop.time()
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=0.05) is False
-        assert loop.time() - started < 1
         session.put.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_the_put_gets_what_is_left_of_the_timeout_after_the_read(self, client) -> None:
+    async def test_the_put_gets_what_is_left_of_the_timeout_after_the_read(self, client, monkeypatch) -> None:
+        # The loop's clock is stood in for, so the read takes exactly 0.25 s of the 1 s whatever the host's load.
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
         class SlowRead(MockResponse):
             async def __aenter__(self):
-                await asyncio.sleep(0.2)
+                now[0] += 0.25
                 return self
 
         session = MagicMock()
@@ -1909,5 +1911,22 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         session.put.return_value = MockResponse(200)
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is True
-        put_timeout = session.put.call_args.kwargs["timeout"].total
-        assert 0 < put_timeout <= 0.8
+        assert session.put.call_args.kwargs["timeout"].total == pytest.approx(0.75)
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_uses_the_whole_timeout_sends_no_put(self, client, monkeypatch) -> None:
+        loop = asyncio.get_running_loop()
+        now = [loop.time()]
+        monkeypatch.setattr(loop, "time", lambda: now[0])
+
+        class SpentRead(MockResponse):
+            async def __aenter__(self):
+                now[0] += 1.0
+                return self
+
+        session = MagicMock()
+        session.get.return_value = SpentRead(200, json_data={})
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is False
+        session.put.assert_not_called()
