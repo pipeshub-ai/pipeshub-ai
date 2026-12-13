@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { StorageContainer } from '../../../../src/modules/storage/container/storage.container'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
+import { envGuard } from '../../../helpers/env-guard'
 
 describe('StorageContainer', () => {
   afterEach(() => {
@@ -333,19 +334,18 @@ describe('StorageContainer - coverage', () => {
 })
 
 describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
-  const saved = process.env.PIPESHUB_APP_MAX_REPLICAS
-  const savedDir = process.env.PIPESHUB_LOCAL_STORAGE_DIR
-  const savedShared = process.env.PIPESHUB_LOCAL_STORAGE_SHARED
+  const env = envGuard()
   const realLogger = (StorageContainer as any).logger
-  const restore = (name: string, value: string | undefined) => {
-    if (value === undefined) delete process.env[name]
-    else process.env[name] = value
-  }
+  beforeEach(() => {
+    env.snapshot()
+    // separate disks unless a test says the replicas share one folder: the process may inherit either
+    delete process.env.PIPESHUB_LOCAL_STORAGE_DIR
+    delete process.env.PIPESHUB_LOCAL_STORAGE_SHARED
+  })
   afterEach(() => {
     ;(StorageContainer as any).logger = realLogger
-    restore('PIPESHUB_APP_MAX_REPLICAS', saved)
-    restore('PIPESHUB_LOCAL_STORAGE_DIR', savedDir)
-    restore('PIPESHUB_LOCAL_STORAGE_SHARED', savedShared)
+    sinon.restore()
+    env.restore()
   })
 
   // A fake logger, not a stub on the shared singleton other test files stub too.
