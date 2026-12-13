@@ -243,6 +243,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import (
     ArtifactRecord,
+    LifecycleStatus,
     Record,
     RecordType,
     deserialize_artifact_versions,
@@ -2366,6 +2367,12 @@ async def stream_record(
                 raise HTTPException(
                     status_code=HttpStatusCode.NOT_FOUND.value,
                     detail="Record not found",
+                )
+            if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+                # Its content went with the record it was made from: the tombstone has no bytes to serve.
+                raise HTTPException(
+                    status_code=HttpStatusCode.GONE.value,
+                    detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
                 )
         await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
         is_admin = is_request_admin(request)

@@ -2343,6 +2343,46 @@ async def erase_artifacts(
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
 
 
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
+
+
 class OrgEraseRequest(BaseModel):
     """One page of a deleted org's erasure (CLEANUP-G1). Never the org: that is the token's."""
 

@@ -16,6 +16,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
     CITED_PATH,
     READ_PATH,
     REDACTED_PATH,
+    UNFINISHED_PATH,
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
@@ -37,7 +38,8 @@ class Node:
     """Node's routes over a store of citations, answers and the agent journal: each org's cited record ids, the record
     ids its answers read, its journal's record index (`cited` with `source: journal`) and the records of its journal
     streams begun before that index (indexed, then listed by the index, on the first `journalIndex` page); the records
-    a redaction was already asked for; and the redaction of some of them."""
+    a redaction was already asked for, and those whose redaction is unfinished (`unfinished`, finished by a redaction);
+    and the redaction of some of them."""
 
     def __init__(
         self,
@@ -48,6 +50,7 @@ class Node:
         journal: dict[str, list[str]] | None = None,
         older: dict[str, list[str]] | None = None,
         redacted_before: set[str] | None = None,
+        unfinished: dict[str, list[str]] | None = None,
     ) -> None:
         self.cited = {org: sorted(set(ids)) for org, ids in cited.items()}
         # Records a redaction was already asked for, cited or only read (Node keeps them per org).
@@ -55,6 +58,7 @@ class Node:
         self.read = {org: list(dict.fromkeys(ids)) for org, ids in (read or {}).items()}
         self.journal = {org: sorted(set(ids)) for org, ids in (journal or {}).items()}
         self.older = {org: sorted(set(ids)) for org, ids in (older or {}).items()}
+        self.unfinished = {org: sorted(set(ids)) for org, ids in (unfinished or {}).items()}
         self.fail = fail
         self.calls: list[tuple[str, str, dict]] = []
         self.redacted: list[tuple[str, list[str]]] = []
@@ -80,12 +84,19 @@ class Node:
             return 200, {"redacted": [r for r in json["recordIds"] if r in self.redacted_before]}
         if path == READ_PATH:
             return 200, {"recordIds": list(self.read.get(org, [])), "next": None}
+        if path == UNFINISHED_PATH:
+            after, limit = json.get("after"), json["limit"]
+            rest = [r for r in self.unfinished.get(org, []) if after is None or r > after]
+            page = rest[:limit]
+            return 200, {"recordIds": page, "next": page[-1] if len(rest) > limit else None}
         assert path == REDACT_PATH
         self.redacted.append((org, json["recordIds"]))
         self.redacted_before.update(json["recordIds"])
         self.cited[org] = [r for r in self.cited.get(org, []) if r not in json["recordIds"]]
         self.read[org] = [r for r in self.read.get(org, []) if r not in json["recordIds"]]
         self.journal[org] = [r for r in self.journal.get(org, []) if r not in json["recordIds"]]
+        # The route runs every step and marks the records finished at the current version.
+        self.unfinished[org] = [r for r in self.unfinished.get(org, []) if r not in json["recordIds"]]
         return 200, {"citations": len(json["recordIds"]), "messages": 0}
 
 
@@ -159,7 +170,10 @@ async def test_a_record_an_answer_read_without_citing_it_is_redacted_too() -> No
     await _drain(ConversationRecordRedactionTask(node), graph)
 
     assert node.redacted == [("org-a", ["read-gone", "live:drive:1"])] or node.redacted == [("org-a", ["read-gone"])]
-    assert [p for p, _o, _b in node.calls if p != REDACT_PATH] == [CITED_PATH, READ_PATH, CITED_PATH, CITED_PATH]
+    # The unfinished redactions' own walk first, then discovery.
+    assert [p for p, _o, _b in node.calls if p != REDACT_PATH] == [
+        UNFINISHED_PATH, CITED_PATH, READ_PATH, CITED_PATH, CITED_PATH,
+    ]
 
 
 async def test_a_graph_outage_redacts_nothing_and_keeps_the_cursor() -> None:
@@ -176,7 +190,7 @@ async def test_node_failing_to_list_or_to_redact_keeps_the_cursor() -> None:
     for path in (CITED_PATH, REDACT_PATH):
         node = Node({"org-a": ["gone-1"]}, fail=path)
         with pytest.raises((SweepFailedError, IndexingError)):
-            await _run(ConversationRecordRedactionTask(node), _graph())
+            await _run(ConversationRecordRedactionTask(node), _graph(), {"unfinished": True})
         assert node.redacted == []
 
 
@@ -194,17 +208,23 @@ async def test_resumes_from_its_cursor_page_by_page_phase_by_phase_and_org_by_or
     node = Node({"org-a": ["gone-1", "gone-2", "live-1"], "org-b": ["gone-b"]})
     task = ConversationRecordRedactionTask(node, page=2)
 
-    first = await _run(task, graph)
-    assert first.more and first.cursor == {"org": "org-a", "phase": "citations", "after": "gone-2"}
+    # The unfinished redactions' walk first: one page per org, nothing unfinished here.
+    start = await _run(task, graph)
+    assert start.cursor == {"unfinished": {"org": "org-b", "phase": "unfinished", "after": None}}
+    walked = await _run(task, graph, start.cursor)
+    assert walked.cursor == {"unfinished": True}
+    first = await _run(task, graph, walked.cursor)
+    done = {"unfinished": True}
+    assert first.more and first.cursor == {"org": "org-a", "phase": "citations", "after": "gone-2", **done}
     second = await _run(task, graph, first.cursor)
-    assert second.cursor == {"org": "org-a", "phase": "readers", "after": None}
+    assert second.cursor == {"org": "org-a", "phase": "readers", "after": None, **done}
     third = await _run(task, graph, second.cursor)
-    assert third.cursor == {"org": "org-a", "phase": "journalIndex", "after": None}
+    assert third.cursor == {"org": "org-a", "phase": "journalIndex", "after": None, **done}
     fourth = await _run(task, graph, third.cursor)
-    assert fourth.cursor == {"org": "org-a", "phase": "journal", "after": None}
-    fifth = await _run(task, graph, fourth.cursor)
-    assert fifth.cursor == {"org": "org-b", "phase": "citations", "after": None}
-    cursor: dict = fifth.cursor
+    assert fourth.cursor == {"org": "org-a", "phase": "journal", "after": None, **done}
+    sixth = await _run(task, graph, fourth.cursor)
+    assert sixth.cursor == {"org": "org-b", "phase": "citations", "after": None, **done}
+    cursor: dict = sixth.cursor
     while cursor:
         cursor = (await _run(task, graph, cursor)).cursor
 
@@ -467,3 +487,37 @@ async def test_a_dry_run_counts_every_due_intent_once_past_a_full_page() -> None
 
     assert dry["deleted"] == INTENTS_PER_BATCH + 1
     assert config.held == intents
+
+
+async def test_a_record_whose_redaction_is_unfinished_or_older_is_redacted_again_whatever_the_graph_holds() -> None:
+    """A record an older release redacted (its citations already marked, so no other phase lists it), or whose last
+    redaction failed part way: the sweep runs it again through the redact route, which finishes it at the current
+    version, even when the graph holds the id again (its delete was confirmed)."""
+    graph = _graph("again")
+    node = Node({}, unfinished={"org-a": ["old-1", "again"]})
+
+    totals = await _drain(ConversationRecordRedactionTask(node), graph)
+
+    assert sorted(r for _org, ids in node.redacted for r in ids) == ["again", "old-1"]
+    assert totals["deleted"] == 2 and node.unfinished["org-a"] == []
+    # Finished: a second run asks again and redacts nothing.
+    node.redacted.clear()
+    await _drain(ConversationRecordRedactionTask(node), graph)
+    assert node.redacted == []
+
+
+async def test_a_discovery_page_that_keeps_failing_never_holds_back_an_unfinished_redaction() -> None:
+    """A record lookup failing in the citations phase raises on every attempt; the unfinished redactions have a walk
+    of their own, done first, so they are finished all the same."""
+    graph = _graph("live-1")
+    graph.fail_on.add("get_existing_keys")
+    node = Node({"org-a": ["gone-1"]}, unfinished={"org-a": ["requested"]})
+    task = ConversationRecordRedactionTask(node)
+
+    cursor: dict = {}
+    with pytest.raises(RuntimeError, match="get_existing_keys"):
+        for _ in range(5):
+            cursor = (await _run(task, graph, cursor)).cursor or {}
+
+    assert node.redacted == [("org-a", ["requested"])]
+    assert cursor == {"unfinished": True}

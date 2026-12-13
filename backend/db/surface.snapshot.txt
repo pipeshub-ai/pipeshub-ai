@@ -212,9 +212,12 @@ column conversation.citations.record_name type=text notnull=false identity= gene
 column conversation.citations.updated_at type=timestamp with time zone notnull=true identity= generated= default=-
 column conversation.citations.version type=integer notnull=true identity= generated= default=0
 column conversation.redacted_records.at type=timestamp with time zone notnull=true identity= generated= default=-
+column conversation.redacted_records.done_at type=timestamp with time zone notnull=false identity= generated= default=-
 column conversation.redacted_records.id type=text notnull=true identity= generated= default=-
 column conversation.redacted_records.org_id type=text notnull=true identity= generated= default=-
 column conversation.redacted_records.record_id type=text notnull=true identity= generated= default=-
+column conversation.redacted_records.request type=text notnull=false identity= generated= default=-
+column conversation.redacted_records.version type=integer notnull=false identity= generated= default=-
 column conversation.semantic_search_members.access_level type=text notnull=true identity= generated= default=-
 column conversation.semantic_search_members.entry_id type=conversation.oid24 notnull=true identity= generated= default=-
 column conversation.semantic_search_members.org_id type=text notnull=true identity= generated= default=-
@@ -2657,6 +2660,7 @@ index harness.memories_by_agent on harness.memories unique=false exclusion=false
 index harness.memories_by_owner on harness.memories unique=false exclusion=false valid=true def=7019a2193dea9cd82a366d10a9d23035
 index harness.memories_by_run on harness.memories unique=false exclusion=false valid=true def=acf34b107335785f544e804a5becf126
 index harness.memories_by_session on harness.memories unique=false exclusion=false valid=true def=f077e9ac078f952fb76d9881940990c9
+index harness.memories_by_source_record on harness.memories unique=false exclusion=false valid=true def=921279284f769b1e7b55e570837741f8
 index harness.memories_by_superseded on harness.memories unique=false exclusion=false valid=true def=bf3ea86d3e232b17ef3c3b8102a68011
 index harness.memories_pending on harness.memories unique=false exclusion=false valid=true def=34765262920d3bdeb5dc993919607f99
 index harness.memories_pkey on harness.memories unique=true exclusion=false valid=true def=e6a8c4723f891a755bb61decc6fddc83

@@ -15840,6 +15840,14 @@ components:
           enum: [Capability Card]
           description: |
             Present only on an answer produced by an extension instead of the model. It is not a search answer, so clients should not show confidence or sources for it.
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -21847,6 +21855,14 @@ components:
             and only when the model emitted a trailing confidence block.
 
             This field is now optional and nullable; it was previously always present and non-nullable. Treat a missing or `null` value as "no confidence reported" and guard before using it. Change effective in SDK v1.3.0 (v1.2.0 and earlier always populated it).
+        sourceRemoved:
+          type: boolean
+          enum: [true]
+          description: |
+            Present only on a `bot_response` that used a record since deleted (it cited or read it): the answer
+            was removed whole. Its `content`, text parts, reasoning, follow-up questions and references are
+            empty, and any citation left names only the deleted record. The question it answered is unchanged;
+            ask it again to answer from the sources there are now.
         followUpQuestions:
           type: array
           items:
@@ -65347,15 +65363,19 @@ paths:
     post:
       tags:
         - Internal Conversations
-      summary: Remove deleted records' text from stored conversations and the agent journal (service-to-service)
+      summary: Remove deleted records' text from conversations, the agent journal, run histories, memories and artifacts (service-to-service)
       description: |
         For each record id, in the org named by the scoped token: every citation of the record keeps its id,
         `chunkIndex`, `recordId` and position and loses its text (`content` empty, `metadata.recordDeleted`
-        true), and the answers that cite or read the record lose the results of their tool calls. An answer's
-        own text is not changed. Idempotent. The indexing and connectors services call it after a record
-        delete. Saved searches that list the record lose its entry in `records`. The agent journal's events
-        that hold the record's text are rewritten without it, and the tool results of the runs that read it
-        are replaced by a placeholder that says the result is no longer available.
+        true). An answer that cites or read the record is removed whole: its text (sub-agents' included),
+        reasoning, follow-up questions, references and sources go, its steps lose their arguments and
+        results, and it is marked `sourceRemoved: true`. The question it answered stays, and a later turn's
+        history gives the model the answer as removed (`status: source_removed`), never its text.
+        Idempotent. The indexing and connectors services call it after a record delete. Saved searches that
+        list the record lose its entry in `records`. The agent journal's events that hold the record's text
+        are rewritten without it, and the tool results of the runs that read it are replaced by a placeholder
+        that says the result is no longer available. The same text leaves run histories, memories and
+        artifacts made from it; pending approval cards whose calls used it expire (see `approvals`).
         Not callable with a user's bearer token.
       operationId: internalRedactConversationRecords
       security:
@@ -65380,7 +65400,7 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted).
+          description: How many citations, messages, saved searches and journal events this call changed (saved searches are cleaned before and after the citations, and both counted), and the approvals it expired.
           content:
             application/json:
               schema:
@@ -65403,6 +65423,21 @@ paths:
                   journalEvents:
                     type: integer
                     minimum: 0
+                  approvals:
+                    type: array
+                    description: The approval cards whose pending calls this redaction expired; `approvalId` names a saved call the caller settles.
+                    items:
+                      type: object
+                      properties:
+                        approvalId:
+                          type: string
+                        interactionId:
+                          type: string
+                        runId:
+                          type: string
+                  finish:
+                    type: string
+                    description: Present when `approvals` names saved calls. The records stay unfinished until the caller settles those calls and calls `/conversations/internal/records/finish` with this request.
         '400':
           description: The body is not a list of 1 to 200 record ids.
         '401':
@@ -65519,6 +65554,113 @@ paths:
                       type: string
         '400':
           description: The body is not a list of 1 to 200 record ids.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/unfinished:
+    post:
+      tags:
+        - Internal Conversations
+      summary: A page of the records whose redaction is unfinished (service-to-service)
+      description: |
+        The record ids a redaction (`/conversations/internal/records/redact`) of the org named by the scoped token was
+        requested for and has not finished at this release's version: a run that failed part way, or one an older
+        release ran before a later step existed. At most `limit` records in id order after the record `after`; `next`
+        is the record the following page starts after, null at the end. The connectors service's deleted-record sweep
+        runs them again. Not callable with a user's bearer token.
+      operationId: internalUnfinishedConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                after:
+                  type: string
+                  nullable: true
+                  minLength: 1
+                  maxLength: 128
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+      responses:
+        '200':
+          description: A page of the records whose redaction is unfinished.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - recordIds
+                  - next
+                properties:
+                  recordIds:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    nullable: true
+        '400':
+          description: The body is not a cursor and a limit of 1 to 1000.
+        '401':
+          description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
+
+  /conversations/internal/records/finish:
+    post:
+      tags:
+        - Internal Conversations
+      summary: Finish a redaction whose expired approvals were settled (service-to-service)
+      description: |
+        A redaction (`/conversations/internal/records/redact`) that expired approval cards answers `finish`, its
+        request, and leaves the records unfinished: the caller keeps those cards' saved calls and settles them, then
+        calls this route with the same records and request, in the org named by the scoped token. The records are
+        marked finished only while no later request replaced that one. Not callable with a user's bearer token.
+      operationId: internalFinishConversationRecords
+      security:
+        - scopedToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+                - request
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                request:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+      responses:
+        '200':
+          description: The records were marked finished for that request (or a later request keeps them unfinished).
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - finished
+                properties:
+                  finished:
+                    type: integer
+        '400':
+          description: The body is not 1 to 200 record ids and a request.
         '401':
           description: The scoped token is missing, invalid, expired or not for `conversation:purge`.
 

@@ -1007,6 +1007,33 @@ export class MongoExecutionStore
       .filter((run) => approvalWaitExpired(run, run.absoluteDeadlineAt));
   }
 
+  async heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]> {
+    if (limit <= 0) return [];
+    const documents = await AgentRunModel.find({
+      status: 'queued',
+      attempts: 0,
+      $expr: {
+        $and: [
+          {
+            $gte: [
+              { $ifNull: ['$notBefore', 0] },
+              { $add: ['$createdAt', minHoldMs] },
+            ],
+          },
+          { $lte: ['$createdAt', { $subtract: [this.time.expr(), ageMs] }] },
+        ],
+      },
+    })
+      .sort({ createdAt: 1 })
+      .limit(limit)
+      .lean();
+    return documents.map((document) => this.toRun(document));
+  }
+
   async unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]> {
     if (limit <= 0) return [];
     const documents = await AgentRunModel.find({

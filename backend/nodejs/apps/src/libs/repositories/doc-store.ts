@@ -29,9 +29,9 @@ export function unitsAreAtomic(rsAvailable: boolean): boolean {
 }
 
 /** The newest revisions of each schema branch this code needs. */
-const CONVERSATION_EPOCH = 14;
+const CONVERSATION_EPOCH = 15;
 const CONTENT_EPOCH = 4;
-// conversation_0005-0014 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records) and platform_data_0012 (notification dedupe key) are read by this code
+// conversation_0005-0015 (message labels, answer shares, chat lifecycle, citation references, unavailable tools, authorship and removal, answer closures, temporary chats, record references, redacted records, redaction version) and platform_data_0012 (notification dedupe key) are read by this code
 const PLATFORM_DATA_EPOCH = 12;
 const IDENTITY_EPOCH = 6;
 const OAUTH_EPOCH = 6;

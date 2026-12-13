@@ -463,6 +463,13 @@ describe('Enterprise Search Utils', () => {
       expect(result.confidence).to.equal(0.9)
     })
 
+    it('keeps the notice of an answer a record redaction removed, and nothing else under that name', () => {
+      const removed = buildAIResponseMessage({ statusCode: 200, data: { answer: '', sourceRemoved: true } } as any)
+      expect((removed as any).sourceRemoved).to.equal(true)
+      const bogus = buildAIResponseMessage({ statusCode: 200, data: { answer: 'a', sourceRemoved: { scope: 'whole' } } } as any)
+      expect(bogus).to.not.have.property('sourceRemoved')
+    })
+
     it('keeps the tools the answer ran without, cleaned and bounded', () => {
       const gmail = { kind: 'toolset', instanceId: ' i-gmail ', displayName: ' Gmail ', name: 'gmail', problem: 'not_authenticated', authMode: null, sharedCredential: false, userCanConnect: true, token: 's3cret' }
       const many = Array.from({ length: 60 }, (_, i) => ({ kind: 'mcp', instanceId: `m${i}`, displayName: `S${i}`, problem: 'not_found' }))
