@@ -29,8 +29,8 @@ from app.utils.embedding_server_client import (
     _embedding_server_timeout,
     get_embedding_server_embeddings,
 )
-from harness_core.deadline import CONNECT_TIMEOUT_S
 from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
+from harness_core.deadline import CONNECT_TIMEOUT_S
 
 
 def _rate_limit_error(retry_after: str | None) -> openai.RateLimitError:

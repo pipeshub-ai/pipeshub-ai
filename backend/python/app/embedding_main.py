@@ -94,6 +94,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
     from sentence_transformers import SentenceTransformer
+    from starlette.types import ASGIApp, Receive, Scope, Send
     from transformers import PreTrainedTokenizerBase
 
 logger = create_logger("embedding_service")
@@ -1608,10 +1609,10 @@ class ServerKeyMiddleware:
     """Every route but ``/health`` takes the bearer key its callers derive from ``SECRET_KEY``. Raw ASGI, so a call
     without it is refused before its body is read, and a route added later is covered without opting in."""
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") == "http" and scope.get("path") != "/health":
             expected = _server_key()
             sent = [value for name, value in scope.get("headers") or [] if name.lower() == b"authorization"]

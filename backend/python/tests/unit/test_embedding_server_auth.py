@@ -7,7 +7,10 @@ from fastapi.testclient import TestClient
 
 import app.embedding_main as em
 from app.modules.reranker.factory import builtin_client
-from app.utils.embedding_server_client import EmbeddingServerEmbeddings, embedding_server_auth_headers
+from app.utils.embedding_server_client import (
+    EmbeddingServerEmbeddings,
+    embedding_server_auth_headers,
+)
 from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 
 

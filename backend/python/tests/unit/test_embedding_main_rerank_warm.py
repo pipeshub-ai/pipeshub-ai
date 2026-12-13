@@ -26,8 +26,8 @@ from app.modules.retrieval.context.evidence import (
     RERANK_TIMEOUT_S,
     rerank_time_budget_s,
 )
-from tests.support.eventually import until
 from app.utils.embedding_server_client import embedding_server_auth_headers
+from tests.support.eventually import until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator

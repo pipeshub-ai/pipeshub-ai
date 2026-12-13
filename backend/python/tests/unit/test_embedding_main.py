@@ -36,8 +36,8 @@ from app.embedding_main import (
     release_memory,
     run,
 )
-from tests.support.settle import settle
 from app.utils.embedding_server_client import embedding_server_auth_headers
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from pathlib import Path

@@ -3666,7 +3666,17 @@ export const prepareEmbeddingModel =
       res.status(response.status).json(response.data);
     } catch (error: any) {
       // The embedding server's refusal in the error envelope, like every other relayed failure.
-      next(handleBackendError(error, 'prepare the embedding model'));
+      // Only the server's key check answers 401, and it refuses the key Node derives, not the admin's session: our
+      // 502. A 403 is the server's own model policy (allowlist, remote code) and stays the admin's answer.
+      const refusedKey =
+        axios.isAxiosError(error) && error.response?.status === 401;
+      next(
+        handleBackendError(
+          error,
+          'prepare the embedding model',
+          refusedKey ? { credential: 'service' } : {},
+        ),
+      );
     }
   };
 

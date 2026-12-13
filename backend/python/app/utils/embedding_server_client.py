@@ -26,7 +26,10 @@ from app.modules.parse_engine.pools import current_class
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.utils.embedding_gate import BulkGate, get_bulk_gate
 from app.utils.embedding_retry import await_with_retry, call_with_retry
-from app.utils.encryption.secret_key_ring import SecretKeyRingError, deployment_embedding_server_key
+from app.utils.encryption.secret_key_ring import (
+    SecretKeyRingError,
+    deployment_embedding_server_key,
+)
 from app.utils.logger import create_logger
 from app.utils.precision_witness import get_precision_witness
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read

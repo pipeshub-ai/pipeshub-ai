@@ -13,8 +13,8 @@ from app.config.configuration_service import ConfigurationService
 from app.embedding_main import ModelManager, app
 from app.utils import embedding_precision as ep
 from app.utils.embedding_precision import FP32, INT8, PrecisionSelector, ProbeResult
-from app.utils.int8_linear import Int8WeightLinear
 from app.utils.embedding_server_client import embedding_server_auth_headers
+from app.utils.int8_linear import Int8WeightLinear
 
 
 class _Encoder(nn.Module):
