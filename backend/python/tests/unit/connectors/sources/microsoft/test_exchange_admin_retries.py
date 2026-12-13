@@ -9,7 +9,7 @@ from app.connectors.sources.microsoft.common import exchange_admin
 from app.connectors.sources.microsoft.outlook.connector import OutlookConnector
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
-from tests.support.log_capture import assert_not_logged
+from tests.support.log_capture import assert_not_logged, logged_line
 
 _TOKEN = "exchange-admin-secret-token-7f3a"
 
@@ -46,8 +46,9 @@ async def test_throttled_cmdlet_is_retried_on_the_connectors_policy(monkeypatch:
 
     assert rows == [{"Name": "x"}]
     assert sent == ["POST"] * 3
-    retries = [r.getMessage() for r in caplog.records if "retrying" in r.getMessage()]
-    assert len(retries) == 2 and all("HTTP 429" in m for m in retries), retries
+    for attempt in ("attempt 1/", "attempt 2/"):
+        logged_line(caplog.records, logging.WARNING, "HTTP 429", attempt, "retrying")
+    assert len(caplog.records) == 2, [r.getMessage() for r in caplog.records]
     assert_not_logged(caplog.records, _TOKEN)
     assert seen[0].max_retries == 3
     # Same gate as every other call of the connector: a throttle here holds them back too.
