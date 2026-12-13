@@ -1794,7 +1794,7 @@ export function ChatInput({
     const runHolds = Boolean(liveSlot?.isStreaming && !liveSlot.stopping);
     if ((runHolds && !sendDuringRun && !(queueDuringRun && !activeMessageAction)) || isUniversalAgentLoading) return;
     // A run another person started holds the chat too (its record says in progress): a question then waits in the queue.
-    if (liveSlot?.remoteRunInProgress && !(queueDuringRun && shouldQueueSend(liveSlot))) {
+    if (liveSlot?.remoteRunInProgress && !(queueDuringRun && !activeMessageAction && shouldQueueSend(liveSlot))) {
       showRemoteRunInProgressToast();
       return;
     }
