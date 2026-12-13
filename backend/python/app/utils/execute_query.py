@@ -441,7 +441,6 @@ async def _execute_postgres_query(
             await client.close()
 
         logger.info(f"🔍 [_execute_postgres_query] Query returned {len(columns)} columns, {len(rows)} rows")
-        logger.debug(f"🔍 [_execute_postgres_query] Columns: {columns}")
 
         if rows:
             logger.debug(f"🔍 [_execute_postgres_query] Row types: {[type(cell).__name__ for cell in rows[0]]}")
@@ -717,7 +716,6 @@ async def _execute_query_impl(
         rows, rows_cut = cap_rows(result.get("rows", []))
         
         logger.info(f"🔍 [_execute_query_impl] Converting to markdown: {len(columns)} cols, {len(rows)} rows")
-        logger.debug(f"🔍 [_execute_query_impl] Columns: {columns}")
 
         markdown = _results_to_markdown(columns, rows)
 

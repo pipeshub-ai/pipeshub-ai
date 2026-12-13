@@ -68,7 +68,8 @@ class _PostgresClient:
 
     async def execute_read_only_query(self, query: str, **_kwargs: object) -> tuple[list[str], list[tuple]]:
         assert MARKER in query
-        return ["id", "note"], self._rows
+        # A quoted alias comes back as a column name, so the columns carry the marker too.
+        return ["id", f"note {MARKER}"], self._rows
 
     async def execute_query_raw(self, query: str, **kwargs: object) -> tuple[list[str], list[tuple]]:
         return await self.execute_read_only_query(query, **kwargs)
