@@ -3,8 +3,8 @@ export const LOCAL_MOUNT_NAME_MAX = 64;
 
 export const LOCAL_MOUNT_NAME_RULE = `A mount name is 1 to ${String(LOCAL_MOUNT_NAME_MAX)} characters and names one folder: no /, \\ or :, not . or .., and no control characters.`;
 
-/** The error for a stored mount name that breaks the rule: it names the setting and the fix. */
-export const INVALID_LOCAL_MOUNT_NAME = `The local storage mount name (mountName in the storage settings) is not valid. ${LOCAL_MOUNT_NAME_RULE} Save the storage settings again with a valid mount name.`;
+/** The error for a stored mount name that breaks the rule: it names the setting and the fix, files included. */
+export const INVALID_LOCAL_MOUNT_NAME = `The local storage mount name (mountName in the storage settings) is not valid. ${LOCAL_MOUNT_NAME_RULE} Save the storage settings again with a valid mount name, then move the files already stored under the old name into the new mount folder: they are not moved for you.`;
 
 // Counted in code points (the u flag), as the query service counts them, so both accept the same names.
 // eslint-disable-next-line no-control-regex

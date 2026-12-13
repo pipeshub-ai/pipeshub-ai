@@ -28,6 +28,7 @@ import { vendorFailure } from './vendor-failure';
 import { LocalStorageConfig } from '../config/storage.config';
 import { localEtagOf, type ObjectStat } from '../utils/storage-fingerprint';
 import { withDeadline } from '../utils/call-deadline';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
   INVALID_LOCAL_MOUNT_NAME,
   isValidLocalMountName,
@@ -152,7 +153,9 @@ class LocalStorageAdapter implements StorageServiceInterface {
       }
 
       if (!isValidLocalMountName(mountName)) {
-        throw new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME);
+        throw markClientSafe(
+          new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME),
+        );
       }
 
       this.mountName = mountName;

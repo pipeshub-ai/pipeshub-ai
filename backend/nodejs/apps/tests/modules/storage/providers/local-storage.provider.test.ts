@@ -17,6 +17,9 @@ import os from 'os'
 import path from 'path'
 import { StorageError } from '../../../../src/libs/errors/storage.errors';
 import { envGuard } from '../../../helpers/env-guard'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
+import { INVALID_LOCAL_MOUNT_NAME } from '../../../../src/modules/storage/utils/local-mount-name'
 
 function createAdapter(): LocalStorageAdapter {
   return new LocalStorageAdapter({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' } as any)
@@ -1287,3 +1290,47 @@ describe('LocalStorageAdapter - branch coverage', () => {
   })
 })
 }
+
+describe('LocalStorageAdapter: a stored mount name that is refused reaches the admin', () => {
+  let originalLogger: unknown
+  beforeEach(() => {
+    originalLogger = (ErrorMiddleware as any).logger
+    ;(ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+  })
+  afterEach(() => {
+    ;(ErrorMiddleware as any).logger = originalLogger
+    sinon.restore()
+  })
+
+  const refusal = (): Error => {
+    try {
+      new LocalStorageAdapter({ mountName: '../x', baseUrl: 'http://localhost:3000' } as any)
+    } catch (error) {
+      return error as Error
+    }
+    throw new Error('the adapter started')
+  }
+
+  it('answers with the message that says what to fix and that the files stay where they are', () => {
+    const res: any = { headersSent: false, setHeader: sinon.stub(), getHeader: sinon.stub() }
+    res.status = sinon.stub().returns(res)
+    res.json = sinon.stub().returns(res)
+    const req: any = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', get: sinon.stub() }
+    ErrorMiddleware.handleError()(refusal() as any, req, res, sinon.stub())
+    expect(res.json.firstCall.args[0].error.message).to.equal(INVALID_LOCAL_MOUNT_NAME)
+    expect(INVALID_LOCAL_MOUNT_NAME).to.include('move the files already stored under the old name')
+  })
+
+  it('is not replaced by the generic line when a file is saved', async () => {
+    const controller = Object.create(StorageController.prototype) as any
+    const error = refusal()
+    controller.initializeStorageAdapter = sinon.stub().rejects(error)
+    let thrown: unknown
+    try {
+      await controller.initializeStorageAdapterForWrite({})
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).to.equal(error)
+  })
+})

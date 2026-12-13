@@ -546,9 +546,27 @@ _LOCAL_MOUNT_NAME_RULE = (
     f"A mount name is 1 to {LOCAL_MOUNT_NAME_MAX} characters and names one folder: no /, \\ or :, not . or .., "
     "and no control characters."
 )
-_INVALID_MOUNT_NAME = f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE}"
+_INVALID_MOUNT_NAME = (
+    f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE} "
+    "Save the storage settings again with a valid mount name, then move the files already stored under the old name "
+    "into the new mount folder: they are not moved for you."
+)
 # One folder name, counted in code points as Node counts them (isValidLocalMountName in local-mount-name.ts).
 _ONE_FOLDER_NAME = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]{1,%d}" % LOCAL_MOUNT_NAME_MAX)
+
+
+def _stored_mount_name(storage_cfg: dict | None) -> object:
+    """The mount name as Node saves it: inside the ``local`` JSON string (a top-level ``mountName`` is read too). A
+    missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    cfg = storage_cfg or {}
+    local = cfg.get("local")
+    if isinstance(local, str):
+        try:
+            local = json_mod.loads(local)
+        except ValueError:
+            local = None
+    nested = local.get("mountName") if isinstance(local, dict) else None
+    return nested or cfg.get("mountName") or "PipesHub"
 
 
 def _is_valid_mount_name(mount_name: object) -> bool:
@@ -2167,7 +2185,7 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
     async def find_root(_org_id: str) -> None:
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
-            mount = (storage_cfg or {}).get("mountName") or "PipesHub"
+            mount = _stored_mount_name(storage_cfg)
             if not _is_valid_mount_name(mount):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
@@ -2321,7 +2339,7 @@ class StoragePatternMatch:
                 "Use retrieval.search_internal_knowledge for cloud storage environments."
             )
 
-        mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
+        mount_name = _stored_mount_name(storage_cfg)
         try:
             mount_root = _resolve_mount_root(mount_name)
         except ValueError as exc:

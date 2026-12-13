@@ -39,6 +39,7 @@ from app.agents.actions.storage_search.storage_search import (
     _resolve_mount_root,
     _run_subprocess,
     _sanitize_xargs_input,
+    _stored_mount_name,
     _truncate,
     _validate_command,
     is_local_storage,
@@ -717,6 +718,37 @@ class TestConnectorPathResolution:
         path, err = await StoragePatternMatch(state)._resolve_connector_path("conn-id")
         assert path is None
         assert err.startswith("Error: The local storage mount name (mountName in the storage settings) is not valid.")
+
+    @pytest.mark.asyncio
+    async def test_the_mount_name_saved_inside_the_local_settings_is_the_one_searched(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("PIPESHUB_LOCAL_STORAGE_DIR", raising=False)
+        state = _make_state()
+        state["org_id"] = "org-1"
+        # As the storage settings route saves it: the local settings are a JSON string.
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "local": '{"mountName":"uploads"}'}
+        )
+        with patch("platform.system", return_value="Linux"):
+            records_dir, _ = await StoragePatternMatch(state)._read_records_root()
+        home = os.path.expanduser("~")
+        assert records_dir == os.path.join(home, ".local", "uploads", "org-1", "PipesHub", "records")
+
+    @pytest.mark.parametrize(
+        ("cfg", "expected"),
+        [
+            ({"storageType": "local", "local": {"mountName": "uploads"}}, "uploads"),
+            ({"storageType": "local", "mountName": "uploads"}, "uploads"),
+            ({"storageType": "local", "local": "not json"}, "PipesHub"),
+            ({"storageType": "local", "local": '{"mountName":""}'}, "PipesHub"),
+            ({"storageType": "local", "local": "[]"}, "PipesHub"),
+            ({"storageType": "local"}, "PipesHub"),
+            (None, "PipesHub"),
+        ],
+    )
+    def test_the_stored_mount_name_in_any_shape_or_the_default(self, cfg: dict | None, expected: str) -> None:
+        assert _stored_mount_name(cfg) == expected
 
     @pytest.mark.asyncio
     async def test_valid_connector_resolves_path(self, tmp_path):
