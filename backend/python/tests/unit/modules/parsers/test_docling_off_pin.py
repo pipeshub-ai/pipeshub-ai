@@ -135,6 +135,7 @@ def test_off_pin_covers_whole_module_except_allowlist() -> None:
         # the optional X-Parse-Class header (PIPESHUB_CAPACITY_PROFILE=auto only; absent, the route is as before)
         "import:from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, UploadFile",
         "import:from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile",  # the line it replaced
+        "import:from app.core.org_context import spawn_in_request",  # the line it replaced (the model preload starts detached)
     }
     assert modified - imports(modified) - set(SERVICE_REPINNED) <= SERVICE_MODIFIED, sorted(modified)
     assert top_names(added) == SERVICE_ADDED
