@@ -192,10 +192,11 @@ async def test_cleanup_publishes_delete_event_only():
     assert event["eventType"] == EventTypes.DELETE_VECTOR_COLLECTION.value
     # Once before the drop and once after it is confirmed.
     assert graph.reset_indexing_status_for_connector.await_count == 2
+    # AUTO_INDEX_OFF stays parked: NOT_STARTED would let the stranded sweep index it (CC-T07-F1).
     graph.reset_indexing_status_for_connector.assert_awaited_with(
         "app-1",
         ProgressStatus.NOT_STARTED.value,
-        exclude_statuses=[ProgressStatus.IN_PROGRESS.value],
+        exclude_statuses=[ProgressStatus.IN_PROGRESS.value, ProgressStatus.AUTO_INDEX_OFF.value],
     )
     assert JOB_LOCK_KEY not in redis.store
 
@@ -268,6 +269,54 @@ async def test_reindex_pages_and_sets_vector_db_only():
         [rec1, rec2], vector_db_only=True
     )
     assert JOB_LOCK_KEY not in redis.store
+
+
+@pytest.mark.asyncio
+async def test_reindex_leaves_never_indexed_parked_records_alone() -> None:
+    """A manual-indexing record that was never indexed is not queued by a reindex (CC-T07-F1)."""
+    from app.connectors.services import vector_store_rebuild as rebuild
+
+    redis = FakeRedis()
+    lock = RebuildJobLock(redis, token="reindex")
+    await lock.try_acquire()
+
+    off = ProgressStatus.AUTO_INDEX_OFF.value
+    parked = MagicMock(id="r1", is_placeholder=False, virtual_record_id=None, indexing_status=off)
+    parked_indexed = MagicMock(id="r2", is_placeholder=False, virtual_record_id="v2", indexing_status=off)
+    pending = MagicMock(
+        id="r3", is_placeholder=False, virtual_record_id=None,
+        indexing_status=ProgressStatus.NOT_STARTED.value,
+    )
+    graph = AsyncMock()
+    graph.reset_indexing_status_for_connector = AsyncMock()
+    graph.get_records_by_status = AsyncMock(side_effect=[[parked, parked_indexed, pending]])
+
+    processor = AsyncMock()
+    processor.initialize = AsyncMock()
+    processor.reindex_existing_records = AsyncMock()
+
+    with (
+        patch.object(rebuild, "DataSourceEntitiesProcessor", return_value=processor),
+        patch.object(rebuild, "_page_size", return_value=10),
+    ):
+        await rebuild.start_vector_store_reindex(
+            logger=MagicMock(),
+            graph_provider=graph,
+            data_store_provider=MagicMock(),
+            config_service=MagicMock(),
+            lock=lock,
+            redis=redis,
+            apps=[("org-1", "app-1")],
+        )
+
+    processor.reindex_existing_records.assert_awaited_once_with(
+        [parked_indexed, pending], vector_db_only=True
+    )
+    graph.reset_indexing_status_for_connector.assert_awaited_once_with(
+        "app-1",
+        ProgressStatus.NOT_STARTED.value,
+        exclude_statuses=[ProgressStatus.IN_PROGRESS.value, off],
+    )
 
 
 @pytest.mark.asyncio

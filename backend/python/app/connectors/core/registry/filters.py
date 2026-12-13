@@ -1330,7 +1330,8 @@ async def load_connector_filters(
 
     Returns:
         Tuple of (sync_filters, indexing_filters)
-        Returns empty collections if config not found or on error, unless ``strict``.
+        Returns empty collections if config not found, disabled or without filters.
+        Raises FilterSettingsUnavailableError when the config cannot be read.
 
     Expected config structure:
         {
@@ -1362,12 +1363,14 @@ async def load_connector_filters(
     empty_filters = (FilterCollection(), FilterCollection())
     config_path = f"/services/connectors/{connector_id}/config"
 
-    # Fetch config from service
+    # A failed read must stop the caller, never read as "no filters": no filters
+    # means manual indexing off, and the run would queue every record.
+    # A missing config still reads as none, as before.
     try:
-        config = await config_service.get_config(config_path)
+        config = await config_service.get_config(config_path, raise_on_error=True)
     except Exception as e:
         log.error(f"Failed to fetch config for {connector_id}: {e}")
-        return empty_filters
+        raise FilterSettingsUnavailableError(f"The saved filters of connector {connector_id} could not be read") from e
 
     # Handle missing or disabled config
     if not config:
