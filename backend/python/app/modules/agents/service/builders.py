@@ -1327,12 +1327,18 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
-def _links_creation(link: Mapping[str, Any], creation: Mapping[str, Any]) -> bool:
+# A skill created this recently may be one created under the name during the save, on a host whose clock is behind.
+_LEGACY_LINK_SETTLE_MS = 15 * 60 * 1000
+
+
+def _links_creation(link: Mapping[str, Any], creation: Mapping[str, Any], now_ms: int) -> bool:
     """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
-    links carried the generation counts only when made after that creation: one in the same millisecond is checked."""
+    links carried the generation has only clocks to go by: it counts when made after that creation and the creation
+    is settled (older than any save's window and clock skew); otherwise the name is checked like a new one."""
     if link.get("toGeneration"):
         return link["toGeneration"] == creation.get("generation")
-    return int(link.get("createdAtTimestamp") or 0) > creation["createdAtTimestamp"]
+    created = creation["createdAtTimestamp"]
+    return int(link.get("createdAtTimestamp") or 0) > created and created < now_ms - _LEGACY_LINK_SETTLE_MS
 
 
 async def _create_skill_edges(
@@ -1379,7 +1385,7 @@ async def _create_skill_edges(
         creation = await store.creation(name, transaction=transaction)
         prior = already_linked.get(name)
         status, kept_at = None, None
-        if prior is not None and creation is not None and _links_creation(prior, creation):
+        if prior is not None and creation is not None and _links_creation(prior, creation, time):
             status, kept_at = SkillStatus.ACTIVE.value, int(prior.get("createdAtTimestamp") or 0)
         if status is None:
             status = await store.get_status(name, transaction=transaction)

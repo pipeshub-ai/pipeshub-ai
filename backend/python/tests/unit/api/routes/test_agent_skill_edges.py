@@ -105,6 +105,22 @@ async def test_a_link_from_before_generations_is_kept_only_when_made_after_the_c
     assert linked == (["theirs"] if kept else [])
 
 
+async def test_a_skill_created_during_the_save_is_checked_even_when_a_clock_behind_makes_the_old_link_look_later() -> None:
+    """The owner deleted the skill and a co-worker created a private one of its name while the save ran, on a host
+    whose clock is behind: the old link (no generation) looks newer than the creation, but the creation is fresh."""
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    now = get_epoch_timestamp_in_ms()
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-new", "createdAtTimestamp": now - 5_000}}
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG, already_linked={"theirs": {"createdAtTimestamp": now}},
+        )
+    assert linked == []
+
+
 async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agents_write() -> None:
     docs = {"org-1_mine": _doc("mine"), "org-2_mine": {**_doc("mine"), "orgId": "org-2"}}
     provider = _provider(docs)
