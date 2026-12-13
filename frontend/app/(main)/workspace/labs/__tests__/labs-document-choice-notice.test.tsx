@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { SUPPORTED_LNG_KEYS } from '@/lib/i18n/supported-languages';
 
 const FLAGS = [{ key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: 'mcp', defaultEnabled: true }];
 
@@ -160,7 +161,8 @@ describe('the Labs page notice about choosing between copies of a document', () 
   it('is worded in every locale the app ships, keeping "Enterprise Edition" as the product name', () => {
     const dir = path.resolve(__dirname, '../../../../../lib/i18n/locales');
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json'));
-    expect(files).toHaveLength(10);
+    // Every supported language has a file, and no other file is there.
+    expect(files.map((f) => f.replace(/\.json$/, '')).sort()).toEqual([...SUPPORTED_LNG_KEYS].sort());
     for (const file of files) {
       const locale = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf-8'));
       const text = locale.workspace.labs.documentChoiceNotice as string;
