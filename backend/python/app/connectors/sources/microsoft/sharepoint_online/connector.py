@@ -4202,6 +4202,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
                 )
+                # Listing every item again now would withhold the same grants: the libraries keep their delta links,
+                # and the first run that reads the deleted accounts lists every item (version 0 above).
+                self._rewrite_all_items = False
 
             # Before any record is written: the users it names are found, and a change of it lists every library.
             await self._prepare_created_by()

@@ -1,6 +1,7 @@
 """Tests for app.connectors.sources.microsoft.outlook_individual.connector."""
 
 import base64
+import json
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -116,6 +117,48 @@ class TestInit:
         assert connector.creator_email == "user@test.com"
         assert connector.external_client == external_instance
         assert connector.external_outlook_client == data_source_instance
+
+    @pytest.mark.asyncio
+    async def test_init_client_takes_one_budget_slot_per_graph_call(
+        self, connector, mock_data_entities_processor, mock_config_service, monkeypatch
+    ):
+        def b64(doc: dict) -> str:
+            return base64.urlsafe_b64encode(json.dumps(doc).encode()).decode().rstrip("=")
+
+        token = f"{b64({'alg': 'none'})}.{b64({'oid': '00000000-0000-0000-0000-000000000001', 'tid': 't'})}.sig"
+        mock_config_service.get_config = AsyncMock(
+            return_value={"scope": "PERSONAL", "credentials": {"access_token": token}}
+        )
+        mock_data_entities_processor.get_app_creator_user = AsyncMock(
+            return_value=MagicMock(user_id="u-1", email="user@test.com")
+        )
+        connector._get_credentials = AsyncMock(return_value=OutlookCredentials("tenant", "client", "secret"))
+
+        class CountingPolicy:
+            base_delay = 1.0
+            acquires = 0
+
+            async def acquire(self) -> None:
+                self.acquires += 1
+
+            def pause(self, *_args: object, **_kwargs: object) -> None:
+                pass
+
+        policy = CountingPolicy()
+        connector._resilience, connector._resilience_loaded = policy, True
+        sent: list[str] = []
+
+        async def vendor(_self: httpx.AsyncHTTPTransport, request: httpx.Request) -> httpx.Response:
+            sent.append(request.method)
+            return httpx.Response(200, json={"value": []}, request=request)
+
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", vendor)
+
+        assert await connector.init() is True
+        await connector.external_client.get_client().get_ms_graph_service_client().me.mail_folders.get()
+
+        assert sent == ["GET"]
+        assert policy.acquires == 1
 
     @pytest.mark.asyncio
     async def test_init_returns_false_when_config_missing(self, connector, mock_config_service):

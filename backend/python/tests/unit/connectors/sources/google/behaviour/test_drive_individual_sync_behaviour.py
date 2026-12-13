@@ -1157,6 +1157,17 @@ async def test_a_member_shared_drive_syncs_as_its_own_group_and_leaves_when_memb
     assert "later.txt" not in drive.names()
 
 
+async def test_a_shared_drive_file_reads_its_own_grants_once_per_sync(drive: Harness) -> None:
+    drive.world.add_drive("sd-1", "Team", {ME: "writer", "other@example.com": "organizer"})
+    drive.world.add_user("other@example.com")
+    drive.world.add_item("spec", "spec.txt", parent="sd-1")
+
+    await drive.sync()
+
+    assert "spec.txt" in drive.names()
+    assert len(drive.http.calls("GET", r".*/files/spec/permissions")) == 1
+
+
 async def test_an_incomplete_shared_drive_listing_does_not_remove_the_drives_it_left_out(
     drive: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
