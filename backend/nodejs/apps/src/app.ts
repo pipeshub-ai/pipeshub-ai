@@ -137,6 +137,7 @@ import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
 import { setSignInGate } from './libs/edition/sign-in-gate';
+import { setStorageReplicaProblemReader } from './modules/storage/utils/replicas';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -514,6 +515,8 @@ export class Application {
         );
       // TODO: Initialize Logger separately and not in token manager
 
+      // Before the storage container: its start-up replica check and /health must read the saved settings alike.
+      setStorageReplicaProblemReader(editionBoot.storageReplicaProblemReader);
       this.storageServiceContainer = await StorageContainer.initialize(
         configurationManagerConfig,
         appConfig,

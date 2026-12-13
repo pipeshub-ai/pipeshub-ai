@@ -38,7 +38,7 @@ flowchart LR
 | `providers/vendor-failure.ts` | `vendorFailure`, `storageCause` |
 | `utils/utils.ts` | `storageUnavailable`, `writeToStorage`, `getStorageVendor`, `isValidStorageVendor` |
 | `utils/s3-health-check.util.ts` | `validateS3Capabilities`, run when an admin saves S3 settings |
-| `utils/replicas.ts` | The local-storage replica check: `localStorageReplicaProblem` (refuses saving local storage), `storageReplicaProblem` (the /health warning and the start-up log, for a `StorageWarningAudience`: the saved settings are read by `configuredLocalStorageReplicaProblem` unless a boot hook calls `setStorageReplicaProblemReader`; /health asks only when it returns the full report, and passes the caller's audience: an instance admin, one org's admin, or anonymous) |
+| `utils/replicas.ts` | The local-storage replica check: `localStorageReplicaProblem` (refuses saving local storage), `storageReplicaProblem` (the /health warning and the start-up log, for a `StorageWarningAudience`: the saved settings are read by `configuredLocalStorageReplicaProblem` unless the edition boot supplies `storageReplicaProblemReader`, which app.ts installs (`setStorageReplicaProblemReader`) before the storage container's start-up log; /health asks only when it returns the full report, and passes the caller's audience: an instance admin, one org's admin, or anonymous) |
 | `../../libs/errors/storage.errors.ts` | `StorageError` and its subclasses; `vendorText` |
 
 ## Rules
