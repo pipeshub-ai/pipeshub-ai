@@ -215,3 +215,17 @@ async def test_a_424_after_an_earlier_delivered_answer_of_the_call_is_counted() 
             earlier_delivered=True,
         )
     assert raised.value.waits_for_service is False and dependency_unavailable_wait(raised.value) is None
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+async def test_a_refusal_after_an_earlier_delivered_answer_is_counted_through_its_cause(earlier: bool) -> None:
+    """503 then 410 then the parse sent again: the refusal's own cause (429, no connection) must carry the earlier delivery."""
+    kwargs = {"skip_table_enrichment": False, "file_path": None, "extra_fields": {}, "earlier_delivered": earlier}
+    for refusal in (
+        ServiceBackpressureError("busy", retry_after=5.0, service_name="ParsingService"),
+        ServiceUnavailableError("refused", delivered=False, service_name="ParsingService"),
+    ):
+        client = _client()
+        with patch.object(client, "_post_multipart", new=AsyncMock(side_effect=refusal)), pytest.raises(Exception) as raised:  # noqa: PT011
+            await client._parse_once(b"d", "a.csv", "text/csv", "csv", None, None, **kwargs)
+        assert (dependency_unavailable_wait(raised.value) is None) is earlier, type(refusal).__name__

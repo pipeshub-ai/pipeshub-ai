@@ -29,6 +29,7 @@ from app.services.base_client import (
     BaseServiceClient,
     ServiceBackpressureError,
     ServiceCallError,
+    ServiceUnavailableError,
     earlier_attempt_delivered,
 )
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
@@ -300,7 +301,13 @@ class ParsingClient(BaseServiceClient):
                 extra_headers={"Connection": "close"},
                 resend_when_marked=DRAIN_MARK_HEADER,
             )
+        except ServiceUnavailableError as exc:
+            if earlier_delivered:
+                exc.delivered = True  # an earlier answer of this call (before a 410 re-send) reached the service: not "nothing was sent"
+            raise
         except ServiceBackpressureError as exc:
+            if earlier_delivered:
+                exc.delivered = True  # carried on the cause the classifier follows
             # The service stayed busy for longer than this call waits: the record is still waiting for a parsing slot.
             raise ParsingClientError(
                 code=ParseErrorCode.PARSE_BACKPRESSURE,
