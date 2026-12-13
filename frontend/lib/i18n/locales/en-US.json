@@ -9185,8 +9185,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {

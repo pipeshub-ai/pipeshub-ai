@@ -9223,8 +9223,8 @@
       "label": "Coste",
       "spent": "Gastado: {{spent}}",
       "spentOf": "Gastado: {{spent}} de {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} de {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (la entrada en caché cuenta menos)",
+      "tokensOf": "{{tokens}} de {{cap}} tokens (la entrada en caché cuenta menos)",
       "exhausted": "Presupuesto agotado"
     },
     "child": {

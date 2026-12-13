@@ -9325,8 +9325,8 @@
       "label": "Cena",
       "spent": "Utraceno {{spent}}",
       "spentOf": "Utraceno {{spent}} z {{cap}}",
-      "tokens": "Tokeny: {{tokens}}",
-      "tokensOf": "Tokeny: {{tokens}} z {{cap}}",
+      "tokens": "Tokeny: {{tokens}} (vstup z mezipaměti se počítá méně)",
+      "tokensOf": "Tokeny: {{tokens}} z {{cap}} (vstup z mezipaměti se počítá méně)",
       "exhausted": "Rozpočet vyčerpán"
     },
     "child": {

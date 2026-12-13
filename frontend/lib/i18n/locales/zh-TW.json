@@ -9057,8 +9057,8 @@
       "label": "費用",
       "spent": "已花費 {{spent}}",
       "spentOf": "已花費 {{spent}}，上限 {{cap}}",
-      "tokens": "{{tokens}} 個權杖",
-      "tokensOf": "{{tokens}} / {{cap}} 個權杖",
+      "tokens": "{{tokens}} 個權杖（快取的輸入以較低比例計算）",
+      "tokensOf": "{{tokens}} / {{cap}} 個權杖（快取的輸入以較低比例計算）",
       "exhausted": "預算已用完"
     },
     "child": {

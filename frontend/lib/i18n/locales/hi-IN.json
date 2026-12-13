@@ -9121,8 +9121,8 @@
       "label": "लागत",
       "spent": "{{spent}} खर्च",
       "spentOf": "{{cap}} में से {{spent}} खर्च",
-      "tokens": "{{tokens}} टोकन",
-      "tokensOf": "{{cap}} में से {{tokens}} टोकन",
+      "tokens": "{{tokens}} टोकन (कैश किया गया इनपुट कम गिना जाता है)",
+      "tokensOf": "{{cap}} में से {{tokens}} टोकन (कैश किया गया इनपुट कम गिना जाता है)",
       "exhausted": "बजट समाप्त"
     },
     "child": {

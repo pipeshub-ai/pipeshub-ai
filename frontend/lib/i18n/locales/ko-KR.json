@@ -9057,8 +9057,8 @@
       "label": "비용",
       "spent": "{{spent}} 사용",
       "spentOf": "{{cap}} 중 {{spent}} 사용",
-      "tokens": "토큰 {{tokens}}개",
-      "tokensOf": "토큰 {{cap}}개 중 {{tokens}}개",
+      "tokens": "토큰 {{tokens}}개(캐시된 입력은 적게 계산됨)",
+      "tokensOf": "토큰 {{cap}}개 중 {{tokens}}개(캐시된 입력은 적게 계산됨)",
       "exhausted": "예산 소진"
     },
     "child": {
