@@ -12,7 +12,7 @@ import {
 } from './token-refresh';
 import { captureSession } from './session-cache';
 import { sessionUnavailableMessage } from './session-notice';
-import { watchSetupRequired } from './setup-required';
+import { missingSetupOf, watchSetupRequired } from './setup-required';
 import { i18n } from '@/lib/i18n';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { applyElectronOverrides } from '@/lib/electron';
@@ -111,7 +111,7 @@ function rejectShown(
 ): Promise<never> {
   const suppress = config?.suppressErrorToast;
   const suppressed = typeof suppress === 'function' ? suppress(processedError) : suppress;
-  if (!suppressed) {
+  if (!suppressed && missingSetupOf(processedError) === null) {
     showErrorToast(processedError);
   }
   return Promise.reject(processedError);

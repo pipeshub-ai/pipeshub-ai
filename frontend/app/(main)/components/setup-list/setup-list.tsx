@@ -169,7 +169,7 @@ export function SetupList() {
                       <MaterialIcon
                         name={step.done ? 'check_circle' : 'radio_button_unchecked'}
                         size={18}
-                        color={step.done ? 'var(--accent-11)' : 'var(--slate-9)'}
+                        color={step.done ? 'var(--accent-11)' : 'var(--slate-11)'}
                       />
                       <span style={{ minWidth: 0, flex: 1 }}>
                         <Text
@@ -191,7 +191,7 @@ export function SetupList() {
                         )}
                       </span>
                       {!step.done && waiting && (
-                        <Text as="span" size="1" style={{ color: 'var(--slate-10)', flexShrink: 0 }}>
+                        <Text as="span" size="1" style={{ color: 'var(--slate-11)', flexShrink: 0 }}>
                           {t('setupList.needsEmail')}
                         </Text>
                       )}
