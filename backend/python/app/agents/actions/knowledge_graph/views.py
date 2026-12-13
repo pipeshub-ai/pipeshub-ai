@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from app.utils.not_indexed import is_not_indexed, not_indexed_note
+from app.utils.not_indexed import is_not_indexed, is_readable_on_request, not_indexed_note
 
 from .models import LookupMatch, LookupResult, NavigationView, NodeRef, NodeRow
 
@@ -231,7 +231,7 @@ def render_navigation_view_with_ids(
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if is_not_indexed(view.indexing_status):
-                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
+                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name, listing=True).split("\n"))
             else:
                 lines.append(f"Node: {_trunc(cur.name)}")
                 type_str = f"{cur.node_type}/{cur.sub_type}" if cur.sub_type else cur.node_type
@@ -251,9 +251,9 @@ def render_navigation_view_with_ids(
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if unindexed:
-                    # Same note as with a context block: the read hint is
-                    # withheld below, so this is what explains why.
-                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
+                    # Same note as with a context block: it says whether the read
+                    # hint below is offered.
+                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name, listing=True).split("\n"))
 
     # Children listing
     pag = view.pagination
@@ -302,8 +302,8 @@ def render_navigation_view_with_ids(
     readable: list[str] = []
     if (
         page == 1 and view.current and view.current.is_record and view.current.id
-        # Nothing to read yet; the header already says why.
-        and not is_not_indexed(view.indexing_status)
+        # Nothing to read yet, unless a read parses it now; the header already says why.
+        and (not is_not_indexed(view.indexing_status) or is_readable_on_request(view.indexing_status))
     ):
         readable.append(view.current.id)
     for row in view.rows:
@@ -375,10 +375,11 @@ def _render_match(
         lines.append(f"Citation ID: {cite}")
     next_hint = f'Next: navigate(node_id="{_short(m.id, shortener)}") to list children and linked records'
     if is_not_indexed(m.indexing_status):
+        lines.append(not_indexed_note(m.indexing_status, name=m.name, listing=True))
+    if is_not_indexed(m.indexing_status) and not is_readable_on_request(m.indexing_status):
         # The record exists; only its content is missing. Pointing at a read
         # that cannot succeed sends the model to search instead, which cannot
         # find it either, and "not found" then reads as "does not exist".
-        lines.append(not_indexed_note(m.indexing_status, name=m.name))
         lines.append(next_hint)
     else:
         lines.append(f"{next_hint} | {_read_hint([m.id], shortener)}")
