@@ -59,9 +59,9 @@ async def test_a_disabled_or_deprecated_skill_is_not_newly_linked() -> None:
 async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_status_or_owner() -> None:
     """Saving an agent kept only active skills it could link anew: a disabled one lost its link for good."""
     docs = {
-        "org-1_off": {**_doc("off"), "status": "disabled"},
-        "org-1_old": {**_doc("old"), "status": "deprecated"},
-        "org-1_theirs": _doc("theirs", created_by="user-b-key"),
+        "org-1_off": {**_doc("off"), "status": "disabled", "generation": "g-off"},
+        "org-1_old": {**_doc("old"), "status": "deprecated", "generation": "g-old"},
+        "org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-theirs"},
         "org-1_new-off": {**_doc("new-off"), "status": "disabled"},
     }
     provider = _provider(docs)
@@ -69,24 +69,40 @@ async def test_a_save_keeps_the_skills_the_agent_already_has_whatever_their_stat
     with bind(_caller_in("org-1")):
         linked = await _create_skill_edges(
             "agent-1", ["off", "old", "theirs", "new-off"], "user-a-key", provider, _LOG,
-            already_linked={"off": 10, "old": 10, "theirs": 10},
+            already_linked={n: {"toGeneration": f"g-{n}", "createdAtTimestamp": 10} for n in ("off", "old", "theirs")},
         )
     assert linked == ["off", "old", "theirs"], "a name the agent did not have is still checked"
     (edges, _collection), _kwargs = provider.batch_create_edges.await_args
     assert [e["_to"] for e in edges] == ["agentSkills/org-1_off", "agentSkills/org-1_old", "agentSkills/org-1_theirs"]
     assert {e["createdAtTimestamp"] for e in edges} == {10}, "a link kept keeps when it was made"
+    assert [e["toGeneration"] for e in edges] == ["g-off", "g-old", "g-theirs"]
 
 
 async def test_a_skill_created_again_under_a_kept_name_is_checked_as_a_new_one() -> None:
     """The agent's skill was deleted and a co-worker made a private one of that name: it is not theirs to share."""
-    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "createdAtTimestamp": 20}}
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "generation": "g-2", "createdAtTimestamp": 5}}
     provider = _provider(docs)
     provider.batch_create_edges = AsyncMock(return_value=True)
     with bind(_caller_in("org-1")):
         linked = await _create_skill_edges(
-            "agent-1", ["theirs"], "user-a-key", provider, _LOG, already_linked={"theirs": 10},
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"toGeneration": "g-1", "createdAtTimestamp": 10}},
         )
-    assert linked == []
+    assert linked == [], "another creation, whatever the clocks say"
+
+
+@pytest.mark.parametrize(("linked_at", "kept"), [(11, True), (10, False), (9, False)])
+async def test_a_link_from_before_generations_is_kept_only_when_made_after_the_creation(linked_at: int, kept: bool) -> None:
+    """A link with no generation is told by time alone; one made in the same millisecond as the creation is checked."""
+    docs = {"org-1_theirs": {**_doc("theirs", created_by="user-b-key"), "createdAtTimestamp": 10}}
+    provider = _provider(docs)
+    provider.batch_create_edges = AsyncMock(return_value=True)
+    with bind(_caller_in("org-1")):
+        linked = await _create_skill_edges(
+            "agent-1", ["theirs"], "user-a-key", provider, _LOG,
+            already_linked={"theirs": {"createdAtTimestamp": linked_at}},
+        )
+    assert linked == (["theirs"] if kept else [])
 
 
 async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agents_write() -> None:
@@ -96,7 +112,8 @@ async def test_skills_are_linked_as_they_stand_in_the_bound_org_inside_the_agent
     with bind(_caller_in("org-2")):
         linked = await _create_skill_edges("agent-1", ["mine"], "user-a-key", provider, _LOG, transaction="tx-1")
     assert linked == ["mine"]
-    assert [(c.args[0], c.kwargs.get("transaction")) for c in provider.get_document.await_args_list] == [("org-2_mine", "tx-1")]
+    # Every read (the creation behind the name, then its status) is the bound org's, inside the agent's write.
+    assert {(c.args[0], c.kwargs.get("transaction")) for c in provider.get_document.await_args_list} == {("org-2_mine", "tx-1")}
     (edges, _collection), kwargs = provider.batch_create_edges.await_args
     assert [e["_to"] for e in edges] == ["agentSkills/org-2_mine"] and kwargs["transaction"] == "tx-1"
     assert await _linked(docs, "user-a-key", ["mine"], org="org-3") == []

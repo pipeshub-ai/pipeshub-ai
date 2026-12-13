@@ -1170,14 +1170,17 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
         doc = await self._get_org_doc(name, transaction=transaction)
         return (doc.get("status") or SkillStatus.ACTIVE.value) if doc is not None else None
 
-    async def created_at(self, name: str, *, transaction: str | None = None) -> int | None:
-        """When the org's skill of this name was created, whoever may see it, or None when there is none: an
-        agent's save tells the skill it linked from one created under that name since. A read that fails raises, so
-        the save rolls back rather than drop a link it could not check."""
+    async def creation(self, name: str, *, transaction: str | None = None) -> dict[str, Any] | None:
+        """Which creation of the org's skill of this name holds it now, whoever may see it (``generation`` and
+        ``createdAtTimestamp``), or None when there is none: an agent's save tells the skill it linked from one created
+        under that name since. A read that fails raises, so the save rolls back rather than drop a link it could not
+        check."""
         doc = await self._get_org_doc(name, transaction=transaction, raise_on_error=True) or (
             await self._get_unscoped_org_doc(name, transaction=transaction, raise_on_error=True)
         )
-        return int(doc.get("createdAtTimestamp") or 0) if doc is not None else None
+        if doc is None:
+            return None
+        return {"generation": doc.get("generation"), "createdAtTimestamp": int(doc.get("createdAtTimestamp") or 0)}
 
     async def hidden_reason(self, name: str, *, transaction: str | None = None) -> str:
         """Why `get_status` answered None, for the log line only: "unknown" (no skill of this name in the
