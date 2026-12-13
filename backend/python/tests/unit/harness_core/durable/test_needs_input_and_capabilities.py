@@ -11,6 +11,7 @@ from harness_core.kernel.durable.capability import (
     CAPABILITY_RECHECK_S,
     SKILL_RECHECK_S,
     capability_schedule,
+    recheck_delay,
 )
 
 from .support import RUN, Crash, World, reply, scripted
@@ -184,5 +185,13 @@ def test_a_loss_of_skills_alone_gets_a_minute_and_anything_else_the_full_schedul
     assert 30 <= sum(SKILL_RECHECK_S) <= 180, "covers a short storage outage, not ten minutes"
     # Waits are counted per run, not per schedule: a skill loss after two waits for a server still gets its third.
     assert len(SKILL_RECHECK_S) == len(CAPABILITY_RECHECK_S)
+
+
+def test_a_skill_loss_after_two_waits_for_a_server_still_gets_a_recheck() -> None:
+    """Two waits for an MCP server, then the next build lacks only a skill (a short storage outage)."""
+    waited = 2
+    assert recheck_delay(waited, capability_schedule(["mcp:jira"])) == CAPABILITY_RECHECK_S[2]
+    assert recheck_delay(waited, capability_schedule(["skill:xlsx"])) == SKILL_RECHECK_S[2]
+    assert recheck_delay(waited + 1, capability_schedule(["skill:xlsx"])) is None
     assert capability_schedule(["skill:xlsx", "mcp:jira"]) == CAPABILITY_RECHECK_S
     assert capability_schedule([]) == CAPABILITY_RECHECK_S
