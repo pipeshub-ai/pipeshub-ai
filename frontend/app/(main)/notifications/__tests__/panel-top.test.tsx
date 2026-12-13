@@ -20,7 +20,7 @@ vi.mock('../api', async (orig) => ({
     getStats: vi.fn().mockResolvedValue({ unread: 2 }),
   },
 }));
-// An edition's rows: a section above the list, standing for the row it hides.
+// An extension's rows: a section above the list, standing for the row it hides.
 vi.mock('@/config', async (orig) => ({
   ...(await orig<typeof import('@/config')>()),
   notificationExtension: {
@@ -49,7 +49,7 @@ afterEach(() => {
   act(() => useNotificationStore.setState({ isPanelOpen: false, listFilter: 'all' } as never));
 });
 
-describe("the Inbox panel's section from the edition", () => {
+describe("the Inbox panel's section from the extension", () => {
   it('shows above the list, and the row it stands for is left out of the list', async () => {
     act(() => useNotificationStore.setState({ isPanelOpen: true } as never));
     render(<NotificationsPanel />);

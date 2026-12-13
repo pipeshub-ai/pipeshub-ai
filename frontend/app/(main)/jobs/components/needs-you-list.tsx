@@ -42,7 +42,7 @@ function Group({ title, items, jobs, now }: { title: string; items: InboxItem[];
 /**
  * The Needs you tab: every ask the server counts (D7), read with `filter=waiting` when the tab opens and again on
  * each push that changes the count while it is open. Nothing is removed before the server says it is settled. An
- * edition's own asks (`extra`, the Inbox's Needs you) come first, so the two places named Needs you list the same.
+ * extension's own asks (`extra`, the Inbox's Needs you) come first, so the two places named Needs you list the same.
  */
 export function NeedsYouList({ extra }: { extra: NeedsYouExtra }) {
   const { t } = useTranslation();

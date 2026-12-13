@@ -11,7 +11,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import type { ConversationMessage, MessagePart } from '@/chat/types';
 
-// The default build's answer rules in either edition: set once the chat modules are loaded.
+// The default build's answer rules, whichever build runs: set once the chat modules are loaded.
 const slots = vi.hoisted(() => ({ chatExtension: null as unknown, chatSlots: null as unknown }));
 vi.mock('@/config', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
