@@ -660,7 +660,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,
@@ -680,7 +680,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=True,
@@ -700,7 +700,7 @@ class TestRun:
 
         mock_uvicorn.assert_called_once_with(
             "app.docling_main:app",
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=8081,
             log_level="info",
             reload=False,

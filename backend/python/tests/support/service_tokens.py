@@ -5,5 +5,5 @@ SCOPED_JWT_SECRET = "scoped-secret-for-tests"
 
 
 class SecretsConfig:
-    async def get_config(self, key, **kwargs):
+    async def get_config(self, key, **kwargs) -> dict[str, str]:
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_JWT_SECRET}

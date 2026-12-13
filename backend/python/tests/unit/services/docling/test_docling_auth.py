@@ -4,6 +4,7 @@ Real signed JWTs through the real auth dependencies on the real Docling app (no 
 """
 import logging
 import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,7 +17,7 @@ from app.api.middlewares import auth as auth_module
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import TokenScopes
 from app.core.org_context import for_org
-from app.services.docling.client import DoclingClient
+from app.services.docling.client import DoclingClient, DoclingNotServing
 
 JWT_SECRET = "session-secret-for-tests"
 SCOPED_SECRET = "scoped-secret-for-tests"
@@ -24,7 +25,7 @@ PDF = {"file": ("a.pdf", b"%PDF-1.4", "application/pdf")}
 
 
 class _ConfigService:
-    async def get_config(self, key, **kwargs):
+    async def get_config(self, key, **kwargs) -> dict[str, object]:
         if key == auth_module.REPLAY_STATE_KEY:
             return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
@@ -36,15 +37,15 @@ def _sign(claims: dict, secret: str = SCOPED_SECRET) -> str:
 
 
 @pytest.fixture
-def parse_spy():
-    """The real Docling app wired to a fake container; the parse itself is a spy."""
-    original_service, had_container = mod.docling_service, hasattr(mod.app, "container")
+def parse_spy(monkeypatch: pytest.MonkeyPatch) -> Iterator[AsyncMock]:
+    """The real Docling app wired to a fake container; the parse itself is a spy. Both are put back afterwards."""
     svc = mod.DoclingService()
     doc = MagicMock()
     doc.model_dump_json.return_value = '{"pages": []}'
     svc.parse_pdf_only = AsyncMock(return_value=doc)
-    mod.docling_service = svc
-    mod.app.container = SimpleNamespace(logger=lambda: logging.getLogger("test-docling-auth"), config_service=_ConfigService)
+    monkeypatch.setattr(mod, "docling_service", svc)
+    container = SimpleNamespace(logger=lambda: logging.getLogger("test-docling-auth"), config_service=_ConfigService)
+    monkeypatch.setattr(mod.app, "container", container, raising=False)
     auth_module._session_checks.clear()
     with patch(
         "app.api.middlewares.auth.fetch_caller_role",
@@ -53,9 +54,6 @@ def parse_spy():
     ):
         yield svc.parse_pdf_only
     auth_module._session_checks.clear()
-    mod.docling_service = original_service
-    if not had_container:
-        del mod.app.container
 
 
 def _post(token: str | None) -> int:
@@ -63,19 +61,20 @@ def _post(token: str | None) -> int:
     return TestClient(mod.app).post("/parse-pdf", files=PDF, data={"record_name": "a.pdf"}, headers=headers).status_code
 
 
+# Signed when the test runs, not at collection: a token minted at collection can expire before a long suite reaches it.
 @pytest.mark.parametrize(
-    ("token", "status"),
+    ("claims", "secret", "status"),
     [
-        (None, 401),
-        (_sign({"scopes": [TokenScopes.DOCUMENT_PARSE.value]}, "a-secret-no-service-knows"), 401),
-        (_sign({"scopes": [TokenScopes.STORAGE_TOKEN.value], "orgId": "org-1"}), 401),  # not a scope any service takes
-        (_sign({"scopes": [TokenScopes.DOCUMENT_CLASSIFY.value], "orgId": "org-1"}), 403),  # another service's token
-        (_sign({"userId": "user-1", "orgId": "org-1", "role": "member"}, JWT_SECRET), 403),  # a person's session
+        (None, None, 401),
+        ({"scopes": [TokenScopes.DOCUMENT_PARSE.value]}, "a-secret-no-service-knows", 401),
+        ({"scopes": [TokenScopes.STORAGE_TOKEN.value], "orgId": "org-1"}, SCOPED_SECRET, 401),  # no service takes it
+        ({"scopes": [TokenScopes.DOCUMENT_CLASSIFY.value], "orgId": "org-1"}, SCOPED_SECRET, 403),  # another service's
+        ({"userId": "user-1", "orgId": "org-1", "role": "member"}, JWT_SECRET, 403),  # a person's session
     ],
     ids=["no-token", "forged", "unaccepted-scope", "other-service-scope", "user-session"],
 )
-def test_refused_before_any_parse(parse_spy, token, status) -> None:
-    assert _post(token) == status
+def test_refused_before_any_parse(parse_spy, claims, secret, status) -> None:
+    assert _post(_sign(claims, secret) if claims is not None else None) == status
     parse_spy.assert_not_awaited()
 
 
@@ -96,3 +95,18 @@ async def test_client_sends_the_parse_token_for_the_bound_org() -> None:
         await client._call_parse_pdf("a.pdf", b"%PDF-1.4", {"record_name": "a.pdf"})
     assert client._service_scope is TokenScopes.DOCUMENT_PARSE
     assert post.await_args.kwargs["org_id"] == "org-7"
+
+
+class _NoSecrets:
+    async def get_config(self, key, **kwargs) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_token_that_cannot_be_minted_is_docling_not_serving_and_sends_nothing() -> None:
+    client = DoclingClient(service_url="http://docling:8081", config_service=_NoSecrets(), max_retries=1)
+    sent = MagicMock()
+    with patch.object(client, "_make_client", sent), pytest.raises(DoclingNotServing) as raised:
+        await client.parse_pdf("a.pdf", b"%PDF-1.4")
+    sent.assert_not_called()
+    assert isinstance(raised.value.__cause__.__cause__, ValueError)  # generate_jwt's, kept as the cause

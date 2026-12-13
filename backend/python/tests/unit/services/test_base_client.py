@@ -24,6 +24,7 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from tests.support.log_capture import assert_not_logged, failure_line
+from tests.support.service_tokens import SecretsConfig
 
 SEED = "seed-7f3a91"  # stands in for a URL or a header value an httpx error can quote
 _RealAsyncClient = httpx.AsyncClient
@@ -490,6 +491,24 @@ async def test_scoped_client_sends_bearer_with_scope_org_and_expiry() -> None:
     assert time.time() < claims["exp"] <= time.time() + 3600
 
 
+class _NoSecretsConfigService:
+    async def get_config(self, key, **kwargs) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_token_that_cannot_be_minted_is_unavailable_and_sends_nothing() -> None:
+    client = _ConcreteClient(config_service=_NoSecretsConfigService(), service_scope=TokenScopes.DOCUMENT_PARSE)
+    mock_httpx = _recording_httpx(_make_response(200))
+
+    with patch.object(client, "_make_client", return_value=mock_httpx), pytest.raises(ServiceUnavailableError) as raised:
+        await client._post_multipart("/test", files={}, data={}, org_id="org-1")
+
+    assert raised.value.delivered is False
+    assert isinstance(raised.value.__cause__, ValueError)
+    mock_httpx.request.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_orgless_call_omits_org_claim() -> None:
     client = _ConcreteClient(
@@ -602,7 +621,6 @@ async def test_an_open_circuit_sent_nothing() -> None:
 
 from app.services.base_client import earlier_attempt_delivered  # noqa: E402
 from tests.support.scripted_http import Script, install, response  # noqa: E402
-from tests.support.service_tokens import SecretsConfig
 
 MARK = "X-Draining"
 
