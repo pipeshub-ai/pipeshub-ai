@@ -2,6 +2,8 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
+import crypto from 'node:crypto'
+import { embeddingServerKey } from '../../../../src/libs/encryptor/secret-key-ring'
 import * as cmConfig from '../../../../src/modules/configuration_manager/config/config'
 import * as encryptorModule from '../../../../src/libs/encryptor/encryptor'
 import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
@@ -8987,6 +8989,26 @@ describe('ConfigurationManager Controller', () => {
       expect(res.status.calledWith(202)).to.be.true
       expect(res.json.calledWith(sinon.match({ status: 'downloading' }))).to.be.true
       expect(next.called).to.be.false
+    })
+
+    it('should send the embedding server the key derived from SECRET_KEY', async () => {
+      const previous = process.env.SECRET_KEY
+      process.env.SECRET_KEY = crypto.createHash('sha256').update('embedding key test').digest('hex')
+      try {
+        const scope = nock('http://localhost:8002')
+          .matchHeader('authorization', `Bearer ${embeddingServerKey(process.env.SECRET_KEY)}`)
+          .post('/prepare-model')
+          .reply(202, { model: 'BAAI/bge-m3', status: 'downloading', progress: 0 })
+
+        const res = createMockResponse()
+        await prepareEmbeddingModel()(createMockRequest({ body: { model: 'BAAI/bge-m3' } }), res, createMockNext())
+
+        expect(scope.isDone()).to.be.true
+        expect(res.status.calledWith(202)).to.be.true
+      } finally {
+        if (previous === undefined) delete process.env.SECRET_KEY
+        else process.env.SECRET_KEY = previous
+      }
     })
 
     it('should pass trustRemoteCode through to the embedding server', async () => {

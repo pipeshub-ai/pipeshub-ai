@@ -14,6 +14,7 @@ from app.embedding_main import ModelManager, app
 from app.utils import embedding_precision as ep
 from app.utils.embedding_precision import FP32, INT8, PrecisionSelector, ProbeResult
 from app.utils.int8_linear import Int8WeightLinear
+from app.utils.embedding_server_client import embedding_server_auth_headers
 
 
 class _Encoder(nn.Module):
@@ -156,7 +157,7 @@ class TestReporting:
         with (
             patch("app.embedding_main.model_manager", manager),
             patch("app.embedding_main.precision_selector", selector),
-            TestClient(app) as client,
+            TestClient(app, headers=embedding_server_auth_headers()) as client,
         ):
             item = client.get("/v1/models").json()["data"][0]
             health = client.get("/health").json()
@@ -173,7 +174,7 @@ class TestReporting:
             patch("app.embedding_main.model_manager", manager),
             patch("app.embedding_main.precision_selector", PrecisionSelector(
                 state_path=Path("/nonexistent/x.json"), quantizer_version="1")),
-            TestClient(app) as client,
+            TestClient(app, headers=embedding_server_auth_headers()) as client,
         ):
             health = client.get("/health").json()
             item = client.get("/v1/models").json()["data"][0]
@@ -200,7 +201,7 @@ class TestPrecisionHeaders:
             return [[0.1, 0.2] for _ in texts]
 
         manager.encode = encode
-        with patch("app.embedding_main.model_manager", manager), TestClient(app) as client:
+        with patch("app.embedding_main.model_manager", manager), TestClient(app, headers=embedding_server_auth_headers()) as client:
             return client.post("/v1/embeddings", json={"model": "m", "input": "hello"})
 
     def test_the_header_comes_from_the_model_that_encoded(self) -> None:
