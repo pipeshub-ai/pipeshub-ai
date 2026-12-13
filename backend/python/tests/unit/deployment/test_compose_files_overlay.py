@@ -4,11 +4,14 @@ build of the base file's service is merged over it; a standalone stack is read a
 from __future__ import annotations
 
 import textwrap
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.cohesion import compose_files as cf
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 APP = "pipeshub-ai"
 
