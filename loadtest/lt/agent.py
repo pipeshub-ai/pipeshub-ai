@@ -6,6 +6,9 @@ stdout. Deliberately stdlib-only and /proc-based: the app image's interpreter is
 not guaranteed to have psutil on the path the services run under, and a sampler
 that fails to start silently costs a whole test run.
 
+Not runnable on its own: piping this file alone fails on its import of `processes`. Build the script with
+`python3 loadtest/lt/processes.py` (prints `payload()`) and pipe that, for `kubectl exec -i` as for `docker exec -i`.
+
 Usage (argv): interval_seconds  duration_seconds  [stop_file]  [options_json]
 
 The agent only reads and emits. It writes **cumulative** counters plus a

@@ -161,3 +161,13 @@ def payload() -> str:
                 seen.add(line)
             body.append(line)
     return "\n".join(body) + "\n"
+
+
+# Every line below is tagged host-only: payload() drops them, so the script a pod runs has no second entry point.
+if __name__ == "__main__":  # host-only
+    # `python3 processes.py | <exec into a pod or container> python3 - 15 3600 /tmp/stop` runs the sampler where
+    # the host has no `lt` package to call `payload()` from. `agent.py` alone is not runnable: it imports this
+    # module, which the payload inlines.
+    import sys  # host-only
+
+    sys.stdout.write(payload())  # host-only

@@ -92,3 +92,18 @@ def test_payload_agent_takes_a_baseline_then_rates(tmp_path: Path) -> None:
     samples = [r for r in rows if r["type"] == "sample"]
     assert samples and samples[0]["cpu_percent"] is None  # first sight has a counter, not a rate
     assert all({"mono_ns", "cpu_s", "cch_s", "start", "rss_anon", "fds"} <= set(r) for r in samples)
+
+
+def test_the_payload_runs_as_a_standalone_script_the_way_a_pod_exec_pipes_it(tmp_path) -> None:
+    """`python3 processes.py | kubectl exec -i <pod> -- python3 - 1 0` in a clean directory: no `lt` package, no
+    relative imports. The V1 soak piped `agent.py` alone and every sample failed with an ImportError."""
+    lt_dir = Path(__file__).resolve().parents[1] / "lt"
+    script = subprocess.run(
+        [sys.executable, "-I", str(lt_dir / "processes.py")], cwd=tmp_path, capture_output=True, text=True, check=True
+    ).stdout
+    assert "from .processes" not in script
+    run = subprocess.run([sys.executable, "-I", "-", "1", "0"], input=script, cwd=tmp_path, capture_output=True,
+                         text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    first = json.loads(run.stdout.splitlines()[0])
+    assert isinstance(first, dict)
