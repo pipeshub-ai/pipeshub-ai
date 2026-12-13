@@ -72,10 +72,14 @@ export function SetupList() {
       <Box
         ref={ref}
         role="region"
+        className="no-scrollbar"
         aria-label={t('setupList.title')}
         style={{
           margin: '0 var(--space-2) var(--space-1)',
           padding: 'var(--space-3)',
+          // The rail's footer does not shrink: uncapped, a short window pushes the list and the menu under it off screen.
+          maxHeight: 'clamp(96px, calc(100dvh - 480px), 480px)',
+          overflowY: 'auto',
           border: '1px solid var(--olive-3)',
           borderRadius: 'var(--radius-2)',
           background: 'var(--olive-2)',
@@ -232,6 +236,8 @@ function SetupSpotlight({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     window.addEventListener('resize', measure);
+    // Capture: the rail scrolls, not the window, and scroll events do not bubble.
+    window.addEventListener('scroll', measure, true);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onLater();
     };
@@ -239,6 +245,7 @@ function SetupSpotlight({
     return () => {
       observer.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [target, onLater]);
@@ -274,7 +281,7 @@ function SetupSpotlight({
         style={{
           ...block,
           ...(beside
-            ? { left: hole.left + hole.width + 14, bottom: window.innerHeight - (hole.top + hole.height) }
+            ? { left: hole.left + hole.width + 14, bottom: Math.max(12, window.innerHeight - (hole.top + hole.height)) }
             : { left: 'var(--space-3)', right: 'var(--space-3)', bottom: window.innerHeight - hole.top + 14 }),
           maxWidth: 320,
           padding: 'var(--space-4)',
