@@ -34,6 +34,11 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.parsing.providers.ocr_parser import OCRParser
+from app.services.resource_governor.pod_footprint import fallback_pdf_bytes
+from app.services.resource_governor.pod_memory import (
+    FallbackDeclined,
+    request_fallback_memory,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +262,11 @@ class SmartPDFParser:
                 exc,
             )
             try:
+                await request_fallback_memory(fallback_pdf_bytes(len(content)))
+            except FallbackDeclined:
+                # Alone in the pod and no room beside what Docling kept: the fallback runs as it did before the guard existed.
+                logger.warning("SmartPDFParser: no memory headroom for the PdfPlumber fallback of '%s'; running it anyway", record_name)
+            try:
                 return await self._large.parse(content, record_name, config)
             except ParseError as large_exc:
                 if large_exc.code in _NOT_RETRIED or worker_gave_up_on(large_exc):
@@ -279,6 +289,13 @@ class SmartPDFParser:
                 record_name,
                 exc.message,
             )
+            try:
+                await request_fallback_memory(fallback_pdf_bytes(len(content)))
+            except FallbackDeclined:
+                # Alone in the pod and no room beside what Docling kept: waiting frees nothing and a text PDF must not be
+                # sent to OCR (a model call per page, or a false "needs OCR" answer) because of memory. The text layer is
+                # read as it was before the guard existed.
+                logger.warning("SmartPDFParser: no memory headroom for the PdfPlumber fallback of '%s'; running it anyway", record_name)
             try:
                 return await self._large.parse(content, record_name, config)
             except ParseError as large_exc:

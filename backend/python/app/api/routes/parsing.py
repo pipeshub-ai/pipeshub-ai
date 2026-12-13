@@ -104,10 +104,22 @@ from app.services.resource_governor.memory_domain import (
 )
 from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
+from app.services.resource_governor.pod_memory import (
+    Full,
+    Mode,
+    NeverFits,
+    PodMemoryFull,
+    PodMemoryGuard,
+    Ticket,
+    UnguardedParse,
+    bind_fallback_memory,
+    unbind_fallback_memory,
+)
 from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
 from app.utils.llm import LLMUnavailableError
 from app.utils.logging_fields import log_event
+from app.utils.pdf_utils import get_pdf_page_count
 from app.utils.request_context import current_display_id
 from app.utils.semaphore_logger import SemaphoreLogger
 from app.utils.table_row_memory import (
@@ -153,7 +165,7 @@ _ORG_SHARE = OrgShare(max_org_share())
 
 # Why parse requests were refused with a 429, cumulative since start, per tier. No caller is
 # recorded. Counted on the request path, read from the health endpoint's thread.
-_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool")
+_REJECTION_REASONS = ("gate_timeout", "over_share", "memory_excess", "lane_timeout", "parse_pool", "pod_memory")
 _rejected_lock = threading.Lock()
 _rejected: dict[str, dict[str, int]] = {
     tier.value: dict.fromkeys(_REJECTION_REASONS, 0) for tier in ParseTier
@@ -308,6 +320,62 @@ def _get_registry(request: Request) -> ParserRegistry:
 # ---------------------------------------------------------------------------
 # POST /api/v1/parse
 # ---------------------------------------------------------------------------
+
+
+async def _pdf_page_count(fmt: str | None, content: bytes, guard: PodMemoryGuard) -> int | None:
+    """The page count the footprint of a PDF depends on (``None`` when it cannot be read, priced as Docling's route)."""
+    if guard.mode is not Mode.ENFORCE or fmt != "pdf":
+        return None  # observe only reads memory: no page count, nothing base does not do
+    try:
+        return await asyncio.to_thread(get_pdf_page_count, content)
+    except Exception:  # an unreadable or encrypted file is priced as a short PDF
+        return None
+
+
+def _count_pool_rejection(pool: str, reason: str) -> None:
+    with _rejected_lock:
+        _rejected["heavy" if pool.startswith("heavy") else "light"][reason] += 1
+
+
+def _pod_full_response(full: Full) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(PARSE_BACKPRESSURE_RETRY_AFTER_SECONDS)},
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
+                "message": "Parsing service is at capacity; retry later.",
+                "details": {
+                    "reason": "pod_memory", "needed_bytes": full.needed_bytes,
+                    "occupied_bytes": full.occupied_bytes, "limit_bytes": full.limit_bytes,
+                },
+            },
+        },
+    )
+
+
+def _pod_too_small_response(refusal: NeverFits) -> JSONResponse:
+    gib = -(-refusal.min_limit_bytes // 2**30)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.POD_MEMORY_TOO_SMALL.value,
+                "message": "The parsing service does not have enough memory for this file.",
+                "details": {
+                    "user_reason": (
+                        "This server does not have enough memory to read this kind of file. "
+                        f"Ask your administrator to give the parsing service at least {gib} GiB."
+                    ),
+                    "limit_bytes": refusal.limit_bytes,
+                    "min_limit_bytes": refusal.min_limit_bytes,
+                    "footprint_bytes": refusal.footprint_bytes,
+                },
+            },
+        },
+    )
 
 
 def _saturated_response(max_concurrent: int | None) -> JSONResponse:
@@ -526,7 +594,24 @@ async def _parse_file(
     excess_held = 0
     thread_work = ThreadWork()
     covers = set_permit_covers() if tier is ParseTier.HEAVY else None
+    memory_ticket: Ticket | None = None
+    fallback_token = None
+    unguarded_parse: UnguardedParse | None = None
     try:
+        guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
+        if guard is not None:
+            admission = await guard.admit(fmt, len(content), await _pdf_page_count(fmt, content, guard))
+            if isinstance(admission, Ticket):
+                memory_ticket = admission
+                fallback_token = bind_fallback_memory(lambda extra, held=admission: guard.extend(held, extra))
+            elif isinstance(admission, Full):
+                _count_pool_rejection(pool, "pod_memory")
+                return _pod_full_response(admission)
+            elif isinstance(admission, NeverFits):
+                return _pod_too_small_response(admission)
+            else:
+                unguarded_parse = guard.begin_unguarded()
+                fallback_token = bind_fallback_memory(lambda extra, held=unguarded_parse: guard.extend_unguarded(held, extra))
         # The permit's base covers the parent's fixed part for the PdfPlumber parse only; a kind
         # above it reserves the rest here, and never waits for it for long while it holds the permit.
         # A light parse holds no heavy permit, but text still grows the parent with its size.
@@ -700,6 +785,10 @@ async def _parse_file(
                     },
                 },
             )
+        except PodMemoryFull as refused:
+            # The fallback parser (after Docling failed) found no memory beside what is resident: wait, like any full pod.
+            _count_pool_rejection(pool, "pod_memory")
+            return _pod_full_response(refused.full)
         except LaneWaitTimeout:
             # A local conversion found no CPU lane in time: retryable, like a full gate.
             logger.warning("Parse deferred: record='%s' waited too long for a CPU lane", record_name)
@@ -818,6 +907,12 @@ async def _parse_file(
         reset_permit_covers(covers)
 
         def release_admission() -> None:
+            if fallback_token is not None:
+                unbind_fallback_memory(fallback_token)
+            if memory_ticket is not None:
+                memory_ticket.release()
+            if unguarded_parse is not None:
+                unguarded_parse.done()
             if excess_held:
                 governor.memory_budget.release(excess_held)
             gate.release(cost)

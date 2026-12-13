@@ -50,6 +50,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool import shutdown_parse_pool
 from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
+    enable_recycled_conversions,
+    recycled_local_docling,
     shutdown_docling_pool,
 )
 from app.modules.parsers.pdf.docling_processor import (
@@ -83,6 +85,7 @@ from app.services.parsing.drain import (
 )
 from app.services.parsing.interface import ParserProvider
 from app.services.parsing.load import parse_load, render_metrics
+from app.services.parsing.pod_memory_wiring import build_pod_memory_guard
 from app.services.parsing.providers.docling_service_parser import DoclingServiceParser
 from app.services.parsing.providers.local_docling_parser import LocalDoclingParser
 from app.services.parsing.providers.ocr_parser import OCRParser
@@ -326,6 +329,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Table summaries made while parsing follow the org's AI mode.
     install_indexing_gate(config_service)
 
+    enable_recycled_conversions(recycled_local_docling())
     app.state.parser_registry = _build_registry(config_service, app_logger)
 
     # ------------------------------------------------------------------
@@ -345,6 +349,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ),
     )
     app.state.governor = governor
+    app.state.pod_memory = await build_pod_memory_guard(governor, worker_count=worker_count, logger=app_logger)
     governor_task = asyncio.create_task(governor.run())
     # Both leaf modules run a worker-process OOM-kill (BrokenProcessPool)
     # straight into the governor's fast incident path instead of only the
@@ -523,6 +528,9 @@ async def health_check() -> JSONResponse:
         },
     }
     governor: ResourceGovernor | None = getattr(app.state, "governor", None)
+    pod_memory = getattr(app.state, "pod_memory", None)
+    if pod_memory is not None:
+        content["pod_memory"] = pod_memory.stats()
     # Every section reads in a thread of the health executor, and all share one deadline: a held governor lock or
     # a slow statistic cannot hold the event loop, and cannot hold this answer past the startup probe's timeout.
     jobs: dict[str, asyncio.Future | None] = {

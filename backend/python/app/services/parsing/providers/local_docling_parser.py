@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from app.config import file_types
-from app.modules.parsers.pdf.docling_processor import DoclingProcessor, lease_scope
+from app.modules.parsers.pdf.docling_processor import (
+    DoclingProcessor,
+    lease_scope,
+    recycled_conversions_enabled,
+    worker_priced_by_caller,
+)
 from app.services.parsing.interface import (
     IParser,
     ParseError,
@@ -27,6 +32,11 @@ _SUPPORTED_FORMATS = list(file_types.DOCLING_FORMATS)
 
 # doc and ppt arrive converted upstream, so they are named .docx and .pptx.
 _FORMAT_EXTS = file_types.DOCLING_NAME_EXTENSIONS
+
+
+def _is_conversion_error(exc: BaseException) -> bool:
+    """Docling's ``ConversionError``, found by name so that a recycled conversion does not import docling here."""
+    return any(cls.__name__ == "ConversionError" for cls in type(exc).__mro__)
 
 
 class LocalDoclingParser:
@@ -49,13 +59,18 @@ class LocalDoclingParser:
         stem = Path(record_name).stem
         doc_name = f"{stem}{target_ext}"
 
-        await ensure_docling()
-        from docling.exceptions import ConversionError
+        # Recycled: the conversion runs in a worker that exits when idle, so this process never imports docling.
+        recycled = recycled_conversions_enabled()
+        if not recycled:
+            await ensure_docling()
 
         try:
             with lease_scope(LEASE_WAIT_SECONDS):
-                conv_res = await self._processor.parse_document(doc_name, content)
-        except ConversionError as exc:
+                with worker_priced_by_caller():
+                    conv_res = await self._processor.parse_document(doc_name, content)
+        except Exception as exc:
+            if not _is_conversion_error(exc):
+                raise
             msg = str(exc)
             if "File format not allowed" in msg:
                 code = ParseErrorCode.UNSUPPORTED_FORMAT

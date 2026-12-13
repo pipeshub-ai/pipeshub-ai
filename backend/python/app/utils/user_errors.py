@@ -987,7 +987,7 @@ def _reason(exc: BaseException | None) -> str:
             return unsupported_file_type(details.get("extension"))
         # A file found damaged says why in its own words, ahead of the processing error
         # that wraps it in-process (which would read as a generic unreadable file).
-        if getattr(e, "code", None) == ParseErrorCode.PARSE_FAILED:
+        if getattr(e, "code", None) in (ParseErrorCode.PARSE_FAILED, ParseErrorCode.POD_MEMORY_TOO_SMALL):
             user_reason = (getattr(e, "details", None) or {}).get("user_reason")
             if isinstance(user_reason, str) and user_reason:
                 return user_reason

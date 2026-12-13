@@ -164,6 +164,8 @@ ignore = [
 "app/sources/external/**/example*.py" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN401", "T201", "T203"]
 "app/**/migrations/*.py" = ["ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN401"]
 "tests/**/*.py" = ["ANN001", "ANN002", "ANN003", "FBT001", "FBT002", "T201", "T203"]
+# One-off bench drivers that run inside a container, written as scripts: style rules that need a rewrite are relaxed here, real bug-catchers stay on.
+"tests/perf/parse_bench/pod_memory/*.py" = ["E701", "E702", "ANN201", "ANN202", "C402", "E402", "E741", "PERF401", "RUF005", "SIM105"]
 # begin_transaction(explicit: bool | None) mirrors IGraphDBProvider, and the access walks pass a "does this hop inherit" flag between small
 # functions; ruff versions differ on whether they flag either, so it is ignored for these files, not noqa'd.
 "app/services/graph_db/postgres/base.py" = ["FBT001", "FBT002"]
