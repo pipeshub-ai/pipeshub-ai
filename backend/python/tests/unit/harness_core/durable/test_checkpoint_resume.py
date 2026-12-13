@@ -36,10 +36,15 @@ class _Ledger(ItemLabelLedger):
 
 
 class _Restore:
-    def __init__(self) -> None:
+    """Records the events it is given, and how many journal reads the load had made by then."""
+
+    def __init__(self, reads: list[int]) -> None:
         self.events: list[tuple[int, str]] = []
+        self._reads = reads
+        self.reads_before: int | None = None
 
     async def restore(self, events: Sequence[JournalEvent]) -> None:
+        self.reads_before = len(self._reads)
         self.events = [(e.seq, e.type) for e in events]
 
 
@@ -81,14 +86,12 @@ async def _resume(
     stream = world.journal.events(SESSION)
     if not from_checkpoint:
         claim = dataclasses.replace(claim, checkpoint_ref=None)
-    ledger, restore = _Ledger(), _Restore()
+    ledger, restore = _Ledger(), _Restore(reads)
     _, port = scripted(reply("done"))
-    monkeypatch.setattr(world.journal, "read", counted_read)
-    monkeypatch.setattr(durable_driver, "fold_run", counted_fold)
-    try:
+    with monkeypatch.context() as patch:
+        patch.setattr(world.journal, "read", counted_read)
+        patch.setattr(durable_driver, "fold_run", counted_fold)
         done = await world.kernel(port, ledger=ledger, restore=restore).run_claimed(claim)
-    finally:
-        monkeypatch.undo()
     assert done.status == "completed"
     return stream, reads, folded, ledger, restore
 
@@ -105,7 +108,8 @@ async def test_a_resume_from_a_checkpoint_reads_the_stream_once_and_folds_only_p
     stream, reads, folded, ledger, restore = await _resume(world, monkeypatch, from_checkpoint=True)
     past = [e for e in stream if e.seq > checkpoint.seq]
 
-    # The load: one read of the whole stream, then only the events past the checkpoint are folded.
+    # The load: one read of the whole stream and no other, then only the events past the checkpoint are folded.
+    assert restore.reads_before == 1
     assert reads[0] == len(stream)
     assert len([n for n in reads if n == len(stream)]) == 1
     assert folded[0] == len(past)
