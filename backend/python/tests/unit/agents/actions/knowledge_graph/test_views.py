@@ -236,6 +236,18 @@ class TestEmptyListing:
         assert "still being prepared" in text and "no children" not in text.lower()
 
 
+    def test_an_empty_slack_channel_says_its_messages_are_not_listed(self) -> None:
+        view = NavigationView(current=_ref("rg1", "bug-bash", "recordGroup", "SLACK_CHANNEL"), breadcrumbs=[], rows=[],
+                              related=[], pagination=None, web_url=None, indexing_status=None, connector="SLACK WORKSPACE")
+        text = render_navigation_view(view, page=1)
+        assert "Slack messages are not listed under a channel" in text and "no children" not in text.lower()
+
+    def test_another_empty_record_group_still_says_no_children(self) -> None:
+        view = NavigationView(current=_ref("rg2", "Space", "recordGroup", "CONFLUENCE_SPACES"), breadcrumbs=[], rows=[],
+                              related=[], pagination=None, web_url=None, indexing_status=None, connector=None)
+        assert "(no children)" in render_navigation_view(view, page=1)
+
+
 class TestTruncation:
     def test_very_long_output_is_capped(self):
         rows = [_row(f"rec{i}", f"Record with a very long name that goes on and on {'x' * 80} #{i}", "record", "TICKET") for i in range(300)]

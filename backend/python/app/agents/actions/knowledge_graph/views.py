@@ -43,6 +43,11 @@ _MAX_RESPONSE_BYTES = 25_000
 _MAX_READ_HINT_IDS = 8
 _TRUNCATION_LINE = "... (output truncated — use page= to continue)"
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
+# A Slack channel hides its messages from browsing (hide_children); "(no children)" read as an empty channel.
+SLACK_CHANNEL_HIDDEN = (
+    "Slack messages are not listed under a channel. Find them with a search, "
+    "or look one up by its Slack message link."
+)
 
 
 def unnamed_sources_note(count: int) -> str:
@@ -286,6 +291,8 @@ def render_navigation_view_with_ids(
         lines.append(f"\n({PREPARING})")
     elif view.rows_filtered and pag and pag.has_next:
         lines.append("\n(no matching children on this page; later pages may hold matches)")
+    elif view.current and view.current.node_type == "recordGroup" and view.current.sub_type == "SLACK_CHANNEL":
+        lines.append(f"\n({SLACK_CHANNEL_HIDDEN})")
     elif view.current:
         lines.append("\n(no children)")
     else:
