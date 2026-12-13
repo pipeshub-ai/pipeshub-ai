@@ -52,6 +52,8 @@ const PLACEHOLDERS: ReadonlySet<string> = new Set([
 const PLACEHOLDER_STEMS = ['yourrandomencryptionsecretkey'];
 const CIPHER_SALT = 'pipeshub/platform-cipher';
 const CIPHER_INFO = 'aes-256-gcm/v2';
+const EMBEDDING_SERVER_SALT = 'pipeshub/embedding-server';
+const EMBEDDING_SERVER_INFO = 'bearer/v1';
 
 export type WeakSecretReason =
   | 'whitespace'
@@ -193,6 +195,21 @@ export const platformCipherKey = (secret: string): string =>
       Buffer.from(secret, 'utf8'),
       Buffer.from(CIPHER_SALT, 'utf8'),
       Buffer.from(CIPHER_INFO, 'utf8'),
+      32,
+    ),
+  ).toString('hex');
+
+/**
+ * The built-in embedding server's bearer key for one secret, hex: HKDF-SHA256 under its own salt and label, as
+ * Python's `embedding_server_key` derives it.
+ */
+export const embeddingServerKey = (secret: string): string =>
+  Buffer.from(
+    crypto.hkdfSync(
+      'sha256',
+      Buffer.from(secret, 'utf8'),
+      Buffer.from(EMBEDDING_SERVER_SALT, 'utf8'),
+      Buffer.from(EMBEDDING_SERVER_INFO, 'utf8'),
       32,
     ),
   ).toString('hex');

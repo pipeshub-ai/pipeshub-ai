@@ -5,7 +5,7 @@ import { deriveUserActionSecret } from './jwtKeys';
 import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from '../services/token-class';
 import { sessionNow } from './session-clock';
 
-const signUserActionToken = (
+export const signUserActionToken = (
   payload: object,
   scopedJwtSecret: string,
   options: jwt.SignOptions,

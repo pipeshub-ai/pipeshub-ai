@@ -82,6 +82,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/sources/box/connector.py', 'dict', "redact_error_for_log(response.message or response.error or '', max_len=200)"): 1,
     ('connectors/sources/github_teams/git_source.py', 'attribute', 'reason'): 1,
     ('connectors/sources/github_teams/repos.py', 'attribute', 'too_large_reason(size)'): 1,
+    ('connectors/sources/google_cloud_storage/connector.py', 'keyword', '_problem_reason(code)'): 1,  # a log field: why init skipped a bucket
+    ('connectors/sources/google_cloud_storage/connector.py', 'keyword', 'reason'): 1,  # a log field: why a sync skipped a bucket or folder
     # The repository store's refusals and commit outcome. None of them writes a record: each is a row of the push endpoint's ``rejected`` list
     # (``insufficient_space``, ``invalid_path``: why one pushed file was refused, said to the client), or the repository's own commit state
     # (``commit_reason``, written to the manifest's meta and read back by ``commit_status``). A record's ``indexingStatus``/``reason`` pair and its

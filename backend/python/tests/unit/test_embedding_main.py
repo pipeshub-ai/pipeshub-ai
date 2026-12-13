@@ -36,6 +36,7 @@ from app.embedding_main import (
     release_memory,
     run,
 )
+from app.utils.embedding_server_client import embedding_server_auth_headers
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -69,7 +70,7 @@ def client():
 
     mock_manager.warmup = AsyncMock()
     with patch("app.embedding_main.model_manager", mock_manager):
-        with TestClient(app) as test_client:
+        with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
             yield test_client, mock_manager
 
 
@@ -626,7 +627,7 @@ class TestEmbeddingServerEdgeCases:
         mock_manager.warmup = AsyncMock()
 
         with patch("app.embedding_main.model_manager", mock_manager):
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 response = test_client.get("/health")
 
         assert response.status_code == 200
@@ -641,7 +642,7 @@ class TestEmbeddingServerEdgeCases:
         with patch("app.embedding_main.model_manager", mock_manager), patch(
             "app.embedding_main.logger"
         ) as mock_logger:
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 response = test_client.get("/health")
 
         assert response.status_code == 500
@@ -657,7 +658,7 @@ class TestEmbeddingServerEdgeCases:
         mock_manager.warmup = AsyncMock()
 
         with patch("app.embedding_main.model_manager", mock_manager):
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 response = test_client.get("/v1/models")
 
         assert response.status_code == 200
@@ -700,7 +701,7 @@ class TestEmbeddingServerEdgeCases:
             new_callable=AsyncMock,
             return_value=True,
         ):
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 response = test_client.get("/health")
 
         assert response.status_code == 200
@@ -717,7 +718,7 @@ class TestEmbeddingServerEdgeCases:
             new_callable=AsyncMock,
             return_value=False,
         ):
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 assert test_client.get("/health").status_code == 200
 
         mock_manager.warmup.assert_not_awaited()
@@ -1320,7 +1321,7 @@ class TestQueriesDuringIndexing:
     def test_health_reports_the_gate_at_idle_and_under_load(self) -> None:
         manager = ModelManager(max_concurrency=2, query_reserved_slots=1)
         manager.warmup = AsyncMock()  # type: ignore[method-assign]
-        with patch("app.embedding_main.model_manager", manager), TestClient(app) as test_client:
+        with patch("app.embedding_main.model_manager", manager), TestClient(app, headers=embedding_server_auth_headers()) as test_client:
             idle = test_client.get("/health").json()
             gate = idle["encode_gate"]
             assert gate["slots"] == 2 and gate["reserved"] == 1 and gate["bulk_limit"] == 1
@@ -1880,7 +1881,7 @@ class TestSingleCopyPerModel:
             new_callable=AsyncMock,
             return_value=False,
         ):
-            with TestClient(app) as test_client:
+            with TestClient(app, headers=embedding_server_auth_headers()) as test_client:
                 response = test_client.post(
                     "/v1/embeddings",
                     json={"model": "m", "input": "x", "trust_remote_code": True},
