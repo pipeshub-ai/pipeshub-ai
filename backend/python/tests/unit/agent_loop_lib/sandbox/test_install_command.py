@@ -158,6 +158,7 @@ async def test_npm_a_version_request_after_the_bare_name_still_reaches_npm(tmp_p
 
     sandbox._prepare_container = AsyncMock(return_value="egress")  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
     sandbox._install_in_sandbox = install  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
-    for specs in (["exceljs"], ["exceljs@4.4.0"], ["exceljs@4.4.0"], ["exceljs"]):
+    for specs in (["exceljs"], ["exceljs@4.4.0"], ["exceljs@4.4.0"], ["exceljs"], ["exceljs@3.10.0"], ["exceljs@4.4.0"]):
         assert (await sandbox.install_packages(specs, "typescript")).success
-    assert sent == [["exceljs"], ["exceljs@4.4.0"]]
+    # A later pin replaces the earlier one in the tree, so going back to the earlier pin installs again.
+    assert sent == [["exceljs"], ["exceljs@4.4.0"], ["exceljs@3.10.0"], ["exceljs@4.4.0"]]

@@ -808,7 +808,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
         self._image_node_modules = image_node_modules
         self._egress_allow_cidrs = parse_cidrs(egress_allow_cidrs)
         self._sandbox_user = sandbox_user
-        self._installed: dict[str, set[str]] = {"typescript": set(), "python": set()}
+        # Per language: package key -> the spec last installed for it.
+        self._installed: dict[str, dict[str, str]] = {"typescript": {}, "python": {}}
         self._reflection = ReflectionEngine(
             memory_limit_mb=memory_limit_mb, process_limit=pids_limit,
         )
@@ -1065,9 +1066,11 @@ class DockerCodingSandbox(CodingSandboxBackend):
                 return InstallResult(success=False, stderr=f"package {name!r} is denylisted")
             if self._allowlist is not None and not matches_package_set(name, self._allowlist, language):
                 return InstallResult(success=False, stderr=f"package {name!r} is not in the configured allowlist")
-            # Keyed by the whole spec: a bare name the image already had is skipped without installing,
-            # so it must not count as a later `name@version` request being met.
-            if canonical_package_key(spec, language) not in self._installed[language]:
+            # A bare name is met by any earlier install of the package; a pin only by that same pin, since a
+            # bare name the image had was skipped without installing and a later pin replaces an earlier one.
+            name_key, spec_key = canonical_package_key(name, language), canonical_package_key(spec, language)
+            last = self._installed[language].get(name_key)
+            if last is None or spec_key not in (last, name_key):
                 to_install.append(spec)
 
         if not to_install:
@@ -1086,7 +1089,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
 
         if success:
             for spec in to_install:
-                self._installed[language].add(canonical_package_key(spec, language))
+                self._installed[language][canonical_package_key(package_name(spec, language), language)] = canonical_package_key(spec, language)
         return InstallResult(
             success=success,
             installed=[package_name(s, language) for s in to_install] if success else [],
