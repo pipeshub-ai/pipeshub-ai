@@ -6219,6 +6219,9 @@ const notTheirsReason = (
     ['missing', 'incomplete'].includes(labelStateOf(row))
   )
     return 'stopped';
+  // A run whose work can't all be accounted for (code it ran, a connector action, an MCP tool) may have read nothing
+  // the reader lacks: what is true of it is whose access made it, never that it used content they can't open.
+  if (reason === 'label_incomplete') return 'personal';
   // An earlier answer hidden from the reader, or a label that can't be relied on, reads as restricted sources: the
   // note never tells whether it built on something shared only with its asker, or a run failed.
   return 'no_access';
