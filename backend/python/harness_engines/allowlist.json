@@ -140,7 +140,7 @@
         "member": "package/lib/bin.js",
         "tree": true,
         "lock": "engine/package-lock.json",
-        "lockSha256": "788930d164c71e831255f8262dc21487912262bf3477dfb15b79231a628af1e7"
+        "lockSha256": "6c7fa94e793d01d44e3e19d92554d70f9843fc9ef1fc8ca665511338fb677cff"
       }
     }
   ]
