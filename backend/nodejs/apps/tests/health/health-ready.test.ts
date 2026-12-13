@@ -281,7 +281,7 @@ describe('GET /api/v1/health/ready', () => {
         clock.tick(600_000);
         await gate.check();
         // Only the gate's own warnings: another timer in the process may warn while this runs.
-        expect(warn.getCalls().filter((call) => String(call.args[0]).startsWith('health.ready.'))).to.have.length(0);
+        expect(warn.getCalls().filter((call) => call.args[0].startsWith('health.ready.'))).to.have.length(0);
       });
     });
   });
