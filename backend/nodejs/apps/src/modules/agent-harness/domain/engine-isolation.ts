@@ -5,6 +5,9 @@
  * runtime at or above it refuses engines with the admin's sentence naming the
  * install guide. The documented dev/test override (its variable exactly
  * `true`) lowers the floor; admins then see a persistent warning.
+ * The floor is a release too (`engineIsolation.gvisor`): a runsc below
+ * `minRelease`, inside a `knownBad` range or of an unknown release is not
+ * gVisor for engines (`engineModes`). Unknown is not none (ADR-CAP-01).
  */
 import {
   POLICY_DIMENSIONS,
@@ -18,7 +21,62 @@ export type IsolationMode = typeof RELEASE_DEFAULTS.engineProfile.isolationMin;
 /** The variable that turns the dev/test override on. */
 export const ENGINES_WITHOUT_GVISOR_ENV = ISOLATION.devOverride.env;
 export const GVISOR_INSTALL_GUIDE = ISOLATION.installGuide;
-export const GVISOR_REQUIRED_MESSAGE = `Coding engines need the gVisor sandbox runtime on this server — install guide: ${GVISOR_INSTALL_GUIDE}`;
+const GVISOR = ISOLATION.gvisor;
+/** The oldest gVisor release coding engines run on (`YYYYMMDD.N`). */
+export const GVISOR_MIN_RELEASE = GVISOR.minRelease;
+/** One sentence for no gVisor and for a gVisor below the release floor: the admin's fix is the same page. */
+export const GVISOR_REQUIRED_MESSAGE = `Coding engines need the gVisor sandbox runtime, release ${GVISOR_MIN_RELEASE} or later, on this server — install guide: ${GVISOR_INSTALL_GUIDE}`;
+
+export type GvisorReleaseVerdict =
+  | 'ok'
+  | 'unknown'
+  | 'known_bad'
+  | 'below_minimum';
+
+const RELEASE = /^(?:release-)?([0-9]{8})(?:\.([0-9]{1,4}))?$/;
+
+/** `release-YYYYMMDD.N`, `YYYYMMDD.N` or `YYYYMMDD` (its `.0`) as one comparable number; null otherwise. */
+export function parseGvisorRelease(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const match = RELEASE.exec(raw.trim());
+  if (match === null) return null;
+  return Number(match[1]) * 10_000 + Number(match[2] ?? '0');
+}
+
+function known(raw: string): number {
+  const release = parseGvisorRelease(raw);
+  if (release === null) throw new Error(`policy data: ${raw} is not a gVisor release`);
+  return release;
+}
+
+const MIN_RELEASE = known(GVISOR.minRelease);
+const KNOWN_BAD: ReadonlyArray<readonly [number, number]> = GVISOR.knownBad.map(
+  (range) => [known(range.first), known(range.last)] as const,
+);
+
+/** Whether engines may run on gVisor `raw`: a known-bad range is named before the minimum, the sharper reason. */
+export function gvisorReleaseVerdict(raw: unknown): GvisorReleaseVerdict {
+  const release = parseGvisorRelease(raw);
+  if (release === null) return 'unknown';
+  if (KNOWN_BAD.some(([first, last]) => first <= release && release <= last)) {
+    return 'known_bad';
+  }
+  return release >= MIN_RELEASE ? 'ok' : 'below_minimum';
+}
+
+/**
+ * The runtimes coding engines may use from `offered`: gVisor only at a release
+ * the floor admits. `run_code` sandboxes do not go through this.
+ */
+export function engineModes(
+  offered: ReadonlySet<string>,
+  gvisorRelease: unknown,
+): ReadonlySet<string> {
+  if (!offered.has('gvisor') || gvisorReleaseVerdict(gvisorRelease) === 'ok') {
+    return offered;
+  }
+  return new Set([...offered].filter((mode) => mode !== 'gvisor'));
+}
 
 /** Whether `env` turns the override on: exactly `true` (any case), so a typo stays production. */
 export function enginesWithoutGvisor(

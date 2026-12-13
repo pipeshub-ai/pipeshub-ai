@@ -25,14 +25,14 @@ from harness_core.sandbox.errors import (
     IsolationUnavailable,
     SandboxNotFound,
 )
-from harness_core.sandbox.ports import close_broker
-from harness_core.sandbox.types import BrokerHealth
+from harness_core.sandbox.ports import ReportsGvisorRelease, close_broker
+from harness_core.sandbox.types import BrokerHealth, RuntimeMode
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from harness_core.sandbox.ports import SandboxBroker, SandboxHandle
-    from harness_core.sandbox.types import LeaseRef, RuntimeMode, SandboxSpec
+    from harness_core.sandbox.types import LeaseRef, SandboxSpec
 
 # Seconds between create attempts on one provider; its length is the retries before the next provider is asked.
 CREATE_BACKOFF_S: tuple[float, ...] = (0.5, 2.0)
@@ -71,6 +71,14 @@ class FailoverSandboxBroker:
         for provider in self._providers:
             modes |= provider.broker.modes()
         return modes
+
+    def gvisor_release(self) -> str | None:
+        """The release of the gVisor acquire tries first: the highest-priority provider that offers it."""
+        for provider in self._providers:
+            if RuntimeMode.GVISOR in provider.broker.modes():
+                broker = provider.broker
+                return broker.gvisor_release() if isinstance(broker, ReportsGvisorRelease) else None
+        return None
 
     async def acquire(self, spec: SandboxSpec, *, lease: LeaseRef, idempotency_key: str) -> SandboxHandle:
         last: Exception | None = None

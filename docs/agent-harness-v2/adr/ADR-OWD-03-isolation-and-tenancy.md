@@ -13,6 +13,7 @@ Adopt OWD-3. A sandbox belongs to one session and one principal, and a pooled sa
 Audited at `959c3bda72`. Decision rows: the v2 architecture report D9; the implementation plan D31; the release decision on the gVisor floor.
 
 - The floor is signed release data (`contracts/harness/core/policy/release.json`, `isolationMin: gvisor`), enforced in `backend/python/harness_core/engines/isolation.py`. The controller refuses rather than downgrades: `backend/python/harness_core/engines/controller.py`.
+- Since GVREL (2026-12-13) the floor is a gVisor release too, not only a runtime kind: `engineIsolation.gvisor` (`minRelease` 20261130.0, the `knownBad` range 20261019.0 to 20261123.2). See "gVisor release floor" below.
 - Helm refuses engines with `ENGINE_SANDBOX_MISSING` until the agent-sandbox chart exists.
 - Passing in the gate:
   - `backend/python/tests/unit/harness_core/engines/test_gvisor_floor.py` (12), including `test_gv1_production_without_runsc_refuses_the_engine_with_the_install_guide`
@@ -23,7 +24,8 @@ Audited at `959c3bda72`. Decision rows: the v2 architecture report D9; the imple
 
 ### On gVisor (R31-GVISO, 2026-11-12)
 
-The host has `runsc` (release-20261109.0, systrap, cgroup v2). The escape, exhaustion and internal-reach probes run on
+The host had `runsc` release-20261109.0 (systrap, cgroup v2), a release the December 2026 escape chain affects (see
+"gVisor release floor" below); the engine floor now refuses it. The escape, exhaustion and internal-reach probes run on
 both runtimes (`test_sec_iso_escape_docker`, `test_sec_iso_exhaustion_docker`, `test_egress_security_docker`) and
 assert the security property, not one runtime's errno. What the gVisor run changed in the Docker adapter:
 
@@ -143,6 +145,54 @@ solution and the best experience for admins.
   runsc=runsc-oci-seccomp` samples the flag's cost on a daemon where it is set, and `report` compares it with runc by
   the pre-registered rule and with plain gVisor on its own (`runsc-oci-seccomp/runsc`).
 
+### gVisor release floor (GVREL, 2026-12-13)
+
+**Incident.** In December 2026 Xint/Theori published a chain of four gVisor bugs, three in the systrap platform and one
+in DirectFS, that escapes to host root under gVisor's default configuration. gVisor published no advisory; the fixes
+are in its release notes: the DirectFS fix (#15597) ships in release-20261116.0 and the three systrap fixes (#18072,
+#18073, #18074) in release-20261130.0. The researchers name release-20261019.0 to release-20261109.0 as affected by
+the published chain; releases up to 20261123.2 still carry the systrap bugs. A bypass of the DirectFS fix was reported
+on 2026-12-02 and its status is not public. The runtime this ADR tested (release-20261109.0) is inside the range.
+
+**Root cause in our design.** The floor was a runtime kind: any daemon that registered `runsc` met it, whatever its
+release, and the installer only warned about a `runsc` it had not installed. Raising one number would leave the next
+advisory to the same gap.
+
+**Decision.**
+
+- **One source of truth.** `engineIsolation.gvisor` in `policy/release.json` holds `minRelease`, the `knownBad`
+  ranges (inclusive, kept when the minimum moves past them, so a lowered minimum cannot readmit them) and the variable
+  the release travels in (`releaseEnv`, `SANDBOX_RUNSC_RELEASE`). `contracts/harness/generate.sh` generates the Python
+  and TypeScript constants and the installer's block (`GVISOR_MIN_RELEASE`, `GVISOR_KNOWN_BAD`), and the C-5 drift
+  check covers all three.
+- **Install time.** `install.sh` reads the release of the `runsc` the daemon registers (`runsc --version`), upgrades
+  its own `runsc` in place to the pinned release (20261130, SHA-512 pinned per arch) and records the release in `.env`
+  for the broker. A `runsc` below the floor that it did not install, or whose release it cannot read, stops a run that
+  turns coding engines on, or keeps them on, with what to do (`gvisor_engines_gate`); installs without engines go on,
+  and the dev/test override (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`) goes on with a warning.
+- **Run time.** Docker does not report a runtime's version, and the broker reaches Docker only through the socket
+  proxy, so no probe can read the binary. The broker repeats the recorded release in its health (`gvisorRelease`,
+  only while gVisor is offered). `engine_modes` (Python) and `engineModes` (Node) drop gVisor from the runtimes
+  engines may use when its release is below the minimum, in a known-bad range, or unknown: a production install then
+  refuses with `gvisor_unavailable` before any sandbox, and the override runs engines on hardened runc. Unknown is not
+  none ([ADR-CAP-01](./ADR-CAP-01-unknown-is-not-none.md)), and here an unknown release is refused rather than
+  admitted: admitting it would run untrusted code on a runtime that may have a published host escape, while refusing
+  costs an admin one installer run. A failover broker judges the gVisor provider acquire tries first, by the release
+  that provider last reported.
+- **Not changed.** `run_code` and sandboxed MCP servers keep the broker's own modes: they are not engine runs and keep
+  their own floor; the broker still offers gVisor to them.
+
+**Residual risk.** The release is what the installer read: a `runsc` replaced by hand after the run is not seen until
+`./install.sh` runs again (a newer one is refused as stale only if it reads lower). The DirectFS bypass may be open in
+every release; `--directfs=false` is the operator's mitigation (GVISOR.md). The escape, exhaustion and reach probes of
+R31-GVISO and R32-SECCOMP ran on release-20261109.0 and have not been re-run on 20261130.0: that is the next run on a
+host with gVisor.
+
+Tests: `backend/python/tests/unit/harness_core/engines/test_gvisor_release_floor.py`,
+`backend/nodejs/apps/tests/modules/agent-harness/gvisor-floor.test.ts` (GV-N9),
+`deployment/docker-compose/tests/sandbox_plane_test.sh` (IN-4d), and
+`backend/python/tests/cohesion/test_r31_gviso_stack_runtime.py` for the test stacks.
+
 ## Deviations
 
 - The gVisor lanes of the Docker tests run wherever the daemon offers `runsc`. The engines' real lanes run on the strongest runtime the daemon offers (`HARNESS_TEST_SANDBOX_RUNTIME` pins one), and every engine passes on runsc and runc (R31-GVENG). CI's runners still have no runsc. One switch (R31GVENG-FU-4, 2026-11-12): the pytest lanes' `HARNESS_TEST_SANDBOX_RUNTIME` takes run.sh's `E2E_SANDBOX_RUNTIME` words (`auto`, `runsc`, `runc`; `gvisor` stays an alias of `runsc`), and a stack's runc side is `E2E_SANDBOX_RUNTIME=runc` (the broker withholds runsc), so R31-GVENG's lane-local override (a `docker` shim adding a broker that dropped runsc) is deleted; `test_r31gveng_lane_runtime.py` holds the two vocabularies equal.
@@ -157,4 +207,4 @@ These are deferred, not divergences from the decision.
 
 ## Status
 
-**Accepted** (2026-10-26). The floor and the no-reuse rule are built and tested, on runc and, since R31-GVISO (2026-11-12), on gVisor. PF-09 keeps gVisor as the engine default. Since R32-SECCOMP gVisor's own syscall filter is the installer's default and reported to admins when off. ⏸ Kata is waiting on its shim (R31GVENG-FU-3).
+**Accepted** (2026-10-26). The floor and the no-reuse rule are built and tested, on runc and, since R31-GVISO (2026-11-12), on gVisor. PF-09 keeps gVisor as the engine default. Since R32-SECCOMP gVisor's own syscall filter is the installer's default and reported to admins when off. Since GVREL (2026-12-13) the floor is a release: engines refuse a gVisor below 20261130.0, in a known-bad range or of an unknown release. ⏸ Kata is waiting on its shim (R31GVENG-FU-3).

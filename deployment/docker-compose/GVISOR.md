@@ -2,9 +2,10 @@
 
 Coding engines (Codex, Claude Code, opencode) run the commands a model writes. On a production install PipesHub runs
 each engine in a sandbox under **gVisor** (`runsc`), which gives the sandbox its own kernel. Without `runsc` on the
-Docker host, engine runs are refused and admins see:
+Docker host, or with a `runsc` below the release floor (see [Release floor](#release-floor)), engine runs are refused
+and admins see:
 
-> Coding engines need the gVisor sandbox runtime on this server — install guide: (this page)
+> Coding engines need the gVisor sandbox runtime, release 20261130.0 or later, on this server — install guide: (this page)
 
 PipesHub's own code runs (`run_code`) and every other feature keep working without gVisor.
 
@@ -33,11 +34,39 @@ registers the runtime with its own syscall filter (`--oci-seccomp`, see [Syscall
 Docker. On a host whose `runsc` is already registered without the filter, the same flag (or answering yes when asked)
 adds it and keeps the runtime's other arguments; `--yes` alone never changes the daemon.
 
+## Release floor
+
+In December 2026 a chain of four gVisor bugs (three in the systrap platform, one in DirectFS) was published that
+escapes to host root under gVisor's default configuration. gVisor release-20261019.0 to release-20261109.0 are
+affected; the DirectFS fix is in release-20261116.0 and the systrap fixes in release-20261130.0. Coding engines
+therefore run only on **release 20261130.0 or later**, never on a release from 20261019.0 to 20261123.2. The floor and
+the ranges are defined once, in `contracts/harness/core/policy/release.json` (`engineIsolation.gvisor`).
+
+Docker does not report a runtime's version, so `install.sh` reads it (`runsc --version` of the `runsc` Docker runs)
+and writes it to `.env` as `SANDBOX_RUNSC_RELEASE`; the sandbox broker reports it, and engines refuse a gVisor whose
+release is below the floor, in a known-bad range or not recorded. `run_code` keeps using gVisor either way.
+
+What to do on an existing install:
+
+1. Run `./install.sh` (or `./install.sh --enable-engines`). A `runsc` the installer put in `/usr/local/bin` is
+   upgraded in place to the pinned release (its download checked against a pinned SHA-512), with no Docker reload.
+2. A `runsc` installed some other way (a package, another path) is left alone, and a run with coding engines on
+   stops with its release and what to do: upgrade it to 20261130.0 or later (the package manager, or
+   [By hand](#by-hand) below), check `runsc --version`, then run `./install.sh` again so the new release is recorded.
+   To go on without engines meanwhile, `./install.sh --disable-engines`.
+3. After any change to `runsc` outside the installer, run `./install.sh` again: until then the broker reports the
+   release recorded last. A Compose setup that does not use `install.sh` sets `SANDBOX_RUNSC_RELEASE` itself to what
+   `runsc --version` prints (`release-20261130.0` is `20261130.0`).
+
+A bypass of the DirectFS fix was reported on 2026-12-02 and may still be open in every release. Until gVisor ships a
+fix, an operator who wants that layer off can register `runsc` with `--directfs=false` (file access then goes through
+gVisor's gofer; measure the I/O cost with the PF-09 variant first).
+
 ## By hand
 
 ```bash
 ARCH=$(uname -m)
-URL=https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}
+URL=https://storage.googleapis.com/gvisor/releases/release/20261130/${ARCH}   # 20261130 or later, never "latest" unchecked
 wget ${URL}/runsc ${URL}/runsc.sha512 ${URL}/containerd-shim-runsc-v1 ${URL}/containerd-shim-runsc-v1.sha512
 sha512sum -c runsc.sha512 -c containerd-shim-runsc-v1.sha512
 chmod a+rx runsc containerd-shim-runsc-v1
@@ -51,7 +80,10 @@ Check that Docker lists it:
 ```bash
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' && echo "gVisor ready"
 docker run --rm --runtime=runsc alpine uname -a   # prints a gVisor kernel
+runsc --version                                   # release-20261130.0 or later
 ```
+
+Then run `./install.sh` so the release is recorded for the broker (see [Release floor](#release-floor)).
 
 The sandbox broker reads Docker's runtimes on its own; PipesHub picks up `runsc` within about 30 seconds, with no
 restart. The coding-engine settings then show the engines as available.
@@ -146,6 +178,8 @@ admin page shows each such engine as "This engine's profile isn't signed for thi
 profiles are signed and nothing needs setting.
 
 The setting and its default are defined once, in `contracts/harness/core/policy/release.json` (`engineIsolation`).
+The override also lets engines run on hardened runc where `runsc` is below the release floor; gVisor at a refused
+release is never used for engines.
 
 ## Personal Claude accounts: the sign-in add-on
 

@@ -1,0 +1,240 @@
+"""GV-9..GV-14: the gVisor floor is a release, not only a runtime kind.
+
+December 2026: a four-bug chain (three in systrap, one in DirectFS) escaped gVisor to host root under the default
+configuration in releases 20261019.0 to 20261109.0; the systrap fixes ship in 20261130.0. A runsc below
+``engineIsolation.gvisor.minRelease``, inside a ``knownBad`` range or of a release nobody recorded is not gVisor for
+coding engines: a production install refuses the run with ``gvisor_unavailable`` before any sandbox, the dev/test
+override runs it on hardened runc, and ``run_code`` keeps the broker's own modes.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from typing import Any
+
+import pytest
+
+from app.harness.sandbox.docker_broker import (
+    DockerCapabilities,
+    DockerSandboxBroker,
+    probe,
+)
+from harness_core.clock import SystemClock
+from harness_core.contracts.generated.policy_data import RELEASE_DEFAULTS
+from harness_core.engines.isolation import (
+    GVISOR_MIN_RELEASE,
+    GVISOR_RELEASE_ENV,
+    GVISOR_REQUIRED_MESSAGE,
+    GVISOR_UNAVAILABLE,
+    OVERRIDE_ENV,
+    engine_modes,
+    gvisor_release_verdict,
+    normal_gvisor_release,
+    parse_gvisor_release,
+)
+from harness_core.ids import RandomIds
+from harness_core.sandbox.errors import IsolationUnavailable
+from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
+from harness_core.sandbox.ports import broker_gvisor_release
+from harness_core.sandbox.types import GVISOR_RELEASE, BrokerHealth, RuntimeMode
+from harness_core.testing.ids import SeededIds
+from harness_engines.release import release_default_wire
+from tests.support.log_capture import logged_line
+from tests.unit.harness_core.engines.test_controller import RecordingBroker, World, task
+
+HARDENED = frozenset({RuntimeMode.DOCKER_HARDENED})
+BOTH = frozenset({RuntimeMode.DOCKER_HARDENED, RuntimeMode.GVISOR})
+AFFECTED = ("20261019.0", "20261026.0", "20261102.0", "20261109.0")
+# After the DirectFS fix, still before the systrap fixes: kept out by the known-bad range, whatever the minimum.
+SYSTRAP_UNFIXED = ("20261116.0", "20261123.0", "20261123.2")
+FIXED = "20261130.0"
+
+
+def test_gv9_the_policy_data_holds_the_fixed_release_and_the_escape_range() -> None:
+    gvisor = RELEASE_DEFAULTS.engine_isolation.gvisor
+    assert gvisor.min_release == GVISOR_MIN_RELEASE == FIXED
+    assert [(r.first, r.last) for r in gvisor.known_bad] == [("20261019.0", "20261123.2")]
+    assert gvisor.release_env == GVISOR_RELEASE_ENV == "SANDBOX_RUNSC_RELEASE"
+    assert GVISOR_MIN_RELEASE in GVISOR_REQUIRED_MESSAGE
+
+
+@pytest.mark.parametrize(
+    ("raw", "parsed"),
+    [
+        ("release-20261130.0", (20261130, 0)),
+        ("20261130.0", (20261130, 0)),
+        ("20261130", (20261130, 0)),
+        (" 20261207.4 ", (20261207, 4)),
+        ("", None),
+        (None, None),
+        ("latest", None),
+        ("2026113", None),
+        ("20261130.", None),
+        ("20261130.12345", None),
+        ("release-20261130.0; rm -rf /", None),
+    ],
+)
+def test_gv10_a_release_is_read_as_runsc_reports_it(raw: str | None, parsed: tuple[int, int] | None) -> None:
+    assert parse_gvisor_release(raw) == parsed
+    assert normal_gvisor_release(raw) == (None if parsed is None else f"{parsed[0]}.{parsed[1]}")
+
+
+def test_gv10_point_releases_sort_after_their_date() -> None:
+    assert parse_gvisor_release("20261123.2") < parse_gvisor_release("20261130.0") < parse_gvisor_release("20261130.1")  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    ("raw", "verdict"),
+    [
+        *((r, "known_bad") for r in AFFECTED),
+        *((r, "known_bad") for r in SYSTRAP_UNFIXED),
+        ("release-20261109.0", "known_bad"),
+        ("20261012.0", "below_minimum"),
+        ("20261005", "below_minimum"),
+        (None, "unknown"),
+        ("", "unknown"),
+        ("not-a-release", "unknown"),
+        (FIXED, "ok"),
+        ("release-20261130.0", "ok"),
+        ("20261207.4", "ok"),
+    ],
+)
+def test_gv11_the_verdict_refuses_the_escape_chain_older_releases_and_an_unknown_one(raw: str | None, verdict: str) -> None:
+    assert gvisor_release_verdict(raw) == verdict
+
+
+def test_gv11_engine_modes_drops_only_a_refused_gvisor() -> None:
+    assert engine_modes(BOTH, "20261109.0") == HARDENED
+    assert engine_modes(BOTH, None) == HARDENED
+    assert engine_modes(BOTH, FIXED) == BOTH
+    assert engine_modes(HARDENED, None) == HARDENED
+
+
+def _gvisor_run(world: World, monkeypatch: pytest.MonkeyPatch, *, override: bool):  # noqa: ANN202
+    if override:
+        monkeypatch.setenv(OVERRIDE_ENV, "true")
+    else:
+        monkeypatch.delenv(OVERRIDE_ENV, raising=False)
+    floor = RuntimeMode(str(release_default_wire()["isolationMin"]))
+    run = world.run()
+    return dataclasses.replace(run, profile=dataclasses.replace(run.profile, isolation_min=floor))
+
+
+@pytest.mark.parametrize("release", ["20261109.0", "20261123.2", "20261005.0", None], ids=["chain", "systrap", "old", "unknown"])
+async def test_gv12_production_on_a_refused_gvisor_release_refuses_the_engine_before_any_sandbox(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, release: str | None
+) -> None:
+    world = World(modes=BOTH)
+    world.broker.runsc_release = release
+    run = _gvisor_run(world, monkeypatch, override=False)
+    with caplog.at_level(logging.WARNING), pytest.raises(IsolationUnavailable) as refused:
+        await world.controller.run_turn(run, task(0, "say ok"))
+    assert refused.value.reason == GVISOR_UNAVAILABLE
+    assert str(refused.value) == GVISOR_REQUIRED_MESSAGE
+    assert world.broker.acquired == [] and world.host.mounted == 0
+    _ = logged_line(
+        caplog.records,
+        logging.WARNING,
+        "engine.gvisor_release_refused",
+        f"runscRelease={release or 'unknown'}",
+        f"minRelease={GVISOR_MIN_RELEASE}",
+    )
+
+
+async def test_gv12_production_on_the_fixed_release_runs_the_engine_on_gvisor(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(modes=BOTH)
+    world.broker.runsc_release = FIXED
+    run = _gvisor_run(world, monkeypatch, override=False)
+    outcome = await world.controller.run_turn(run, task(0, "say ok"))
+    assert outcome.reason == "completed"
+    [(spec, _)] = world.broker.acquired
+    assert spec.mode is RuntimeMode.GVISOR
+
+
+async def test_gv13_the_dev_override_passes_an_affected_gvisor_over_for_hardened_runc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = World(modes=BOTH)
+    world.broker.runsc_release = "20261109.0"
+    run = _gvisor_run(world, monkeypatch, override=True)
+    outcome = await world.controller.run_turn(run, task(0, "say ok"))
+    assert outcome.reason == "completed"
+    [(spec, _)] = world.broker.acquired
+    assert spec.mode is RuntimeMode.DOCKER_HARDENED
+
+
+def _recording(world: World, modes: frozenset[RuntimeMode], release: str | None) -> RecordingBroker:
+    return RecordingBroker(clock=world.clock, ids=SeededIds(), modes=modes, runsc_release=release)
+
+
+def test_gv13_failover_judges_the_gvisor_acquire_tries_first() -> None:
+    """A provider that missed this turn's health is judged by the release it reported, not the fallback's answer."""
+    world = World()
+    primary = _recording(world, HARDENED, None)
+    second = _recording(world, BOTH, FIXED)
+    third = _recording(world, BOTH, "20261109.0")
+    failover = FailoverSandboxBroker([SandboxProvider("a", primary), SandboxProvider("b", second), SandboxProvider("c", third)])
+    assert failover.gvisor_release() == FIXED
+    assert broker_gvisor_release(failover, BrokerHealth(ok=True, modes=HARDENED)) == FIXED
+    assert FailoverSandboxBroker([SandboxProvider("a", primary)]).gvisor_release() is None
+
+
+def test_gv13_a_broker_that_keeps_no_release_is_read_from_its_health() -> None:
+    health = BrokerHealth(ok=True, modes=BOTH, detail={GVISOR_RELEASE: FIXED})
+    assert broker_gvisor_release(object(), health) == FIXED
+    assert broker_gvisor_release(object(), BrokerHealth(ok=True, modes=BOTH)) is None
+
+
+class _Provider:
+    def __init__(self, runtimes: dict[str, Any]) -> None:
+        runtimes_ = runtimes
+
+        class _Client:
+            api = type("Api", (), {"api_version": "1.48"})()
+
+            def version(self) -> dict[str, str]:
+                return {"Version": "29.8.1"}
+
+            def info(self) -> dict[str, Any]:
+                return {"Runtimes": runtimes_}
+
+        self.client = _Client()
+
+    async def run_blocking(self, fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        return fn(*args, **kwargs)
+
+
+def _docker_broker(provider: _Provider, caps: DockerCapabilities, release: str | None) -> DockerSandboxBroker:
+    return DockerSandboxBroker(
+        provider=provider,  # type: ignore[arg-type]
+        clock=SystemClock(),
+        ids=RandomIds(),
+        capabilities=caps,
+        runsc_release=release,
+    )
+
+
+@pytest.mark.parametrize(
+    ("recorded", "reported"),
+    [("20261130.0", "20261130.0"), ("release-20261130", "20261130.0"), ("", None), ("garbage", None), (None, None)],
+)
+async def test_gv14_the_docker_broker_reports_the_recorded_release_only_while_gvisor_is_offered(
+    recorded: str | None, reported: str | None
+) -> None:
+    """Docker does not report a runtime's version: the broker repeats what the installer recorded, normalized; a value
+    it cannot read is not said, so the floor reads it as unknown. The broker's own modes keep gVisor (run_code)."""
+    provider = _Provider({"runc": {"path": "runc"}, "runsc": {"path": "/usr/local/bin/runsc", "runtimeArgs": ["--oci-seccomp"]}})
+    caps = await probe(provider)  # type: ignore[arg-type]
+    broker = _docker_broker(provider, caps, recorded)
+    health = await broker.health()
+    assert health.detail.get(GVISOR_RELEASE) == reported
+    assert broker.gvisor_release() == reported
+    assert RuntimeMode.GVISOR in broker.modes() and RuntimeMode.GVISOR in health.modes
+
+
+async def test_gv14_without_gvisor_the_broker_says_no_release() -> None:
+    provider = _Provider({"runc": {"path": "runc"}})
+    broker = _docker_broker(provider, await probe(provider), FIXED)  # type: ignore[arg-type]
+    assert GVISOR_RELEASE not in (await broker.health()).detail
+    assert broker.gvisor_release() is None

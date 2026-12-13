@@ -1355,11 +1355,19 @@ migrate_sandbox_to_broker() {
 # gVisor (runsc) gives sandboxes their own kernel. Installed only on a Linux
 # Docker Engine this installer can administer; everywhere else sandboxes run on
 # hardened runc, which the summary labels as reduced isolation.
-# At least 20261005: older runsc, under Docker's systemd cgroup driver, hands block
-# I/O limits to systemd as strings it rejects, so no sandbox with a write bound
-# (SANDBOX_DATA_DEVICE) starts; from 20261005 it writes io.max itself, as runc does.
-GVISOR_MIN_RELEASE=20261005
-GVISOR_RELEASE="${PIPESHUB_GVISOR_RELEASE:-20261005}"
+# The release floor coding engines run on, and the releases with a published
+# sandbox escape (Dec 2026: release-20261019.0 to 20261109.0 escape to host root;
+# the systrap fixes ship in 20261130.0). Releases are YYYYMMDD.N, as runsc reports
+# them. The run-time engine floor reads the same policy data. Any floor from
+# 20261005 also lets a sandbox with a disk write bound (SANDBOX_DATA_DEVICE) start
+# under Docker's systemd cgroup driver: older runsc hands systemd block I/O limits
+# it rejects.
+# >>> generated from contracts/harness/core/policy/release.json (engineIsolation.gvisor) by contracts/harness/generate.sh; do not edit
+GVISOR_MIN_RELEASE=20261130.0
+GVISOR_KNOWN_BAD=(20261019.0-20261123.2)
+GVISOR_RELEASE_ENV=SANDBOX_RUNSC_RELEASE
+# <<< generated
+GVISOR_RELEASE="${PIPESHUB_GVISOR_RELEASE:-20261130}"
 GVISOR_BASE_URL="${PIPESHUB_GVISOR_BASE_URL:-https://storage.googleapis.com/gvisor/releases/release}"
 GVISOR_BIN_DIR="${PIPESHUB_GVISOR_BIN_DIR:-/usr/local/bin}"
 # The SHA-512 of another release's tarball, for whoever sets PIPESHUB_GVISOR_RELEASE.
@@ -1382,8 +1390,8 @@ gvisor_arch() { # args: uname -m -> gVisor's arch name, or empty
 gvisor_sha512() { # args: release arch -> the tarball's SHA-512, or empty
   if [[ -n "$GVISOR_SHA512" ]]; then echo "$GVISOR_SHA512"; return; fi
   case "$1/$2" in
-    20261005/x86_64)  echo 79869ae9a589355a46d46fdac068d9a954e741741ffe77c64e38c56ea955498c1cb04e9bce44e1cce5155333e6b76bee72347c6661bb7c78fd2fe3aad198c8fe ;;
-    20261005/aarch64) echo 1bc58be6f881264ced1df8ff61db0205531abedcace005585ac5637c5c987831062b365f99f270ef0939849f130344b84e0f1a663294406f798b8f7c8cd326ac ;;
+    20261130/x86_64)  echo 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55 ;;
+    20261130/aarch64) echo a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617 ;;
   esac
 }
 
@@ -1439,10 +1447,46 @@ gvisor_plan() {
   echo install
 }
 
-# The release a runsc binary reports ("runsc version release-20261005.0") as
-# YYYYMMDD, or empty when it reports none.
+# The release a runsc binary reports ("runsc version release-20261130.0") as
+# YYYYMMDD.N, or empty when it reports none.
 runsc_release() { # args: runsc_path
-  "$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9]\{8\}\).*/\1/p' | head -n 1
+  gvisor_release_normal "$("$1" --version 2>/dev/null | sed -n 's/^runsc version release-\([0-9.]*\).*/\1/p' | head -n 1)"
+}
+
+# A release as YYYYMMDD.N (a bare YYYYMMDD is its .0), or empty when it is not one.
+gvisor_release_normal() { # args: release
+  [[ "$1" =~ ^([0-9]{8})(\.([0-9]{1,4}))?$ ]] || return 0
+  printf '%s.%s\n' "${BASH_REMATCH[1]}" "$((10#${BASH_REMATCH[3]:-0}))"
+}
+
+# A release as one integer that sorts as the releases do; fails for a malformed one.
+gvisor_release_key() { # args: release
+  [[ "$1" =~ ^([0-9]{8})(\.([0-9]{1,4}))?$ ]] || return 1
+  echo $(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[3]:-0} ))
+}
+
+# Whether coding engines may run on a gVisor release: ok, unknown (none or
+# malformed), known_bad:<first>-<last> (a published escape) or below_minimum.
+gvisor_release_verdict() { # args: release
+  local key range
+  key="$(gvisor_release_key "$1")" || { echo unknown; return 0; }
+  for range in "${GVISOR_KNOWN_BAD[@]}"; do
+    if (( key >= $(gvisor_release_key "${range%-*}") && key <= $(gvisor_release_key "${range#*-}") )); then
+      echo "known_bad:${range}"; return 0
+    fi
+  done
+  (( key >= $(gvisor_release_key "$GVISOR_MIN_RELEASE") )) || { echo below_minimum; return 0; }
+  echo ok
+}
+
+# The verdict in words, after "gVisor <release> ".
+gvisor_release_problem() { # args: verdict
+  case "$1" in
+    unknown)       echo "reports no release this installer can read; coding engines need ${GVISOR_MIN_RELEASE} or later" ;;
+    known_bad:*)   local range="${1#known_bad:}"
+                   echo "is in ${range%-*} to ${range#*-}, releases with a published sandbox escape to the host; coding engines need ${GVISOR_MIN_RELEASE} or later" ;;
+    below_minimum) echo "is older than ${GVISOR_MIN_RELEASE}, the oldest release coding engines run on" ;;
+  esac
 }
 
 # Download the pinned release, verify its checksum and install runsc and its
@@ -1452,8 +1496,10 @@ fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
   local arch dir url sum sudo="$2"
   arch="$(gvisor_arch "$1")"
   [[ -n "$arch" ]] || return 1
-  if [[ "$GVISOR_RELEASE" =~ ^[0-9]{8} ]] && (( 10#${GVISOR_RELEASE:0:8} < GVISOR_MIN_RELEASE )); then
-    warn "gVisor ${GVISOR_RELEASE} is older than ${GVISOR_MIN_RELEASE}, which sandboxes with a disk write bound need. Nothing was installed."
+  local verdict
+  verdict="$(gvisor_release_verdict "$GVISOR_RELEASE")"
+  if [[ "$verdict" != ok ]]; then
+    warn "gVisor ${GVISOR_RELEASE} $(gvisor_release_problem "$verdict"). Nothing was installed."
     return 1
   fi
   sum="$(gvisor_sha512 "$GVISOR_RELEASE" "$arch")"
@@ -1501,29 +1547,69 @@ install_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
   fi
 }
 
-# A registered runsc older than GVISOR_MIN_RELEASE cannot start a sandbox with a
-# disk write bound under Docker's systemd cgroup driver. The runsc this installer
-# put in GVISOR_BIN_DIR is replaced in place with the pinned release, its
-# registration unchanged; one installed some other way is left to its owner.
+# A registered runsc below the release floor (GVISOR_MIN_RELEASE, GVISOR_KNOWN_BAD):
+# the runsc this installer put in GVISOR_BIN_DIR is replaced in place with the
+# pinned release, its registration unchanged; one installed some other way is left
+# to its owner, and gvisor_engines_gate then refuses to turn coding engines on.
 refresh_gvisor() { # args: runtimes_json sudo_prefix("" | sudo) privilege(root|sudo|none)
-  local runtimes="$1" sudo="$2" privilege="$3" path release
-  local why="older runsc cannot start a sandbox with a disk write bound (SANDBOX_DATA_DEVICE) under Docker's systemd cgroup driver"
+  local runtimes="$1" sudo="$2" privilege="$3" path release verdict
   path="$(runsc_runtime_path "$runtimes")"
   [[ -n "$path" ]] || path="$(command -v runsc || true)"
   [[ -n "$path" ]] || return 0
   release="$(runsc_release "$path")"
-  if [[ -n "$release" ]] && (( 10#$release >= GVISOR_MIN_RELEASE )); then return 0; fi
+  verdict="$(gvisor_release_verdict "$release")"
+  [[ "$verdict" == ok ]] && return 0
   if [[ "$path" != "${GVISOR_BIN_DIR%/}/runsc" ]]; then
-    warn "Docker's runsc (${path}) is release ${release:-unknown}; gVisor ${GVISOR_MIN_RELEASE} or later is needed: ${why}. It was not installed by this script, so it is left as is: upgrade it, then re-run ./install.sh."
+    warn "Docker's runsc (${path}): gVisor ${release:-of an unknown release} $(gvisor_release_problem "$verdict"). It was not installed by this script, so it is left as is: upgrade it (GVISOR.md), then re-run ./install.sh."
     return 1
   fi
   if [[ "$privilege" == "none" ]]; then
-    warn "runsc in ${GVISOR_BIN_DIR} is release ${release:-unknown}; gVisor ${GVISOR_MIN_RELEASE} or later is needed: ${why}. Re-run ./install.sh with sudo to upgrade it."
+    warn "runsc in ${GVISOR_BIN_DIR}: gVisor ${release:-of an unknown release} $(gvisor_release_problem "$verdict"). Re-run ./install.sh with sudo to upgrade it."
     return 1
   fi
   info "Upgrading gVisor ${release:-of an unknown release} in ${GVISOR_BIN_DIR} to ${GVISOR_RELEASE}..."
   fetch_gvisor "$ARCH" "$sudo" || return 1
   success "gVisor upgraded to ${GVISOR_RELEASE}; new sandboxes run on it."
+}
+
+# The release of the runsc Docker runs, as YYYYMMDD.N (empty when it cannot be
+# read), into GVISOR_RUNSC_RELEASE and exported as GVISOR_RELEASE_ENV for the
+# sandbox broker: Docker does not report a runtime's version, so this is how the
+# run-time engine floor learns it. Only while runsc is registered.
+# persist_gvisor_release writes it to .env once the run goes on.
+record_gvisor_release() {
+  local path
+  GVISOR_RUNSC_RELEASE=""
+  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
+  path="$(runsc_runtime_path "$(docker info --format '{{json .Runtimes}}' 2>/dev/null || true)")"
+  [[ -n "$path" ]] || path="$(command -v runsc || true)"
+  [[ -n "$path" ]] && GVISOR_RUNSC_RELEASE="$(runsc_release "$path")"
+  printf -v "$GVISOR_RELEASE_ENV" '%s' "$GVISOR_RUNSC_RELEASE"
+  export "${GVISOR_RELEASE_ENV?}"
+}
+
+persist_gvisor_release() {
+  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
+  persist_env_var "$GVISOR_RELEASE_ENV" "$GVISOR_RUNSC_RELEASE"
+}
+
+# Coding engines on a registered runsc below the release floor are refused here,
+# not only at run time: the run stops before engines are turned on, with what to
+# do. No runsc at all stays a warning (engines_warn_without_gvisor), and the
+# dev/test override (PIPESHUB_ENGINES_WITHOUT_GVISOR=true) lets the run go on.
+gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with GVISOR_GATE_REASON
+  local verdict
+  GVISOR_GATE_REASON=""
+  [[ "$1" == true ]] || return 0
+  case "$GVISOR_STATE" in present|present:unfiltered) ;; *) return 0 ;; esac
+  verdict="$(gvisor_release_verdict "${GVISOR_RUNSC_RELEASE:-}")"
+  [[ "$verdict" == ok ]] && return 0
+  if [[ "${PIPESHUB_ENGINES_WITHOUT_GVISOR:-}" == true ]]; then
+    warn "gVisor ${GVISOR_RUNSC_RELEASE:-of an unknown release} $(gvisor_release_problem "$verdict"). PIPESHUB_ENGINES_WITHOUT_GVISOR=true (dev and test only): coding engines run on hardened runc instead."
+    return 0
+  fi
+  GVISOR_GATE_REASON="Docker's gVisor (runsc) ${GVISOR_RUNSC_RELEASE:-of an unknown release} $(gvisor_release_problem "$verdict"). Upgrade runsc to ${GVISOR_MIN_RELEASE} or later (deployment/docker-compose/GVISOR.md) and re-run, or turn coding engines off with ./install.sh --disable-engines"
+  return 1
 }
 
 # Re-registers an installed runsc with its syscall filter, keeping the
@@ -1639,12 +1725,20 @@ sandbox_isolation_label() { # args: plan gvisor_state
   fi
 }
 
+# Whether this run starts coding engines: asked for now, or already on in .env.
+engines_wanted() {
+  if ${ENGINES_REQUESTED:-false} || [[ "$(env_unquoted HARNESS_ENGINE_RUNS)" == true ]]; then echo true; else echo false; fi
+}
+
 # Before the main `up`, with the app image current: gVisor where it applies,
 # then the broker switch for an install still on docker.
 prepare_sandbox_plane() {
   case "${SANDBOX_PLAN:-}" in
     broker|migrate)
       ensure_gvisor true
+      record_gvisor_release
+      gvisor_engines_gate "$(engines_wanted)" || die "Coding engines: ${GVISOR_GATE_REASON}."
+      persist_gvisor_release
       if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
         migrate_sandbox_to_broker
       fi
@@ -3356,6 +3450,8 @@ if $ENGINES_ONLY; then
   _engines_proxy_has_token=false
   [[ -n "$(engines_env_get "$ENGINES_ENV" DOCKER_PROXY_TOKEN)" ]] && _engines_proxy_has_token=true
   engines_service_env sandbox-broker
+  _engines_broker_env="$ENGINES_ENV"
+  _engines_broker_cid="$ENGINES_CID"
   _engines_broker_registry_differs=false
   [[ -n "$ENGINES_CID" && "$(engines_env_get "$ENGINES_ENV" HARNESS_ENGINE_IMAGE_REGISTRY)" != "${HARNESS_ENGINE_IMAGE_REGISTRY:-}" ]] \
     && _engines_broker_registry_differs=true
@@ -3365,10 +3461,21 @@ if $ENGINES_ONLY; then
     [[ -n "$ENGINES_CID" ]] || _engines_plane_down=true
   done
 
+  # Before any image is built: a runsc below the release floor stops the run with
+  # nothing changed.
+  ensure_gvisor true
+  record_gvisor_release
+  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Coding engines stay as they were."
+
   engines_ensure_images || die "Coding engines: ${ENGINES_FAIL}. No setting was changed."
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi
-
-  ensure_gvisor true
+  # The broker reports the release it was started with: a recorded release it does not have restarts it below.
+  _engines_broker_release_differs=false
+  case "$GVISOR_STATE" in
+    present|present:unfiltered)
+      [[ -n "$_engines_broker_cid" && "$(engines_env_get "$_engines_broker_env" "$GVISOR_RELEASE_ENV")" != "${GVISOR_RUNSC_RELEASE:-}" ]] \
+        && _engines_broker_release_differs=true ;;
+  esac
 
   _engines_plane_changed=false
   _engines_broker_started=false
@@ -3417,13 +3524,19 @@ if $ENGINES_ONLY; then
   # The broker allows only the engine image names the worker asks for, and each reads HARNESS_ENGINE_IMAGE_REGISTRY when
   # it starts: a changed value restarts the broker here and the app below.
   # A proxy restart above is not a broker restart: only a broker this run started already has this registry.
-  if $_engines_broker_registry_differs && ! $_engines_broker_started; then
-    info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
+  if { $_engines_broker_registry_differs || $_engines_broker_release_differs; } && ! $_engines_broker_started; then
+    if $_engines_broker_registry_differs; then
+      info "Restarting the sandbox broker with this HARNESS_ENGINE_IMAGE_REGISTRY..."
+    else
+      info "Restarting the sandbox broker with the gVisor release Docker runs (${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-})..."
+    fi
     engines_compose up -d --no-deps sandbox-broker || die "$_engines_broker_line"
     wait_service_healthy sandbox-broker "$SANDBOX_BROKER_WAIT_SECS" || die "$_engines_broker_line"
     _engines_plane_changed=true
   fi
 
+  # Exported above, so Compose already started the broker with it; .env keeps it for later runs.
+  persist_gvisor_release
   engines_set_env HARNESS_ENGINE_RUNS true
   engines_set_env PIPESHUB_ENGINES on
 

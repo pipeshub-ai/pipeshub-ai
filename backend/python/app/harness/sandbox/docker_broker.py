@@ -48,6 +48,7 @@ from app.harness.sandbox.docker_policy import (
 from app.harness.sandbox.image_binaries import TMPFS, DockerImageBinaryReader
 from harness_core.archive_reader import COMPRESSED_TAR_MAGIC
 from harness_core.engines.binary import ImageBinaryVerifier, vouched_binaries
+from harness_core.engines.isolation import normal_gvisor_release
 from harness_core.failpoints import afailpoint
 from harness_core.logs import HarnessLog
 from harness_core.sandbox.capacity import SandboxCap
@@ -84,6 +85,7 @@ from harness_core.sandbox.types import (
     ENGINES_UNAVAILABLE,
     ENGINES_UNTRUSTED,
     FAREWELL_LABEL,
+    GVISOR_RELEASE,
     GVISOR_SYSCALL_FILTER,
     LIFETIME_LABEL,
     PERSISTENT_MOUNTS,
@@ -415,6 +417,7 @@ class DockerSandboxBroker:
         monotonic: Callable[[], float] = time.monotonic,
         withheld_runtimes: frozenset[str] = frozenset(),
         write_bound: WriteBound | None = None,
+        runsc_release: str | None = None,
     ) -> None:
         if install_id is not None and not is_safe_segment(install_id):
             raise ValueError("an install id is one safe path segment")
@@ -435,6 +438,8 @@ class DockerSandboxBroker:
         self._ids = ids
         self._caps = capabilities
         self._withheld = withheld_runtimes
+        # The daemon's runsc release as the installer recorded it (Docker does not report it), or None when unknown.
+        self._runsc_release = normal_gvisor_release(runsc_release)
         self._egress_network = egress_network
         self._egress_allow_cidrs = egress_allow_cidrs
         self._data_volume = data_volume
@@ -526,6 +531,7 @@ class DockerSandboxBroker:
         monotonic: Callable[[], float] = time.monotonic,
         withheld_runtimes: frozenset[str] = frozenset(),
         write_bound: WriteBound | None = None,
+        runsc_release: str | None = None,
     ) -> DockerSandboxBroker:
         broker = cls(
             provider=provider,
@@ -557,6 +563,7 @@ class DockerSandboxBroker:
             metrics=metrics,
             monotonic=monotonic,
             write_bound=write_bound,
+            runsc_release=runsc_release,
         )
         if egress is not None and broker._caps.reachable:
             await egress.load()
@@ -565,11 +572,18 @@ class DockerSandboxBroker:
         broker._log.info(
             "broker.capabilities",
             **broker._caps.detail(),
+            **broker._release_detail(broker._caps),
             modes=sorted(broker.modes()),
             egressProxy=egress.proxy_container if egress is not None else "",
         )
         broker._warn_unfiltered_gvisor(broker._caps)
         return broker
+
+    def _release_detail(self, caps: DockerCapabilities) -> dict[str, str]:
+        """``GVISOR_RELEASE`` while gVisor is offered and its release is recorded; nothing is an unknown release."""
+        if self._runsc_release is None or RuntimeMode.GVISOR not in caps.modes():
+            return {}
+        return {GVISOR_RELEASE: self._runsc_release}
 
     def _warn_unfiltered_gvisor(self, caps: DockerCapabilities) -> None:
         if caps.gvisor_without_syscall_filter:
@@ -597,6 +611,9 @@ class DockerSandboxBroker:
 
     def modes(self) -> frozenset[RuntimeMode]:
         return self._caps.modes()
+
+    def gvisor_release(self) -> str | None:
+        return self._release_detail(self._caps).get(GVISOR_RELEASE)
 
     @property
     def _copy_mounts(self) -> bool:
@@ -626,6 +643,7 @@ class DockerSandboxBroker:
             self._caps = caps
         detail = {
             **caps.detail(),
+            **self._release_detail(caps),
             PERSISTENT_MOUNTS: str(bool(self._data_volume)).lower(),
             ENGINE_SANDBOX: ENGINE_SANDBOX_READY if self._egress is not None else ENGINE_SANDBOX_MISSING,
         }

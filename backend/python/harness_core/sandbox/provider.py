@@ -37,7 +37,7 @@ from harness_core.sandbox.errors import (
     InvalidSandboxRequest,
     SandboxProviderUnavailable,
 )
-from harness_core.sandbox.ports import SandboxBroker, close_broker
+from harness_core.sandbox.ports import ReportsGvisorRelease, SandboxBroker, close_broker
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -148,6 +148,9 @@ class BrokerSandboxProvider(Generic[B]):
 
     def modes(self) -> frozenset[RuntimeMode]:
         return self.broker.modes()
+
+    def gvisor_release(self) -> str | None:
+        return self.broker.gvisor_release() if isinstance(self.broker, ReportsGvisorRelease) else None
 
     async def aclose(self) -> None:
         await close_broker(self.broker)
