@@ -259,7 +259,19 @@ export class FileProcessorService implements IFileUploadService {
       const ext = getFileExtension(file.originalname);
       return !!ext && allowedExtensions.includes(ext);
     }
-    return this.configuration.allowedMimeTypes.includes(file.mimetype);
+    return this.allowedMimeType(file.mimetype) !== undefined;
+  }
+
+  /**
+   * The allowed MIME type equal to `mime` ignoring case, as written in the
+   * allowlist. MIME types are case-insensitive, and multer (busboy) lower-cases
+   * the one a part declares, so `...macroEnabled.12` arrives as `...macroenabled.12`.
+   */
+  private allowedMimeType(mime: string): string | undefined {
+    const wanted = mime.toLowerCase();
+    return this.configuration.allowedMimeTypes.find(
+      (allowed) => allowed.toLowerCase() === wanted,
+    );
   }
 
   private getRejectionList(req: Request): RejectedFileInfo[] {
@@ -315,13 +327,14 @@ export class FileProcessorService implements IFileUploadService {
   }
 
   /**
-   * The MIME type to persist for a parsed file: the browser value when it is
-   * already allowed, otherwise the extension-resolved value (so files browsers
+   * The MIME type to persist for a parsed file: the browser value, spelled as
+   * the allowlist spells it, when it is allowed, otherwise the extension-resolved value (so files browsers
    * report with empty/generic MIME — .md, .csv — still carry a valid MIME).
    */
   private effectiveMimeType(file: Express.Multer.File): string {
-    if (this.configuration.allowedMimeTypes.includes(file.mimetype)) {
-      return file.mimetype;
+    const allowed = this.allowedMimeType(file.mimetype);
+    if (allowed) {
+      return allowed;
     }
     const ext = getFileExtension(file.originalname);
     const resolved = ext ? this.configuration.resolveMimeType?.(ext) : null;
