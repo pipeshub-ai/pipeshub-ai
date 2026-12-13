@@ -78,7 +78,7 @@ class GCSDataSource:
             return self._handle_response(data={"Buckets": bucket_list})
 
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
@@ -103,9 +103,11 @@ class GCSDataSource:
             return self._handle_response(data=bucket_info)
 
         except NotFound:
-            return self._handle_response(error=f"Bucket not found: {bucket_name}")
+            return self._handle_response(
+                error=f"Bucket not found: {bucket_name}", status_code=HTTPStatus.NOT_FOUND.value
+            )
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
@@ -178,9 +180,11 @@ class GCSDataSource:
             })
 
         except NotFound:
-            return self._handle_response(error=f"Bucket not found: {bucket_name}")
+            return self._handle_response(
+                error=f"Bucket not found: {bucket_name}", status_code=HTTPStatus.NOT_FOUND.value
+            )
         except GoogleAPIError as e:
-            return self._handle_response(error=f"GCS API error: {str(e)}")
+            return self._handle_response(error=f"GCS API error: {str(e)}", status_code=getattr(e, "code", None))
         except Exception as e:
             return self._handle_response(error=f"Unexpected error: {str(e)}")
 
