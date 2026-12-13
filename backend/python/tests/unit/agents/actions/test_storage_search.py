@@ -697,6 +697,27 @@ class TestConnectorPathResolution:
             root = _resolve_mount_root("MyMountName")
         assert "MyMountName" in root
 
+    @pytest.mark.parametrize("mount", ["..", ".", "../x", "/tmp/x", "a/b", "a\\b", "C:x", "", "m" * 65, "a\x00b", "a\x1fb", "a\x85b"])
+    def test_a_mount_name_that_is_not_one_folder_is_refused(self, mount: str) -> None:
+        with patch("platform.system", return_value="Linux"), pytest.raises(ValueError, match="mount name"):
+            _resolve_mount_root(mount)
+
+    @pytest.mark.parametrize("mount", ["PipesHub", "Team Files", "m" * 64])
+    def test_a_mount_name_of_one_folder_is_kept(self, mount: str) -> None:
+        with patch("platform.system", return_value="Linux"):
+            assert os.path.basename(_resolve_mount_root(mount)) == mount
+
+    @pytest.mark.asyncio
+    async def test_a_stored_mount_name_that_is_not_one_folder_is_an_answer_not_a_crash(self) -> None:
+        state = _make_state()
+        state["org_id"] = "org-1"
+        state["config_service"].get_config = AsyncMock(
+            return_value={"storageType": "local", "mountName": "../outside"}
+        )
+        path, err = await StoragePatternMatch(state)._resolve_connector_path("conn-id")
+        assert path is None
+        assert err.startswith("Error: The local storage mount name (mountName in the storage settings) is not valid.")
+
     @pytest.mark.asyncio
     async def test_valid_connector_resolves_path(self, tmp_path):
         """Config returns local storage; connector dir exists → resolves ok."""

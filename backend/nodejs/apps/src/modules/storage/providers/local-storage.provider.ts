@@ -28,6 +28,10 @@ import { vendorFailure } from './vendor-failure';
 import { LocalStorageConfig } from '../config/storage.config';
 import { localEtagOf, type ObjectStat } from '../utils/storage-fingerprint';
 import { withDeadline } from '../utils/call-deadline';
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../utils/local-mount-name';
 
 /** A local read's fs failure as a StorageError: its text (an absolute path) becomes vendorText, never a log line. */
 const readFailure = (message: string, error: unknown): StorageError =>
@@ -145,6 +149,10 @@ class LocalStorageAdapter implements StorageServiceInterface {
             },
           },
         );
+      }
+
+      if (!isValidLocalMountName(mountName)) {
+        throw new StorageConfigurationError(INVALID_LOCAL_MOUNT_NAME);
       }
 
       this.mountName = mountName;

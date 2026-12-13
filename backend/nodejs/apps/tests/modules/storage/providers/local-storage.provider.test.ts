@@ -60,6 +60,25 @@ describe('LocalStorageAdapter', () => {
       const adapter = createAdapter()
       expect(adapter).to.be.instanceOf(LocalStorageAdapter)
     })
+
+    // A stored mount name that is not one folder name: the adapter refuses to start rather than use another folder.
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'x'.repeat(65), 'a\u0000b', 'a\u001fb']) {
+      it(`refuses the mount name ${JSON.stringify(mountName)}`, () => {
+        sinon.stub(os, 'homedir').returns('/home/user')
+        expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+          StorageConfigurationError,
+          'mountName in the storage settings',
+        )
+      })
+    }
+
+    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(64)]) {
+      it(`keeps the mount name ${JSON.stringify(mountName)} as one folder`, () => {
+        sinon.stub(os, 'homedir').returns('/home/user')
+        const adapter = new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)
+        expect(path.basename((adapter as any).mountPath)).to.equal(mountName)
+      })
+    }
   })
 
   // -------------------------------------------------------------------------

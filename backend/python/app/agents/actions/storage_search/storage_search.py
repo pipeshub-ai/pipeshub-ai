@@ -516,7 +516,10 @@ def _truncate(text: str, max_len: int) -> str:
 
 
 def _resolve_mount_root(mount_name: str) -> str:
-    """Return OS-specific storage mount root, mirroring local-storage.provider.ts."""
+    """Return OS-specific storage mount root, mirroring local-storage.provider.ts. A mount name that is not one
+    folder name raises ValueError, as Node refuses it."""
+    if not _is_valid_mount_name(mount_name):
+        raise ValueError(_INVALID_MOUNT_NAME)
     home = os.path.expanduser("~")
     system = platform.system()
     if system == "Darwin":
@@ -536,6 +539,25 @@ def is_local_storage(storage_cfg: dict | None) -> bool:
     """
     storage_type = (storage_cfg or {}).get("storageType", "local")
     return storage_type in ("local", "LOCAL")
+
+
+LOCAL_MOUNT_NAME_MAX = 64
+_LOCAL_MOUNT_NAME_RULE = (
+    f"A mount name is 1 to {LOCAL_MOUNT_NAME_MAX} characters and names one folder: no /, \\ or :, not . or .., "
+    "and no control characters."
+)
+_INVALID_MOUNT_NAME = f"The local storage mount name (mountName in the storage settings) is not valid. {_LOCAL_MOUNT_NAME_RULE}"
+# One folder name, counted in code points as Node counts them (isValidLocalMountName in local-mount-name.ts).
+_ONE_FOLDER_NAME = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]{1,%d}" % LOCAL_MOUNT_NAME_MAX)
+
+
+def _is_valid_mount_name(mount_name: object) -> bool:
+    """The same rule as Node's ``isValidLocalMountName``: one folder name, so the mount stays inside its folder."""
+    return (
+        isinstance(mount_name, str)
+        and mount_name not in (".", "..")
+        and _ONE_FOLDER_NAME.fullmatch(mount_name) is not None
+    )
 
 
 def _split_pipeline_stages(command: str) -> list[str]:
@@ -2145,8 +2167,8 @@ async def sweep_orphan_views_at_startup(config_service: Any, graph_provider: IGr
     async def find_root(_org_id: str) -> None:
         storage_cfg = await config_service.get_config(config_node_constants.STORAGE.value)
         if is_local_storage(storage_cfg):
-            mount = str((storage_cfg or {}).get("mountName") or "PipesHub")
-            if mount in (".", "..") or re.search(r"[/\\:]", mount):  # ":" is a Windows drive
+            mount = (storage_cfg or {}).get("mountName") or "PipesHub"
+            if not _is_valid_mount_name(mount):
                 logger.warning("[storage_pattern_match] record views not swept: the mount name is not a directory name")
                 return
             roots.add(_resolve_mount_root(mount))
@@ -2300,7 +2322,11 @@ class StoragePatternMatch:
             )
 
         mount_name = (storage_cfg or {}).get("mountName", "PipesHub")
-        records_dir = os.path.join(_resolve_mount_root(mount_name), org_id, "PipesHub", "records")
+        try:
+            mount_root = _resolve_mount_root(mount_name)
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+        records_dir = os.path.join(mount_root, org_id, "PipesHub", "records")
         return records_dir, os.path.realpath(records_dir)
 
     def _scope_connector_ids(self) -> frozenset[str] | None:
