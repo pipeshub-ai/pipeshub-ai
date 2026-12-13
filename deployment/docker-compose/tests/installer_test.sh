@@ -1599,12 +1599,13 @@ echo "== SEC-D-08 / SEC-D-06: an .env from an older installer, reused (--print-e
     printf 'DEPLOY_TYPE=slim\nIMAGE_TAG=0.9.0\nSECRET_KEY=%s\nAPP_PORT=3000\nDATA_STORE=neo4j\nNEO4J_PASSWORD=n\nKV_STORE_TYPE=redis\nMESSAGE_BROKER=redis\nREDIS_PASSWORD=keep\nCOMPOSE_PROFILES=graph-neo4j\nSANDBOX_MODE=\n' \
       "$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \n')" >"$work/.env"
     [[ "$case" == public ]] && echo "FRONTEND_PUBLIC_URL=https://pipeshub.example.com" >>"$work/.env"
-    # The hardened profile (opted in): an .env from before SEC-D-08 gets the rule a fresh install follows.
+    # The hardened profile (opted in): an .env from before SEC-D-08 published on every interface and keeps doing so (a
+    # public URL may live in the admin settings, not .env); only a fresh install binds 127.0.0.1.
     out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$nodocker:$PATH" bash ./install.sh --print-env-only </dev/null 2>&1)"
     env_now="$(cat "$work/.env")"
     if [[ "$case" == local ]]; then
-      check "an old .env with no public URL is closed to this machine" "$env_now" "APP_BIND_ADDRESS=127.0.0.1"
-      check "and the installer says how to open it again" "$out" "set APP_BIND_ADDRESS=0.0.0.0"
+      check "an old .env with no public URL keeps every interface, written down" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
+      check "and the summary says it was kept and how to close it" "$out" "127.0.0.1 keeps it on this machine"
     else
       check "an old .env with a public URL keeps every interface" "$env_now" "APP_BIND_ADDRESS=0.0.0.0"
     fi
@@ -1857,9 +1858,45 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
     && pass "and nothing else" || fail "and nothing else ($changed)"
   check "hardened" "$(val PIPESHUB_HARDENED)" "true"
   check "the weak key is retired to SECRET_KEY_PREVIOUS" "$(val SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
-  check "the app port binds this machine" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  check "the app port stays on every interface, as it was, now written down" "$(val APP_BIND_ADDRESS)" "0.0.0.0"
+  check "and the summary says it was kept" "$out" "kept as before the hardened profile (APP_BIND_ADDRESS=0.0.0.0"
   check "the broker's profile starts for the move" "$(val COMPOSE_PROFILES)" "graph-neo4j,sandbox,sandbox-broker"
   check "code execution moves to the broker once it is healthy" "$out" "moving to the sandbox broker"
+  cp "$work/env.compat" "$work/.env"
+  out="$(cd "$work" && PIPESHUB_HARDENED=true PIPESHUB_BIND_ADDRESS=127.0.0.1 PATH="$nodocker:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)"
+  check "PIPESHUB_BIND_ADDRESS still decides the bind when switching" "$(val APP_BIND_ADDRESS)" "127.0.0.1"
+  if [[ "$out" == *"kept as before the hardened profile"* ]]; then fail "and nothing is said to be kept"; else pass "and nothing is said to be kept"; fi
+
+  # MongoDB's volume holds the root user but .env has no MONGO_PASSWORD: the hardened MongoDB could not start. The switch
+  # stops before it writes .env or stops anything. The stub logs every docker call; COUNT is what mongosh answers.
+  mongobin="$work/mongobin"; mkdir -p "$mongobin"
+  cat >"$mongobin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_LOG"
+case "$1 $2" in
+  "volume inspect") [[ "$3" == *_mongodb_data ]] && exit 0; exit 1 ;;
+  "ps -aq") [[ "$*" == *service=mongodb* ]] && echo mongo-1; exit 0 ;;
+  "inspect -f") echo true; exit 0 ;;
+esac
+[[ "$1" == exec && "$*" == *mongosh* ]] && { echo "$COUNT"; exit 0; }
+exit 0
+STUB
+  chmod +x "$mongobin/docker"
+  cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
+  export DOCKER_LOG="$work/docker.log"; : >"$DOCKER_LOG"
+  rc=0; out="$(cd "$work" && COUNT=1 PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but MONGO_PASSWORD"
+  check "and says nothing was changed" "$out" "Nothing was changed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  if grep -qE '(^| )(stop|down|rm|run|up)( |$)' "$DOCKER_LOG"; then fail "and no container was stopped or started ($(tr '\n' ';' <"$DOCKER_LOG"))"; else pass "and no container was stopped or started"; fi
+  [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+  rc=0; out="$(cd "$work" && COUNT=0 PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "a volume without the user switches (exit 0)" "$rc" "0"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.nomongo" "$work/.env"
+  rc=0; out="$(cd "$work" && COUNT=1 PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "the compatibility profile is not stopped by it (exit 0)" "$rc" "0"
+  unset DOCKER_LOG
 
   # An .env this branch's installer wrote before the switch: it ran hardened, and keeps doing so.
   { upstream_env | grep -v '^SECRET_KEY='; echo "SECRET_KEY=$(rnd 32)"; echo "SANDBOX_MODE=broker"
@@ -2008,7 +2045,7 @@ STUB
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
   for fn in get_existing_val persist_env_var gen_secret volume_exists mongo_container_ids mongo_probe_name \
-            stop_mongo_probe start_mongo_probe ensure_mongo_root_user; do
+            stop_mongo_probe start_mongo_probe mongo_user_count ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }

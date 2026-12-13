@@ -612,15 +612,15 @@ security_profile_choice() { # args: env_existed(true|false) -> true|false
 }
 
 # An upgrade on the compatibility profile offers the hardened one, default yes, when someone is there to answer. --yes
-# and a non-interactive run keep the profile (it can move the app port to 127.0.0.1); PIPESHUB_HARDENED=true
+# and a non-interactive run keep the profile (it changes what refuses API clients and iframes); PIPESHUB_HARDENED=true
 # ./install.sh --upgrade switches without asking, and PIPESHUB_HARDENED=false keeps it without asking.
 offer_hardened_profile() { # -> status 0 to switch
   [[ -z "${PIPESHUB_HARDENED_REQUESTED:-}" ]] || return 1
   if $FLAG_YES || [[ ! -t 0 ]]; then return 1; fi
   local reply
   info "This install runs the compatibility security profile. The hardened one requires a password on every bundled"
-  info "store (they are generated, and MongoDB's root user is added to its volume), binds the app port to 127.0.0.1"
-  info "unless a public URL or APP_BIND_ADDRESS is set, and enforces the CSP (guides/HARNESS-OFF.md)."
+  info "store (they are generated, and MongoDB's root user is added to its volume) and enforces the CSP; the app port"
+  info "stays where it is published now (guides/HARNESS-OFF.md)."
   printf "\n  ${BOLD}Switch to the hardened security profile? [Y/n]: ${RESET}"
   read -r reply || return 1
   [[ ! "$reply" =~ ^[Nn] ]]
@@ -630,7 +630,7 @@ offer_hardened_profile() { # -> status 0 to switch
 explain_security_profile() { # args: hardened(true|false)
   if [[ "$1" == true ]]; then
     info "Security profile: hardened (PIPESHUB_HARDENED=true): stores require credentials, a weak SECRET_KEY is replaced,"
-    info "the app port binds 127.0.0.1 unless a public URL is set, the CSP is enforced (guides/HARNESS-OFF.md)."
+    info "a new install binds the app port to 127.0.0.1 unless a public URL is set, the CSP is enforced (guides/HARNESS-OFF.md)."
   else
     warn "Security profile: compatibility (PIPESHUB_HARDENED=false): this install keeps the behaviour of the release it"
     warn "came from: open stores stay open, the app port stays on every interface, iframes and API clients work as before."
@@ -2695,6 +2695,69 @@ volume_exists() {
   docker volume inspect "$1" >/dev/null 2>&1
 }
 
+# The project's mongodb container ids, one per line.
+mongo_container_ids() {
+  docker ps -aq \
+    --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
+    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null
+}
+
+MONGO_PROBE_WAIT_SECS=60
+
+mongo_probe_name() { printf '%s-mongodb-rs-migrate' "$PROJECT_NAME"; }
+
+stop_mongo_probe() {
+  docker stop -t 60 "$(mongo_probe_name)" >/dev/null 2>&1 || true
+  docker rm -f "$(mongo_probe_name)" >/dev/null 2>&1 || true
+}
+
+# Opens the data volume with a throwaway mongod that has no --auth and listens
+# only on its own loopback, so reading it needs neither credentials nor a port.
+start_mongo_probe() {
+  local volume="$1" image="$2" probe i
+  probe="$(mongo_probe_name)"
+  stop_mongo_probe
+  docker run -d --name "$probe" -v "${volume}:/data/db" \
+    -e "GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}" \
+    "$image" mongod --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB 0.25 >/dev/null || return 1
+  for (( i = 0; i < MONGO_PROBE_WAIT_SECS; i++ )); do
+    if docker exec "$probe" mongosh --quiet --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)' >/dev/null 2>&1; then
+      return 0
+    fi
+    [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || return 1
+    sleep 1
+  done
+  return 1
+}
+
+# How many users named $2 MongoDB container $1 holds in admin (it must run without --auth).
+mongo_user_count() {
+  docker exec -e PXH_MONGO_USER="$2" "$1" mongosh --quiet --eval \
+    'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))' 2>/dev/null
+}
+
+# Whether this project's MongoDB volume holds its root user while .env has no MONGO_PASSWORD: the hardened profile's
+# MongoDB refuses to start then, and no password can be made for a user that exists. Asked of the running container
+# (without a password it runs without --auth), else of a throwaway mongod on the volume; nothing is stopped or written.
+# A volume it cannot read counts as having the user, as ensure_mongo_root_user counts it.
+mongo_user_without_password() {
+  local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
+  user="$(get_existing_val MONGO_USERNAME admin)"
+  [[ -z "$(get_existing_val MONGO_PASSWORD "")" && -z "${MONGO_URI:-}" ]] || return 1
+  volume_exists "$volume" || return 1
+  id="$(mongo_container_ids | head -1)"
+  if [[ -n "$id" && "$(docker inspect -f '{{.State.Running}}' "$id" 2>/dev/null)" == true ]]; then
+    count="$(mongo_user_count "$id" "$user")" || count=""
+  else
+    image="$(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" config --images mongodb 2>/dev/null | head -1)"
+    if [[ -n "$image" ]] && start_mongo_probe "$volume" "$image"; then
+      count="$(mongo_user_count "$(mongo_probe_name)" "$user")" || count=""
+    fi
+    stop_mongo_probe
+  fi
+  [[ "$count" != "0" ]]
+}
+
 # Check if a TCP port is bound on localhost.
 # Priority:
 #   1. ss (iproute2) — server-side listen check; present on all modern Linux,
@@ -4324,6 +4387,10 @@ if ${SKIP_WIZARD:-false}; then
   # down, so an upgraded install says which profile it runs.
   _profile="$(security_profile_choice true)"
   if $FLAG_UPGRADE && [[ "$_profile" == false ]] && offer_hardened_profile; then _profile=true; fi
+  # Before anything is written or stopped: the hardened MongoDB container refuses an existing user with no password.
+  if [[ "$_profile" == true ]] && mongo_user_without_password; then
+    die "MongoDB already has a user '${MONGO_USERNAME:-admin}' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
+  fi
   if [[ "$(get_existing_val PIPESHUB_HARDENED "")" != "$_profile" ]]; then
     persist_env_var PIPESHUB_HARDENED "$_profile"
     info "Security profile: PIPESHUB_HARDENED=${_profile} written to ${ENV_FILE}."
@@ -4359,13 +4426,11 @@ if ${SKIP_WIZARD:-false}; then
     fi
     explain_bind_address "${APP_BIND_ADDRESS:-0.0.0.0}" "$APP_PORT" "${FRONTEND_PUBLIC_URL:-}"
   elif [[ -z "${APP_BIND_ADDRESS:-}" ]]; then
-    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-}" "${FRONTEND_PUBLIC_URL:-}")"
+    # It published on every interface, and a public URL set in the admin UI is not in .env: moving it to 127.0.0.1
+    # could cut off the people who reach it by address, so it stays as it was, now written down.
+    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-0.0.0.0}"
     persist_env_var APP_BIND_ADDRESS "$APP_BIND_ADDRESS"
-    if [[ "$APP_BIND_ADDRESS" == "127.0.0.1" ]]; then
-      warn "The app port was published on every interface; it is now published on 127.0.0.1 only, since no public"
-      warn "URL is set. If other machines reach this install, set APP_BIND_ADDRESS=0.0.0.0 in ${ENV_FILE} (and put"
-      warn "HTTPS in front), then run ./install.sh again."
-    fi
+    [[ "$APP_BIND_ADDRESS" == 0.0.0.0 ]] && _bind_kept=true
     explain_bind_address "$APP_BIND_ADDRESS" "$APP_PORT" "${FRONTEND_PUBLIC_URL:-}"
   fi
 fi
@@ -4606,6 +4671,7 @@ fi
 printf "  %-22s %s\n" "Security profile:" "$([[ "${PIPESHUB_HARDENED:-false}" == true ]] && echo "hardened (PIPESHUB_HARDENED=true)" || echo "compatibility (PIPESHUB_HARDENED=false; PIPESHUB_HARDENED=true ./install.sh --upgrade to adopt)")"
 printf "  %-22s %s\n" "Local URL:"     "http://localhost:${APP_PORT}"
 printf "  %-22s %s\n" "Listens on:"    "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT}$(case "${APP_BIND_ADDRESS:-0.0.0.0}" in (127.0.0.1|localhost|::1) echo " (this machine only)" ;; (*) echo " (every interface, plain HTTP)" ;; esac)"
+${_bind_kept:-false} && printf "  %-22s %s\n" "" "kept as before the hardened profile (APP_BIND_ADDRESS=0.0.0.0 in .env; 127.0.0.1 keeps it on this machine)"
 if [[ -n "${FRONTEND_PUBLIC_URL:-}" ]]; then
   printf "  %-22s %s\n" "Public URL:"  "${FRONTEND_PUBLIC_URL}"
 fi
@@ -4681,13 +4747,6 @@ fi
 MONGO_RSEQ_HEAL_TRIED=false
 MONGO_HEAL_GRACE_SECS=180
 MONGO_RSEQ_PROBE_SECS=12
-
-# The project's mongodb container ids, one per line.
-mongo_container_ids() {
-  docker ps -aq \
-    --filter "label=com.docker.compose.project=${PROJECT_NAME}" \
-    --filter "label=com.docker.compose.service=mongodb" 2>/dev/null
-}
 
 # The last exit code Docker recorded for this mongodb container, from the
 # daemon's own event log.
@@ -4797,7 +4856,6 @@ apply_mongo_rseq_tunable() {
 # start the installer offers a backup and records per-collection counts, then
 # checks them against the converted member.
 MONGO_BACKUP_DIR="${SCRIPT_DIR}/backups"
-MONGO_PROBE_WAIT_SECS=60
 
 # Redis writes every change to an append-only log. A host that loses power or crashes mid-write can leave a damaged
 # entry at its end; Redis then refuses to start ("Bad file format reading the append only file"), and all Compose
@@ -4917,32 +4975,6 @@ mongo_counts_js() {
 JS
 }
 
-mongo_probe_name() { printf '%s-mongodb-rs-migrate' "$PROJECT_NAME"; }
-
-stop_mongo_probe() {
-  docker stop -t 60 "$(mongo_probe_name)" >/dev/null 2>&1 || true
-  docker rm -f "$(mongo_probe_name)" >/dev/null 2>&1 || true
-}
-
-# Opens the data volume with a throwaway mongod that has no --auth and listens
-# only on its own loopback, so reading it needs neither credentials nor a port.
-start_mongo_probe() {
-  local volume="$1" image="$2" probe i
-  probe="$(mongo_probe_name)"
-  stop_mongo_probe
-  docker run -d --name "$probe" -v "${volume}:/data/db" \
-    -e "GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}" \
-    "$image" mongod --bind_ip 127.0.0.1 --wiredTigerCacheSizeGB 0.25 >/dev/null || return 1
-  for (( i = 0; i < MONGO_PROBE_WAIT_SECS; i++ )); do
-    if docker exec "$probe" mongosh --quiet --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)' >/dev/null 2>&1; then
-      return 0
-    fi
-    [[ "$(docker inspect -f '{{.State.Running}}' "$probe" 2>/dev/null)" == "true" ]] || return 1
-    sleep 1
-  done
-  return 1
-}
-
 # R50OFF-FU-2: an install whose MONGO_PASSWORD was empty has no root user, and MongoDB ran without authentication.
 # The replica-set key turns authentication on, which would lock everyone out, so before anything starts MongoDB with a
 # password this creates the root user on the existing volume (through the probe, which runs without --auth) and writes
@@ -4968,7 +5000,7 @@ ensure_mongo_root_user() {
     stop_mongo_probe
     die "Could not open the MongoDB volume ${volume} to add its root user. Nothing was changed."
   fi
-  count="$(docker exec -e PXH_MONGO_USER="$user" "$probe" mongosh --quiet --eval     'print(db.getSiblingDB("admin").system.users.countDocuments({user: process.env.PXH_MONGO_USER, db: "admin"}))'     2>/dev/null)" || count=""
+  count="$(mongo_user_count "$probe" "$user")" || count=""
   if [[ "$count" != "0" ]]; then
     stop_mongo_probe
     # The hardened MongoDB container refuses an empty password, so starting it would only fail later.
