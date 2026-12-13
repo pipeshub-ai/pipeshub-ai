@@ -26,6 +26,7 @@ from app.core.envelope import (
     decode_message,
     open_stream_message,
 )
+from app.capacity.classes import CostClass
 from app.core.org_context import bind_optional, spawn_detached
 from app.modules.indexing.embed_resume import stamp_delivery_id
 from app.modules.indexing.record_progress import (
@@ -33,6 +34,7 @@ from app.modules.indexing.record_progress import (
     end_progress,
     new_progress,
 )
+from app.modules.parse_engine import wiring
 from app.modules.pipeline.leases import run_holding_record_lease
 from app.services.distributed.interface import IDistributedLeaseManager, IRetryTracker
 from app.services.messaging import consumer_concurrency as concurrency
@@ -3707,7 +3709,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             room = sum(peers.values())
             if room <= 0:
                 return  # nobody can take it
-            allowed = max(0, gate.limit - self._get_gate_waiter_count(ParseTier.HEAVY))
+            # Heavy-format work queues under ParseTier.HEAVY, or under its cost class with PARSE_ADMISSION=classes.
+            queued = sum(self._get_gate_waiter_count(level) for level in (ParseTier.HEAVY, *CostClass))
+            allowed = max(0, gate.limit - queued)
             kept = handing = 0
             wall = time.time()
 
@@ -3716,7 +3720,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 _stream, _message_id, _fields, parsed, buffered_at = item
                 if now - buffered_at < _HEAVY_SHED_AFTER_SECONDS:
                     return False
-                if concurrency.dispatch_tier(self, parsed) is not ParseTier.HEAVY:
+                if wiring.as_tier(concurrency.dispatch_tier(self, parsed)) is not ParseTier.HEAVY:
                     return False
                 if float(parsed.payload.get("_retry_not_before") or 0.0) > wall:
                     return False  # already waiting out a delay of its own

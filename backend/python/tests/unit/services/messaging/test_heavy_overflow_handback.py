@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.capacity.classes import BIG_CLASSES, CostClass
+from app.modules.parse_engine import wiring
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.config import RedisStreamsConfig
 from app.services.messaging.redis_streams import indexing_consumer as module
@@ -52,13 +54,16 @@ def _consumer(peers: bool = True, peer_free: int = 10) -> IndexingRedisStreamsCo
     return consumer
 
 
-async def _buffer_heavy(consumer: IndexingRedisStreamsConsumer, count: int, *, age: float) -> None:
+async def _buffer_heavy(
+    consumer: IndexingRedisStreamsConsumer, count: int, *, age: float, size_mib: int | None = None
+) -> None:
     enqueue = consumer._IndexingRedisStreamsConsumer__enqueue_message
     for i in range(count):
         await enqueue(
             "record-events", f"1-{i}",
             {"value": json.dumps({"eventType": "newRecord", "payload": {
-                "recordId": f"r{i}", "orgId": "o", "connectorId": "c", "extension": "pdf", "mimeType": "application/pdf"}})},
+                "recordId": f"r{i}", "orgId": "o", "connectorId": "c", "extension": "pdf", "mimeType": "application/pdf",
+                **({"sizeInBytes": size_mib << 20} if size_mib else {})}})},
         )
     scheduler = consumer._scheduler
     old = time.monotonic() - age
@@ -366,3 +371,34 @@ async def test_the_advertised_free_count_is_the_fewer_of_free_permits_and_free_p
     assert free() == 2                                          # tasks already queued at the gate use permits that are not out yet
     monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
     assert free() == 0
+
+
+@pytest.mark.parametrize("size_mib", [300, 3000])
+async def test_class_admission_big_entries_are_handed_back_like_heavy_ones(monkeypatch: pytest.MonkeyPatch, size_mib: int) -> None:
+    """With PARSE_ADMISSION=classes a heavy-format file is dispatched under its cost class (large, huge), not
+    ParseTier.HEAVY; its overflow must still go to a peer, and its queued tasks count against the heavy limit."""
+    monkeypatch.setenv("PARSE_ADMISSION", "classes")
+    wiring.reset_for_tests()
+    try:
+        assert wiring.level_for("pdf", "application/pdf", size_mib << 20) in BIG_CLASSES  # not ParseTier.HEAVY
+        consumer = _consumer()
+        consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+        monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+        await _buffer_heavy(consumer, 9, age=module._HEAVY_SHED_AFTER_SECONDS + 1, size_mib=size_mib)
+        await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+        assert consumer._scheduler.pending_count == 2
+        assert consumer._requeue_message.await_count == 7
+
+        # two tasks already queued under their class use the whole allowance: everything buffered goes
+        consumer = _consumer()
+        consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+        monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+        consumer.gate_waiters.add(CostClass.LARGE)
+        consumer.gate_waiters.add(CostClass.HUGE)
+        await _buffer_heavy(consumer, 4, age=60.0, size_mib=size_mib)
+        await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+        assert consumer._scheduler.pending_count == 0
+        assert consumer._requeue_message.await_count == 4
+    finally:
+        monkeypatch.delenv("PARSE_ADMISSION", raising=False)
+        wiring.reset_for_tests()

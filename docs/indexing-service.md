@@ -463,7 +463,7 @@ The tier decides four things, all in `consumer_concurrency.py` and `resource_gov
 
 The tier also decides two things at the dispatch layer (added by the fix in section 5.8):
 
-5. **Which read-ahead bucket** a spawned task counts in: `GateWaiters` keeps one count per tier, and `DispatchBudget` gives heavy its own ceiling (2× the current `INDEX_HEAVY` limit, at least 8) under the shared total.
+5. **Which read-ahead bucket** a spawned task counts in: `GateWaiters` keeps one count per tier, and `DispatchBudget` gives heavy its own ceiling (the current `INDEX_HEAVY` limit, at least 2) under the shared total.
 6. **Which leaf of the fairness tree** the message is buffered in: the fairness key is `(orgId, connectorId, tier)`, so a connector's heavy and light records are sibling queues and DRR can pass over a blocked heavy head.
 
 With `PARSE_ADMISSION=classes` a heavy-format record is dispatched, admitted and parsed by **cost class** instead of the single heavy tier (section 4.3, *Cost classes*).
