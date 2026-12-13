@@ -440,7 +440,12 @@ def test_ls17_the_policy_records_the_2026_10_04_approval_without_widening_the_li
     entries += [m for versions in POLICY["reviewed_markers"].values() for ms in versions.values() for m in ms]
     assert len(entries) == 12 + 2 + 22 + 1 + 3 + 10 + 1
     first = [e for e in entries if e["approval"]["date"] == "2026-10-04"]
-    assert len(first) == 12 + 2 + 22 + 1 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    assert len(first) == 12 + 2 + 22 + 1 - 9 and all(e["approval"]["ref"] == "D29 legal review, item 4c.4" for e in first)
+    # The 2026-12-12 approval moves Pillow and the eight libraries its wheel bundles from 12.3.0 to 13.0.0, and nothing else.
+    pillow = {k: e for k, e in POLICY["reviewed_shared"].items() if e["approval"]["date"] == "2026-12-12"}
+    libs = ("freetype", "harfbuzz", "libbsd", "libjpeg-turbo", "libmd", "libpng16", "libtiff", "libxcb")
+    assert set(pillow) == {"pillow@13.0.0"} | {f"{lib}@pillow.libs" for lib in libs}
+    assert all(e.get("bundled_in", ["pillow@13.0.0"]) == ["pillow@13.0.0"] for e in pillow.values())
     # SKILLPACKS: the 2026-10-30 approvals cover exactly what scipy, the Node office libraries and the pdf and pptx
     # packs' libraries bring that the lists do not pass.
     # WP-78: the recorded 2026-11-03 approval of the Goose licences is the one later engine entry (LS-21).
