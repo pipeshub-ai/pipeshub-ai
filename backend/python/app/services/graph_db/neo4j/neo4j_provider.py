@@ -19875,7 +19875,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     @override
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         # Sorted, so two calls over overlapping records take their locks in one order.
         keys = sorted({rid for rid in record_ids if rid})
@@ -19883,6 +19888,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return []
         self.validator.validate_node_update(CollectionNames.RECORDS.value, fields)
         fields = _owned(fields)
+        if_searchable = _owned(if_searchable or {})
+        if if_searchable:
+            self.validator.validate_node_update(CollectionNames.RECORDS.value, if_searchable)
         if "indexingStatus" in fields:
             # COMPLETED sets hasIndexedCopy and EMPTY clears it, as every indexingStatus write does.
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
@@ -19902,10 +19910,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE n.contentRev = $rev
             {run_with}
             SET n += {run_patch}, n += $fields
+            FOREACH (_ IN CASE WHEN n.indexingStatus = $searchable THEN [1] ELSE [] END | SET n += $if_searchable)
             {_cypher_kh_node_state("n")}
             RETURN n.id AS id
             """,
-            {"keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"), "now": get_epoch_timestamp_in_ms()},
+            {
+                "keys": keys, "rev": content_rev, "fields": fields, "status": fields.get("indexingStatus"),
+                "now": get_epoch_timestamp_in_ms(), "if_searchable": if_searchable, "searchable": ProgressStatus.COMPLETED.value,
+            },
         )
         return [row["id"] for row in rows if row.get("id")]
 
