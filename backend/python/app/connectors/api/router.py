@@ -163,7 +163,9 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterCollection,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
@@ -1760,6 +1762,17 @@ def _require_filter_sections_are_objects(filters: object) -> None:
             )
 
 
+def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
+    """Whether a strict filter load (``read_saved_filters``) would accept this entry rather than stop the sync."""
+    if "operator" not in entry or "type" not in entry:
+        return False
+    try:
+        FilterCollection.from_dict({name: entry}, strict=True)
+    except FilterSettingsUnavailableError:
+        return False
+    return True
+
+
 def _normalize_filter_sections(filters: object) -> None:
     """Store what a caller meant where the loaders would ignore it. Refusing the request instead would break callers
     the server has always accepted.
@@ -1767,9 +1780,9 @@ def _normalize_filter_sections(filters: object) -> None:
     The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict; a strict loader refuses
     it), and every indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``,
     so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: a
-    readable filter (with both) beside ``values`` is moved into it (one already in ``values`` wins), so the replaced
-    section keeps it rather than dropping the saved filters, manual indexing among them. One without stays where it
-    was sent and is ignored, as before: moved, it would stop a strict loader's sync. Runs after
+    filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins), so the
+    replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other stays where
+    it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Runs after
     ``_require_filter_sections_are_objects``.
     """
     if not isinstance(filters, dict):
@@ -1786,7 +1799,7 @@ def _normalize_filter_sections(filters: object) -> None:
                     entry.setdefault("operator", "is")
         misplaced = [
             name for name, entry in section.items()
-            if name != "values" and isinstance(entry, dict) and "operator" in entry and "type" in entry
+            if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
         ]
         if misplaced:
             values = section["values"] = section.get("values") or {}

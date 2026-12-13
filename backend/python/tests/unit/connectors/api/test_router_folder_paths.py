@@ -73,9 +73,14 @@ def test_a_readable_filter_saved_beside_values_is_moved_into_values() -> None:
     }
 
 
-def test_a_filter_beside_values_without_a_type_stays_where_it_was_sent() -> None:
-    # Moved, it would stop a strict loader's sync (no type); left beside values it is ignored, as before.
-    sent = {"sync": {"values": {}, "folder_ids": {"operator": "in", "value": ["123"]}}}
+@pytest.mark.parametrize("entry", [
+    {"operator": "in", "value": ["123"]},  # no type
+    {"type": "list", "operator": "", "value": ["123"]},  # values but no operator
+    {"type": "multiselect", "operator": "no_such_operator", "value": ["123"]},  # an operator the model refuses
+])
+def test_a_filter_beside_values_a_strict_load_refuses_stays_where_it_was_sent(entry: dict) -> None:
+    # Moved, it would stop a strict loader's sync; left beside values it is ignored, as before.
+    sent = {"sync": {"values": {}, "folder_ids": entry}}
     assert _normalized(copy.deepcopy(sent)) == sent
 
 
