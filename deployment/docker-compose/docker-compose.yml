@@ -918,7 +918,8 @@ services:
     # runs; mongod refuses a key readable by anyone but its owner.
     # The key turns authentication on, so it is passed only with a root password: an .env from a release whose
     # MONGO_PASSWORD was empty has no root user and runs without authentication as it did (compatibility,
-    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2).
+    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2). On the hardened
+    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn.
     entrypoint:
       - bash
       - -ec
