@@ -70,7 +70,7 @@ describe('OrgEraser', () => {
       },
       redis: () => ({
         scan: async function* (pattern: string) {
-          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
           for (const k of [...redisKeys]) if (re.test(k)) yield k;
         },
         del: async (key: string) => {
@@ -267,7 +267,7 @@ describe('OrgEraser', () => {
       },
     });
     hooks.redisPatterns = () => ({ exact: [], scan: ['added:o1:*', 'cache:*:list'] });
-    redisKeys = ['added:o1:x', 'ns:harness:spend:{o1:run1}', 'cache:o1:list', 'cache:x:list', 'ns:pc:deleted:{o1}', 'added:o2:x'];
+    redisKeys = ['added:o1:x', 'added:o1:a\nb', 'ns:harness:spend:{o1:run1}', 'cache:o1:list', 'cache:x:list', 'ns:pc:deleted:{o1}', 'added:o2:x'];
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
     // The pass over the org's keys, the pattern without the org, and the zero check.

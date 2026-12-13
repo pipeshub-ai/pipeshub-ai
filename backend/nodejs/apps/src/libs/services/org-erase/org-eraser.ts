@@ -108,6 +108,8 @@ const globMatcher = (pattern: string): RegExp =>
       .split('*')
       .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       .join('.*')}$`,
+    // Redis' `*` matches any byte, newlines included.
+    's',
   );
 
 export class OrgEraser {
