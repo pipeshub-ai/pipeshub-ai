@@ -1424,10 +1424,14 @@ class GraphSkillStore(SkillStore, SkillHistoryReader, SkillCandidateStore):
             fields: dict[str, Any] = dict(_resource_fields(refs))
             if collection == _SKILLS:
                 fields["updatedAtTimestamp"] = _next_updated_at(doc.get("updatedAtTimestamp"))
+            # The generation too: a skill deleted and created again under the key could carry the same token. And, for a
+            # document that named no stored files, that it still names none: a move that stalled past its lease must not
+            # write over another's, whose files the orphan janitor already counts on.
+            expected = {token: doc.get(token), "generation": doc.get("generation")}
+            if doc.get("resourceDocIds") is None:
+                expected["resourceDocIds"] = None
             if await self._graph.update_node_fields_if_match(
-                # The generation too: a skill deleted and created again under the key could carry the same token.
-                key, collection, fields, {token: doc.get(token), "generation": doc.get("generation")},
-                unset=("resources",) if "resources" in doc else (),
+                key, collection, fields, expected, unset=("resources",) if "resources" in doc else (),
             ):
                 return "moved"
             doc = await self._graph.get_document(key, collection, raise_on_error=True)
