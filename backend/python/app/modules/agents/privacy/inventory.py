@@ -113,8 +113,8 @@ MODEL_CALL_SITES: Final[dict[str, Site]] = {
     # The Linear API client's paginator is called `complete`.
     "app/connectors/sources/linear/connector.py": Site(SiteClass.NOT_MODEL, 10, "Linear API pagination"),
     "app/connectors/sources/linear/source_reconciler.py": Site(SiteClass.NOT_MODEL, 1, "Linear API pagination"),
-    # The bundled layout models' completeness check is called `complete`.
-    "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "docling_models.complete: is the model directory whole"),
+    # docling_models.complete(directory, mode) checks that the model files are on disk; it sends nothing anywhere.
+    "app/modules/parsers/pdf/docling_processor.py": Site(SiteClass.NOT_MODEL, 1, "a check that the Docling model files exist"),
 }
 
 
