@@ -129,3 +129,25 @@ async def test_the_bulk_check_saves_what_it_was_sent_so_it_names_the_fix_instead
     assert response.status_code == 400
     assert body["details"]["error_code"] == "endpoint_missing_v1"
     assert server.endpoints == [_BASE, f"{_BASE}/v1"]
+
+
+@pytest.mark.parametrize("model_type", ["imageGeneration", "tts", "stt"])
+@pytest.mark.parametrize("retried_code", [None, "model_not_found"])
+async def test_a_model_checked_by_listing_names_the_models_url(model_type: str, retried_code: str | None) -> None:
+    """Image, speech and transcription models are checked with /models, so that is the URL that answered."""
+    from fastapi.responses import JSONResponse
+
+    failed = JSONResponse(
+        status_code=400, content={"message": "x", "details": {"model": "gemma4", health._V1_ENDPOINT: f"{_BASE}/v1"}},
+    )
+    retried = JSONResponse(status_code=400, content={"message": "y", "details": {"error_code": retried_code}})
+    recheck = None if retried_code is None else AsyncMock(return_value=retried)
+
+    response = await health._with_v1_endpoint(model_type, _config(), failed, recheck)
+
+    message = json.loads(response.body)["message"]
+    assert f"{_BASE}/models" in message
+    if retried_code:
+        assert f"{_BASE}/v1/models" in message
+    assert "/images/" not in message
+    assert "/audio/" not in message

@@ -80,13 +80,13 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
 
   describe('correctedEndpoint', () => {
     it('takes only the sent endpoint with /v1 added', () => {
-      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, BASE)).to.equal(`${BASE}/v1`)
-      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, ` ${BASE}/ `)).to.equal(`${BASE}/v1`)
-      expect(correctedEndpoint({ endpoint: 'https://elsewhere.example/v1' }, BASE)).to.equal(undefined)
-      expect(correctedEndpoint({ endpoint: `${BASE}/v2` }, BASE)).to.equal(undefined)
-      expect(correctedEndpoint({ status: 'healthy' }, BASE)).to.equal(undefined)
-      expect(correctedEndpoint(undefined, BASE)).to.equal(undefined)
-      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, undefined)).to.equal(undefined)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, { endpoint: BASE })).to.equal(`${BASE}/v1`)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, { endpoint: ` ${BASE}/ ` })).to.equal(`${BASE}/v1`)
+      expect(correctedEndpoint({ endpoint: 'https://elsewhere.example/v1' }, { endpoint: BASE })).to.equal(undefined)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v2` }, { endpoint: BASE })).to.equal(undefined)
+      expect(correctedEndpoint({ status: 'healthy' }, { endpoint: BASE })).to.equal(undefined)
+      expect(correctedEndpoint(undefined, { endpoint: BASE })).to.equal(undefined)
+      expect(correctedEndpoint({ endpoint: `${BASE}/v1` }, { endpoint: undefined })).to.equal(undefined)
     })
   })
 
@@ -150,6 +150,31 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
     expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(`${BASE}/v1`)
   })
 
+  it('update: the stored endpoint sent again without its key is saved with /v1, not refused as a move', async () => {
+    const store = memoryStore(stored(BASE))
+
+    const { res, next } = await update(store, { model: 'gemma4', endpoint: BASE })
+
+    expect(next.called, String(next.firstCall?.args[0])).to.equal(false)
+    expect(res.statusCode).to.equal(200)
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal(`${BASE}/v1`)
+    expect(store.snapshot().llm?.[0]?.configuration.apiKey).to.equal('k-stored')
+  })
+
+  it('update: a model moved by another save during the check is still refused', async () => {
+    const store = memoryStore(stored(BASE))
+    execute.callsFake(async () => {
+      const moved = stored('https://other.example.com/v1')
+      await store.compareAndSet('', await store.get(), `encrypted:${JSON.stringify(moved)}`)
+      return answer as any
+    })
+
+    const { res } = await update(store, { model: 'gemma4', endpoint: BASE })
+
+    expect(res.statusCode).to.equal(409)
+    expect(store.snapshot().llm?.[0]?.configuration.endpoint).to.equal('https://other.example.com/v1')
+  })
+
   it('update: an edit that leaves the endpoint out keeps the stored one and asks for no correction', async () => {
     const store = memoryStore(stored(BASE))
 
@@ -160,9 +185,11 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
   })
 
   const batch = async (store: ReturnType<typeof memoryStore>, connectionId?: string) => {
+    const events: string[] = []
     const res: any = {
       headersSent: false, writableEnded: false, writableFinished: false,
-      setHeader: () => res, flushHeaders: () => undefined, on: () => res, write: () => true,
+      setHeader: () => res, flushHeaders: () => undefined, on: () => res,
+      write: (chunk: string) => (events.push(String(chunk)), true),
       end: () => ((res.writableEnded = true), (res.writableFinished = true), res),
       status: () => res, json: () => res,
     }
@@ -184,6 +211,7 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
       res,
       () => undefined,
     )
+    return events.join('')
   }
 
   it('batch: a new connection saves every model with the endpoint that worked', async () => {
@@ -194,5 +222,26 @@ describe('AI models: an OpenAI-compatible endpoint missing /v1', () => {
     expect(sentBodies().every((body) => body.correctEndpoint === true)).to.equal(true)
     const endpoints = (store.snapshot().llm ?? []).map((entry) => entry.configuration.endpoint)
     expect(endpoints).to.deep.equal([`${BASE}/v1`, `${BASE}/v1`])
+  })
+
+  it('batch: a model that works only at another endpoint is not saved into the same connection', async () => {
+    // One model answers at the typed endpoint, the other only with /v1 added.
+    execute.callsFake(async function (this: { body: unknown }) {
+      const body = (typeof this.body === 'string' ? JSON.parse(this.body) : this.body) as Record<string, any>
+      return {
+        statusCode: 200,
+        data: body.configuration.model === 'gemma4-mini'
+          ? { status: 'healthy', endpoint: `${BASE}/v1` }
+          : { status: 'healthy' },
+      } as any
+    })
+    const store = memoryStore()
+
+    const sse = await batch(store)
+
+    const saved = store.snapshot().llm ?? []
+    expect(saved).to.have.length(1)
+    expect(sse).to.include('a connection has one endpoint')
+    expect(sse).to.include('Add this model on its own')
   })
 })

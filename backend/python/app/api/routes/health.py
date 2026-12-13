@@ -1146,14 +1146,15 @@ def _config_error(
 
 # Set in a failed check's details when the endpoint answered a bare 404 and lacks /v1; ``_with_v1_endpoint`` removes it.
 _V1_ENDPOINT = "v1_endpoint"
-# What the OpenAI SDK adds to the base URL for each model type's check, to name the URL that was called.
+# What each model type's check requests under an OpenAI-compatible base URL, to name the URL that was called.
+# Image, speech and transcription models are checked by listing the server's models, never by generating.
 _OPERATION_PATHS = {
     "llm": "/chat/completions",
     "decision": "/chat/completions",
     "embedding": "/embeddings",
-    "imageGeneration": "/images/generations",
-    "tts": "/audio/speech",
-    "stt": "/audio/transcriptions",
+    "imageGeneration": "/models",
+    "tts": "/models",
+    "stt": "/models",
 }
 
 

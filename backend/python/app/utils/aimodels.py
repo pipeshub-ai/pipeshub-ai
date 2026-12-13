@@ -2943,8 +2943,10 @@ def _get_generator_model_impl(
     elif provider == LLMProvider.LITELLM_PROXY.value:
         from langchain_openai import ChatOpenAI
         # LiteLLM refuses a temperature these models don't take (Claude 5 only takes 1, Bedrock's GPT none
-        # while reasoning), so leave it out and let the model use its own.
-        omits_temperature = not _anthropic_supports_sampling_params(model_name) or bedrock_is_openai_gpt(model_name)
+        # while reasoning), so leave it out and let the model use its own. GPT's -chat variants don't reason.
+        omits_temperature = not _anthropic_supports_sampling_params(model_name) or (
+            bedrock_is_openai_gpt(model_name) and not _OPENAI_GPT5_CHAT_PATTERN.search(model_name or "")
+        )
         litellm_proxy_kwargs: Dict[str, Any] = dict(
             model=model_name,
             temperature=None if omits_temperature else _default_temperature(

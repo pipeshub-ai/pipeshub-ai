@@ -21,19 +21,24 @@ export interface HealthCheckFlags {
 }
 
 /**
- * The endpoint the AI service found working in place of `sent`: an OpenAI-compatible
- * base URL missing /v1, which it answers with only when asked (`correctEndpoint`).
- * Only `sent` with /v1 added is taken, so a check can never move a model to another host.
+ * The endpoint the AI service found working in place of the one `configuration` sent: an
+ * OpenAI-compatible base URL missing /v1, which it answers with only when asked (`correctEndpoint`).
+ * Only the sent endpoint with /v1 added is taken, so a check can never move a model to another host.
  */
 export function correctedEndpoint(
   data: unknown,
-  sent: unknown,
+  configuration: unknown,
 ): string | undefined {
-  const endpoint = (data as { endpoint?: unknown } | null | undefined)?.endpoint;
+  const endpoint = (data as { endpoint?: unknown } | null | undefined)
+    ?.endpoint;
+  const sent = (configuration as { endpoint?: unknown } | null | undefined)
+    ?.endpoint;
   if (typeof endpoint !== 'string' || typeof sent !== 'string') {
     return undefined;
   }
-  return endpoint === `${sent.trim().replace(/\/+$/, '')}/v1` ? endpoint : undefined;
+  return endpoint === `${sent.trim().replace(/\/+$/, '')}/v1`
+    ? endpoint
+    : undefined;
 }
 
 /**
@@ -71,7 +76,7 @@ export async function healthCheckModel(
     AIServiceResponse | undefined;
   if (response?.statusCode === 200) {
     const endpoint = flags.correctEndpoint
-      ? correctedEndpoint(response.data, configuration.endpoint)
+      ? correctedEndpoint(response.data, configuration)
       : undefined;
     return { ok: true, message: 'healthy', ...(endpoint ? { endpoint } : {}) };
   }

@@ -210,11 +210,10 @@ export function batchAddAIModels(
       );
       const connectionMembers = (
         stored: AIModelsConfig | null,
+        id: string | undefined = requestedConnectionId,
       ): AIModelConfiguration[] =>
         AI_MODEL_TYPES.flatMap((type) =>
-          (stored?.[type] ?? []).filter(
-            (entry) => entry.connectionId === requestedConnectionId,
-          ),
+          (stored?.[type] ?? []).filter((entry) => entry.connectionId === id),
         );
       // A connection shares one key, so a later rotation would send it to this endpoint too.
       const joinsOtherEndpoint = (members: AIModelConfiguration[]): boolean =>
@@ -327,12 +326,29 @@ export function batchAddAIModels(
           return;
         }
         const modelKey = randomUUID();
+        let savedElsewhere: string | undefined;
         const wrote = await repo
           .mutate((aiModels) => {
             // Another save can move or delete the connection during the check.
             if (requestedConnectionId) {
               const members = connectionMembers(aiModels);
               if (members.length === 0 || joinsOtherEndpoint(members)) {
+                throw new AiModelsWriteAborted();
+              }
+            } else {
+              // Models are checked in parallel, so one can pass at the typed endpoint while another
+              // passes only with /v1. A connection shares one endpoint, or rotating its key is refused.
+              const other = connectionMembers(aiModels, connectionId).find(
+                (entry) =>
+                  aiModelDestinationsDiffer(
+                    modelConfiguration,
+                    entry.configuration,
+                    provider,
+                  ),
+              );
+              if (other) {
+                const { endpoint } = other.configuration;
+                savedElsewhere = typeof endpoint === 'string' ? endpoint : '';
                 throw new AiModelsWriteAborted();
               }
             }
@@ -375,11 +391,17 @@ export function batchAddAIModels(
             },
           );
         if (!wrote) {
+          const answeredAt =
+            typeof modelConfiguration.endpoint === 'string'
+              ? modelConfiguration.endpoint
+              : '';
           writeSse(res, 'progress', {
             model: model.model,
             status: 'failed',
             message:
-              'The connection changed while this model was being checked. Reload it and try again.',
+              savedElsewhere !== undefined
+                ? `This model answers at ${answeredAt}, but the other models of this connection were saved with ${savedElsewhere}, and a connection has one endpoint. Add this model on its own with the endpoint ${answeredAt}.`
+                : 'The connection changed while this model was being checked. Reload it and try again.',
           });
           return;
         }

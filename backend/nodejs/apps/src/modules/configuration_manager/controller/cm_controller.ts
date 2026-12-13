@@ -3993,10 +3993,7 @@ export const addAIModelProvider =
       }
 
       // The check passed only with /v1 added to the endpoint: save the one that works.
-      const endpoint = correctedEndpoint(aiResponseData.data, configuration.endpoint);
-      if (endpoint) {
-        configuration.endpoint = endpoint;
-      }
+      const endpoint = correctedEndpoint(aiResponseData.data, configuration);
 
       const modelFriendlyName = configuration.modelFriendlyName;
       let modelKey = '';
@@ -4014,7 +4011,7 @@ export const addAIModelProvider =
 
         const newConfig = {
           provider,
-          configuration,
+          configuration: endpoint ? { ...configuration, endpoint } : configuration,
           modelKey,
           isMultimodal,
           isDefault,
@@ -4294,6 +4291,7 @@ export const updateAIModelProvider =
           contextLength: contextLength as number | null | undefined,
         });
 
+      let correctedTo: string | undefined;
       if (!rateLimitOnly) {
         const aiCommandOptions: AICommandOptions = {
           uri: `${appConfig.aiBackend}/api/v1/health-check/${encodeURIComponent(targetModelType)}`,
@@ -4334,12 +4332,10 @@ export const updateAIModelProvider =
           });
           return;
         }
-        // The check passed only with /v1 added: save that endpoint. `incoming` is this object,
-        // so the destination checks in the write below compare the endpoint that is saved.
-        const endpoint = correctedEndpoint(aiResponseData.data, configuration.endpoint);
-        if (endpoint) {
-          configuration.endpoint = endpoint;
-        }
+        // The check passed only with /v1 added: save that endpoint. Kept apart from `incoming`, so the
+        // destination checks in the write below still compare what was sent: the correction is that
+        // endpoint with /v1, not a move, and reading it as one refused a resent endpoint with 409.
+        correctedTo = correctedEndpoint(aiResponseData.data, configuration);
       }
 
       // Taking the default off the model that embeds hands embedding to
@@ -4424,7 +4420,7 @@ export const updateAIModelProvider =
           forwardingCredentialsCleared =
             moved && hasForwardingCredentials(latestSaved);
           current.model.configuration = mergeAiModelCredentials(
-            configuration,
+            correctedTo ? { ...configuration, endpoint: correctedTo } : configuration,
             moved ? withoutForwardingCredentials(latestSaved) : latestSaved,
           );
           current.model.isMultimodal = isMultimodal;
