@@ -35,6 +35,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.connectors.core.base.sync_point.sync_point import (
@@ -186,6 +187,14 @@ class _Pacer:
 
 
 _PACERS: dict[tuple[str, str], _Pacer] = {}
+
+
+def _is_gitlab_com(base: str) -> bool:
+    """Whether ``base`` is gitlab.com itself: by host, so ``gitlab.company.com`` is not. A trailing dot is the same host."""
+    try:
+        return (urlsplit(base).hostname or "").rstrip(".") == "gitlab.com"
+    except ValueError:
+        return False
 
 
 def _ms_to_dt(ms: int) -> datetime:
@@ -434,7 +443,7 @@ class DeletedWorkItems:
         c = self.c
         account = getattr(c, "_token_account_id", None) or f"connector:{c.connector_id}"
         base = str(getattr(c, "_gitlab_base_url", "") or "")
-        gap = DELETION_PACE_GITLAB_COM_S if "://gitlab.com" in base else DELETION_PACE_OTHER_S
+        gap = DELETION_PACE_GITLAB_COM_S if _is_gitlab_com(base) else DELETION_PACE_OTHER_S
         pacer = _PACERS.setdefault((base, str(account)), _Pacer())
         now = self.clock.monotonic()
         slot = max(now, pacer.next_at)
