@@ -1558,8 +1558,10 @@ class ArangoHTTPClient:
                 self.logger.info(f"Schema for '{name}' is already in place, not rewritten")
                 return True
         except TimeoutError:
-            self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
-            return False
+            if deadline is not None:
+                self.logger.warning("db.schema.read_timed_out", extra={"collection": name, "timeout_s": timeout})
+                return False
+            # no caller deadline: a read the session timed out is unreadable now, as below
         except Exception:
             pass  # unreadable now: write it, as before
 

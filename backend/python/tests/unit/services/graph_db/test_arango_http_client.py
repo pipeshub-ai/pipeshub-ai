@@ -1930,3 +1930,13 @@ class TestUpdateCollectionSchemaSkipsUnchanged:
         with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
             assert await client.update_collection_schema("col", schema=dict(self.RULE), timeout=1.0) is False
         session.put.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_times_out_with_no_caller_timeout_still_writes(self, client) -> None:
+        # Without a caller's deadline, a read the session timed out is an unreadable schema, as any other failed read.
+        session = MagicMock()
+        session.get.side_effect = TimeoutError()
+        session.put.return_value = MockResponse(200)
+        with patch.object(client, "_get_session", new_callable=AsyncMock, return_value=session):
+            assert await client.update_collection_schema("col", schema=dict(self.RULE)) is True
+        session.put.assert_called_once()
