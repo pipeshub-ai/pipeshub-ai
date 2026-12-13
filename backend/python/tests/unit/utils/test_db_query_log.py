@@ -201,6 +201,31 @@ class TestSlow:
         assert fields["threshold_ms"] == 500 and fields["duration_ms"] == 500 and "error_class" not in fields
         assert fields["caller"] == "test_db_query_log.provider_method" and record.lineno == PROVIDER_LINE
 
+    def test_a_slow_call_says_how_long_the_server_itself_took(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        """900 ms of which the server spent 2 was a wait for a pooled connection or the event loop, not a heavy statement."""
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+
+        async def behaviour() -> str:
+            # in another task, as bounded_read runs the client: its context is a copy, the holder is shared
+            async def report_in_child() -> None:
+                dql.note_server_ms(2)
+
+            await asyncio.create_task(report_in_child())
+            dql.note_server_ms(1)
+            return "rows"
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, behaviour)))
+        (record,) = records
+        assert log_record_fields(record)["server_ms"] == 3 and log_record_fields(record)["duration_ms"] == 900
+
+    def test_a_call_that_reported_no_server_time_has_no_server_ms(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(provider_method(fake.FakeClient(logger, _behaviour())))
+        assert "server_ms" not in log_record_fields(records[0])
+
     def test_off(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
         monkeypatch.setenv("DB_SLOW_QUERY_MS", "0")
@@ -266,3 +291,22 @@ def test_caller_origin_falls_back_to_the_inherited_one() -> None:
         assert _origin_of_my_caller(("",)) is inherited  # every frame skipped: the inherited origin
     finally:
         dql.CALLER_FRAME.reset(token)
+
+
+_FORWARDING = """
+def execute_query(skip):
+    return _origin_of_my_caller(skip)
+
+def provider(skip):
+    return execute_query(skip)
+"""
+
+
+@pytest.mark.parametrize(("module", "named"), [
+    ("app.services.graph_db.neo4j.fake_provider", "provider"),  # a graph provider's forwarder: named after its caller
+    ("app.connectors.sources.fake.connector", "execute_query"),  # the same name elsewhere is a caller of its own
+])
+def test_a_forwarder_is_walked_through_only_in_a_graph_provider(module: str, named: str) -> None:
+    scope: dict[str, object] = {"__name__": module, "_origin_of_my_caller": _origin_of_my_caller}
+    exec(compile(_FORWARDING, f"<{module}>", "exec"), scope)  # frames whose module is ``module``
+    assert scope["provider"](("tests.unit.utils.no_such_module",)).f_code.co_name == named

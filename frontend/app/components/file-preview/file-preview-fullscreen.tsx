@@ -213,9 +213,9 @@ export function FilePreviewFullscreen({
           )}
         </Flex>
 
-        <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
+        <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
@@ -224,7 +224,7 @@ export function FilePreviewFullscreen({
             <IconButton
               variant="ghost"
               color="gray"
-              size="1"
+              size="2"
               onClick={() =>
                 downloadPreviewFile({
                   name: file.name,
@@ -234,32 +234,35 @@ export function FilePreviewFullscreen({
                 })
               }
               className={headerButtonClass}
+              style={{ margin: 0 }}
               title={t('action.download')}
             >
-              <MaterialIcon name="download" size={ICON_SIZES.HEADER} />
+              <MaterialIcon name="download" size={ICON_SIZES.FILE_ICON_SMALL} />
             </IconButton>
           )}
           {onExitFullscreen && (
             <IconButton
               variant="ghost"
               color="gray"
-              size="1"
+              size="2"
               onClick={onExitFullscreen}
               className={headerButtonClass}
+              style={{ margin: 0 }}
               title={t('recordView.exitFullscreen')}
             >
-              <MaterialIcon name="close_fullscreen" size={ICON_SIZES.HEADER} />
+              <MaterialIcon name="close_fullscreen" size={ICON_SIZES.FILE_ICON_SMALL} />
             </IconButton>
           )}
           <IconButton
             variant="ghost"
             color="gray"
-            size="1"
+            size="2"
             onClick={onClose}
             className={headerButtonClass}
+              style={{ margin: 0 }}
             title={t('common.close')}
           >
-            <MaterialIcon name="close" size={ICON_SIZES.HEADER} />
+            <MaterialIcon name="close" size={ICON_SIZES.FILE_ICON_SMALL} />
           </IconButton>
         </Flex>
       </Flex>

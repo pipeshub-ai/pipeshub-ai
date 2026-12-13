@@ -15,7 +15,7 @@ parse and return what the unit fakes assume:
 
 Needs the graph services, and skips each one whose variable is unset:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it        # or arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_record_label_scope_real_backends.py -m integration
@@ -40,6 +40,11 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     execute_search_entities,
 )
 from app.agents.actions.knowledge_graph.ops.search import resolve_entity_filter_groups
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.models.blocks import SemanticMetadata
 from app.modules.entity_resolution.keys import taxonomy_node_key
@@ -460,6 +465,7 @@ class TestLabelsShownToAUserComeOnlyFromRecordsTheyCanOpen:
         state = {
             "org_id": env.org_id, "user_id": env.user_id, "graph_provider": env.graph,
             "entity_vector_store": store, "apps": [env.connector_id],
+            KNOWLEDGE_GRAPH_POLICY_STATE_KEY: KnowledgeGraphPolicy(mode=KnowledgeGraphMode.TAXONOMY),
         }
         ok, text = await execute_search_entities(state, "launch programme")
         assert ok, text

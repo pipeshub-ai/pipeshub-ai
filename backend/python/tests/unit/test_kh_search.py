@@ -487,6 +487,41 @@ def test_a_previous_page_is_exactly_the_page_before_it() -> None:
     assert {call["app_id"] for call in provider.calls} == set(provider.rows_by_connector)
 
 
+@pytest.mark.parametrize("limit", [1, 2, 3])
+def test_a_page_placed_past_rows_in_the_same_read_is_the_page_the_cursors_reach(limit: int) -> None:
+    """``skip`` passes over rows before the page in the read of the page itself: the rows, indices, total and both cursors are those of the
+    page a walk by cursor reaches, each connector is read once, and only the page's own rows are named."""
+    provider = FakeProvider({
+        "rg-1": [row(f"a{i}", f"n{i:02d}") for i in range(0, 11, 2)],
+        "rg-2": [row(f"a{i}", f"n{i:02d}") for i in range(1, 11, 2)],
+        "kb-1": [row("a11", "n11")],
+    })
+    walked, page = [], asyncio.run(_search(provider, limit=limit))
+    while True:
+        walked.append(page)
+        if not page.next_cursor:
+            break
+        page = asyncio.run(_search(provider, limit=limit, cursor_token=page.next_cursor))
+    for n, expected in enumerate(walked):
+        provider.calls.clear()
+        provider.named.clear()
+        placed = asyncio.run(_search(provider, limit=limit, skip=n * limit))
+        assert ids(placed) == ids(expected) and placed.skipped == n * limit
+        assert (placed.start_index, placed.end_index, placed.total) == (expected.start_index, expected.end_index, 12)
+        assert sorted(c["app_id"] for c in provider.calls) == sorted(provider.rows_by_connector) and provider.named == [ids(expected)]
+        following = asyncio.run(_search(provider, limit=limit, cursor_token=placed.next_cursor)) if placed.next_cursor else None
+        assert (ids(following) if following else None) == (ids(walked[n + 1]) if n + 1 < len(walked) else None)
+        assert (placed.prev_cursor is None) is (n == 0)
+        if n:
+            assert ids(asyncio.run(_search(provider, limit=limit, cursor_token=placed.prev_cursor))) == ids(walked[n - 1])
+            alone = asyncio.run(_search(provider, limit=limit, cursor_token=placed.placed_cursor))
+            assert (ids(alone), alone.start_index) == (ids(expected), expected.start_index)
+        else:
+            assert placed.placed_cursor is None
+    past = asyncio.run(_search(provider, limit=limit, skip=12))
+    assert ids(past) == [] and past.skipped == 12 and past.next_cursor is None
+
+
 def test_a_page_ending_where_one_partition_ends_still_has_more() -> None:
     """Two partitions of two, limit 2. The first page empties rg-1
     exactly, which must not be mistaken for the walk being over."""

@@ -122,8 +122,8 @@ class VectorMembershipBackfillLeaderLock:
             await client.ping()
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill skipped this tick; Redis unavailable: %s",
-                e,
+                "Leader lock %s skipped this tick; Redis unavailable: %s",
+                self.key, e,
             )
             await client.aclose()
             return None
@@ -142,8 +142,8 @@ class VectorMembershipBackfillLeaderLock:
             ))
         except Exception as e:
             self.logger.warning(
-                "Vector membership backfill skipped this tick; Redis lock failed: %s",
-                e,
+                "Leader lock %s skipped this tick; Redis lock failed: %s",
+                self.key, e,
             )
             await self.close()
             return False

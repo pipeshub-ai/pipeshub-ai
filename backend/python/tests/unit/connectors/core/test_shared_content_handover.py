@@ -30,6 +30,12 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
 from app.connectors.services.event_service import EventService
 from tests.unit.connectors.services.coordinator_stub import installed_stub
 
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
+
 ORG = "org1"
 CREDENTIALS = "/services/connectors/conn-a/config"
 PREFIX = "/api/v1/document/internal"
@@ -198,6 +204,14 @@ class FakeGraph:
 
     async def get_record_group_by_id(self, record_group_id, **_kw):
         return None
+
+    async def get_records_by_status(self, org_id, connector_id, status, *, limit, after_key=None, visibility=None) -> list:
+        """The connector's records by key, as the delete lists them before its cascade (their conversation text goes)."""
+        keys = sorted(k for k, r in self.records.items() if r["connectorId"] == connector_id and r["orgId"] == org_id)
+        return [SimpleNamespace(id=k) for k in keys if after_key is None or k > after_key][:limit]
+
+    async def get_existing_keys(self, collection, keys, transaction=None) -> set:
+        return {k for k in keys if k in self.records}
 
     async def get_record_path_segments(self, record_id, **_kw):
         return [self.records[record_id]["recordName"]]
@@ -681,7 +695,7 @@ class TestReconciler:
         )
 
         await record_pending_storage_release(config, org_id=ORG, connector_id="conn-a", now_ms=self.NOW - age_ms)
-        key = "/services/storageRelease/pending/conn-a"
+        key = f"/services/storageRelease/pending/{ORG}/conn-a/r"
         config.kv[key] = {**config.kv[key], **fields}
         return key
 

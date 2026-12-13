@@ -95,7 +95,7 @@ export const fenceTuning = {
 
 /**
  * The rule for leaving `draining`. A write that passed the fence earlier can still be on its way to the server, for as long as the
- * client can hold it (wait queue, connect, server selection, once more for a retry). So, before the fence becomes `readonly` or
+ * client can hold it (server selection and the wait queue for each attempt, and the socket timeout before a retry: fenceSendMs). So, before the fence becomes `readonly` or
  * `retired`: it must be `draining`; it has been for fenceCutoverWaitMs(client options), counted from the fence document's `at`; and
  * two polls of `$currentOp`, FENCE_POLL_GAP_MS apart, list no operation carrying the fenced-write tag (and every poll before them
  * that did list one has been waited out). The polling phase logs its progress and ends at the operator's timeout by throwing
@@ -124,7 +124,7 @@ async function enforceDrainDwell(
       : shortened + fenceSendMs(opts);
   if (!Number.isFinite(wait))
     throw new Error(
-      'the MongoDB client has an unbounded wait queue (waitQueueTimeoutMS 0): no time bounds a write that passed the fence; the cutover is refused',
+      'the MongoDB client has an unbounded wait queue (waitQueueTimeoutMS 0), server selection (0) or, with write retries, socket timeout (0), or its options are incomplete: no time bounds a write that passed the fence; the cutover is refused',
     );
   const left = wait - (Date.now() - (d?.at?.getTime() ?? 0));
   if (left > 0) await sleep.ms(left);

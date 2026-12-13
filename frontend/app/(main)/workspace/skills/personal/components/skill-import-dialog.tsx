@@ -8,13 +8,13 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField, FormFieldTextField } from '../../../components';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useSkillsStore } from '../store';
-import { SkillsApi } from '../api';
-import type { ImportPreview, ImportSourceTab } from '../types';
+import { SkillsApi, skillRequestFailure } from '../api';
+import { MAX_SKILL_NAME_LENGTH, SKILL_NAME_RE, type ImportPreview, type ImportSourceTab } from '../types';
 import { SkillFindings } from './skill-findings';
-
-const SKILL_NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const MAX_SKILL_NAME_LENGTH = 64;
+import { formatSize } from '@/lib/utils/formatters';
 
 function isValidSkillName(name: string): boolean {
   return SKILL_NAME_RE.test(name) && name.length <= MAX_SKILL_NAME_LENGTH;
@@ -49,6 +49,13 @@ export function SkillImportDialog() {
     reset();
   }, [closeImportDialog, reset]);
 
+  // A preview belongs to the source it was made from: a changed source must be previewed again before it is saved.
+  const clearPreview = useCallback(() => {
+    setPreview(null);
+    setImportName('');
+    setError(null);
+  }, []);
+
   const handlePreview = useCallback(async () => {
     setError(null);
     setPreviewing(true);
@@ -66,9 +73,9 @@ export function SkillImportDialog() {
       }
       setPreview(result);
       setImportName(result.name);
-    } catch (e: unknown) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      setError(detail || t('workspace.skills.import.previewError'));
+    } catch (error) {
+      // The dialog says why it was refused (an unsupported archive, a blocked package), not only that it was.
+      setError(getUserFacingErrorMessage(error, t('workspace.skills.import.previewError')));
       setPreview(null);
       setImportName('');
     } finally {
@@ -80,18 +87,33 @@ export function SkillImportDialog() {
     if (!preview || finalizing || !isValidSkillName(importName)) return;
     setFinalizing(true);
     try {
-      await SkillsApi.finalizeImport({ ...preview, name: importName });
+      // Saving repeats the preview request: the server fetches the source again and refuses it if it changed since.
+      const save = { digest: preview.digest, name: importName };
+      if (tab === 'npm') await SkillsApi.saveNpmImport(npmCommand.trim(), save);
+      else if (tab === 'url') await SkillsApi.saveUrlImport(url.trim(), save);
+      else if (file) await SkillsApi.saveUploadImport(file, save);
+      else return;
       toast.success(t('workspace.skills.toasts.imported', { name: importName }));
       const list = await SkillsApi.listSkills();
       setSkills(list);
       handleClose();
     } catch (e: unknown) {
-      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(detail || t('workspace.skills.toasts.importError'));
+      const failure = skillRequestFailure(e);
+      const message = getUserFacingErrorMessage(e, t('workspace.skills.toasts.importError'));
+      if (failure.status === 409 && /changed since/i.test(failure.detail ?? '')) {
+        // The source changed since the preview: preview it again before saving.
+        clearPreview();
+        setError(message);
+      } else if (failure.status === 409) {
+        // The name is taken or reserved: the preview stays, so the name can be changed and saved again.
+        setError(message);
+      } else {
+        toastApiFailure(e, t('workspace.skills.toasts.importError'));
+      }
     } finally {
       setFinalizing(false);
     }
-  }, [preview, finalizing, importName, setSkills, handleClose, t]);
+  }, [preview, finalizing, importName, tab, npmCommand, url, file, setSkills, handleClose, clearPreview, t]);
 
   const canPreview =
     (tab === 'npm' && npmCommand.trim().length > 0) ||
@@ -110,9 +132,7 @@ export function SkillImportDialog() {
           value={tab}
           onValueChange={(v) => {
             setTab(v as ImportSourceTab);
-            setPreview(null);
-            setImportName('');
-            setError(null);
+            clearPreview();
           }}
         >
           <Tabs.List style={{ marginTop: 8, marginBottom: 16 }}>
@@ -127,7 +147,10 @@ export function SkillImportDialog() {
                 size="2"
                 placeholder="npm install @acme/pdf-skill  ·  or just: pdf-skill"
                 value={npmCommand}
-                onChange={(e) => setNpmCommand(e.target.value)}
+                onChange={(e) => {
+                  setNpmCommand(e.target.value);
+                  clearPreview();
+                }}
               />
             </FormField>
             <Text size="1" style={{ color: 'var(--gray-11)', marginTop: 4, display: 'block' }}>
@@ -141,7 +164,10 @@ export function SkillImportDialog() {
                 size="2"
                 placeholder="https://example.com/my-skill.zip"
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  clearPreview();
+                }}
               />
             </FormField>
           </Tabs.Content>
@@ -154,7 +180,10 @@ export function SkillImportDialog() {
                   type="file"
                   accept=".zip,.tar,.tar.gz,.tgz"
                   style={{ display: 'none' }}
-                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    setFile(e.target.files?.[0] ?? null);
+                    clearPreview();
+                  }}
                 />
                 <Button variant="outline" color="gray" size="2" onClick={() => fileInputRef.current?.click()} style={{ cursor: 'pointer', justifyContent: 'flex-start' }}>
                   <MaterialIcon name="upload_file" size={16} color="var(--slate-11)" />
@@ -183,7 +212,10 @@ export function SkillImportDialog() {
           <ImportPreviewCard
             preview={preview}
             importName={importName}
-            onImportNameChange={setImportName}
+            onImportNameChange={(name) => {
+              setImportName(name);
+              setError(null);
+            }}
             onDiscard={() => {
               setPreview(null);
               setImportName('');
@@ -224,7 +256,9 @@ function ImportPreviewCard({
   onDiscard: () => void;
 }) {
   const { t } = useTranslation();
-  const resourceCount = Object.keys(asRecord(preview.resources)).length;
+  // Every file with its size; a server that lists no `files` names only the text ones.
+  const files: { path: string; size: number | null }[] =
+    preview.files ?? Object.keys(asRecord(preview.resources)).map((path) => ({ path, size: null }));
   const nameError = importName.length > 0 && !isValidSkillName(importName)
     ? t('workspace.skills.import.nameInvalid')
     : undefined;
@@ -264,8 +298,28 @@ function ImportPreviewCard({
 
       <Text size="1" style={{ color: 'var(--gray-11)' }}>{preview.description}</Text>
       <Text size="1" style={{ color: 'var(--gray-11)' }}>
-        {t('workspace.skills.import.source', { source: preview.sourceLabel })} · {t('workspace.skills.import.resourceCount', { count: resourceCount })}
+        {t('workspace.skills.import.source', { source: preview.sourceLabel })} · {t('workspace.skills.import.resourceCount', { count: files.length })}
       </Text>
+      {files.length > 0 && (
+        <Flex
+          direction="column"
+          gap="1"
+          role="list"
+          aria-label={t('workspace.skills.import.filesLabel')}
+          style={{ maxHeight: 160, overflowY: 'auto' }}
+        >
+          {files.map((f) => (
+            <Flex key={f.path} role="listitem" align="center" justify="between" gap="2">
+              <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{f.path}</Text>
+              {f.size !== null && (
+                <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+                  {f.size === 0 ? '0 B' : formatSize(f.size)}
+                </Text>
+              )}
+            </Flex>
+          ))}
+        </Flex>
+      )}
 
       {preview.skippedBinaryResources.length > 0 && (
         <Text size="1" style={{ color: 'var(--amber-a11)' }}>

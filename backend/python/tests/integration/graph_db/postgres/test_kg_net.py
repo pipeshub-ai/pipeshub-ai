@@ -7,6 +7,7 @@ import contextlib
 import logging
 import os
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -15,12 +16,20 @@ import pytest
 
 from app.core.db import DbConfig, KernelDB
 from app.services.graph_db.postgres.kg import backfill as bf
-from app.services.graph_db.postgres.kg import bootstrap, counts, drainer, net, restamp
+from app.services.graph_db.postgres.kg import (
+    bootstrap,
+    counts,
+    drainer,
+    model,
+    net,
+    restamp,
+)
 from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg import verify as verify_mod
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kg.worker import KgWorker
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from app.services.permissions import classes
 from tests.support import plan_gate
 
 from .pg_support import new_org
@@ -555,6 +564,26 @@ async def test_a_demotion_the_worker_cannot_hear_is_still_found_in_the_change_lo
     assert await _mode(p, org) == "legacy" and await _marks(org) == 0           # demoted from the request row, which is gone
 
 
+async def test_a_difference_seen_where_writes_are_refused_still_reaches_the_worker_and_nothing_else_is_written(pg_db) -> None:
+    from app.core.db import WritesRefused
+    from app.core.db.uow import reads_only
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    net._ASKED.clear()
+    with reads_only():                                                          # as in the Knowledge Hub read service (refuse_writes), with a role that could write kg
+        await net.demote(pg_db, org, ["drv"], source="sample", why="seeded")
+        with pytest.raises(WritesRefused):                                      # every other write stays refused, kg's own included
+            await bf.demote(pg_db, org, "drv")
+    assert await _mode(p, org) == "enforce" and await _marks(org) == 1         # not demoted here; the request row is durable
+    assert (org, "drv") in net.DISTRUSTED                                      # and this process already answers from the walk
+
+    async def orgs() -> list[str]:
+        return [org]
+    await KgWorker(pg_db, orgs, dsn=None, poll_s=0.2).run_once()
+    assert await _mode(p, org) == "legacy" and await _marks(org) == 0
+    await net.shutdown()
+
+
 async def test_the_request_is_sent_once_a_hold_window_and_again_until_the_mode_changes(pg_db, query_db, monkeypatch) -> None:
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
@@ -606,6 +635,7 @@ async def test_the_samples_draw_their_ids_from_the_nodes_kg_decided(pg_db, every
     assert got and set(got[0]) <= set(IDS) and not any(i.startswith("nothing") for i in got[0])      # the 40 unknown ids are the walk's and are not repeated
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_statements_of_the_chunked_verify_are_index_ranges(pg_db) -> None:
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org)
@@ -632,6 +662,7 @@ async def test_the_statements_of_the_chunked_verify_are_index_ranges(pg_db) -> N
         assert "Index Scan using scope_members" in plans["grants"] or "Index Only Scan using scope_members" in plans["grants"], plans["grants"]
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_the_verify_checks_seek_every_key_on_an_org_the_statistics_do_not_know(pg_db) -> None:
     """The statistics know two orgs of 10,000 records and links each and not this one (its first load into kg, before the maintenance worker's ANALYZE),
     so the planner puts it at a row. Each check of verify_app reads the connector's records once and every other row by its key: written as joins,
@@ -894,9 +925,10 @@ async def test_a_scan_begins_only_after_a_unit_that_has_counted_has_committed(pg
     assert states[(org, "drv")].mark == net.locks.written(org, "drv")           # taken once the unit had committed
 
 
-async def test_a_scan_that_cannot_get_the_lock_in_time_leaves_no_state_and_tries_again_later(pg_db, no_jitter) -> None:
+async def test_a_scan_that_cannot_get_the_lock_in_time_leaves_no_state_and_tries_again_later(pg_db, no_jitter, monkeypatch, caplog) -> None:
     p, org = prov(pg_db), new_org()
     await _enforce(p, pg_db, org, extra=10)
+    monkeypatch.setattr(net, "BEGIN_WAIT_S", 1.0)
     states: dict = {}
     held, release = asyncio.Event(), asyncio.Event()
 
@@ -904,13 +936,40 @@ async def test_a_scan_that_cannot_get_the_lock_in_time_leaves_no_state_and_tries
         await net.locks.lock_apps(tx, org, {"drv"}, org_wide=False)
         held.set()
         await release.wait()
+
+    caplog.set_level(logging.DEBUG)
     with ctx(org):
         writer = asyncio.create_task(pg_db.run(unit, write=True))
         try:
             await held.wait()
-            await net.verify_due(pg_db, org, states)                                   # waits for the lock for as long as a unit may (the connectors service: 5 s), then gives up
+            await net.verify_due(pg_db, org, states)                                   # tries for the lock while the projection keeps it, then gives up
             st = states[(org, "drv")]
             assert st.cursor is None and st.due > time.monotonic()                      # no scan state survives: it starts again at its next turn
         finally:
             release.set()
             await writer
+    assert not [r for r in caplog.records if "db.query.failed" in r.getMessage() or "55P03" in r.getMessage()]   # a busy lock is not a failed query
+
+
+async def test_the_projection_and_the_verify_compute_off_the_event_loop(pg_db, no_jitter, monkeypatch) -> None:
+    """A page's derivation and its stamps' compilation are seconds of Python on a large connector: on the connectors service's loop they held every request and sync."""
+    p, org = prov(pg_db), new_org()
+    seen: list[tuple[str, str]] = []
+    real_derive, real_compile = model.derive, classes.Compiler.compile
+
+    def derive(*a: object, **k: object) -> object:
+        seen.append(("derive", threading.current_thread().name))
+        return real_derive(*a, **k)
+
+    def compile_(self: classes.Compiler, *a: object, **k: object) -> object:
+        seen.append(("compile", threading.current_thread().name))
+        return real_compile(self, *a, **k)
+    monkeypatch.setattr(model, "derive", derive)
+    monkeypatch.setattr(classes.Compiler, "compile", compile_)
+    await _enforce(p, pg_db, org, extra=10)                                    # the bootstrap projects, stamps and verifies the connector
+    with ctx(org):
+        await p.batch_upsert_nodes([{"_key": "r1", "recordName": "changed"}], "records")
+    await drainer.drain_org(pg_db, org)                                        # the drain projects and stamps the change
+    await net.verify_due(pg_db, org, {})                                       # the periodic verify derives its pages
+    assert {t for _, t in seen if not t.startswith("kg-cpu")} == set(), seen
+    assert {what for what, _ in seen} == {"derive", "compile"}

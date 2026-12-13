@@ -202,8 +202,10 @@ class LumosClient(IClient):
                 client = LumosRESTClientViaApiKey(api_key)
 
             elif auth_type == "API_TOKEN":
+                # The saved toolset record keeps the user's credentials under "auth".
                 token = (
-                    toolset_config.get("api_token", "")
+                    (toolset_config.get("auth") or {}).get("apiToken", "")
+                    or toolset_config.get("api_token", "")
                     or toolset_config.get("apiToken", "")
                 )
                 if not token:

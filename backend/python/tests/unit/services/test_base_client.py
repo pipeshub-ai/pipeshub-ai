@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -21,6 +23,10 @@ from app.services.base_client import (
     ServiceCallError,
     ServiceUnavailableError,
 )
+from tests.support.log_capture import assert_not_logged, failure_line
+
+SEED = "seed-7f3a91"  # stands in for a URL or a header value an httpx error can quote
+_RealAsyncClient = httpx.AsyncClient
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -358,6 +364,90 @@ async def test_health_check_returns_false_for_connection_error() -> None:
     assert result is False
 
 
+@pytest.mark.asyncio
+async def test_a_refused_health_check_is_a_warning_without_text(caplog: pytest.LogCaptureFixture) -> None:
+    """The breaker's recovery probe for every subclass that keeps it (Docling, parsing, extraction)."""
+    client = _ConcreteClient()
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused {SEED}", request=request)
+
+    transport = httpx.MockTransport(refuse)
+    caplog.set_level(logging.DEBUG)
+    with patch("httpx.AsyncClient", lambda **k: _RealAsyncClient(transport=transport, **k)):
+        assert await client.health_check() is False
+
+    fields = failure_line(caplog.records, "service.health_check_failed", "unavailable", logging.WARNING, SEED,
+                          handler="health_check")
+    assert fields["upstream"] == "FakeService"
+
+
+# ---------------------------------------------------------------------------
+# A request error the client does not retry
+# ---------------------------------------------------------------------------
+
+def _raising_client(exc: httpx.RequestError) -> httpx.AsyncClient:
+    def handler(request: httpx.Request) -> httpx.Response:
+        exc.request = request
+        raise exc
+
+    return _RealAsyncClient(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exc", "level", "error_class"),
+    [
+        (httpx.ReadError(f"connection reset {SEED}"), logging.WARNING, "unavailable"),
+        (httpx.RemoteProtocolError(f"peer closed connection {SEED}"), logging.WARNING, "unavailable"),
+        (httpx.UnsupportedProtocol(f"no scheme in {SEED}"), logging.ERROR, "internal"),
+        (httpx.LocalProtocolError(f"illegal header value {SEED}"), logging.ERROR, "internal"),
+        (httpx.DecodingError(f"bad gzip {SEED}"), logging.ERROR, "internal"),
+        (httpx.CloseError(f"close failed {SEED}"), logging.ERROR, "internal"),
+        (httpx.ProxyError(f"proxy refused {SEED}"), logging.ERROR, "internal"),
+    ],
+    ids=lambda v: type(v).__name__ if isinstance(v, Exception) else None,
+)
+async def test_a_request_error_that_is_not_retried_is_one_line_without_text(
+    exc: httpx.RequestError, level: int, error_class: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A connection dropped mid-answer is the service's outage (WARNING); the rest are our bugs (ERROR)."""
+    client = _ConcreteClient(max_retries=3, retry_delay=0.0)
+    client._make_client = lambda: _raising_client(exc)  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(ServiceCallError):
+        await client._post_json("/test", {})
+
+    [line] = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert (line.getMessage(), line.levelno) == ("service.call_failed", level)
+    assert (line.outcome, line.error_class, line.error_type) == ("failure", error_class, type(exc).__name__)
+    assert (line.upstream, line.operation) == ("FakeService", "POST")
+    assert_not_logged(caplog.records, SEED)
+    assert client.circuit_breaker._state == CircuitState.CLOSED
+    assert client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_docling_answer_leaves_the_fallback_line_its_level(caplog: pytest.LogCaptureFixture) -> None:
+    """The base client's line does not mark the error as logged, so the caller's index.parse_fallback stays WARNING."""
+    from app.services.docling.client import DoclingClient, DoclingUnavailableError
+    from app.utils.error_class import log_failure
+
+    client = DoclingClient(service_url="http://docling.test", timeout=5.0, retry_delay=0.0)
+    client._make_client = lambda: _raising_client(httpx.ReadError(f"connection reset {SEED}"))  # type: ignore[method-assign]
+    caplog.set_level(logging.DEBUG)
+
+    with pytest.raises(DoclingUnavailableError) as raised:
+        await client.parse_pdf("doc.pdf", b"%PDF-1.4")
+    # As EventProcessor._dispatch_pdf_binary logs it.
+    log_failure(logging.getLogger("test.events"), "index.parse_fallback", raised.value,
+                level=getattr(raised.value, "log_level", None), include_error_text=False)
+
+    [line] = [r for r in caplog.records if r.getMessage() == "index.parse_fallback"]
+    assert line.levelno == logging.WARNING
+
+
 # ---------------------------------------------------------------------------
 # Service tokens
 # ---------------------------------------------------------------------------
@@ -504,3 +594,136 @@ async def test_an_open_circuit_sent_nothing() -> None:
     with pytest.raises(ServiceUnavailableError) as raised:
         await client._post_json("/test", {})
     assert raised.value.delivered is False
+
+
+# ---------------------------------------------------------------------------
+# A service that is stopping: the marked 503 (resend_when_marked)
+# ---------------------------------------------------------------------------
+
+from app.services.base_client import earlier_attempt_delivered  # noqa: E402
+from tests.support.scripted_http import Script, install, response  # noqa: E402
+
+MARK = "X-Draining"
+
+
+def _marked(retry_after: str | None = "1") -> httpx.Response:
+    headers = {MARK: "1"}
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return response(503, headers)
+
+
+async def _send(client: _ConcreteClient, script: Script, *, mark: str | None = MARK, **kwargs: Any) -> httpx.Response:  # noqa: ANN401
+    if mark is not None:
+        kwargs["resend_when_marked"] = mark
+    with install(client, script):
+        return await client._request_with_retry("POST", "http://fake:9000/x", operation="op", **kwargs)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retry_after", "waited"),
+    [("1", 1.0), (None, 1.0), ("abc", 1.0), ("-3", 1.0), ("30", 5.0), ("0", 0.0)],
+)
+async def test_a_drain_marked_answer_is_sent_again_once_and_not_counted(retry_after: str | None, waited: float) -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    script = Script(_marked(retry_after), response(200, body={"ok": True}))
+    with patch("app.services.base_client.asyncio.sleep", new=AsyncMock()) as sleep:
+        result = await _send(client, script)
+    assert result.status_code == 200
+    assert len(script.requests) == 2
+    assert [call.args[0] for call in sleep.await_args_list] == [waited]
+    assert client.circuit_breaker._consecutive_failures == 0
+    # The service stopping took nothing: the re-sent request's answer does not say an earlier attempt was delivered.
+    assert earlier_attempt_delivered(result) is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_drain_in_one_call_raises_drained() -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    script = Script(_marked("0"), _marked("0"))
+    with patch("app.services.base_client.asyncio.sleep", new=AsyncMock()):
+        with pytest.raises(ServiceUnavailableError) as raised:
+            await _send(client, script)
+    assert len(script.requests) == 2
+    assert raised.value.drained is True and raised.value.delivered is False
+    assert raised.value.__cause__ is None
+    assert client.circuit_breaker._consecutive_failures == 0
+    from app.services.base_client import is_drained
+
+    assert is_drained(raised.value)
+
+
+@pytest.mark.asyncio
+async def test_an_unmarked_or_unasked_drain_answer_is_handled_as_before() -> None:
+    """A bare 503, the header with another value, the header on a 200, and a caller that did not opt in."""
+    for outcomes, mark in (
+        ((response(503), response(503)), MARK),
+        ((response(503, {MARK: "0"}), response(503, {MARK: "0"})), MARK),
+        ((_marked("0"), _marked("0")), None),
+    ):
+        client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+        script = Script(*outcomes)
+        with pytest.raises(ServiceCallError) as raised:
+            await _send(client, script, mark=mark)
+        assert len(script.requests) == 2, "every 503 spends a transient attempt"
+        assert getattr(raised.value, "drained", None) is None
+        assert client.circuit_breaker._consecutive_failures == 1
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    result = await _send(client, Script(response(200, {MARK: "1"})))
+    assert result.status_code == 200 and client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_client_error_status_is_never_sent_again() -> None:
+    client = _ConcreteClient(max_retries=3, retry_delay=0.0)
+    script = Script(response(404))
+    result = await _send(client, script, mark=None)
+    assert result.status_code == 404 and len(script.requests) == 1
+    assert client.circuit_breaker._consecutive_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_late_drops_on_one_service_leave_the_breaker_closed() -> None:
+    client = _ConcreteClient(max_retries=2, retry_delay=0.0)
+    for _ in range(6):
+        script = Script(httpx.RemoteProtocolError("Server disconnected without sending a response."))
+        with pytest.raises(ServiceCallError):
+            await _send(client, script, mark=None)
+        assert len(script.requests) == 1
+    assert client.circuit_breaker._state == CircuitState.CLOSED
+    healthy = await _send(client, Script(response(200)), mark=None)
+    assert healthy.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_is_drained_is_a_public_predicate_that_sees_through_wrappers() -> None:
+    from app.exceptions.indexing_exceptions import IndexingError
+    from app.services.base_client import is_drained
+    from app.services.parsing.client import ParsingClientError
+    from app.services.parsing.interface import ParseErrorCode
+
+    drained = ServiceUnavailableError("stopping", drained=True)
+    assert is_drained(drained)
+    for wrapper_type in (IndexingError, lambda text: ParsingClientError(ParseErrorCode.PARSE_FAILED, text)):
+        by_cause = wrapper_type("wrapped")
+        by_cause.__cause__ = drained  # set directly: no context, so only the cause chain can find it
+        assert is_drained(by_cause)
+        by_context = wrapper_type("wrapped")
+        by_context.__context__ = drained
+        assert is_drained(by_context)
+        two_deep = wrapper_type("outer")
+        two_deep.__cause__ = by_cause
+        assert is_drained(two_deep)
+    assert not is_drained(ServiceUnavailableError("down"))
+    assert not is_drained(ServiceUnavailableError("down", drained=False))
+    assert not is_drained(None)
+    assert not is_drained(ValueError("unrelated"))
+    # Error chains can contain cycles: the walk ends.
+    looped = ValueError("loop")
+    looped.__cause__ = looped
+    assert not is_drained(looped)
+    first, second = ValueError("a"), ValueError("b")
+    first.__cause__, second.__context__ = second, first
+    assert not is_drained(first)
+    assert is_drained(ServiceUnavailableError("x", drained=True))

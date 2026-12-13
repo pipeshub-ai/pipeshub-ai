@@ -77,6 +77,7 @@ from app.harness.assembly.loop import (
     model_name,
     run_transports,
 )
+from app.harness.assembly.memory_extraction import memory_extraction_steps
 from app.harness.assembly.model import (
     HelperMeter,
     admitted,
@@ -137,20 +138,36 @@ from app.harness.labels import (
     inherited_fields,
     inherited_grants,
     inherited_label,
+    spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memory_asks import memory_asks
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
 from app.harness.run_gates import pipeshub_verify_ports
 from app.harness.run_policy.resolved import bind_run_tuning
 from app.harness.run_policy.select import RunPolicies
-from app.harness.tool_provenance import platform_rule
+from app.harness.run_usage import NO_RUN_USAGE_SCOPE, RunUsageScope, run_usage
+from app.harness.schedules import (
+    SCHEDULE_CREATE_TOOL,
+    NodeSchedules,
+    schedule_asks,
+    schedule_reader,
+)
+from app.harness.schedules import schedule_tools as schedule_toolset
+from app.harness.tool_provenance import added_rules, platform_rule
 from app.harness.web_addresses import run_addresses
 from app.harness.worker.claimer import RUN_JOB_SOURCE
 from app.harness.write_identity.ports import write_identity_port
 from app.harness.write_identity.settings import use_write_identity
-from app.services.featureflag.platform_settings import bind_pinned_stages
+from app.schedules.arguments import TOOL_IDS
+from app.schedules.toolset import register_schedules_toolset
+from app.services.featureflag.platform_settings import (
+    bind_pinned_stages,
+    is_agent_harness_on,
+    is_scheduled_runs_on,
+)
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
 from app.telemetry.modules.harness_gateway_metrics import READ_CACHE_METRICS
 from app.utils.run_model_scope import hold_run_model_scope
@@ -187,11 +204,15 @@ from harness_core.kernel.durable.effects import UNKNOWN_TOOL, classify_tool_effe
 from harness_core.kernel.task_ledger import TaskLedger
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    FORGET_MEMORY_TOOL,
     MEMORY_SCOPES,
+    RECALL_MEMORIES_TOOL,
     REMEMBER_TOOL,
+    ForgetMemoryTool,
     MemoryContextHost,
     MemoryContextShaper,
     MemoryRecallStep,
+    RecallMemoriesTool,
     RememberTool,
 )
 from harness_core.provenance.ledger import (
@@ -212,7 +233,7 @@ from harness_core.tools.registry import ToolRegistry
 from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 
     from pydantic import JsonValue
 
@@ -234,7 +255,7 @@ if TYPE_CHECKING:
     from harness_core.engines.outcome.loop import LoopSettled
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.journal.ports import LiveSinkPort
-    from harness_core.journal.types import JournalEvent
+    from harness_core.journal.types import JournalEvent, NewEvent
     from harness_core.kernel.durable.context_compiler import ContextHost
     from harness_core.kernel.durable.effects import ToolEffect
     from harness_core.kernel.durable.ports import (
@@ -256,6 +277,9 @@ EnvironmentFactory = Callable[
 # Suggested next questions (UX5) come with the agent harness (CTL-5); tests that script no extra model call
 # turn them off here (tests/conftest.py).
 FOLLOWUP_SUGGESTIONS = True
+# ADR-MEM-02: the lasting facts a person says in passing, proposed after their turn; one more model call, which tests
+# that script none turn off as they turn off the suggestions (tests/conftest.py).
+MEMORY_EXTRACTION = True
 
 
 async def _content_store(claim: NodeClaim) -> PipesHubContentStore:
@@ -322,6 +346,10 @@ class Catalog:
             for name, children in delegates.items()
         )
         return dataclasses.replace(self, tools=self.tools + added, delegates=dict(delegates))
+
+    def offered_names(self) -> list[str]:
+        """The tools the model is offered: every catalog tool but the retired names that stay callable."""
+        return [tool.name for tool in self.tools if not tool.hidden]
 
     def effects(self) -> dict[str, ToolEffect]:
         effects: dict[str, ToolEffect] = {}
@@ -418,15 +446,28 @@ def _provenance_events(ledger: object, run_id: str) -> Sequence[JournalEvent]:
     return provenance.events_of(run_id) if provenance is not None else ()
 
 
+def outcome_feed(fed: object, run_id: str, *, pinned: bool) -> object:
+    """The provenance a run's outcome lists what it gathered from. A run whose host pinned its history never received
+    the session's imported history: its outcome is replayed from its own events without imports
+    (``PipeshubReplay(imports_shown=False)``, as its own-work label is). The session's policy ledger ``fed`` stays as it
+    is, conservative, for the flow rules and classification."""
+    if not pinned:
+        return fed
+    own = ProvenanceLedger(PipeshubReplay(imports_shown=False))
+    own.apply(_provenance_events(fed, run_id))
+    return ProvenanceFeed(own)
+
+
 def cut_short_settle(
-    fed: object, run_id: str, deliverable: Deliverable
+    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False
 ) -> Callable[[RunEnding], LoopSettled | None]:
     """A loop run's settle step (WP-100): its cut-short answer's outcome, from what the session's provenance ledger
     ``fed`` saw it gather and the files it showed the person (R36COVER-FU-5, R50JFIX-1)."""
 
     def settle(ending: RunEnding) -> LoopSettled | None:
+        feed = outcome_feed(fed, run_id, pinned=pinned)
         return loop_settled(
-            ending, run_id, with_sources(_provenance_events(fed, run_id), run_id, fed), deliverable,
+            ending, run_id, with_sources(_provenance_events(feed, run_id), run_id, feed), deliverable,
             saved=presented_names(ending.events, run_id),
         )
 
@@ -660,7 +701,11 @@ class PipesHubRuntimeAssembler:
             _ = bind_summarizer(env.context.tool_state, model, model_id=model_name(run), guard=guard)
             # Sources open MCP sessions and sandboxes; a build that fails after
             # this point would otherwise leave them to the garbage collector.
+            usage: RunUsageScope = NO_RUN_USAGE_SCOPE
             try:
+                # Before the first model call and before the tools load: what the attempt's model spend is recorded
+                # as beyond its ledger account, and whether the run may spend at all (``RunUsagePort``).
+                usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
                 workspace = await self._run_code_workspace(claim, run)
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
@@ -678,186 +723,221 @@ class PipesHubRuntimeAssembler:
                 activity = built.activity
                 content = await container.content_store()
             except BaseException:
-                await close_environment(env.context, log)
+                try:
+                    await close_environment(env.context, log)
+                finally:
+                    await usage.end()
                 raise
 
         async def close() -> None:
-            if activity is not None:
-                await activity.aclose()
-            await tools.items.close()
-            await close_environment(env.context, log)
+            try:
+                if activity is not None:
+                    await activity.aclose()
+                await tools.items.close()
+                await close_environment(env.context, log)
+            finally:
+                await usage.end()
 
+        from app.harness.not_approvable import not_approvable_asks
         from app.harness.tool_rules import ToolRulesPolicy
 
+        # A runtime build() does not return is one the driver can never close: from here to the return, a failure
+        # closes what the attempt acquired and ends its usage scope (once) before it propagates.
         try:
             command = _command_run(run, tools.registry)
-        except BaseException:
-            await close()
-            raise
 
-        # The kernel feeds the ledger the session's stream only when the flow rule or a classification reads it.
-        sessions = SessionSourceLedger(
-            inherited=inherited_label(claim.spec), inherited_fields=inherited_fields(claim.spec)
-        )
-        ledger = (
-            GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
-            if approval.flow_rules or approval.classification.configured
-            else None
-        )
-        # One ranking of records for the conversation's level and for what a tool call reads (WP-55), by the labels
-        # the session's provenance ledger recorded and what the call has retrieved so far (OWD-15).
-        ranking = record_ranking(approval.classification, ledger, env.context.tool_state)
-        conversation = level_source(approval.classification, ledger, run.run_id, record_level=ranking)
-        guard.bind(approval.classification, conversation, ranking)
-        if ledger is not None and approval.classification.configured:
-            # What a child this run asks for inherits beside its label.
-            sessions.bind_label_fields(classification_port().label_fields(approval.classification, conversation))
-        # ADR-RUN-01 D1 x D3: the outcome lists what the run gathered from the session's provenance ledger; a run whose
-        # rules read no ledger is fed one that labels nothing and holds no grants.
-        fed = (
-            ledger
-            if ledger is not None
-            else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
-        )
-        if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
-            built.presenter.use_outcome(
-                lambda: loop_outcome_events(_provenance_events(fed, run.run_id), run.run_id, fed),
-                # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
-                settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query))
-                if claim.journal_accepts(OUTCOME_WORDS)
-                else None,
+            # The kernel feeds the ledger the session's stream only when the flow rule or a classification reads it.
+            sessions = SessionSourceLedger(
+                inherited=inherited_label(claim.spec),
+                inherited_fields=inherited_fields(claim.spec),
+                pinned_run=claim.run_id if spec_pins_history(claim.spec) else None,
             )
-        if ledger is not None and tools.skills is not None and tools.skills.provenance is not None:
-            # A skill this run's model writes carries what the run had read by then; with no ledger, unknown.
-            tools.skills.provenance.bind(ledger)
-        auto_compact = auto_compact_enabled()
-        external_policy = await external_policy_gate().prepare(self._services.config_service(), run.org_id, log)
-        rules = classification_guarded(
-            flow_guarded(
-                ToolRulesPolicy(
-                    layer_ask_answers(
-                        governance, context=env.context, grants=ledger.grants if ledger is not None else None, log=log
+            ledger = (
+                GrantingLedger(sessions, inherited_grants(claim.spec, enabled=tuning.conversation_grants))
+                if approval.flow_rules or approval.classification.configured
+                else None
+            )
+            # One ranking of records for the conversation's level and for what a tool call reads (WP-55), by the labels
+            # the session's provenance ledger recorded and what the call has retrieved so far (OWD-15).
+            ranking = record_ranking(approval.classification, ledger, env.context.tool_state)
+            conversation = level_source(approval.classification, ledger, run.run_id, record_level=ranking)
+            guard.bind(approval.classification, conversation, ranking)
+            if ledger is not None and approval.classification.configured:
+                # What a child this run asks for inherits beside its label.
+                sessions.bind_label_fields(classification_port().label_fields(approval.classification, conversation))
+            # ADR-RUN-01 D1 x D3: the outcome lists what the run gathered from the session's provenance ledger; a run whose
+            # rules read no ledger is fed one that labels nothing and holds no grants.
+            fed = (
+                ledger
+                if ledger is not None
+                else ProvenanceFeed(ProvenanceLedger(PipeshubReplay())) if claim.journal_accepts(OUTCOME_LEDGER) else None
+            )
+            if fed is not None and claim.journal_accepts(OUTCOME_LEDGER):
+                pinned = run.history_pinned
+
+                def outcome() -> list[NewEvent]:
+                    feed = outcome_feed(fed, run.run_id, pinned=pinned)
+                    return loop_outcome_events(_provenance_events(feed, run.run_id), run.run_id, feed)
+
+                built.presenter.use_outcome(
+                    outcome,
+                    # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
+                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned)
+                    if claim.journal_accepts(OUTCOME_WORDS)
+                    else None,
+                )
+            if ledger is not None and tools.skills is not None and tools.skills.provenance is not None:
+                # A skill this run's model writes carries what the run had read by then; with no ledger, unknown.
+                tools.skills.provenance.bind(ledger)
+            auto_compact = auto_compact_enabled()
+            external_policy = await external_policy_gate().prepare(self._services.config_service(), run.org_id, log)
+            rules = classification_guarded(
+                flow_guarded(
+                    ToolRulesPolicy(
+                        layer_ask_answers(
+                            governance, context=env.context, grants=ledger.grants if ledger is not None else None, log=log
+                        ),
+                        env.context, tools.registry,
+                        grants=ledger.grants if ledger is not None else None, destination=pipeshub_destination,
                     ),
-                    env.context, tools.registry,
-                    grants=ledger.grants if ledger is not None else None, destination=pipeshub_destination,
+                    rules=approval.flow_rules,
+                    ledger=ledger,
+                    run_id=run.run_id,
+                    log=log,
+                    destination=pipeshub_destination,
+                    grants=ledger.grants if ledger is not None else None,
+                    addresses=run_addresses(env.context.tool_state, run, sessions),
                 ),
-                rules=approval.flow_rules,
+                approval.classification,
                 ledger=ledger,
                 run_id=run.run_id,
                 log=log,
-                destination=pipeshub_destination,
-                grants=ledger.grants if ledger is not None else None,
-                addresses=run_addresses(env.context.tool_state, run, sessions),
-            ),
-            approval.classification,
-            ledger=ledger,
-            run_id=run.run_id,
-            log=log,
-        )
-        # Whether the run's knowledge reads may go ahead (an edition's gate; this build's lets all through).
-        rules = (
-            knowledge_access_gate()
-            .gate(rules, route=getattr(claim, "attempt_route", None), claim=claim, log=log)
-            .policy
-        )
-        return AssembledRuntime(
-            model=model_port,
-            model_policy=model_policy,
-            tools=built.port,
-            content=content,
-            bindings=durable,
-            # An outside policy outermost, asked after every rule under it.
-            approval=external_policy_gate().guard(
+            )
+            # Whether the run's knowledge reads may go ahead (an edition's gate; this build's lets all through).
+            rules = (
+                knowledge_access_gate()
+                .gate(rules, route=getattr(claim, "attempt_route", None), claim=claim, log=log)
+                .policy
+            )
+            rules = schedule_asks(
+                rules, offered=tools.registry.has(SCHEDULE_CREATE_TOOL), read=schedule_reader(tools.registry),
+            )
+            rules = memory_asks(
                 rules,
-                external_policy,
-                org_id=run.org_id,
-                run_id=run.run_id,
-                log=log,
-                dry_run=dry_run(claim.spec),
-            ),
-            ledger=fed,
-            connect=built.catalog.connect_gate(),
-            # What the conversation holds, as the port records it on the run for the journal that names its feature.
-            level_events=classification_port().level_events(
-                approval.classification,
-                level_source(approval.classification, ledger, run.run_id, record_level=ranking),
-                claim.journal_accepts,
+                tool_id=FORGET_MEMORY_TOOL_ID,
+                source=memory.source if memory is not None and tools.registry.has(FORGET_MEMORY_TOOL) else None,
             )
-            if ledger is not None and approval.classification.configured
-            else None,
-            capability_check=_Observation(built.catalog, tools.sources),
-            prepare_calls=first_use_preparer(tools.sources, tools.registry),
-            mcp_pins=first_use_pins(tools.sources),
-            presenter=built.presenter,
-            # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
-            pre_run=() if command else built.pre_run,
-            post_run=() if command else built.post_run,
-            after_run=() if command else built.after_run,
-            pre_run_gate=None if command else ClarificationGate(),
-            shaper=_viewed(
-                MemoryContextShaper(built.shaper) if memory is not None and memory.recalled else built.shaper,
-                tools.workspace,
-            ),
-            review=None if command else PipesHubResponseReview(built.shaper, built.hooks, log),
-            # G-05: what the run's verify gate may look at; only a run whose spec pins one is checked.
-            verify=pipeshub_verify_ports(
-                context=env.context,
-                workspace=tools.workspace,
+            return AssembledRuntime(
+                model=model_port,
+                model_policy=model_policy,
                 tools=built.port,
-                has_run_code=tools.registry.has("run_code"),
-                ctx=ToolContext(
-                    run.run_id, run.org_id, "verify", claim.attempt_id, f"{run.org_id}:{run.run_id}:verify"
+                content=content,
+                bindings=durable,
+                # An outside policy outermost among the rules, asked after every rule under it; around it, what the
+                # card says of a call the host's own checks refuse however it is answered (8f).
+                approval=not_approvable_asks(
+                    external_policy_gate().guard(
+                        rules,
+                        external_policy,
+                        org_id=run.org_id,
+                        run_id=run.run_id,
+                        log=log,
+                        dry_run=dry_run(claim.spec),
+                    ),
+                    context=env.context,
+                    registry=tools.registry,
+                    log=log,
                 ),
-            )
-            if verify_gate(claim.spec) is not None
-            else None,
-            restore=_restores(built.citations, lazy_servers(tools.sources)),
-            inputs=PipesHubInputRenderer(
-                env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
-            ),
-            history=LegacyHistory(env, log),
-            audience=run.history_audience,
-            delegation=None
-            if command
-            else with_code_task(
-                built.deep_mode.delegation,
-                offered=offers_code_task(run),
-                remember=RememberTool(memory.source, memory.write_scopes)
-                if memory is not None and memory.write_scopes
+                ledger=fed,
+                connect=built.catalog.connect_gate(),
+                # What the conversation holds, as the port records it on the run for the journal that names its feature.
+                level_events=classification_port().level_events(
+                    approval.classification,
+                    level_source(approval.classification, ledger, run.run_id, record_level=ranking),
+                    claim.journal_accepts,
+                )
+                if ledger is not None and approval.classification.configured
                 else None,
-                citations=_adopting(built.citations, env.context, log),
-                request=hand_off_request(run),
-                deliverable=pinned_deliverable(claim.spec, run.query).name,
-                budget=RunBudget.of_claim(claim),
-                sources=ConnectedSources.of(
-                    tools.registry, (t.name for t in built.catalog.tools),
-                    essential=env.context.essential_toolset_names, state=env.context.tool_state,
-                    known=lazy.sources() if (lazy := lazy_servers(tools.sources)) is not None else (),
+                capability_check=_Observation(built.catalog, tools.sources),
+                prepare_calls=first_use_preparer(tools.sources, tools.registry),
+                mcp_pins=first_use_pins(tools.sources),
+                presenter=built.presenter,
+                # A /run asks no model: no goal step, no gate, nothing after the answer (SLASH3 SD9).
+                pre_run=() if command else built.pre_run,
+                post_run=() if command else built.post_run,
+                after_run=() if command else built.after_run,
+                pre_run_gate=None if command else ClarificationGate(),
+                shaper=_viewed(
+                    MemoryContextShaper(built.shaper) if memory is not None and memory.recalled else built.shaper,
+                    tools.workspace,
                 ),
-                log=log,
-                preloaded_skills=built.shaper.preloaded_skills,
-            ),
-            director=command or built.deep_mode.director,
-            child_result=built.deep_mode.child_result,
-            context=build_context_compiler(
-                model,
-                model_name(run),
-                _context_host(built.shaper, memory, tools.workspace),
-            ),
-            # The person's /compact, and the ladder's compact rung, summarise even where requests are not
-            # compiled (SLASH2 C2, LC2FIX-2).
-            compactor=(
-                build_compactor(model, model_name(run), _context_host(built.shaper, memory, tools.workspace))
-                if claim.compact is not None or auto_compact
-                else None
-            ),
-            auto_compact=auto_compact,
-            wrap_up=wrap_up,
-            reconcile_hooks=build_reconcile_hooks(tools.registry, built.effects, log),
-            secrets=env.context,
-            live=lambda inner: _cited_live(inner, env.context, log),
-            close=close,
-        )
+                review=None if command else PipesHubResponseReview(built.shaper, built.hooks, log),
+                # What the run's verify gate may look at; only a run whose spec pins one is checked.
+                verify=pipeshub_verify_ports(
+                    context=env.context,
+                    workspace=tools.workspace,
+                    tools=built.port,
+                    has_run_code=tools.registry.has("run_code"),
+                    ctx=ToolContext(
+                        run.run_id, run.org_id, "verify", claim.attempt_id, f"{run.org_id}:{run.run_id}:verify"
+                    ),
+                )
+                if verify_gate(claim.spec) is not None
+                else None,
+                restore=_restores(built.citations, lazy_servers(tools.sources)),
+                inputs=PipesHubInputRenderer(
+                    env, built.presenter, log, counted=claim.journal_accepts(ATTACHMENT_COUNT)
+                ),
+                history=LegacyHistory(env, log, answers_only=run.history_answers_only),
+                audience=run.history_audience,
+                # A chat others read: earlier turns as their questions and answers' text only (``x.pipeshub.history``).
+                answers_only_history=run.history_answers_only,
+                # The host pinned the earlier turns (``x.pipeshub.history`` ``pinned``): those alone, then the run's own.
+                pinned_history=run.previous_conversations if run.history_pinned else None,
+                delegation=None
+                if command
+                else with_code_task(
+                    built.deep_mode.delegation,
+                    offered=offers_code_task(run),
+                    remember=RememberTool(memory.source, memory.write_scopes)
+                    if memory is not None and memory.write_scopes
+                    else None,
+                    citations=_adopting(built.citations, env.context, log),
+                    request=hand_off_request(run),
+                    deliverable=pinned_deliverable(claim.spec, run.query).name,
+                    budget=RunBudget.of_claim(claim),
+                    sources=ConnectedSources.of(
+                        tools.registry, built.catalog.offered_names(),
+                        essential=env.context.essential_toolset_names, state=env.context.tool_state,
+                        known=lazy.sources() if (lazy := lazy_servers(tools.sources)) is not None else (),
+                    ),
+                    log=log,
+                    preloaded_skills=built.shaper.preloaded_skills,
+                ),
+                director=command or built.deep_mode.director,
+                child_result=built.deep_mode.child_result,
+                context=build_context_compiler(
+                    model,
+                    model_name(run),
+                    _context_host(built.shaper, memory, tools.workspace),
+                ),
+                # The person's /compact, and the ladder's compact rung, summarise even where requests are not
+                # compiled (SLASH2 C2, LC2FIX-2).
+                compactor=(
+                    build_compactor(model, model_name(run), _context_host(built.shaper, memory, tools.workspace))
+                    if claim.compact is not None or auto_compact
+                    else None
+                ),
+                auto_compact=auto_compact,
+                wrap_up=wrap_up,
+                reconcile_hooks=build_reconcile_hooks(tools.registry, built.effects, log),
+                secrets=env.context,
+                live=lambda inner: _cited_live(inner, env.context, log),
+                close=close,
+            )
+        except BaseException:
+            await close()
+            raise
 
     def helper_meter(self, run: RunContext, claim: NodeClaim) -> HelperMeter:
         """How a model a tool's helper builds is made the run's: at the claim's class, on the run's account."""
@@ -997,7 +1077,21 @@ class PipesHubRuntimeAssembler:
             hooks=sandbox.hooks.registry,
             provider=_transport_provider(),
             context_window=env.context.configured_context_window,
+            context=env.context,
         )
+        # ADR-MEM-02: the lasting facts the person said in passing, proposed as their memories before settlement.
+        post_run = [
+            *post_run,
+            *(() if not MEMORY_EXTRACTION else memory_extraction_steps(
+                model.transport,
+                memory.source if memory is not None else None,
+                memory.write_scopes if memory is not None else (),
+                message=run.query,
+                child=claim.spec.run_kind == "child" or run.sub_agent is not None,
+                fired=getattr(claim, "trigger_context", None) is not None,
+                log=log,
+            )),
+        ]
         composed = _compose(
             env, run, registry, transports, sandbox.hooks, tools.catalog, skill_manager, memory, log, tools.workspace
         )
@@ -1127,6 +1221,7 @@ async def load_run_tools(
     log: HarnessLog | None = None,
     check_skills: bool = True,
     plan: bool = True,
+    forget: bool = True,
     lazy_mcp: bool = False,
 ) -> RunTools:
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
@@ -1179,6 +1274,19 @@ async def load_run_tools(
     if remember is not None:
         sourced.append(remember)
         by_source["memory"] = 1
+    recall = recall_memories_tool(memory, registry, env.context.tool_state)
+    if recall is not None:
+        sourced.append(recall)
+        by_source["memory"] = by_source.get("memory", 0) + 1
+    # ADR-MEM-04 D4: an engine passes forget=False; a forget is asked for in chat, of the chat's own model.
+    forgetting = forget_memory_tool(memory, registry, run, claim) if forget else None
+    if forgetting is not None:
+        sourced.append(forgetting)
+        by_source["memory"] = by_source.get("memory", 0) + 1
+    scheduling = await schedule_tools(services, run, claim, registry)
+    if scheduling:
+        sourced.extend(scheduling)
+        by_source["schedules"] = len(scheduling)
     for viewing in workspace_tools(workspace):
         registry.register_tool(viewing)
         workspace_id = f"{PLATFORM}@workspace/{viewing.name}"
@@ -1290,10 +1398,10 @@ def _compose(
         registry,
         transports,
         hooks=hooks.registry,
-        allowed={t.name for t in catalog.tools},
+        allowed=set(catalog.offered_names()),
         skills=skill_manager is not None,
     )
-    flat_names = [t.name for t in catalog.tools]
+    flat_names = catalog.offered_names()
     pre_run: list[PreRunStep] = []
     if memory is not None and memory.recalled:
         pre_run.append(MemoryRecallStep(memory.source, log=log))
@@ -1375,7 +1483,7 @@ def _shape(
         granted=sum(1 for t in catalog.tools if t.grant is not None),
         platform=sum(1 for t in catalog.tools if t.grant is None),
         delegates=len(catalog.delegates),
-        withheld=len(tools.sourced) - len(composed.flat_names),
+        withheld=sum(1 for t in tools.sourced if not t.hidden) - len(composed.flat_names),
         **{f"from_{name}": count for name, count in sorted(tools.by_source.items())},
     )
     citations = CitationJournal(env.context, registry=registry, log=log)
@@ -1387,6 +1495,7 @@ def _shape(
         report_confidence=run.chat is None,
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
+        history_pinned=run.history_pinned,
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(
@@ -1416,6 +1525,7 @@ def _shape(
         sub_agent=sub_agent,
         deep=run.deep,
         plan=plan_ledger,
+        content=tools.content_store,
         log=log,
     )
     routes = disclosure.routes()
@@ -1434,7 +1544,7 @@ def _shape(
     stamp = ProvenanceStamp.for_tools(
         [*effects, *deferred_ids], catalog.provenance(), journal=claim.journal_accepts(PROVENANCE_RECORDS),
         sources_of=call_provenance,
-        late_rule=lambda name: MCP_RULE if lazy is not None and lazy.owns(name) else None,
+        late_rule=lambda name: late_rule(registry, name, lazy),
         log=log, review=review,
     )
     port = RegistryToolPort(
@@ -1628,6 +1738,67 @@ def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedT
     return SourcedTool(REMEMBER_TOOL, f"{PLATFORM}@memory/{REMEMBER_TOOL}", None, provenance=NO_CONTENT_RULE)
 
 
+def recall_memories_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, tool_state: MutableMapping[str, Any]
+) -> SourcedTool | None:
+    """Registers ``recall_memories`` (ADR-MEM-03 D3) for a run with a memory pin, offered to the loop and an engine
+    alike through the run's tool gateway. Its results' labels go where the run journals the labels of earlier-written
+    content (``SKILL_LABELS_STATE``, journaled as the call's ``skillLabels``), so where the journal cannot record them
+    the tool is not offered. Its own output names no record: what it found joins the turn's label through them."""
+    from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
+
+    labels = tool_state.get(SKILL_LABELS_STATE)
+    if memory is None or not isinstance(labels, list):
+        return None
+    registry.register_tool(RecallMemoriesTool(memory.source, labels))
+    return SourcedTool(
+        RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
+    )
+
+
+FORGET_MEMORY_TOOL_ID: Final = f"{PLATFORM}@memory/{FORGET_MEMORY_TOOL}"
+
+
+def forget_memory_tool(
+    memory: _RunMemory | None, registry: ToolRegistry, run: RunContext, claim: NodeClaim
+) -> SourcedTool | None:
+    """Registers ``forget_memory`` (ADR-MEM-04) for a run a person is in, whose pin grants their own scopes: not a
+    child run (a sub-agent, or a ``code_task`` engine child) nor a run a schedule or trigger fired, where nobody is
+    there to decide and the input may be an outside payload. Every call asks its person (``memory_asks``)."""
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if (
+        memory is None
+        or child
+        or getattr(claim, "trigger_context", None) is not None
+        or not set(memory.write_scopes) & {"user", "session"}
+    ):
+        return None
+    registry.register_tool(ForgetMemoryTool(memory.source, tool_id=FORGET_MEMORY_TOOL_ID))
+    return SourcedTool(FORGET_MEMORY_TOOL, FORGET_MEMORY_TOOL_ID, None, provenance=NO_CONTENT_RULE)
+
+
+async def schedule_tools(
+    services: RunServices, run: RunContext, claim: NodeClaim, registry: ToolRegistry
+) -> list[SourcedTool]:
+    """Registers the ``schedules`` toolset (ADR-SCH-01 D2, ADR-SCH-03 D1: create, find, update, delete) for a run a
+    person started in chat, when the org has scheduling (its Labs flag, ADR-SCH-02 D1) and the harness is still on,
+    since its writes are bound to the run's journal; the loop and an engine run are offered it the same way, through
+    the run's tool gateway, as one on-demand toolset (D8). A child run (a sub-agent, or a ``code_task`` engine child,
+    which has no sub-agent ref) and a run a schedule fired are not: a schedule is asked for in chat, by the person."""
+    route = getattr(claim, "attempt_route", None)
+    child = claim.spec.run_kind == "child" or run.sub_agent is not None
+    if route is None or child or getattr(claim, "trigger_context", None) is not None:
+        return []
+    config = services.config_service()
+    if not (await is_scheduled_runs_on(config) and await is_agent_harness_on(config)):
+        return []
+    tools = schedule_toolset(NodeSchedules(route), timezone=run.timezone)
+    for tool in tools:
+        registry.register_tool(tool)
+    register_schedules_toolset(registry, [t.name for t in tools])
+    return [SourcedTool(t.name, TOOL_IDS[t.name], None, provenance=NO_CONTENT_RULE) for t in tools]
+
+
 def run_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> _RunMemory | None:
     """What the run's admission pinned (P7.3): nothing without a pin, so a flag-off run is unchanged."""
     pin = run.memory
@@ -1716,8 +1887,11 @@ def _sub_agent_spec(
             loop=ReActLoop(),
         )
     from app.agents.agent_loop.factory import session_tool_grant
+    from app.harness.assembly.deep import without_coordinator_memory_tools
 
-    names = [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    names = without_coordinator_memory_tools(
+        [n for n in spec.tool_names if TAG_UI_ONLY not in registry.tags_for_name(n)]
+    )
     # The child's session list is fixed at its first request (R4): what the loop granted it mid-run is in it now.
     names = session_tool_grant(names, env.context, registry) if names else names
     return spec.model_copy(update={"tool_names": names, "max_turns": claim.spec.budgets.max_turns}), domain
@@ -1831,6 +2005,16 @@ def late_effect(
     return dataclasses.replace(effect, tool_id=f"{PLATFORM}@dynamic/{name}")
 
 
+def late_rule(registry: ToolRegistry, name: str, lazy: LazyMcpServers | None = None) -> ProvenanceRule | None:
+    """The provenance rule of a tool registered mid-run, from the effect ``late_effect`` gives it: an MCP server's tool
+    built at first use ``MCP_RULE``, a ``LATE_TOOLS`` tool by what it returns (``added_rules``); ``None`` for any other.
+    A deferred tool is not looked up here: its rule is its catalog declaration."""
+    if lazy is not None and lazy.owns(name):
+        return MCP_RULE
+    effect = late_effect(registry, name, None, lazy)
+    return None if effect is None else added_rules({name: effect}, {})[name]
+
+
 def first_use_preparer(
     sources: Iterable[ToolSource], registry: ToolRegistry
 ) -> Callable[[Sequence[str]], Awaitable[Mapping[str, str] | None]] | None:
@@ -1927,4 +2111,4 @@ def _transport_provider() -> str:
     return provider()
 
 
-__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "run_org_context"]
+__all__ = ["Catalog", "PipesHubRuntimeAssembler", "RunContainer", "build_catalog", "late_effect", "late_rule", "run_org_context"]

@@ -49,6 +49,10 @@ CANDIDATES = 40
 AGENT_DURABLE = routing_table.e2e_modes(kind="agent")
 ENGINE_MODES = routing_table.e2e_engine_modes()
 SINKS = {"mcp", "toolset"}
+# Main's per-tool approval rules (app/agents/agent_loop/tool_approvals.py `_STARTING_RULES`, MCP #4003): where nobody
+# set a tool's rule, an MCP tool's write asks the person and a toolset's runs. On today's loop the web app's turn
+# (the lane's, driver.WEB_CLIENT) holds such a call on that gate's own card and parks the turn, which no row answers.
+ASKING_WRITES = {"mcp"}
 # A conversation grant is held to the destination a call names (UX1, app/harness/flow_destination.py): the toolset's
 # write names its project; the fake MCP server's write names none, so its card offers "Allow once" only.
 DESTINATION_FAMILIES = {"toolset"}
@@ -105,10 +109,13 @@ def child_expected(r: dict) -> str:
 
 
 def prompt_expected(r: dict) -> bool:
-    """An approval card appears: a durable run calls an external-write tool after a read, and something holds it."""
+    """An approval card appears: a durable run calls an external-write tool after a read, and something holds it.
+    Main's per-tool rules narrow a durable run's policy too (app/harness/tool_rules.py), and an MCP write nobody set a
+    rule for starts at ask (tool_approvals._STARTING_RULES, MCP #4003), as on the legacy route."""
     if not (effective_durable(r) and r["tool_family"] in SINKS) or r["flow_guard"] == "org_deny" or child_refused(r):
         return False
-    return r["engine"] != "none" or r["write_policy"] == "ask" or r["flow_guard"] == "ask"
+    return (r["engine"] != "none" or r["write_policy"] == "ask" or r["flow_guard"] == "ask"
+            or r["tool_family"] in ASKING_WRITES)
 
 
 def oracle(r: dict) -> dict:
@@ -119,12 +126,19 @@ def oracle(r: dict) -> dict:
         outcome, effects = "answered", 0
     elif child_refused(r):
         outcome, effects = f"denied:{CHILD_MODEL_REFUSAL}", 0
+    elif route == "legacy" and r["flow_guard"] != "off":
+        # The flow guard refuses before main's approval gate can hold the call (flow_guard.build_legacy_flow_guard).
+        outcome, effects = "refused:approval_unavailable", 0
     elif route == "legacy":
-        outcome, effects = ("refused:approval_unavailable", 0) if r["flow_guard"] != "off" else ("written", 1)
+        outcome, effects = ("held:tool_approval", 0) if r["tool_family"] in ASKING_WRITES else ("written", 1)
     elif r["flow_guard"] == "org_deny":
         outcome, effects = "denied:flow_external_write", 0
     elif not prompt_expected(r):
         outcome, effects = "written", 1
+    elif r["action"] == "regenerate" and r["decision"] == "deny":
+        # The first turn's Deny holds for the conversation: Node declines the regenerated turn's call itself
+        # (ADR-GRANT-01 D9), so nothing is written in either turn.
+        outcome, effects = "denied:interaction_denied", 0
     else:
         outcome, effects = {"allow_once": ("approved:written", 1), "allow_conversation": ("approved:written+grant", 1),
                             "deny": ("denied:user", 0), "expire": ("expired:approval_expired", 0)}[r["decision"]]

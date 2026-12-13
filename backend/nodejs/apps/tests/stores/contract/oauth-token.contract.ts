@@ -6,6 +6,7 @@
  */
 import { expect } from 'chai';
 import { createHash } from 'crypto';
+import { ConflictError } from '../../../src/libs/errors/http.errors';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import type { IdentityLookup } from '../../../src/libs/repositories/identity-lookup';
 import {
@@ -220,6 +221,21 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(again?.revokedAt).to.be.instanceOf(Date);
       expect(again?.revokedReason).to.equal('rotated');
       expect(await tokens.findRefreshByHash(sha('nope'))).to.equal(null);
+    });
+  });
+
+  describe('access token by hash', () => {
+    it('findAccessByHash returns the row whether or not it is revoked, and nothing for an unknown hash', async () => {
+      const h = sha(uniq('at'));
+      const at = await tokens.issueAccess({ tokenHash: h, clientId: 'c', userId: fx.newId(), orgId: ORG, scopes: ['a'], expiresAt: future() });
+      expect((await tokens.findAccessByHash(h))?._id).to.equal(at._id);
+      expect(await tokens.revokeAccessByHash(h, 'c')).to.equal(true);
+      const again = await tokens.findAccessByHash(h);
+      expect(again?._id).to.equal(at._id);
+      expect(again?.clientId).to.equal('c');
+      expect(again?.isRevoked).to.equal(true);
+      expect(again?.revokedAt).to.be.instanceOf(Date);
+      expect(await tokens.findAccessByHash(sha('nope'))).to.equal(null);
     });
   });
 
@@ -772,6 +788,46 @@ export function describeOAuthTokenContract(fx: OAuthTokenFixture): void {
       expect(await tokens.claimApprovedDevice(p!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(dn!._id)).to.equal(null);
       expect(await tokens.claimApprovedDevice(ex!._id)).to.equal(null);
+    });
+
+    it('an approval is refused once the request is decided: approved by another person, or denied', async () => {
+      const approve = (id: string, user: string) =>
+        tokens.decideDevice(id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refusal = (p: Promise<unknown>): Promise<unknown> => p.then(() => undefined, (e: unknown) => e);
+      const [first, second] = [fx.newId(), fx.newId()];
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await approve(row._id, first);
+      await approve(row._id, first); // the same person confirming again
+      expect(await refusal(approve(row._id, second)), 'another person').to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: first });
+      const denied = device();
+      await tokens.createDevice(denied);
+      const dn = (await tokens.findDeviceByUserCode(denied.userCode))!;
+      await tokens.decideDevice(dn._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect(await refusal(approve(dn._id, first)), 'after a denial').to.be.instanceOf(ConflictError);
+      expect((await tokens.findDeviceByUserCode(denied.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
+    });
+
+    it('a denial leaves an approved request approved, and is refused with ConflictError', async () => {
+      const user = fx.newId();
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.APPROVED, userId: user, orgId: ORG });
+      const refused = await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED }).then(() => undefined, (e: unknown) => e);
+      expect(refused).to.be.instanceOf(ConflictError);
+      expect(await tokens.findDeviceByUserCode(d.userCode)).to.include({ status: OAuthDeviceCodeStatus.APPROVED, userId: user });
+    });
+
+    it('a denial of a pending request, and a repeated denial, both stand', async () => {
+      const d = device();
+      await tokens.createDevice(d);
+      const row = (await tokens.findDeviceByUserCode(d.userCode))!;
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      await tokens.decideDevice(row._id, { status: OAuthDeviceCodeStatus.DENIED });
+      expect((await tokens.findDeviceByUserCode(d.userCode))?.status).to.equal(OAuthDeviceCodeStatus.DENIED);
     });
   });
 }

@@ -519,6 +519,8 @@ class AzureBlobConnector(BaseConnector):
         self._blob_auth_error: str | None = None
         self._auth_error: str | None = None
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A sync that skipped a container, a listing or a blob after an error did not read
         everything, so a full sync then unlinks nothing it did not see."""
@@ -704,7 +706,7 @@ class AzureBlobConnector(BaseConnector):
             else:
                 # Personal: create user-app edge only for the creator
                 if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator_user and getattr(creator_user, "email", None):
                         app_users = self.get_app_users([creator_user])
                         await self.data_entities_processor.on_new_app_users(app_users)
@@ -1770,14 +1772,16 @@ class AzureBlobConnector(BaseConnector):
         naming it, which the user sees instead of a generic failure."""
         if not self.data_source:
             return False
+        failure: Exception | None = None
         try:
             problem = await self._connection_problem()
         except Exception as e:
-            problem = azure_error_text(e)
+            problem, failure = azure_error_text(e), e
         if problem:
             self.logger.error(f"Azure Blob connection test failed: {problem}")
             await self._notify_error(NotificationType.CONNECTOR_AUTH_ERROR, "Connection test failed", problem)
-            raise ConnectorInitError(f"{self.display_name}: {problem}")
+            # The cause lets the route answer an outage (rate limit, down, unreachable) with its status.
+            raise ConnectorInitError(f"{self.display_name}: {problem}") from failure
         self.logger.info("Azure Blob connection test successful.")
         return True
 

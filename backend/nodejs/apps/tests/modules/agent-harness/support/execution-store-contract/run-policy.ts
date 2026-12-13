@@ -19,7 +19,7 @@ import { PolicyResolver } from '../../../../../src/modules/agent-harness/domain/
 import { PolicyPinning } from '../../../../../src/modules/agent-harness/application/admission/policy-pinning';
 import { silentHarnessLogger } from '../../../../../src/modules/agent-harness/application/harness-log';
 import { HarnessConflictError, HarnessQuotaExceededError } from '../../../../../src/modules/agent-harness/domain/errors';
-import { HarnessRun, WAIT_FOR_PERSON_ENV } from '../../../../../src/modules/agent-harness/domain/execution';
+import { APPROVAL_WAIT_ENV, HarnessRun, WAIT_FOR_PERSON_ENV } from '../../../../../src/modules/agent-harness/domain/execution';
 import { sealPin, type ResolvedRunConfig } from '../../../../../src/modules/control-plane';
 import { InteractionService } from '../../../../../src/modules/agent-harness/application/interaction-service';
 import { InMemoryRunWakeup } from '../../../../../src/modules/agent-harness/adapters/in-memory-interactions';
@@ -57,6 +57,7 @@ export function describeRunPolicyCases(harness: () => ContractHarness): void {
   describe('C4.10: the dimensions Node applies from a run pin', () => {
     let h: ContractHarness;
     let savedWait: string | undefined;
+    let savedApprovalWait: string | undefined;
     const pinned = (values: Record<string, unknown>): void => {
       const pin = pinWith(values);
       h.setPolicySteps([
@@ -73,11 +74,16 @@ export function describeRunPolicyCases(harness: () => ContractHarness): void {
       h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 as const });
       savedWait = process.env[WAIT_FOR_PERSON_ENV];
       delete process.env[WAIT_FOR_PERSON_ENV];
+      // These cases test the person wait itself: the approval wait (APPROVAL-DEADLINE) is lifted to it.
+      savedApprovalWait = process.env[APPROVAL_WAIT_ENV];
+      process.env[APPROVAL_WAIT_ENV] = '8760';
     });
     afterEach(() => {
       h.setPolicySteps([]);
       if (savedWait === undefined) delete process.env[WAIT_FOR_PERSON_ENV];
       else process.env[WAIT_FOR_PERSON_ENV] = savedWait;
+      if (savedApprovalWait === undefined) delete process.env[APPROVAL_WAIT_ENV];
+      else process.env[APPROVAL_WAIT_ENV] = savedApprovalWait;
     });
 
     const quotaRefusal = async (work: Promise<unknown>): Promise<HarnessQuotaExceededError> => {
@@ -123,14 +129,14 @@ export function describeRunPolicyCases(harness: () => ContractHarness): void {
       await h.service.commit({
         ...base,
         commandId: 'ask',
-        events: [workerEvent('interaction.requested', { interactionId: 'ix.1', kind: 'approval', bindingDigest: `sha256:${'1'.repeat(64)}` })],
+        events: [workerEvent('interaction.requested', { interactionId: 'ix.approve.1', kind: 'approval', bindingDigest: `sha256:${'1'.repeat(64)}` })],
       });
       const suspended = (
         await h.service.commit({
           ...base,
           commandId: 'suspend',
           events: [],
-          transition: { status: 'waiting_approval', detail: { kind: 'suspend', reason: 'approval', interactionId: 'ix.1' } },
+          transition: { status: 'waiting_approval', detail: { kind: 'suspend', reason: 'approval', interactionId: 'ix.approve.1' } },
         })
       ).run;
       expect(suspended.status).to.equal('waiting_approval');
@@ -143,7 +149,8 @@ export function describeRunPolicyCases(harness: () => ContractHarness): void {
       expect(run.absoluteDeadlineAt).to.equal(askedAt + 2 * HOUR);
       h.setNow(askedAt + 2 * HOUR + 1);
       expect(await h.service.sweep(10)).to.equal(1);
-      expect((await h.service.get(run.orgId, run.runId))?.status).to.equal('failed');
+      // An approval past its wait expires and the run resumes to finish without the call (APPROVAL-DEADLINE).
+      expect((await h.service.get(run.orgId, run.runId))?.status).to.equal('queued');
     });
 
     it("C410-W2: a pin's wait longer than the deployment's keeps the deployment's", async () => {

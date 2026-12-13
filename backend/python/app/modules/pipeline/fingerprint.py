@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import cast
 
 from app.models.blocks import Block, BlocksContainer, BlockType, GroupType
-from app.utils.table_row_memory import without_row_digest
+from app.utils.table_row_memory import hashed_block_data
 
 # The block types classification reads (DocumentExtraction._prepare_content).
 _TEXT_TYPES = frozenset({BlockType.TEXT, BlockType.TABLE_ROW, BlockType.CODE})
@@ -28,6 +28,14 @@ def content_revision(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()[:16]
 
 
+def content_revision_of_file(path: str) -> str:
+    """``content_revision`` of the file at *path*, read in pieces: the same value as of its bytes, with no
+    whole-file buffer. Blocking: call it in a thread from the loop."""
+    from app.utils.spool import hash_path
+
+    return hash_path(path, hashlib.sha256)[:16]
+
+
 def _digest(parts: Iterable[str]) -> str:
     sha = hashlib.sha256()
     for part in parts:
@@ -40,7 +48,7 @@ def _digest(parts: Iterable[str]) -> str:
 def _content_hash(data: object, existing: str | None) -> str:
     if existing:
         return existing
-    data = without_row_digest(data)
+    data = hashed_block_data(data)
     canonical = json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

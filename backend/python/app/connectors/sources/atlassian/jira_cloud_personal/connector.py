@@ -33,6 +33,7 @@ from app.config.constants.arangodb import (
 )
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.connector_service import BaseConnector, ConnectorInitError
+from app.connectors.core.base.connector.failure_notices import note_token_accepted
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -287,6 +288,8 @@ class JiraCloudPersonalConnector(JiraConnector):
                 init_error._notification_sent = True
                 raise init_error
 
+            await self._stop_if_signed_out()
+
             # Force a fresh ConnectorGroup upsert each run so re-runs after the
             # creator email is rotated pick up the new identity instead of
             # reusing a stale cached permission.
@@ -295,7 +298,7 @@ class JiraCloudPersonalConnector(JiraConnector):
             if not self.creator_email and self.created_by:
                 try:
                     creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by
+                        self.created_by, org_id=self.data_entities_processor.org_id
                     )
                     if creator and getattr(creator, "email", None):
                         self.creator_email = creator.email
@@ -386,6 +389,7 @@ class JiraCloudPersonalConnector(JiraConnector):
                     "⚠️ Jira Cloud Personal sync: %s/%s project(s) failed to sync issues: %s",
                     len(failed_keys), len(projects), preview,
                 )
+                await self._stop_if_signed_out()
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -409,7 +413,9 @@ class JiraCloudPersonalConnector(JiraConnector):
                 "Error during Jira Cloud Personal sync: %s", e, exc_info=True
             )
             # Skip if init/multi-site already notified for this failure.
-            if not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
+            if await self._notify_if_signed_out(e):
+                pass
+            elif not isinstance(e, ConnectorInitError) and not getattr(e, "_notification_sent", False):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -421,6 +427,8 @@ class JiraCloudPersonalConnector(JiraConnector):
                     ),
                 )
             raise
+        else:
+            note_token_accepted(self)
         finally:
             self._synced_project_keys = None
 

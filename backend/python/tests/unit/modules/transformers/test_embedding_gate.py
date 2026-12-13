@@ -248,20 +248,38 @@ class TestQueueingIsNotTimingOut:
         server = FakeServer(make_gate(Health(encode_gate(3))), slots=3, work=0.02)
         with fast(0.1):
             results = await embed(store_for(server), 24)
-        assert all(not isinstance(r, Exception) for r in results)
-        assert server.max_arrived == 3
-        assert server.requests == 24
-        assert dict(_clean_env.drain().timeouts) == {}
+        self.assert_none_timed_out_on_queue_wait(server, results, _clean_env, batches=24, width=3, timeout=0.1)
+
+    async def test_a_stall_at_width_three_times_out_only_attempts_at_the_server(
+        self, _clean_env: DownstreamFeedback, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A busy runner descheduling the process mid-attempt, as test_24 can meet: a retry, never a queue timeout.
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+
+        def work(number: int) -> float:
+            if number == 12:
+                monkeypatch.setattr(loop, "time", lambda: real_time() + 0.12)
+            return 0.02
+
+        server = FakeServer(make_gate(Health(encode_gate(3))), slots=3, work=work)
+        with fast(0.1):
+            results = await embed(store_for(server), 24)
+        assert server.timed_out
+        self.assert_none_timed_out_on_queue_wait(server, results, _clean_env, batches=24, width=3, timeout=0.1)
 
     @staticmethod
-    def assert_none_timed_out_on_queue_wait(server: FakeServer, results: list[Any], feedback: DownstreamFeedback) -> None:
+    def assert_none_timed_out_on_queue_wait(
+        server: FakeServer, results: list[Any], feedback: DownstreamFeedback, *, batches: int = 150, width: int = 1,
+        timeout: float = 0.5,
+    ) -> None:
         # The wall clock can stall past a timeout inside a 0.01 s attempt (a full GC in a long-running
         # worker, a busy runner descheduling the process), so the guarantee is not "no timeout": it is that
         # a timeout falls only on an attempt that spent the whole timeout at the server, never in the queue.
         assert [r for r in results if isinstance(r, Exception)] == []
-        assert server.max_arrived == 1
-        assert all(at_server >= 0.9 * 0.5 for at_server in server.timed_out.values()), server.timed_out
-        assert server.requests == 150 + len(server.timed_out)
+        assert server.max_arrived == width
+        assert all(at_server >= 0.9 * timeout for at_server in server.timed_out.values()), server.timed_out
+        assert server.requests == batches + len(server.timed_out)
         assert dict(feedback.drain().timeouts) == ({SERVICE: len(server.timed_out)} if server.timed_out else {})
 
     async def test_150_queued_attempts_at_width_one_none_times_out_on_queue_wait(self, _clean_env: DownstreamFeedback) -> None:
@@ -1068,7 +1086,7 @@ class TestReconciliationEmbedIsPlanned:
         member = object()
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
 
-        async def queued(docs: Any, *_args: Any) -> None:
+        async def queued(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content == slow or (slow == "changed blocks" and docs[0].metadata.get("blockId")):
                 async with current_progress().gate_wait():
                     now[0] += 1.5
@@ -1076,7 +1094,7 @@ class TestReconciliationEmbedIsPlanned:
                     await asyncio.sleep(0)
                     await asyncio.sleep(0)
 
-        store._process_document_chunks = queued
+        store._write_and_verify = queued
         progress = RecordProgress(
             floor_seconds=5.0, ceiling_seconds=5.0, record_ceiling_seconds=1e9,
             history=StallHistory(), gate_pause_limit_seconds=1800.0,
@@ -1111,7 +1129,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
         store._build_record_summary_document = lambda *_a: Document(page_content="record summary", metadata={})
         real_delete = store.delete_blocks_by_ids
 
-        async def embed(docs: Any, *_args: Any) -> None:
+        async def embed(docs: Any, *_args: Any, **_kwargs: Any) -> None:
             if docs[0].page_content != "record summary":
                 await asyncio.sleep(stalled)
 
@@ -1119,7 +1137,7 @@ class TestReconciliationStallTimerRunsOnlyWhileEmbedding:
             await asyncio.sleep(between)
             return await real_delete(*args, **kwargs)
 
-        store._process_document_chunks = embed
+        store._write_and_verify = embed
         store.delete_blocks_by_ids = slow_delete
         progress = RecordProgress(
             floor_seconds=floor, ceiling_seconds=floor, record_ceiling_seconds=1e9, history=StallHistory(),

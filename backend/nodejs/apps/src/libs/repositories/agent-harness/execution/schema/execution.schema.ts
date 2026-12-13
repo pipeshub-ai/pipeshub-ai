@@ -203,6 +203,12 @@ const runSchema = new Schema<RunDocument>(
     personWaitS: { type: Number, required: false },
     autoResume: { type: Boolean, required: false },
     conversationGrants: { type: Boolean, required: false },
+    // Its model was given what earlier turns' tools returned: its answer is marked so.
+    earlierResults: { type: Boolean, required: false },
+    // A group chat turn's child: its actor's alone (`HarnessRun.askerOnly`).
+    askerOnly: { type: Boolean, required: false },
+    // A turn whose host pinned its earlier turns: the host's fields for its answer (`HarnessRun.turnRows`).
+    turnRows: { type: Schema.Types.Mixed, default: undefined },
     sessionRole: {
       type: String,
       enum: ['owner', 'collaborator'],

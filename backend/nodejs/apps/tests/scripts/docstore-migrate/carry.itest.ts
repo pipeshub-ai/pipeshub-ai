@@ -25,6 +25,7 @@ import type { MigrationRuntime } from '../../../src/scripts/docstore-migrate/run
 import type { JobState } from '../../../src/scripts/docstore-migrate/state';
 import { PgStack, PG_BINS, haveStack, inOrg, startPgStack } from '../../stores/pg-store-harness';
 import { FakeCarryMongo, clone } from './fake-carry-mongo';
+import type { Carrier } from '../../../src/scripts/docstore-migrate/carry/types';
 import * as fx from './carry-fixtures';
 
 const suite = haveStack ? describe : describe.skip;
@@ -64,6 +65,8 @@ function scriptedRun(events: Event[], slackDocs: Map<string, Record<string, unkn
       const hit = [...slackDocs.entries()].find(([, d]) => d.threadId === filter.threadId && d.botId === filter.botId && d.email === filter.email);
       slackDocs.set(hit ? hit[0] : new ObjectId().toHexString(), { ...doc, _id: hit ? new ObjectId(hit[0]) : undefined });
     },
+    // every other collection of this MongoDB reads empty (the credentials a removed account had)
+    find: () => ({ toArray: async () => [] }),
     async deleteMany(q: { _id: { $in: ObjectId[] } }) {
       let n = 0;
       for (const id of q._id.$in) if (slackDocs.delete(id.toHexString())) n += 1;
@@ -85,10 +88,18 @@ function scriptedRun(events: Event[], slackDocs: Map<string, Record<string, unkn
   } as unknown as MigrationRuntime;
 }
 
-const job = (): JobState =>
-  ({ progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } }, checkpoint: async () => undefined }) as unknown as JobState;
+/** The follower's job; `guarded` counts the write units that checked it still holds the copy (`guardWrite`). */
+const job = (guarded: { n: number } = { n: 0 }): JobState =>
+  ({
+    progress: { follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 } },
+    checkpoint: async () => undefined,
+    guardWrite: async () => {
+      guarded.n += 1;
+    },
+  }) as unknown as JobState;
 
-const runFollow = (rt: MigrationRuntime): ReturnType<typeof follow> => follow(rt, job(), { untilIdleMs: 300, log: () => undefined });
+const runFollow = (rt: MigrationRuntime, js: JobState = job()): ReturnType<typeof follow> =>
+  follow(rt, js, { untilIdleMs: 300, log: () => undefined });
 
 for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
   suite(`docstore-migrate: carriers on PostgreSQL (R45-CARRY, ${bin})`, function () {
@@ -251,18 +262,50 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it("a carried field follows its document: a changed choice is rewritten, a cleared one and a deleted person's are removed", async () => {
       const [u1, u2] = fx.users();
       const changed = { ...u1!, codingEngine: 'claude-code' };
-      await applyCarried(pg, 'users', [changed, { ...u2!, codingEngine: 'codex' }], [], carriersOfFields('users'));
+      await applyCarried(pg, mongo, 'users', [changed, { ...u2!, codingEngine: 'codex' }], [], carriersOfFields('users'));
       expect(await sql<{ subject: string; doc: unknown }>("SELECT subject, doc FROM harness.personal_choices WHERE subject LIKE 'user:%' ORDER BY subject")).to.deep.equal([
         { subject: `user:${fx.USER.toHexString()}`, doc: { codingEngine: 'claude-code' } },
         { subject: `user:${fx.USER2.toHexString()}`, doc: { codingEngine: 'codex' } },
       ]);
-      await applyCarried(pg, 'users', [{ ...u1!, codingEngine: undefined }], [String(fx.USER2)], carriersOfFields('users'));
+      await applyCarried(pg, mongo, 'users', [{ ...u1!, codingEngine: undefined }], [String(fx.USER2)], carriersOfFields('users'));
       expect(await sql("SELECT 1 FROM harness.personal_choices WHERE subject LIKE 'user:%'")).to.deep.equal([]);
       mongo.put('users', { ...u1!, codingEngine: undefined });
       mongo.del('users', fx.USER2);
       mongo.put('users', { _id: fx.USER2, orgId: new ObjectId(fx.ORG), email: 'b@x.test' });
       const v = await verifyCarried(pg, mongo, CARRIERS);
       expect(v.filter((x) => !x.ok), JSON.stringify(v)).to.deep.equal([]);
+    });
+
+    it("the follower tells a carrier with the hook which accounts each batch wrote or removed, and only those", async () => {
+      const heard: string[][] = [];
+      const listening: Carrier = {
+        name: 'qa-accounts',
+        reason: 'test: records the accounts it hears of',
+        collections: [],
+        fields: {},
+        tables: [],
+        write: async () => undefined,
+        remove: async () => undefined,
+        expected: () => [],
+        actual: async () => new Map(),
+        restore: async () => ({ written: 0, removed: 0 }),
+        clear: async () => undefined,
+        async accountsChanged(_k, _mongo, ids) {
+          heard.push([...ids].sort());
+        },
+      };
+      (CARRIERS as Carrier[]).push(listening);
+      try {
+        const gone = new ObjectId();
+        const guarded = { n: 0 };
+        await runFollow(scriptedRun([event('delete', 'users', { _id: gone })]), job(guarded));
+        // the hook's unit checks the job still holds the copy, so a reset that cancelled it is not written over
+        expect(guarded.n, 'the hook ran in a guarded unit').to.be.greaterThan(0);
+        await runFollow(scriptedRun([event('delete', 'agentWorkspaceHeads', { _id: new ObjectId() })]));
+        expect(heard).to.deep.equal([[gone.toHexString()]]);
+      } finally {
+        (CARRIERS as Carrier[]).splice(CARRIERS.indexOf(listening), 1);
+      }
     });
 
     it('a rollback after the application wrote to PostgreSQL gives every document its id back and removes what PostgreSQL removed', async () => {

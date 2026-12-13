@@ -20,13 +20,19 @@ import {
   signMcpRelay,
 } from '../../../libs/middlewares/mcp-relay';
 import { sendMcpError } from '../middlewares/mcp-guard.middleware';
-import { insufficientScopeChallenge, missingToolScopes } from '../step-up';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
+import { markScopeDenied } from '../../../libs/middlewares/agent-call-hooks';
+import {
+  AGENTS_TOOL,
+  AGENTS_TOOL_SCOPES,
+  insufficientScopeChallenge,
+  missingToolScopes,
+} from '../step-up';
 import {
   clientTags,
   domainFromEmail,
-} from '../../../libs/services/telemetry/identity';
-import { recordServiceActivity } from '../../../libs/services/telemetry/modules/activity-metrics';
+  recordEvent,
+  recordServiceActivity,
+} from '../../../libs/services/telemetry/telemetry-impl';
 import {
   PAT_APP_CLIENT_ID_PREFIX,
   SERVICE_TOKEN_APP_CLIENT_ID_PREFIX,
@@ -182,7 +188,8 @@ function maySearch(user: Record<string, unknown> | undefined): boolean {
 
 /**
  * The scopes a tool needs, as the package states them for its own tools. The
- * entity tools are this app's: a token holding neither search scope is asked
+ * agents tool is mounted only for a token that can chat, so it needs that scope
+ * too. The entity tools are this app's: a token holding neither search scope is asked
  * for semantic:read, the one the query service's entity routes need.
  */
 export function toolScopes(
@@ -190,6 +197,7 @@ export function toolScopes(
   packageScopes: (tool: string) => readonly string[] | undefined,
 ): (tool: string) => readonly string[] | undefined {
   return (tool) => {
+    if (tool === AGENTS_TOOL) return AGENTS_TOOL_SCOPES;
     if (!(ENTITY_TOOL_NAMES as readonly string[]).includes(tool))
       return packageScopes(tool);
     return held.includes(OAuthScopeNames.SEMANTIC_WRITE)
@@ -209,29 +217,6 @@ function mayReadCode(user: Record<string, unknown> | undefined): boolean {
   if (!user?.isOAuth) return true;
   const scopes: unknown = user.oauthScopes;
   return Array.isArray(scopes) && scopes.includes(OAuthScopeNames.CODE_READ);
-}
-
-/**
- * The MCP tool scopes to mount for this caller. A token without both
- * kb:write and kb:upload is offered the read tools only, and one without
- * connector:write and connector:sync is not offered the `connect` tools
- * (pipeshub_add_web_source), so an agent is not shown tools that would answer
- * 403. Session users get every tool, as in requireScopes; undefined mounts
- * everything.
- */
-export function mcpToolScopes(
-  user: Record<string, unknown> | undefined,
-): Array<'read' | 'write'> | undefined {
-  if (!user?.isOAuth) return undefined;
-  const scopes: unknown = user.oauthScopes;
-  const held = Array.isArray(scopes) ? scopes : [];
-  const holds = (...wanted: OAuthScopeNames[]): boolean =>
-    wanted.every((scope) => held.includes(scope));
-  if (!holds(OAuthScopeNames.KB_WRITE, OAuthScopeNames.KB_UPLOAD))
-    return ['read'];
-  return holds(OAuthScopeNames.CONNECTOR_WRITE, OAuthScopeNames.CONNECTOR_SYNC)
-    ? undefined
-    : ['read', 'write'];
 }
 
 /** The scopes an OAuth token or PAT holds; undefined for a caller that is not scope-limited. */
@@ -324,6 +309,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           toolScopes(held, requiredOAuthScopes),
         );
         if (missing.length > 0) {
+          markScopeDenied(req);
           res.set(
             'WWW-Authenticate',
             insufficientScopeChallenge(
@@ -376,7 +362,8 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
         // sources as text from the same call.
         apps: true,
-        scopes: policy.allowWriteTools ? mcpToolScopes(req.user) : ['read'],
+        // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
+        scopes: policy.allowWriteTools ? undefined : ['read'],
         // Tools are listed only when the token holds every scope they need.
         grantedOAuthScopes: held,
         // Chat runs the person's connected actions only for a token allowed to run agents.

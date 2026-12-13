@@ -20,11 +20,11 @@ import json
 import logging
 import os
 import re
+import time
 import types
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
 
 import gitlab.base
 import gitlab.utils
@@ -35,6 +35,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.sync import sync_runner
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from app.connectors.sources.gitlab import repos as repos_module
 from app.connectors.sources.gitlab.connector import GitLabConnector
 from app.connectors.sources.gitlab_personal.connector import GitLabPersonalConnector
@@ -57,6 +58,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from app.models.entities import Record
@@ -75,6 +77,8 @@ ABSENT_ON_PURPOSE: dict[str, str] = {
     "public_email": "older GitLab (UserBasic without public_email); switch members_expose_public_email",
     "size": "repository file payload without size",
     "default_branch": "an empty repository has none",
+    "weight": "GitLab Free leaves weight out of an issue; Premium and Ultimate include it (docs/issues.md)",
+    "iteration": "GitLab Free leaves iteration out of an issue; Premium and Ultimate include it (docs/issues.md)",
 }
 
 _providers: dict[str, Any] = {}
@@ -122,19 +126,39 @@ class ConfigService:
         self.connector_id = connector_id
         self.config = config
         self.platform: dict[str, Any] = {}
+        # Every other key written, kept across syncs and restarts as the product's store keeps it (the
+        # listed-authenticators marker).
+        self.kv: dict[str, Any] = {}
 
     async def get_config(self, path: str, default: Any = None, **_: Any) -> Any:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
             return json.loads(json.dumps(self.config))
         if path == "/services/platform/settings":
             return self.platform or default
-        return default
+        return json.loads(json.dumps(self.kv[path])) if path in self.kv else default
 
     async def set_config(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
         if path == f"/services/connectors/{self.connector_id}/config":
             self.config.clear()
             self.config.update(value)
+        elif path != "/services/platform/settings":
+            self.kv[path] = json.loads(json.dumps(value))
         return True
+
+    async def compare_and_set_config(self, path: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        # The processor keeps per-connector state (which source account holds each address) by compare-and-set.
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
+    async def create_config_if_absent(self, path: str, value: Any, **_: Any) -> bool:  # noqa: ANN401
+        if path in self.kv:
+            return False
+        self.kv[path] = json.loads(json.dumps(value))
+        return True
+
+    async def list_keys_in_directory(self, directory: str) -> list[str]:
+        return [k for k in self.kv if k.startswith(directory)]
 
 
 class LogCapture(logging.Handler):
@@ -174,6 +198,7 @@ class Diff:
 
 _UPLOAD_RE = re.compile(r"/api/v4/projects/(\d+)/uploads/([^/]+)/(.+)$")
 _CODE_RE = re.compile(r"^/(.+)/-/(blob|tree)/HEAD/(.+)$")
+_WORK_PERIOD_RE = re.compile(r"^gitlab-(milestone|iteration)-(\d+)(?:-p\d+)?$")
 
 
 class World:
@@ -195,14 +220,16 @@ class World:
         self.logger.addHandler(self.logs)
         self.producer = Producer()
         self.store = GraphDataStore(self.logger, graph)
-        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, MagicMock())
+        self.processor = DataSourceEntitiesProcessor(self.logger, self.store, InMemoryConfigService())
         self.processor.org_id = self.org_id
         self.processor.messaging_producer = self.producer
         self.users: dict[str, str] = {}  # email -> PipesHub userId
         self.config: dict[str, Any] = {}
         self.config_service: ConfigService | None = None
+        self.soft_delete = False  # the trash this world starts with (World.create sets it)
         self.connector: GitLabConnector | None = None
         self.sleeps: list[float] = []
+        self.check_offset_ms = 0           # the deletion check's wall clock runs this far ahead (sync_confirmed)
         self.scope: int | None = None  # the selected project id
         self.branch: str | None = None  # the branch filter; None = the project's default branch
         self.synced_once = False
@@ -215,9 +242,10 @@ class World:
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     personal: bool = False, domain: str = "acme.com") -> "World":
+                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None) -> "World":
         graph = await graph_provider(backend, monkeypatch)
         world = cls(backend, graph, GitLab(behaviour), personal=personal, domain=domain)
+        world.soft_delete = bool(os.environ.get("GITLAB_SIM_TRASH")) if soft_delete is None else soft_delete
         world.server.start()
         world._patch(monkeypatch)
         now = get_epoch_timestamp_in_ms()
@@ -251,6 +279,7 @@ class World:
         aio = types.SimpleNamespace(**{n: getattr(asyncio, n) for n in dir(asyncio) if not n.startswith("__")})
         aio.sleep = _asleep
         monkeypatch.setattr(repos_module, "asyncio", aio)
+        monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + world.check_offset_ms)
 
         original = gitlab.base.RESTObject.__getattr__
 
@@ -340,13 +369,13 @@ class World:
 
     def trash(self, on: bool = True) -> None:
         assert self.config_service is not None
-        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}} if on else {}
+        # Written for both values: the flag is on by default (#7620), so a world with no entry has the trash on.
+        self.config_service.platform = {"featureFlags": {"ENABLE_SOFT_DELETE": on}}
 
     async def start(self) -> GitLabConnector:
         if self.config_service is None:
             self.config_service = ConfigService(self.connector_id, self.config)
-            if os.environ.get("GITLAB_SIM_TRASH"):
-                self.trash(True)
+            self.trash(self.soft_delete)
             self.processor.config_service = self.config_service
         cls = GitLabPersonalConnector if self.personal else GitLabConnector
         connector = cls(self.logger, self.processor, self.store, self.config_service,
@@ -413,6 +442,13 @@ class World:
             raise error
         return None
 
+    async def sync_confirmed(self, **kw: Any) -> BaseException | None:  # noqa: ANN401
+        """Two syncs, the second 15 minutes later on the deletion check's clock: an item GitLab answers 404 for is
+        removed only by a second 404 at least 15 minutes after the first."""
+        await self.sync(**kw)
+        self.check_offset_ms += deletions.DELETION_LAG_S * 1000
+        return await self.sync(**kw)
+
     async def _drain(self) -> None:
         assert self.connector is not None
         task = getattr(self.connector, "_code_file_timestamp_backfill_task", None)
@@ -465,6 +501,39 @@ class World:
                 return u
         return None
 
+    def creator_listed(self) -> bool:
+        """Whether the member listing of the scoped project names the creator under their own GitLab
+        account, one that is not the token's: a member whose profile shows the creator's email. An admin's token
+        is shown every account's own email, any other only the public one."""
+        p, creator = self.scoped(), self.gl_user(self.creator_email)
+        token_user = self.gl.sync_token.user if self.gl.sync_token else None
+        if p is None or creator is None or creator is token_user:
+            return False
+        shown = {creator.public_email.lower()}
+        if token_user is not None and token_user.is_admin:
+            shown.add(creator.email.lower())
+        return self.creator_email.lower() in shown and creator.id in self.gl.project_member_rows(p)
+
+    def creator_gets_token_view(self) -> bool:
+        """Whether the creator reads what the token's account reads: unless the listing names them, and when the
+        token's account is not their own (they then read it as themselves)."""
+        creator = self.gl_user(self.creator_email)
+        token_user = self.gl.sync_token.user if self.gl.sync_token else None
+        if self.scoped() is None or token_user is None or (creator is not None and creator is token_user):
+            return False
+        return not self.creator_listed()
+
+    def creator_proved_absent(self) -> bool:
+        """Whether that listing identifies every member and the creator is none of them. Only the account's own
+        email identifies a member, so only an admin's token proves it: a member who shows a public email alone,
+        or none, may be the creator."""
+        p = self.scoped()
+        token_user = self.gl.sync_token.user if self.gl.sync_token else None
+        if p is None or token_user is None or not token_user.is_admin or self.creator_listed():
+            return False
+        rows = self.gl.project_member_rows(p)
+        return bool(rows) and all(self.gl.users[uid].email for uid in rows)
+
     def scoped(self) -> Project | None:
         p = self.gl.projects.get(self.scope) if self.scope else None
         return p if p and not p.deleted else None
@@ -515,6 +584,8 @@ class World:
                 return None
             return any(self._readable_item(viewer, o) and (not only_internal or self.gl.can_read_internal_note(viewer, p))
                        for o, only_internal in owners)
+        if rtype in ("RELEASE", "ITERATION"):
+            return self._work_period_truth(viewer, p, external_id)
         m = _CODE_RE.match(external_id)
         if m:
             pwn, kind, path = m.groups()
@@ -524,6 +595,20 @@ class World:
             exists = path in tree if kind == "blob" else any(f.startswith(path + "/") for f in tree)
             return self.gl.can_read_code(viewer, p) if exists else None
         return None
+
+    def _work_period_truth(self, viewer: User | None, p: Any, external_id: str) -> bool | None:  # noqa: ANN401
+        """A milestone or iteration GitLab still lists for the project (its own, or one of its groups'): it has the
+        audience of the project's ordinary issues. None once GitLab deleted it."""
+        m = _WORK_PERIOD_RE.match(external_id)
+        if m is None:
+            return None
+        kind, period_id = m.groups()
+        groups = [p.namespace, *p.namespace.ancestors()] if hasattr(p.namespace, "ancestors") else []
+        owners = ([p] if kind == "milestone" else []) + groups
+        listed = {str(x.id) for o in owners for x in getattr(o, f"{kind}s", {}).values()}
+        if period_id not in listed:
+            return None
+        return bool(p.issues_enabled) and self.gl.can_read_project(viewer, p)
 
     async def diff(self, emails: list[str] | None = None, *, check_missing: bool = True) -> Diff:
         out = Diff()
@@ -552,12 +637,14 @@ class World:
             # (A full sync unlinks what it did not see; an unlinked node is reachable by nobody.)
             if self._truth(token_user, doc) is None and external_id in reachable:
                 out.stale.append(f"{doc.get('recordType')}:{doc.get('recordName', external_id)}")
+        creator_view = self.creator_gets_token_view()
         for email in emails or list(self.users):
             seen = seen_by[email]
             viewer = self.gl_user(email)
             # The PipesHub user who connected the connector also reads what its GitLab
-            # account reads (the product's authenticatedAs link), whatever their email.
-            linked = token_user if email == self.creator_email else None
+            # account reads (the product's authenticatedAs link), whatever their email,
+            # unless the member listing names them under a GitLab account of their own.
+            linked = token_user if email == self.creator_email and creator_view else None
             for external_id, doc in docs.items():
                 truth = bool(self._truth(viewer, doc)) or (linked is not None and bool(self._truth(linked, doc)))
                 name = f"{doc.get('recordType')}:{doc.get('recordName', external_id)}"

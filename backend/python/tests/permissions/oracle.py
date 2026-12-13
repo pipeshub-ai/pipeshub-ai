@@ -7,7 +7,7 @@ reason code naming the rule or hop that decided it.
 
 Rules: R1 principals, R2 access rule (absent reads OPEN, unknown fails closed; PARENT_AND_GRANT hops as
 RESTRICTED and passes below a seed as OPEN does, with its own grant required),
-R3 grant edges, R4 gate, R5 granted set, R6 hop, R7 walk up the hierarchy,
+R3 grant edges, R4 gate (an app's accessLimit overrides its edges), R5 granted set, R6 hop, R7 walk up the hierarchy,
 R8 declared record-group-level arm, R9 seed, R10 below a seed, R11 target
 guards, R12 open apps (APP_LEVEL / KB), R13 unattached uploads. Inheritance
 along a walk is an intersection: every hop passes on its own.
@@ -91,20 +91,56 @@ def principals(s: Store, user: str) -> set[str]:
     return ps
 
 
+def _links(s: Store, user: str) -> list[EdgeDict]:
+    """The user's AUTHENTICATED_AS links, less those to a withdrawn SourceAccount: it links nobody, by either link kind."""
+    return [e for e in s.out[("AUTHENTICATED_AS", user)] if not (s.kind(e["to"]) == "SourceAccount" and s.p(e["to"]).get("state") == "withdrawn")]
+
+
+def _limit_admits(s: Store, user: str, app: str) -> bool:
+    """R4, a limited app (accessLimit set): CREATOR admits the user whose userId is the app's createdBy, ORG every member
+    of the app's own org (a BELONGS_TO edge of entityType ORGANIZATION to the Organization whose id is the app's orgId).
+    Any other value admits nobody."""
+    limit, org = s.p(app).get("accessLimit"), s.p(app).get("orgId")
+    if limit == "CREATOR":
+        creator = s.p(app).get("createdBy")
+        return creator is not None and s.kind(user) == "User" and creator == s.p(user).get("userId")
+    if limit == "ORG":
+        return any(e["to"] == org and s.kind(e["to"]) == "Organization" and e["props"].get("entityType") == "ORGANIZATION"
+                   for e in s.out[("BELONGS_TO", user)])
+    return False
+
+
+def user_in_org(s: Store, user: str, org: str) -> bool:
+    """R0, the org isolation every store reads (``aql_user_in_org`` / ``cypher_user_in_org``, and on PostgreSQL the user row's
+    ``doc->>'orgId'``): a user counts for an org only through their own node there, whose orgId names it. A node or row whose orgId
+    names another org gets nothing, whatever membership edge it holds or whichever partition holds it."""
+    return s.kind(user) != "User" or s.p(user).get("orgId") == org
+
+
 def gate(s: Store, user: str, org: str, ps: set[str]) -> set[str]:
     """R4: apps of the org reached by PERMISSION or USER_APP_RELATION from a principal,
-    plus apps the user authenticated as a source account in. ORG_APP_RELATION never."""
+    plus apps the user authenticated as a source account in. ORG_APP_RELATION never.
+    An app whose accessLimit is set (not null) ignores all of these and admits whom the
+    limit admits (``_limit_admits``); it is the org's when its orgId names the org, or when it
+    has none and that org alone links it (ORG_APP_RELATION). A user whose own node is of another org gets nothing (R0)."""
+    if not user_in_org(s, user, org):
+        return set()
     apps: set[str] = set()
     for p in ps:
         for t in ("PERMISSION", "USER_APP_RELATION"):
             for e in s.out[(t, p)]:
                 if s.kind(e["to"]) == "App" and s.p(e["to"]).get("orgId") == org:
                     apps.add(e["to"])
-    for e in s.out[("AUTHENTICATED_AS", user)]:
+    for e in _links(s, user):
         a = e["props"].get("connectorId")
         if isinstance(a, str) and s.kind(a) == "App" and s.p(a).get("orgId") == org:
             apps.add(a)
-    return apps
+    # an unstamped app is the org's only when that org alone links it (aql_app_in_org / cypher_app_in_org)
+    linked = {a for a in (e["to"] for e in s.out[("ORG_APP_RELATION", org)])
+              if len({e["from"] for e in s.inc[("ORG_APP_RELATION", a)] if s.kind(e["from"]) == "Organization"}) == 1}
+    limited = {n["id"] for n in s.nodes if n["kind"] == "App" and n["props"].get("accessLimit") is not None
+               and (n["props"].get("orgId") == org or (not n["props"].get("orgId") and n["id"] in linked))}
+    return (apps - limited) | {a for a in limited if _limit_admits(s, user, a)}
 
 
 def _grant_edge(s: Store, grantee: str, e: EdgeDict) -> bool:
@@ -122,7 +158,7 @@ def grants(s: Store, user: str, ps: set[str], apps: set[str]) -> set[str]:
     """R5: records/groups granted to a principal (or, inside its connector only, to a
     linked source account and its one-level groups), live, in a gated connector."""
     found = [n for p in ps for n in _granted_targets(s, p, typed=True)]
-    for link in s.out[("AUTHENTICATED_AS", user)]:
+    for link in _links(s, user):
         conn, src = link["props"].get("connectorId"), link["to"]
         holders = {src} | {e["to"] for e in s.out[("PERMISSION", src)]
                            if e["props"].get("type") == "USER" and s.kind(e["to"]) in ("Group", "Role", "Teams")}
@@ -282,6 +318,8 @@ def verdict(s: Store, v: Viewer, t: str) -> Verdict:
     tp = s.p(t)
     if tp.get("orgId") != v.org:
         return Verdict(False, "R11:other-org")
+    if not user_in_org(s, v.user, v.org):
+        return Verdict(False, "R0:user-of-another-org")
     if tp.get("isDeleted"):
         return Verdict(False, "R11:deleted")
     if tp.get("isPlaceholder"):

@@ -74,6 +74,7 @@ from tests.harness_replay.world import (
     activate,
     deactivate,
 )
+from tests.support import edition_defaults
 from tests.support.bound_org import another_request
 from tests.support.knowledge_builder import builder_patches
 
@@ -413,6 +414,11 @@ async def drive(spec: DriveSpec) -> DriveResult:
     try:
         with ExitStack() as stack:
             for target, value in (
+                # Driven below the routes, whose guard verifies the caller.
+                (
+                    "app.agents.agent_loop.stream_bridge.loop_caller_refusal",
+                    lambda _user: None,
+                ),
                 (
                     "app.agents.agent_loop.factory.LangChainTransport",
                     lambda *a, **k: transport,
@@ -436,6 +442,7 @@ async def drive(spec: DriveSpec) -> DriveResult:
             stack.enter_context(patch.dict(os.environ, env))
             # Both legacy routes run behind the auth middleware, which binds the token's org for the request.
             stack.enter_context(another_request(ORG_ID, USER_ID))
+            await edition_defaults.verify_loop_caller({"userId": USER_ID, "orgId": ORG_ID, "email": "user@corp.example"})
             stats = stack.enter_context(
                 tool_boundary(
                     recorder, spec.frozen, spec.approve, freeze=is_external_tool

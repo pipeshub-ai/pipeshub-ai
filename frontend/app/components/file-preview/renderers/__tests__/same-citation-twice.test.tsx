@@ -13,6 +13,7 @@ import { SET_ACTIVE_CITATION } from '../../sandboxed-html';
 import type { PreviewCitation } from '../../types';
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string, opts?: Record<string, unknown>) => (opts?.defaultValue as string | undefined) ?? key }),
 }));
 

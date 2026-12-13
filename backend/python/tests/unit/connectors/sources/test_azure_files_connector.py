@@ -2092,8 +2092,8 @@ class TestGetFilterOptions:
         conn.data_source.list_shares_page = AsyncMock(
             return_value=_make_response(False, error="forbidden")
         )
-        result = await conn.get_filter_options("shares")
-        assert result.success is False
+        with pytest.raises(RuntimeError, match="Failed to list shares: forbidden"):
+            await conn.get_filter_options("shares")
 
     @pytest.mark.asyncio
     async def test_shares_empty_data(self, conn):
@@ -2130,10 +2130,11 @@ class TestGetFilterOptions:
 
     @pytest.mark.asyncio
     async def test_shares_exception(self, conn):
+        """The failure reaches the route, which answers it; its text is not sent as a 200."""
         conn.data_source = MagicMock()
         conn.data_source.list_shares_page = AsyncMock(side_effect=Exception("fail"))
-        result = await conn.get_filter_options("shares")
-        assert result.success is False
+        with pytest.raises(Exception, match="fail"):
+            await conn.get_filter_options("shares")
 
 
 

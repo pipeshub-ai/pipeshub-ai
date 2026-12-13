@@ -175,16 +175,17 @@ def test_leg10a_the_switches_the_header_carries_are_not_read_from_the_settings(r
     """Actions, skills and user context answer from the header (also where the loop's factory reads them); the
     MCP switch reads the settings document until its reader goes through the same path (slice A)."""
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads <= 1
+    extra = edition_defaults.agent_turn_live_settings_reads_extra()
+    assert rig.world.settings_reads <= 1 + extra
     assert rig.loop.flags == rig.loop.task_flags == [
         {"ENABLE_ACTIONS": True, "ENABLE_SKILLS": True, "ENABLE_USER_CONTEXT": True}
     ]
-    assert rig.world.settings_reads <= 1, "the loop's own reads answered from the header too"
+    assert rig.world.settings_reads <= 1 + extra, "the loop's own reads answered from the header too"
 
 
 def test_leg10a_no_switch_is_read_from_the_settings_document(rig: Rig) -> None:
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads == 0
+    assert rig.world.settings_reads == edition_defaults.agent_turn_live_settings_reads_extra()
 
 
 def test_leg10a_the_process_builds_one_verifier_and_reads_the_keys_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,9 +300,11 @@ def test_the_identity_compared_is_the_request_s_own_never_the_body_s(rig: Rig) -
     assert _refusal(rig.agent_stream(header=foreign)) == "resolved_subject_mismatch"
 
 
-def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``: the identity
-    the routes act as. Node signs ``sub`` for that identity; the client id is nobody's turn."""
+def test_a_client_credentials_caller_runs_nothing_even_with_a_header_for_the_identity_it_acts_as(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``, but no person is
+    behind it, so a turn Node signed for that identity does not make it one."""
     monkeypatch.delenv(POLICY_STORE_ENV, raising=False)
     token_claims = {
         "userId": "client-7", "client_id": "client-7", "createdBy": "u-bob", "orgId": "org-1",
@@ -309,10 +312,10 @@ def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, mo
     }
     rig = Rig(world, monkeypatch, extra_users={"app": _normalize_regular_payload(dict(token_claims), "bearer")})
     as_identity = sign(claims(NOW, org="org-1", sub="u-bob", agent="shared", cid=CONVERSATION, access={"run": True}))
-    as_client = sign(claims(NOW, org="org-1", sub="client-7", agent="shared", cid=CONVERSATION, access={"run": True}))
-    assert _refusal(rig.agent_stream(caller="app", header=as_client)) == "resolved_subject_mismatch"
-    _served(rig.agent_stream(caller="app", header=as_identity))
-    assert rig.loop.user_info["userId"] == "u-bob"
+    response = rig.agent_stream(caller="app", header=as_identity)
+    assert response.status_code == 403
+    assert "unidentified users" in response.text
+    assert not rig.loop.calls
 
 
 # -- CPD10-24 -----------------------------------------------------------------------------------------------------

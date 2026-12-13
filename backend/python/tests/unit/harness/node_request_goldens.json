@@ -285,6 +285,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -310,6 +311,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -322,6 +324,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -339,7 +342,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -481,6 +484,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -506,6 +510,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -518,6 +523,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -535,7 +541,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -1812,6 +1818,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -1837,6 +1844,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -1849,6 +1857,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -1866,7 +1875,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -1916,6 +1925,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -1941,6 +1951,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -1953,6 +1964,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -1970,7 +1982,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2027,6 +2039,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2052,6 +2065,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2064,6 +2078,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2081,7 +2096,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2160,6 +2175,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2185,6 +2201,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2197,6 +2214,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2214,7 +2232,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2271,6 +2289,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2296,6 +2315,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2308,6 +2328,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2325,7 +2346,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2382,6 +2403,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2407,6 +2429,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2419,6 +2442,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2436,7 +2460,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2493,6 +2517,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2518,6 +2543,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2530,6 +2556,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2547,7 +2574,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2626,6 +2653,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2651,6 +2679,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2663,6 +2692,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2680,7 +2710,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "820",
+     "content-length": "875",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2739,6 +2769,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2764,6 +2795,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2776,6 +2808,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2793,7 +2826,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "820",
+     "content-length": "875",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -2918,6 +2951,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -2943,6 +2977,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -2955,6 +2990,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -2972,7 +3008,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3129,6 +3165,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -3154,6 +3191,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -3166,6 +3204,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -3183,7 +3222,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3318,6 +3357,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -3343,6 +3383,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -3355,6 +3396,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -3372,7 +3414,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3507,6 +3549,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -3532,6 +3575,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -3544,6 +3588,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -3561,7 +3606,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3695,6 +3740,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -3720,6 +3766,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -3732,6 +3779,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -3749,7 +3797,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -3883,6 +3931,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -3908,6 +3957,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -3920,6 +3970,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -3937,7 +3988,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4040,6 +4091,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4065,6 +4117,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4077,6 +4130,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4094,7 +4148,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4200,6 +4254,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4225,6 +4280,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4237,6 +4293,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4254,7 +4311,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4347,6 +4404,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4372,6 +4430,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4384,6 +4443,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4401,7 +4461,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4506,6 +4566,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4531,6 +4592,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4543,6 +4605,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4560,7 +4623,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4670,6 +4733,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4695,6 +4759,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4707,6 +4772,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4724,7 +4790,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4816,6 +4882,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4841,6 +4908,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -4853,6 +4921,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -4870,7 +4939,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -4968,6 +5037,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -4993,6 +5063,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5005,6 +5076,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5022,7 +5094,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5173,6 +5245,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -5198,6 +5271,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5210,6 +5284,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5227,7 +5302,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5333,6 +5408,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -5358,6 +5434,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5370,6 +5447,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5387,7 +5465,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5494,6 +5572,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -5519,6 +5598,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5531,6 +5611,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5548,7 +5629,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5669,6 +5750,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -5694,6 +5776,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5706,6 +5789,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5723,7 +5807,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -5842,6 +5926,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -5867,6 +5952,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -5879,6 +5965,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -5896,7 +5983,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6002,6 +6089,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -6027,6 +6115,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -6039,6 +6128,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -6056,7 +6146,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6146,6 +6236,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -6171,6 +6262,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -6183,6 +6275,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -6200,7 +6293,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6311,6 +6404,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -6336,6 +6430,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -6348,6 +6443,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -6365,7 +6461,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6482,6 +6578,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -6507,6 +6604,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -6519,6 +6617,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -6536,7 +6635,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },
@@ -6652,6 +6751,7 @@
      "workerCapabilities": {
       "features": [
        "agent_code",
+       "answers_only_history",
        "approval_edits",
        "assistant_agent",
        "caller",
@@ -6677,6 +6777,7 @@
        "mcp_first_use",
        "model_fallback",
        "output_locale",
+       "pinned_history",
        "region_aware",
        "release_pin",
        "resolved_config",
@@ -6689,6 +6790,7 @@
        "steering_references",
        "trace_content",
        "trigger_context",
+       "turn_filters",
        "turn_labels",
        "vendor_signin",
        "workspace_forks"
@@ -6706,7 +6808,7 @@
      "accept": "*/*",
      "authorization": "Bearer <worker>",
      "connection": "keep-alive",
-     "content-length": "824",
+     "content-length": "879",
      "content-type": "application/json",
      "host": "node.internal:3000"
     },

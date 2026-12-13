@@ -134,13 +134,14 @@
       ],
       "parse": "trimmed, case-insensitive; unset or blank: no backend (fail closed, SandboxUnavailableError); an unknown value is refused, never guessed",
       "changedBy": "operator (install.sh wizard, Compose .env, Helm config.sandboxMode)",
-      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority)",
+      "gates": "run_code's backend; broker mode also provisions the worker credential and gateway keys with the harness off (prepareAgentHarnessAuthority); the coding-engine setup checks read blank or an unknown value as code execution off, and e2b or local as no sandbox broker, without asking the broker (sandboxModeGap)",
       "dimension": "operator.SANDBOX_MODE",
       "readers": {
         "python": [
           "backend/python/app/agent_loop_lib/sandbox/coding/settings.py"
         ],
         "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/models.ts",
           "backend/nodejs/apps/src/modules/agent-harness/composition.ts",
           "backend/nodejs/apps/src/modules/agent-harness/transport/internal-listener.ts"
         ]
@@ -263,7 +264,7 @@
         "deploymentEnvTemplate": null,
         "backendEnvTemplate": null,
         "helm": null,
-        "installSh": null
+        "installSh": "written with PIPESHUB_ENGINES, and only by install.sh's coding-engine steps: the wizard's .env rewrite (engines_env_block), engines_prepare_for_launch and engines_check_broker_after_launch around a launch that asked for engines, and the --enable-engines / --disable-engines steps; which value each writes is in those functions. A run that takes none of them keeps the value .env has, and with none the default (false) holds"
       },
       "parser": "env_flag"
     },
@@ -566,12 +567,15 @@
       "default": false,
       "parse": "featureFlags[key] === true; absent, unreadable or failing: false",
       "changedBy": "org admin (Labs)",
-      "gates": "scheduled and triggered agent runs (P8a): off, every schedule route answers 404 scheduled_runs_disabled except delete, webhooks answer 404, and a due slot is refused scheduled_runs_disabled (recorded, the schedule stays active)",
+      "gates": "scheduled and triggered agent runs (P8a), on every install whatever the org's harness (ADR-SCH-02 D1): off, every schedule route answers 404 scheduled_runs_disabled except delete, webhooks answer 404, and a due slot is refused scheduled_runs_disabled (recorded, the schedule stays active)",
       "dimension": "rollout.ENABLE_SCHEDULED_RUNS",
       "readers": {
         "node": [
           "backend/nodejs/apps/src/modules/agent-harness/adapters/configuration/platform-rollout-settings.ts",
           "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
         ]
       },
       "shipped": null,
@@ -697,6 +701,66 @@
       },
       "shipped": null,
       "notes": "A product flag, not a harness flag: listed because the durable path reads it (app/harness/assembly/tool_sources.py, is_named_entity_extraction_enabled)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_TOOLS",
+      "kind": "labs",
+      "scope": "org",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "the knowledge-graph entity tools and the Entities guidance of the agent prompt on both loops; a pin holds it as rollout.KNOWLEDGE_GRAPH_TOOLS, so every attempt of a durable run is offered the tools its admission saw",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_TOOLS",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "kind": "labs",
+      "scope": "org",
+      "default": true,
+      "parse": "featureFlags[key] is true; absent: true; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "people, companies and extracted named entities in those tools; a pin holds it as rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
+    },
+    {
+      "name": "KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "kind": "labs",
+      "scope": "org",
+      "default": false,
+      "parse": "featureFlags[key] is true; absent: false; a settings read that fails answers the org's last read value, else false",
+      "changedBy": "org admin (Labs)",
+      "gates": "find_records (exact filters, totals and groups over records) in place of the listing tools, where the graph store serves it; a pin holds it as rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "dimension": "rollout.KNOWLEDGE_GRAPH_RECORD_QUERY",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/domain/labs-stages.ts"
+        ],
+        "python": [
+          "backend/python/app/services/featureflag/platform_settings.py"
+        ]
+      },
+      "shipped": null,
+      "notes": "A product flag, not a harness flag: listed because the pin carries it (platform_settings.knowledge_graph_flags)."
     },
     {
       "name": "agentHarness.modelFamilies",
@@ -1027,7 +1091,7 @@
       "default": false,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's, the durable worker's and the connectors service's environment)",
-      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load (a second instance merges into the first), two MCP instances of one type are refused, names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
+      "gates": "instance-scoped tool identity (P2.2): on, an agent may bind two instances of one toolset type (and two MCP instances of one type), each instance loads with its own credentials, and when a type has several instances each instance's tools reach the model and the engines under names carrying the instance's tag (at most 51 characters); one instance per type keeps today's names; off, today: toolsets are keyed by type on save and load, and a save that binds a second instance of one toolset type, or two MCP instances of one type, is refused; names as they are. Either way a run pinned to a type-keyed toolset resolves it against the agent's one binding of that type, and the migration (python -m app.harness.tool_identity.migrate) is available",
       "readers": {
         "python": [
           "backend/python/app/harness/tool_identity/settings.py"
@@ -1518,8 +1582,8 @@
         {
           "feature": "durable_chat",
           "on": true,
-          "whenNot": "refused",
-          "reason": "rollout_legacy (a firing whose org rollout says legacy is refused, not run on the legacy route)"
+          "whenNot": "legacy",
+          "reason": "the firing runs as the classic chat turn a person would start (ADR-SCH-02 D2, D3); a cost cap per run does not apply (D6)"
         },
         {
           "flag": "ENABLE_SCHEDULED_RUNS",
@@ -1882,7 +1946,7 @@
           "flag": "INSTANCE_TOOL_IDS",
           "on": true,
           "whenNot": "legacy",
-          "reason": "off: toolsets are keyed by type; a second instance of a type merges into the first, as today"
+          "reason": "off: toolsets are keyed by type; a save that binds a second instance of a type is refused"
         }
       ],
       "whenOff": "legacy"
@@ -2334,6 +2398,11 @@
       "name": "HARNESS_WAIT_FOR_PERSON_DAYS",
       "kind": "env",
       "reason": "tuning: days a chat run waiting for a person's decision stays answerable (default 7; fractions allowed; the wait does not count against the run's deadline, FIX-P1-F3)"
+    },
+    {
+      "name": "HARNESS_APPROVAL_WAIT_HOURS",
+      "kind": "env",
+      "reason": "tuning: hours a chat run suspended on an approval waits before the approval expires (default 8, at most HARNESS_WAIT_FOR_PERSON_DAYS; fractions allowed; a value outside (0, 8760] refuses to start). Expired, the run resumes and finishes with what it has: a coding engine's answer stands, a loop reads the call as refused (APPROVAL-DEADLINE)"
     },
     {
       "name": "SANDBOX_PROVISION_TIMEOUT_S",
@@ -2924,6 +2993,16 @@
       "name": "SANDBOX_BROKER_COMPONENT_KEY",
       "kind": "env",
       "reason": "key material: the sandbox broker's own key, held by Node and the broker (ADR-KEY-02); install.sh generates it"
+    },
+    {
+      "name": "EGRESS_PROXY_COMPONENT_KEY_PREVIOUS",
+      "kind": "env",
+      "reason": "key material: the egress proxy's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
+    },
+    {
+      "name": "SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS",
+      "kind": "env",
+      "reason": "key material: the sandbox broker's key before a rotation, held by Node alone and only while the key is rotated (ADR-KEY-02)"
     }
   ],
   "envFlagParse": {

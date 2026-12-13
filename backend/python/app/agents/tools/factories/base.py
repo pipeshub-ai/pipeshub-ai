@@ -26,6 +26,14 @@ class ToolsetAuthError(Exception):
         self.title = title
 
 
+class ToolsetMisconfiguredError(ValueError):
+    """Raised by a toolset client factory when the toolset's saved settings can never build a
+    client (a Jira Cloud site URL that is not an Atlassian site). Only an administrator can fix
+    it, so callers name the toolset with ``str(error)``, which the factory writes for the admin."""
+
+    log_error_class = "misconfigured"
+
+
 class ClientFactory(ABC):
     """
     Abstract factory for creating tool clients.
@@ -133,4 +141,11 @@ class ClientFactory(ABC):
         message) when the setup is unusable — e.g. the OAuth token can reach multiple
         sites and none is selected. Default: no-op, so toolsets that don't implement
         it are unaffected."""
+        return
+
+    def check_settings(self, auth_type: str, settings: dict[str, Any]) -> None:
+        """Refuse settings, when they are saved, that ``create_client`` would refuse later.
+
+        No network calls: it runs on every save. Override to raise ``ToolsetMisconfiguredError``.
+        Default: no-op."""
         return

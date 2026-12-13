@@ -1,5 +1,6 @@
 import { apiClient } from '@/lib/api';
-import { revalidateSwrKey, revalidateSwrNamespace, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
+import { useChatStore } from './store';
+import { revalidateSwrKey, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
 import type {
   CreateProjectInput,
   ListProjectsParams,
@@ -64,8 +65,9 @@ export interface ProjectConversationsResult {
 }
 
 export const ProjectApi = {
-  async list(params: ListProjectsParams = {}): Promise<ProjectsListResult> {
+  async list(params: ListProjectsParams = {}, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectsListResult> {
     const { data } = await apiClient.get<ProjectsListResult>(PROJECTS_BASE_URL, {
+      ...(options.suppressErrorToast ? { suppressErrorToast: true } : {}),
       params: {
         page: params.page ?? 1,
         limit: params.limit ?? 20,
@@ -108,8 +110,8 @@ export const ProjectApi = {
 
   async remove(projectId: string): Promise<void> {
     await apiClient.delete(`${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`);
-    // The server unlinks the project's chats, so they move into Recents.
-    revalidateSwrNamespace(SWR_NS.conversationLists);
+    // The server unlinks the project's chats, so they move into Recents (the rail's own load and the cached lists).
+    useChatStore.getState().bumpConversationsVersion();
     forgetProject(projectId);
   },
 
@@ -141,10 +143,15 @@ export const ProjectApi = {
     return data.kbId;
   },
 
-  async listMembers(projectId: string): Promise<ProjectMember[]> {
-    const { data } = await apiClient.get<{ members: ProjectMember[] }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`,
-    );
+  async listMembers(
+    projectId: string,
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<ProjectMember[]> {
+    const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`;
+    const { data } = quiet
+      ? await apiClient.get<{ members: ProjectMember[] }>(url, { suppressErrorToast: true })
+      : await apiClient.get<{ members: ProjectMember[] }>(url);
     return data.members ?? [];
   },
 
@@ -155,11 +162,13 @@ export const ProjectApi = {
       principalType?: ProjectPrincipalType;
       role: ProjectMemberRole;
     }>,
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
   ): Promise<ProjectMember[]> {
-    const { data } = await apiClient.put<{ members: ProjectMember[] }>(
-      `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`,
-      { members },
-    );
+    const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members`;
+    const { data } = quiet
+      ? await apiClient.put<{ members: ProjectMember[] }>(url, { members }, { suppressErrorToast: true })
+      : await apiClient.put<{ members: ProjectMember[] }>(url, { members });
     return data.members ?? [];
   },
 
@@ -171,10 +180,12 @@ export const ProjectApi = {
     projectId: string,
     memberPrincipalId: string,
     principalType: ProjectPrincipalType = 'user',
+    /** `quiet`: the caller shows the failure itself, so the API client adds no toast. */
+    { quiet = false }: { quiet?: boolean } = {},
   ): Promise<{ members: ProjectMember[]; removed: boolean }> {
     const { data } = await apiClient.delete<{ members?: ProjectMember[]; removed?: boolean }>(
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberPrincipalId)}`,
-      { params: { principalType } },
+      { params: { principalType }, ...(quiet ? { suppressErrorToast: true } : {}) },
     );
     // Older servers omit `removed`; a 200 from them always meant a removal.
     return { members: data.members ?? [], removed: data.removed !== false };

@@ -75,16 +75,19 @@ import {
 } from '../services/entity_events.service';
 import { mailJwtGenerator } from '../../../libs/utils/createJwt';
 import { AppConfig } from '../../tokens_manager/config/config';
-import { recordEvent } from '../../../libs/services/telemetry/event-buffer';
 import {
   domainFromEmail,
+  isCollecting,
+  recordEvent,
   signupSource,
-} from '../../../libs/services/telemetry/identity';
+} from '../../../libs/services/telemetry/telemetry-impl';
 import { ORG_CREATED_EVENT } from '../constants/constants';
 import { audit } from '../../../libs/services/audit';
+import { checkSvgLogo } from '../utils/svg-logo-check';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
+import { orgLifecycleService } from '../services/org-lifecycle.service';
 
 /**
  * How many pages of the query service's org erase one delete asks for. Each
@@ -188,75 +191,7 @@ export class OrgController {
    */
   protected validateSVG(svgBuffer: Buffer): void {
     try {
-      // Input length limit to prevent DoS attacks
-      const MAX_SVG_SIZE = 10 * 1024 * 1024; // 10MB max
-      if (svgBuffer.length > MAX_SVG_SIZE) {
-        throw new BadRequestError('SVG file is too large (max 10MB)');
-      }
-
-      const svgString = svgBuffer.toString('utf-8');
-
-      // Limit string length to prevent ReDoS - only check first portion if too long
-      const maxCheckLength = 1000000; // 1MB in characters for validation
-      const checkString =
-        svgString.length > maxCheckLength
-          ? svgString.substring(0, maxCheckLength)
-          : svgString;
-
-      // Use limited quantifiers [^>]{0,10000} to prevent ReDoS attacks
-      // Check for dangerous patterns - throw error if found
-
-      // Check for script tags (opening, closing, or incomplete)
-      const scriptTagPattern = /<[\s]*script[^>]{0,10000}>/gi;
-      const scriptClosingPattern = /<\/[\s]*script[^>]{0,10000}>/gi;
-      if (
-        scriptTagPattern.test(checkString) ||
-        scriptClosingPattern.test(checkString)
-      ) {
-        throw new BadRequestError(
-          'SVG file contains script tags which are not allowed for security reasons',
-        );
-      }
-
-      // Check for event handlers (onclick, onload, onerror, etc.)
-      const eventHandlerPattern = /\s+on\w+\s*=\s*["'][^"'>]{0,1000}["']?/gi;
-      if (eventHandlerPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains event handlers (onclick, onload, etc.) which are not allowed for security reasons',
-        );
-      }
-
-      // Check for javascript: protocols
-      const javascriptProtocolPattern = /javascript:/gi;
-      if (javascriptProtocolPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains javascript: protocols which are not allowed for security reasons',
-        );
-      }
-
-      // Check for data: protocols with HTML/text
-      const dataHtmlPattern = /data:\s*text\/html/gi;
-      if (dataHtmlPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains data:text/html protocols which are not allowed for security reasons',
-        );
-      }
-
-      // Check for iframe, object, embed tags
-      const iframePattern = /<[\s]*iframe[^>]{0,10000}>/gi;
-      const objectPattern = /<[\s]*object[^>]{0,10000}>/gi;
-      const embedPattern = /<[\s]*embed[^>]{0,10000}>/gi;
-      if (
-        iframePattern.test(checkString) ||
-        objectPattern.test(checkString) ||
-        embedPattern.test(checkString)
-      ) {
-        throw new BadRequestError(
-          'SVG file contains iframe, object, or embed tags which are not allowed for security reasons',
-        );
-      }
-
-      // Validation passed - buffer is safe and unmodified
+      checkSvgLogo(svgBuffer);
     } catch (error) {
       this.logger.error('SVG validation failed', { error });
       if (error instanceof BadRequestError) {
@@ -266,10 +201,12 @@ export class OrgController {
     }
   }
 
+  // Live organisations only: a deleted or erased one stays as a tombstone, and the install can start a new one.
   async checkOrgExistence(res: Response): Promise<void> {
-    const count = await getOrgRepository().count();
+    const count = await getOrgRepository().countLive();
 
-    res.status(200).json({ exists: count != 0 });
+    // `telemetry` tells the sign-up page whether to show what creating the workspace shares with PipesHub.
+    res.status(200).json({ exists: count != 0, telemetry: isCollecting() });
   }
 
   async createOrg(req: ContainerRequest, res: Response): Promise<void> {
@@ -292,7 +229,7 @@ export class OrgController {
         );
       }
 
-      const count = await getOrgRepository().count();
+      const count = await getOrgRepository().countLive();
       if (count > 0) {
         throw new BadRequestError('There is already an organization');
       }
@@ -378,6 +315,9 @@ export class OrgController {
         email: contactEmail,
         domain: domainFromEmail(contactEmail),
         fullName: adminFullName,
+        // The admin asked not to be emailed (sign-up notice); outreach must skip this contact.
+        contact_opt_out:
+          (req.body as { contactOptOut?: unknown }).contactOptOut === true,
         channel: source.channel,
         ...(source.referrerDomain !== undefined
           ? { referrer_domain: source.referrerDomain }
@@ -604,8 +544,10 @@ export class OrgController {
         await this.eraseOrgData(org._id, String(req.user?.userId));
       }
 
-      // Soft delete: set isDeleted to true
-      const deleted = await getOrgRepository().softDelete(orgId as string);
+      // Soft delete: the org's data is erased once the grace window has passed (the orgPurge janitor task).
+      const deleted = await getOrgRepository().softDelete(orgId as string, {
+        deletedByUser: String(req.user?.userId ?? ''),
+      });
       if (!deleted) {
         throw new NotFoundError('Organisation not found');
       }
@@ -623,6 +565,8 @@ export class OrgController {
 
       await this.eventService.stop();
 
+      await this.deactivateDeletedOrg(org._id);
+
       res.status(200).json({
         message: 'Organization marked as deleted successfully',
         data: deleted,
@@ -630,6 +574,26 @@ export class OrgController {
       return;
     } catch (error) {
       next(error);
+    }
+  }
+
+  /**
+   * Its schedules and every token stop at once. A failure does not fail the delete: sign-in is already refused,
+   * and the orgPurge janitor task deactivates every deleted org this did not complete for.
+   */
+  protected async deactivateDeletedOrg(orgId: string): Promise<void> {
+    const lifecycle = orgLifecycleService();
+    if (!lifecycle) return;
+    try {
+      await lifecycle.deactivate(orgId);
+    } catch (error: unknown) {
+      this.logger.error(
+        'Deleted org not deactivated yet; the org purge task retries',
+        {
+          orgId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
     }
   }
 

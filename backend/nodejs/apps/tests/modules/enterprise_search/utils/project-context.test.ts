@@ -10,6 +10,7 @@ import {
   applyProjectScope,
   loadProjectForSession,
   resolveProjectLink,
+  newChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
 import {
@@ -18,10 +19,13 @@ import {
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { itAsOrg } from '../../../helpers/request-org-context'
 
 const NO_TEAMS = { resolveTeamIds: async () => [] as string[] }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString()
+// The project store acts for the org the request runs as.
+const it = itAsOrg(ORG_ID)
 const USER_ID = new mongoose.Types.ObjectId().toString()
 const PROJECT_ID = new mongoose.Types.ObjectId().toString()
 
@@ -75,6 +79,20 @@ describe('project-context', () => {
       const payload: Record<string, unknown> = {}
       applyProjectScope(payload, makeProject({ instructions: '   ' }))
       expect(payload.projectInstructions).to.be.undefined
+    })
+
+    it('names the project its instructions came from, so the answer can be labelled with that project', () => {
+      const payload: Record<string, unknown> = {}
+      applyProjectScope(payload, makeProject({ instructions: 'Be concise.' }))
+      expect(payload.projectInstructions).to.equal('Be concise.')
+      // As text: the stored id may be an ObjectId, and the AI backend reads a string.
+      expect(payload.projectId).to.equal(PROJECT_ID)
+    })
+
+    it('names no project when the project gives the prompt no instructions', () => {
+      const payload: Record<string, unknown> = {}
+      applyProjectScope(payload, makeProject({ instructions: '   ' }))
+      expect(payload).to.not.have.property('projectId')
     })
 
     it('defaults filters.apps/kb to the whole project knowledgeScope when the request carried none', () => {
@@ -566,6 +584,23 @@ describe('project-context', () => {
       await accessibleProjectIdsFor(ORG_ID, USER_ID, { resolveTeamIds: async () => ['team-1'] })
 
       expect(idsStub.firstCall.args[2]).to.deep.equal(['team-1'])
+    })
+  })
+
+  describe('newChatProjectVisibility', () => {
+    it('is the visibility the send asks for, whatever the project shows by default', () => {
+      for (const chatSharing of [undefined, 'private', 'members']) {
+        expect(newChatProjectVisibility('project', chatSharing)).to.equal('project')
+        expect(newChatProjectVisibility('private', chatSharing)).to.equal('private')
+      }
+    })
+
+    it("else the project's default: one that shows its chats to members starts them visible, any other private", () => {
+      expect(newChatProjectVisibility(undefined, 'members')).to.equal('project')
+      expect(newChatProjectVisibility('everyone', 'members')).to.equal('project')
+      expect(newChatProjectVisibility(undefined, 'private')).to.equal('private')
+      expect(newChatProjectVisibility(undefined, undefined)).to.equal('private')
+      expect(newChatProjectVisibility(42, 'other')).to.equal('private')
     })
   })
 })

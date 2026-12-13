@@ -1,3 +1,5 @@
+import { EDITION_ACTIVITY_TYPES, EDITION_LOGIN_MODES } from '../../edition';
+
 export const userActivitiesType = {
   LOGIN: 'LOGIN',
   LOGOUT: 'LOGOUT',
@@ -18,11 +20,15 @@ export const userActivitiesType = {
 export type UserActivityType =
   (typeof userActivitiesType)[keyof typeof userActivitiesType];
 
-/** Every activity type a store must accept: the document schema and the PostgreSQL store both check against this list. */
-export const USER_ACTIVITY_TYPES: readonly UserActivityType[] =
-  Object.values(userActivitiesType);
+/**
+ * Every activity type a store must accept: the document schema and the PostgreSQL store both check against this list.
+ * An edition adds its own through `EDITION_ACTIVITY_TYPES`.
+ */
+export const USER_ACTIVITY_TYPES: readonly string[] = [
+  ...new Set([...Object.values(userActivitiesType), ...EDITION_ACTIVITY_TYPES]),
+];
 
-export const USER_LOGIN_MODES = [
+const BUILT_IN_LOGIN_MODES = [
   'OTP',
   'PASSWORD',
   'AUTH SERVICE',
@@ -34,7 +40,12 @@ export const USER_LOGIN_MODES = [
   'GITHUB OAUTH',
 ] as const;
 
-export type UserLoginMode = (typeof USER_LOGIN_MODES)[number];
+export type UserLoginMode = (typeof BUILT_IN_LOGIN_MODES)[number];
+
+/** Every login mode a store must accept; an edition adds its own through `EDITION_LOGIN_MODES`. */
+export const USER_LOGIN_MODES: readonly string[] = [
+  ...new Set([...BUILT_IN_LOGIN_MODES, ...EDITION_LOGIN_MODES]),
+];
 
 export const SESSION_INVALIDATING_ACTIVITIES = [
   userActivitiesType.LOGOUT,
@@ -47,21 +58,23 @@ export const SESSION_INVALIDATING_ACTIVITIES = [
   userActivitiesType.ACCOUNT_DISABLED,
 ] as const;
 
-// A password change issues the caller's new tokens in its own second, so other
-// activities spare tokens issued up to a second before them. A deletion and a
-// restore issue none, so they end every token issued in their second or before:
-// the restore also ends any token minted while the deletion was still running.
-const SESSION_INVALIDATE_TOKEN_DELAY_MS = 1000;
+/** Whether a token names when its session began (`sst`). A token that does not is never trusted: it fails closed. */
+export const hasSessionStart = (sst: unknown): sst is number =>
+  typeof sst === 'number' && Number.isFinite(sst);
 
+/**
+ * Whether `activity` ended the session that began at `sessionStart` (milliseconds; the `sst` claim every session token
+ * carries, set at sign-in and copied unchanged through every refresh and derived token).
+ *
+ * A session has ended when any session-ending event for the account has a time at or after its start. There is no
+ * allowance for any type of event: a person who changes their own password signs in afresh, and so gets a session
+ * that starts after the change, and no other event issues the account a token. A session with no recorded start
+ * (a token from before the claim existed) has ended.
+ */
 export function activityEndsSession(
   activity: { activityType?: string; createdAt?: Date | null },
-  tokenIssuedAtSeconds: number | undefined,
+  sessionStart: number | undefined,
 ): boolean {
-  const issuedAt = tokenIssuedAtSeconds ? tokenIssuedAtSeconds * 1000 : 0;
-  const at = activity.createdAt?.getTime() || 0;
-  return activity.activityType === userActivitiesType.ACCOUNT_DELETED ||
-    activity.activityType === userActivitiesType.ACCOUNT_RESTORED ||
-    activity.activityType === userActivitiesType.ACCOUNT_DISABLED
-    ? at >= issuedAt
-    : at > issuedAt + SESSION_INVALIDATE_TOKEN_DELAY_MS;
+  if (!hasSessionStart(sessionStart)) return true;
+  return (activity.createdAt?.getTime() || 0) >= sessionStart;
 }

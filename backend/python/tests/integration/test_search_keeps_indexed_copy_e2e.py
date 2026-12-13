@@ -9,7 +9,7 @@ on the container path names the gated apps and leaves every record to that check
 Seeds through the provider API, and the Arango run applies the strict records
 schema first, so it also proves ``hasIndexedCopy`` is declared there.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
     pytest tests/integration/test_search_keeps_indexed_copy_e2e.py -m integration

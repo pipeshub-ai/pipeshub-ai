@@ -165,8 +165,13 @@ def _char_level_table_extraction(test: Callable[..., None]) -> Callable[..., Non
     def by_page(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
         return page.extract_table(settings) if settings else page.extract_table()
 
+    def with_spans(page: MagicMock, settings: Optional[dict[str, object]] = None) -> object:
+        return by_page(page, settings), None
+
     return patch.object(ola, "_extract_table_by_words", new=by_page)(
-        patch.object(ola, "_table_grid_by_words", new=lambda t: t.extract())(test)
+        patch.object(ola, "_extract_table_and_spans", new=with_spans)(
+            patch.object(ola, "_table_grid_by_words", new=lambda t: t.extract())(test)
+        )
     )
 
 def _make_pdf_page(draw_fn):
@@ -1305,7 +1310,7 @@ class TestTablesSurviveTextBlocks:
         w, h = float(page.width), float(page.height)
         box = (70 / w, 80 / h, 400 / w, 150 / h)
         one_column = [[f"Setting{i} Value{i}"] for i in range(4)]
-        with patch.object(ola, "_reextract_grid_for_bbox", return_value=one_column):
+        with patch.object(ola, "_reextract_grid_and_spans", return_value=(one_column, None)):
             out = _prefer_model_tables(page, w, h, [], page.extract_words(), [(box, 0.9)])
         assert [r.table_grid for r in out] == [[[f"Setting{i}", f"Value{i}"] for i in range(4)]]
 

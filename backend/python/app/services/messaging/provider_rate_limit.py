@@ -16,3 +16,16 @@ class ProviderRateLimitRequeue(RequeueWithoutAttempt):
 
     pauses_consumer = False  # one record's wait; other records keep flowing
     counts_toward_backstop = False
+
+
+class ProviderRefusalRequeue(RequeueWithoutAttempt):
+    """A model provider refused a call before any request left (its circuit is open): the record waits for it.
+
+    Used while the record's wait cannot be bounded by its own stored time (``RECORD_DEFERRAL_FIELDS_WRITE`` off), so it counts
+    toward the delivery backstop like a Docling outage does; with the fields on the wait is a ``ProviderRateLimitRequeue``,
+    bounded by wall time. No attempt is counted either way: nothing was sent, so the record is not at fault.
+    """
+
+    pauses_consumer = False  # one record's wait; records that need no model keep flowing
+    counts_toward_backstop = True
+    give_up_label = "The model provider stayed unavailable"

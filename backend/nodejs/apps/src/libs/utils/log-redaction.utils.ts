@@ -1,4 +1,5 @@
 import type { AxiosError } from 'axios';
+import { redactAmbiguousUrls } from './log-redaction-urls.utils';
 
 /**
  * Redaction for anything request-shaped that ends up in a log line.
@@ -437,8 +438,9 @@ export function redactSensitiveQueryParams(url: string): string {
   if (typeof url !== 'string' || url === '') {
     return url;
   }
-  return redactCapped(url, (text) => {
+  return redactCapped(url, (kept) => {
     // The logged text itself: its raw `&` and `#` are real separators.
+    const text = redactAmbiguousUrls(kept, true);
     const redacted = redactUrl(text, 0, true);
     return hasResidualSecret(redacted) ? redactWholly(text) : redacted;
   });
@@ -481,7 +483,7 @@ const redactJsonParseQuote = (text: string): string =>
 
 export const redactSecretsInText = (text: string): string =>
   // Split, not a \S*[=@]\S* scan: that pattern backtracks quadratically on a long word.
-  redactJsonParseQuote(text)
+  redactAmbiguousUrls(redactJsonParseQuote(text))
     .replace(QUOTED_JSON_FIELD, (field, opening: string, key: string) =>
       isSensitiveQueryKey(key) || SECRET_HEADERS.has(key.toLowerCase())
         ? `${opening}${REDACTED}"`
@@ -717,70 +719,6 @@ const redactUrlValue = (value: unknown): unknown => {
   }
   return value;
 };
-
-/**
- * Headers fit to log: credentials replaced by a marker (so a reader still sees
- * that one was sent), URL-valued headers redacted.
- */
-export function redactHeadersForLog(
-  headers: Record<string, unknown> | undefined | null,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(headers ?? {})) {
-    const lower = name.toLowerCase();
-    if (SECRET_HEADERS.has(lower) || isSensitiveQueryKey(lower)) {
-      out[name] = REDACTED;
-    } else if (URL_HEADERS.has(lower)) {
-      out[name] = redactUrlValue(value);
-    } else {
-      out[name] = value;
-    }
-  }
-  return out;
-}
-
-/** A parsed query object (Express `req.query`) fit to log. */
-export function redactQueryForLog(query: unknown, depth = 0): unknown {
-  if (depth > MAX_NESTING) return REDACTED;
-  if (typeof query === 'string') {
-    return redactCapped(query, (text) => {
-      const redacted = redactEmbedded(text, 1);
-      return hasResidualSecret(redacted) ? REDACTED : redacted;
-    });
-  }
-  if (Array.isArray(query)) {
-    return query.map((item) => redactQueryForLog(item, depth + 1));
-  }
-  if (query === null || typeof query !== 'object') return query;
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(query)) {
-    // The name itself can hold the secret (`code%3D<code>` parses as a
-    // parameter named "code=<code>"), so a sensitive one is logged trimmed,
-    // and one holding several pairs is logged with those pairs redacted.
-    if (isSensitiveQueryKey(key)) {
-      out[loggedName(key)] = REDACTED;
-      continue;
-    }
-    // A name is not cut as a URL is: its value may be the secret of a pair
-    // the dropped part of the name ends with, so neither is logged.
-    if (key.length > MAX_LOGGED_TEXT_LENGTH) {
-      out[TRUNCATED] = REDACTED;
-      continue;
-    }
-    const name = redactParamName(key, 1);
-    const logged = redactQueryForLog(value, depth + 1);
-    // The parser may have split a secret across the name and its value.
-    const pair = `${name}=${typeof logged === 'string' ? logged : ''}`;
-    if (hasResidualSecret(name)) {
-      out[REDACTED] = REDACTED;
-    } else if (hasResidualSecret(pair)) {
-      out[name] = REDACTED;
-    } else {
-      out[name] = logged;
-    }
-  }
-  return out;
-}
 
 const isUrlLikeKey = (key: string): boolean => {
   const lower = key.toLowerCase();

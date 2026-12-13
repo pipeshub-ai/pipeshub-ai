@@ -37,6 +37,12 @@ if str(_BACKEND_PYTHON) not in sys.path:
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
+# The tests read the stack's stores through the providers directly (graph_provider, filter_accessible_record_ids), with no
+# request, message or job binding an org, so in enforce mode every such read is refused (MissingOrgContext). They keep shadow
+# mode in this process, as backend/python/tests/integration does since enforce became the default (#6412). The stack under
+# test runs in its own containers and is not affected.
+os.environ.setdefault("ORG_CONTEXT_MODE", "shadow")
+
 # Import after backend path is added to sys.path
 from helper.config_service_fixture import config_service  # noqa: F401, E402
 
@@ -520,6 +526,35 @@ def ai_models_configured(
         config=request.config,
         tmp_path_factory=tmp_path_factory,
         create=lambda: setup_test_indexing_models(pipeshub_client),
+        destroy=lambda models: teardown_test_indexing_models(pipeshub_client, models),
+        dump=lambda models: {
+            "llm": asdict(models.llm),
+            "embedding": asdict(models.embedding),
+        },
+        load=lambda raw: SeededIndexingModels(
+            llm=SeededAIModel(**raw["llm"]),
+            embedding=SeededAIModel(**raw["embedding"]),
+        ),
+    ) as models:
+        yield models.llm
+
+
+@pytest.fixture(scope="session")
+def ai_models_multimodal_configured(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+    pipeshub_client: PipeshubClient,
+) -> Generator[SeededAIModel, None, None]:
+    """``ai_models_configured`` with an LLM that reads images (``isMultimodal``), for OCR of pages.
+
+    Uses the same provider selection (``TEST_AI_MODEL_PROVIDER`` and the provider's credentials); the page OCR shard
+    points it at the fake provider. Seeded once per run and shared by every worker, like ``ai_models_configured``.
+    """
+    with shared_session_resource(
+        "ai_models_multimodal_configured",
+        config=request.config,
+        tmp_path_factory=tmp_path_factory,
+        create=lambda: setup_test_indexing_models(pipeshub_client, multimodal_llm=True),
         destroy=lambda models: teardown_test_indexing_models(pipeshub_client, models),
         dump=lambda models: {
             "llm": asdict(models.llm),

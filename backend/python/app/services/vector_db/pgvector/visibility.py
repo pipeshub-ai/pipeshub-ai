@@ -24,6 +24,7 @@ from app.services.vector_db.models import FilterExpression
 from app.services.vector_db.pgvector import scope_filter as scope_sql
 from app.services.vector_db.pgvector.errors import PgVectorUnsupportedError
 from app.services.vector_db.pgvector.sql_filters import (
+    PROBED,
     PROMOTED,
     compile_filter,
     values_of,
@@ -154,12 +155,12 @@ def scope_of(expr: FilterExpression, scope_filter: ScopeFilter | None = None) ->
             continue
         if cond.key == _VRID and vals is not None and cond.values_count_lte is None:
             must_vrids = vals if must_vrids is None else [v for v in must_vrids if v in set(vals)]
-        elif cond.key in PROMOTED and cond.values_count_lte is None:
+        elif (cond.key in PROMOTED or cond.key in PROBED) and cond.values_count_lte is None:
             extra_must.append(cond)
         else:
             raise PgVectorUnsupportedError(f"a vector search cannot filter on '{cond.key}' in MUST")
-    if any(c.key not in PROMOTED or c.values_count_lte is not None for c in expr.must_not):
-        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns only")
+    if any((c.key not in PROMOTED and c.key not in PROBED) or c.values_count_lte is not None for c in expr.must_not):
+        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns and probed keys only")
     arms: dict[str, list[str]] = {}
     for cond in expr.should:
         vals = values_of(cond)

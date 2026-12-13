@@ -175,6 +175,8 @@ export const projectorContext = (journal: GoldenJournal, audience: ProjectorCont
   title: journal.query.slice(0, 100),
   goal: journal.query,
   audience,
+  // Every record behind a golden answer is the viewer's to read; stream-service.test withholds one.
+  answer: () => 'shown',
 })
 
 /** One step of what a live subscriber receives: a journal page, or one delta. */
@@ -276,6 +278,13 @@ export function normalizeFrames(frames: AguiFrame[], opts: { goal?: string } = {
       const value = { ...(frame.value as Record<string, unknown>) }
       delete value['runId']
       shaped = { ...shaped, value }
+    }
+    // A legacy error answer's provider reason (`errorDetail`): a durable run journals only its model failure's class,
+    // never the provider's words, so its answer has none to show.
+    if (frame.type === 'STATE_SNAPSHOT' && 'errorDetail' in (frame.snapshot as Record<string, unknown>)) {
+      const snapshot = { ...(frame.snapshot as Record<string, unknown>) }
+      delete snapshot['errorDetail']
+      shaped = { ...shaped, snapshot }
     }
     if (opts.goal !== undefined && frame.type === 'STATE_SNAPSHOT' && 'goal_description' in (frame.snapshot as Record<string, unknown>)) {
       shaped = { ...shaped, snapshot: { ...(frame.snapshot as Record<string, unknown>), goal_description: opts.goal } }

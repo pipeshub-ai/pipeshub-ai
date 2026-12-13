@@ -16,7 +16,7 @@ deep) have no source.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from harness_core.contracts import canonical_digest
@@ -68,6 +68,9 @@ class SourcedTool:
     # D-LAZY-3: an MCP tool its server has not been listed for yet in this attempt: granted and named, not built
     # until first use, so nothing reads its effect, schema or digest before then.
     deferred: bool = field(default=False, kw_only=True)
+    # A retired tool name kept callable for saved agents and cached plans: it has its effect, integrity and
+    # provenance like any tool, and the run is never offered it (``Catalog.offered_names``).
+    hidden: bool = field(default=False, kw_only=True)
 
 
 class ToolSource(Protocol):
@@ -108,10 +111,8 @@ class ToolsetSource:
     async def load(
         self, env: ToolEnvironment, run: RunContext, registry: ToolRegistry
     ) -> list[SourcedTool]:
-        from app.agents.agent_loop.entity_search_tool import (
-            ENTITY_SEARCH_OFFERED_STATE_KEY,
-            NAMED_ENTITIES_ENABLED_STATE_KEY,
-            entity_search_tool_offered,
+        from app.agents.agent_loop.knowledge_graph_policy import (
+            decide_knowledge_graph_policy,
         )
         from app.agents.agent_loop.tool_loader import PipesHubToolLoader
         from app.agents.registry.toolset_registry import get_toolset_registry
@@ -127,16 +128,11 @@ class ToolsetSource:
         skip_apps = {"coding_sandbox", "database_sandbox"}
         if env.context.has_knowledge:
             skip_apps |= {"retrieval", "knowledgehub"}
-        # The factory's decision too, so KnowledgeGraph.tools_for_request offers search_by_entities as legacy does.
-        state = env.context.tool_state
-        from app.services.featureflag.platform_settings import (
-            is_named_entity_extraction_enabled,
-        )
-
-        state[NAMED_ENTITIES_ENABLED_STATE_KEY] = await is_named_entity_extraction_enabled(state.get("config_service"))
-        state[ENTITY_SEARCH_OFFERED_STATE_KEY] = entity_search_tool_offered(state)
+        # The factory's decision too, so KnowledgeGraph.tools_for_request serves the entity tools as legacy does.
+        await decide_knowledge_graph_policy(env.context.tool_state)
         loaded = await PipesHubToolLoader().load(env.context, skip_apps=skip_apps)
-        for tool_name in loaded.names():
+        retired = loaded.hidden_names()
+        for tool_name in [*loaded.names(), *retired]:
             registry.adopt(loaded, tool_name)
         for group in loaded.toolsets():
             registry.register_toolset(group.name, group.description, list(group.tool_names))
@@ -145,7 +141,7 @@ class ToolsetSource:
         unconnected = {item.instance: item.name for item in env.unavailable if item.kind == "toolset"}
         sourced: list[SourcedTool] = []
         undeclared: list[str] = []
-        for tool_name in loaded.names():
+        for tool_name in [*loaded.names(), *retired]:
             if tool_name in WEB_TOOLS:
                 provider = env.web_search_provider or "default"
                 tool_id = f"web@{provider}/{WEB_TOOLS[tool_name]}"
@@ -196,7 +192,8 @@ class ToolsetSource:
             HarnessLog.named(
                 "app.harness.assembly", orgId=run.org_id, sessionId=run.session_id, runId=run.run_id
             ).warning("tools.provider_undeclared", tools=sorted(undeclared))
-        return sourced
+        hidden = frozenset(retired)
+        return [replace(t, hidden=True) if t.name in hidden else t for t in sourced]
 
     async def observe(self, registry: ToolRegistry) -> dict[str, JsonValue]:
         # Nothing of its own: its granted tools are observed by tool id with every source's

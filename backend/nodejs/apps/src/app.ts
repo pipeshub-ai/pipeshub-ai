@@ -13,12 +13,32 @@ import { corsOptions } from './libs/middlewares/cors.options';
 import http from 'http';
 import { Container } from 'inversify';
 import { Logger } from './libs/services/logger.service';
+import { useRateLimitCache } from './libs/middlewares/shared-rate-limit-store';
+import { useClientAssertionReplayStore } from './modules/oauth_provider/services/client_assertion';
+import { ICacheService } from './libs/services/cache/cacheService.interface';
+import { ensureSessionClock } from './libs/utils/session-clock';
+import { setHeldRecordGuard } from './libs/utils/session-ended-marker';
+import {
+  announceSessionEndReplay,
+  stopSessionEndReplay,
+  withdrawSessionEndReplayAnnouncement,
+  erasedByNow,
+  startSessionEndReplay,
+} from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import {
+  HEALTH_LIVE_PATH,
+  livenessHandler,
+} from './modules/tokens_manager/routes/health-live.route';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
 import { createLocalReposRouter } from './modules/local_repos/routes/local_repos.routes';
 import { createGraphViewRouter } from './modules/enterprise_search/routes/graph-view.routes';
+import {
+  createDataExplorerRouter,
+  dataExplorerEnabled,
+} from './modules/data_explorer/routes/data-explorer.routes';
 import { ErrorMiddleware } from './libs/middlewares/error.middleware';
 import { OAuthTokenService } from './modules/oauth_provider/services/oauth_token.service';
 import { registerOAuthTokenService } from './libs/services/oauth-token-service.provider';
@@ -28,30 +48,49 @@ import {
   runWithRequestContext,
   newSystemRoot,
 } from './libs/context/request-context';
-import { metricsMiddleware } from './libs/middlewares/telemetry.middleware';
+import {
+  metricsMiddleware,
+  startOrgMetricsRefresh,
+  startTelemetry,
+} from './libs/services/telemetry/telemetry-runtime';
 import {
   configureEnvelopeFromSecret,
   configureInbox,
 } from './libs/context/envelope';
 import { PgInbox } from './libs/services/consumer-inbox';
-import { startOrgMetricsRefresh } from './modules/user_management/services/metrics.refresh.service';
+import { AuthTokenService } from './libs/services/authtoken.service';
+import { useRunTokenMinter } from './libs/services/token-class';
 import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
-import { TtlSweeper } from './libs/services/ttl-sweeper.service';
+import {
+  JanitorRunner,
+  buildJanitorTasks,
+  janitorDisabled,
+  kvLeaseFactory,
+  readRetention,
+  setJanitorRetentionReader,
+  type JanitorKv,
+} from './libs/services/janitor';
 import { docStore } from './libs/repositories/store-select';
 import { IMessageProducer } from './libs/types/messaging.types';
 import { xssSanitizationMiddleware } from './libs/middlewares/xss-sanitization.middleware';
 import { operatorKeyGuardMiddleware } from './libs/middlewares/operator-key-guard.middleware';
 
-import { loadConfigurationManagerConfig } from './modules/configuration_manager/config/config';
+import {
+  isPlaceholderSecretKey,
+  loadConfigurationManagerConfig,
+} from './modules/configuration_manager/config/config';
+import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
-import { startTelemetry } from './libs/services/telemetry/telemetry.service';
 import { createProcessMetricsServer } from './libs/services/telemetry/process-metrics';
 import {
+  telemetryOffMessage,
   isTelemetryEnabled,
-  TELEMETRY_COLLECTION_FLAG,
-} from './libs/services/telemetry/flag';
+} from './libs/services/telemetry/telemetry-impl';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import { enforceDataEdition } from './libs/config/data-edition';
+import { installOrgErase } from './modules/user_management/services/org-erase.boot';
+import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
 import {
   createStorageRouter,
@@ -87,6 +126,8 @@ import {
   OAuthAppsContainer,
   createOAuthAppsRouter,
   editionBoot,
+  conversationEdition,
+  dataExplorerAccess,
   dynamicClientOrg,
   harnessEdition,
   orgLifecycleHook,
@@ -94,6 +135,8 @@ import {
 } from './config';
 import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
+import { setSeatGuard } from './libs/edition/seat-guard';
+import { setSignInGate } from './libs/edition/sign-in-gate';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -111,6 +154,11 @@ import { DesktopProxySocketGateway } from './modules/desktop_proxy/socket/deskto
 import { DesktopProxyContainer } from './modules/desktop_proxy/container/desktop-proxy.container';
 import { createDesktopProxyRouter } from './modules/desktop_proxy/routes/desktop-proxy.routes';
 import { registerDesktopPresence } from './libs/services/desktop-presence.provider';
+import {
+  createInternalRouteGuard,
+  parseTrustedCidrs,
+  resolveInternalRouteMode,
+} from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
   createSlackEventsRateLimiter,
@@ -156,6 +204,7 @@ import { ToolsetsContainer } from './modules/toolsets/container/toolsets.contain
 import { createToolsetsRouter } from './modules/toolsets/routes/toolsets_routes';
 import { SkillsContainer } from './modules/skills/container/skills.container';
 import { createSkillsRouter } from './modules/skills/routes/skills.routes';
+import { createPromptLibraryRouter } from './modules/prompt_library/routes/prompt.routes';
 import { McpServersContainer } from './modules/mcp_servers/container/mcp_servers.container';
 import { ApiToolsetsContainer } from './modules/api_toolsets/container/api_toolsets.container';
 import { createApiToolsetsRouter } from './modules/api_toolsets/routes/api_toolsets.routes';
@@ -164,10 +213,16 @@ import {
   createMcpClientMetadataHandler,
   MCP_CLIENT_METADATA_PATH,
 } from './modules/mcp_servers/routes/mcp_client_metadata';
+import { CONVERSATION_TYPES } from './modules/enterprise_search/services/conversation/conversation.types';
+import { IConversationGuards } from './modules/enterprise_search/services/conversation/http/conversation-guards';
+import { ConversationEditionContainers } from './modules/enterprise_search/services/conversation/conversation-edition';
+import {
+  drainRuns,
+  stopAllRuns,
+} from './modules/enterprise_search/utils/active-runs';
 import { ProjectsContainer } from './modules/projects/container/project.container';
 import { createProjectsRouter } from './modules/projects/routes/project.routes';
 import { createArtifactsRouter } from './modules/artifacts/routes/artifacts.routes';
-import { createAgentActivityRouter } from './modules/agent_activity/agent-activity.routes';
 import { createMCPRouter } from './modules/mcp/routes/mcp.routes';
 import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware';
 import { releaseOnClientClose } from './libs/utils/release-on-close';
@@ -262,11 +317,23 @@ import {
 } from './libs/services/redis/connectionProviderFactory';
 
 /**
- * How long a stopping process waits for the requests it accepted. The image's
- * process monitor gives the workers up to 40 s of the container's 60 s grace
- * before it signals Node, so this and the disposals after it fit in the rest.
+ * How long a stopping process waits for the requests it accepted, unless
+ * SHUTDOWN_DRAIN_MS says otherwise. The image's process monitor gives the
+ * workers up to 40 s of the container's 60 s grace before it signals Node, so
+ * this, the answers' stop after it and the disposals fit in the rest. Keep
+ * SHUTDOWN_DRAIN_MS under the platform's grace period.
  */
-const SHUTDOWN_DRAIN_MS = 10_000;
+const DEFAULT_SHUTDOWN_DRAIN_MS = 10_000;
+// Answers still running after the drain are stopped, saving what they have, within this.
+const RUN_STOP_MS = 5_000;
+// A schedule-repair pass gets at most this before the drain starts (the default drain time): waiting a whole
+// longer drain for it as well could run past the platform's grace period.
+const SCHEDULE_REPAIR_WAIT_MS = 10_000;
+
+const shutdownDrainMs = (): number => {
+  const configured = Number.parseInt(process.env.SHUTDOWN_DRAIN_MS ?? '', 10);
+  return configured >= 0 ? configured : DEFAULT_SHUTDOWN_DRAIN_MS;
+};
 
 const loggerConfig = {
   service: 'Application',
@@ -304,9 +371,11 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
-  private ttlSweeper: TtlSweeper | null = null;
+  private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
+  /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
+  private sessionEndReplay: Promise<void> | null = null;
   private crawlingManagerContainer!: Container;
   private apiDocsContainer!: Container;
   private oauthProviderContainer!: Container;
@@ -342,6 +411,31 @@ export class Application {
     return server;
   }
 
+  private startJanitor(
+    configurationManagerConfig: ReturnType<
+      typeof loadConfigurationManagerConfig
+    >,
+    appConfig: AppConfig,
+  ): void {
+    if (janitorDisabled()) {
+      this.logger.info('Janitor not started: JANITOR_DISABLED=true');
+      return;
+    }
+    const kv = KeyValueStoreService.getInstance(configurationManagerConfig);
+    const deps = { logger: this.logger, kv, appConfig };
+    const settingsStore = async (): Promise<Pick<JanitorKv, 'get'>> =>
+      (await editionBoot.janitorSettingsStore?.(deps)) ?? kv;
+    setJanitorRetentionReader(async () => readRetention(await settingsStore()));
+    this.janitor = new JanitorRunner({
+      tasks: buildJanitorTasks(deps, editionBoot),
+      settingsStore,
+      stateStore: kv,
+      lease: kvLeaseFactory(kv),
+      logger: this.logger,
+    });
+    this.janitor.start();
+  }
+
   async initialize(): Promise<void> {
     try {
       // Initialize Logger
@@ -366,10 +460,27 @@ export class Application {
 
       // Loads configuration
       const configurationManagerConfig = loadConfigurationManagerConfig();
+      // Before anything reads or writes settings: another edition's data would read as empty here.
+      await enforceDataEdition(
+        KeyValueStoreService.getInstance(configurationManagerConfig),
+        this.logger,
+      );
+      // Once per process. Existing installs cannot change the key yet, so log and continue.
+      if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {
+        this.logger.error(
+          'SECRET_KEY is a placeholder, shorter than 16 characters or too repetitive. Set a random value of at least 16 characters.',
+        );
+      }
       const appConfig = await loadAppConfig();
       configureEnvelopeFromSecret(appConfig.scopedJwtSecret, () =>
         ConfigService.getInstance().getScopedJwtSecret(),
       );
+      // What the AI backend is sent in place of a caller's app session, so a run never holds one.
+      const runTokens = new AuthTokenService(
+        appConfig.jwtSecret,
+        appConfig.scopedJwtSecret,
+      );
+      useRunTokenMinter((bearer) => runTokens.runTokenFor(bearer));
 
       // Ensure message broker topics/streams exist
       try {
@@ -389,6 +500,12 @@ export class Application {
       this.tokenManagerContainer = await TokenManagerContainer.initialize(
         configurationManagerConfig,
       );
+      if (this.tokenManagerContainer.isBound('RedisService')) {
+        const cache =
+          this.tokenManagerContainer.get<ICacheService>('RedisService');
+        useRateLimitCache(cache);
+        useClientAssertionReplayStore(cache);
+      }
 
       this.configurationManagerContainer =
         await ConfigurationManagerContainer.initialize(
@@ -423,6 +540,8 @@ export class Application {
       shareUserDeactivation(this.esAgentContainer, this.knowledgeBaseContainer);
 
       await editionBoot.initialize(configurationManagerConfig, appConfig);
+      setSeatGuard(editionBoot.seatGuard);
+      setSignInGate(editionBoot.signInGate);
 
       this.mailServiceContainer =
         await MailServiceContainer.initialize(appConfig, configurationManagerConfig);
@@ -434,6 +553,19 @@ export class Application {
         configurationManagerConfig,
         appConfig,
       );
+      installOrgErase({
+        logger: this.logger,
+        appConfig,
+        scheduler: () =>
+          this.crawlingManagerContainer.get<CrawlingSchedulerService>(
+            CrawlingSchedulerService,
+          ),
+        events: () =>
+          this.entityManagerContainer.get<EntitiesEventProducer>(
+            'EntitiesEventProducer',
+          ),
+        kv: KeyValueStoreService.getInstance(configurationManagerConfig),
+      });
       this.desktopProxyContainer =
         await DesktopProxyContainer.initialize(appConfig);
 
@@ -463,6 +595,24 @@ export class Application {
         configurationManagerConfig,
         appConfig,
       );
+      conversationEdition.bind(
+        this.conversationContainers(),
+        appConfig,
+        this.logger,
+      );
+      // The project conversation list, the artifacts gallery and the notification routes authorize with the same guards as the chat routes.
+      const guards = this.esAgentContainer.get<IConversationGuards>(
+        CONVERSATION_TYPES.ConversationGuards,
+      );
+      for (const container of [
+        this.projectsContainer,
+        this.knowledgeBaseContainer,
+        this.entityManagerContainer,
+      ]) {
+        container
+          .bind<IConversationGuards>(CONVERSATION_TYPES.ConversationGuards)
+          .toConstantValue(guards);
+      }
 
       await this.addOAuthServicesToAuthMiddleware();
 
@@ -491,9 +641,7 @@ export class Application {
         );
         startOrgMetricsRefresh(this.logger);
       } else {
-        this.logger.info(
-          `Telemetry disabled (${TELEMETRY_COLLECTION_FLAG} is not 'true')`,
-        );
+        this.logger.info(telemetryOffMessage);
       }
 
       // Domain events are written to the outbox by whoever makes the change;
@@ -508,11 +656,10 @@ export class Application {
       );
       this.outboxDispatcher.start();
 
-      // Mongo expires old notifications by itself; on PostgreSQL this does it (as the jobs role).
+      // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
+      this.startJanitor(configurationManagerConfig, appConfig);
       if (docStore() === 'postgres' && process.env.PG_JOBS_URL) {
-        this.ttlSweeper = new TtlSweeper(this.logger);
-        this.ttlSweeper.start();
         configureInbox(new PgInbox());
       } else {
         // shortcut: MESSAGE_BROKER=postgres or KV_STORE_TYPE=postgres with MongoDB documents has no jobs pool here, so no inbox; add one when that layout ships
@@ -602,6 +749,15 @@ export class Application {
           return;
         }
 
+        // API and discovery clients parse JSON; an HTML shell with 200 reads
+        // as success to them, so an unknown path here must be a JSON 404.
+        if (/^\/(?:api|\.well-known|mcp)(?:\/|$)/i.test(_req.path)) {
+          res.status(404).json({
+            error: { code: 'NOT_FOUND', message: `Cannot GET ${_req.path}` },
+          });
+          return;
+        }
+
         if (_req.path.startsWith('/_next/') || buildAssetPath.test(_req.path)) {
           res.setHeader('Cache-Control', 'no-store');
           res.status(404).type('text/plain').send('Not Found');
@@ -642,6 +798,16 @@ export class Application {
     applyDocumentCsp(res, this.requireHeaderPolicy(), this.shellHashes, htmlFile, requestPath);
   }
 
+  private conversationContainers(): ConversationEditionContainers {
+    return {
+      enterpriseSearch: this.esAgentContainer,
+      projects: this.projectsContainer,
+      knowledgeBase: this.knowledgeBaseContainer,
+      entityManager: this.entityManagerContainer,
+      notification: this.notificationContainer,
+    };
+  }
+
   private configureMiddleware(appConfig: AppConfig): void {
     // Unset means trust no proxy: req.ip is the socket address.
     if (appConfig.trustProxy.warning) {
@@ -677,7 +843,9 @@ export class Application {
     this.app.use(createResolvedTurnGuard(() => this.esAgentContainer));
 
     // CORS - ensure this matches your frontend domain
-    this.app.use(cors(corsOptions()));
+    this.app.use(
+      cors(corsOptions(process.env, conversationEdition.exposedHeaders)),
+    );
 
     // One access line per request; before the body parsers so their 400/413 are logged too.
     this.app.use(accessLog());
@@ -692,6 +860,28 @@ export class Application {
     this.app.use(express.json({ limit: '10mb' }));
     this.app.use(express.urlencoded({ extended: true }));
     this.app.use(xssSanitizationMiddleware);
+
+    // Before the rate limiter (which skips /internal/ paths) and every router.
+    // `deny` (any case) refuses public requests, `log` records them; unset follows the security profile;
+    // an unknown value warns at boot.
+    this.app.use(
+      createInternalRouteGuard(
+        this.logger,
+        resolveInternalRouteMode(
+          process.env.INTERNAL_ROUTES_PUBLIC_ACCESS,
+          this.logger,
+        ),
+        parseTrustedCidrs(
+          process.env.INTERNAL_ROUTES_TRUSTED_CIDRS,
+          this.logger,
+        ),
+      ),
+    );
+
+    // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
+    // never throttled and never waits on a store. Dependency state is on
+    // /api/v1/health.
+    this.app.get(HEALTH_LIVE_PATH, livenessHandler);
 
     // Global rate limiter - applies to all routes
     this.app.use(
@@ -802,6 +992,10 @@ export class Application {
     // chat speech (TTS/STT) proxy routes to the Python AI backend
     this.app.use('/api/v1/chat', createChatSpeechRouter(this.esAgentContainer));
 
+    // Scheduling is not the harness's (ADR-SCH-02 D1): mounted on every install, ahead of the harness namespace's
+    // guard; each request answers 404 while the org's Labs scheduled runs is off.
+    this.app.use(SCHEDULES_PREFIX, createScheduleRouter(this.esAgentContainer));
+    this.app.use(TRIGGERS_PREFIX, createTriggerRouter(this.esAgentContainer));
     this.app.use(AGENT_HARNESS_API_PREFIX, harnessNamespaceWhileOff());
     this.app.use(AGENT_HARNESS_INTERNAL_PREFIX, internalRoutesElsewhere());
     if (internalListenerWanted()) {
@@ -846,7 +1040,6 @@ export class Application {
         agentHarnessSwitchedOn() ? this.edition.controlPlaneRoutes : [],
       ),
     );
-    this.app.use(SCHEDULES_PREFIX, whenHarnessSwitchedOn(createScheduleRouter(this.esAgentContainer)));
     this.app.use(
       PUBLICATIONS_PREFIX,
       whenHarnessSwitchedOn(createPublicationRouter(this.esAgentContainer)),
@@ -855,7 +1048,6 @@ export class Application {
       CAPABILITY_SYNC_PATH,
       createHarnessCapabilitySyncRouter(this.esAgentContainer),
     );
-    this.app.use(TRIGGERS_PREFIX, whenHarnessSwitchedOn(createTriggerRouter(this.esAgentContainer)));
     this.app.use(MEMORIES_PREFIX, whenHarnessSwitchedOn(createMemoryRouter(this.esAgentContainer)));
     this.app.use(INBOX_PREFIX, whenHarnessSwitchedOn(createInboxRouter(this.esAgentContainer)));
 
@@ -885,6 +1077,16 @@ export class Application {
 
     // the graph explorer's reads: expand and revalidate (permission-aware, never cached)
     this.app.use('/api/v1/graph', createGraphViewRouter(this.esAgentContainer));
+
+    // the data explorer: mounted only when the operator turned it on (DATA_EXPLORER_ENABLED); off, every route answers 404
+    if (dataExplorerEnabled()) {
+      this.app.use(
+        '/api/v1/data-explorer',
+        createDataExplorerRouter(this.esAgentContainer, {
+          access: dataExplorerAccess,
+        }),
+      );
+    }
 
     // enterprise search connectors routes — pass the crawling container
     // whole so the route factory can resolve any crawling-side service it
@@ -952,6 +1154,12 @@ export class Application {
     // skills routes (Personal Settings > Skills -> Python query service)
     this.app.use('/api/v1/skills', createSkillsRouter(this.skillsContainer));
 
+    // prompt library routes; they need only the AuthMiddleware a container holds
+    this.app.use(
+      '/api/v1/prompt-library',
+      createPromptLibraryRouter(this.skillsContainer),
+    );
+
     // oauth-apps routes — thin proxy to Python connector service
     this.app.use(
       '/api/v1/oauth-apps',
@@ -983,6 +1191,8 @@ export class Application {
       '/api/v1/projects',
       createProjectsRouter(this.projectsContainer),
     );
+
+    conversationEdition.mountRoutes(this.app, this.conversationContainers());
 
     this.app.use(
       '/api/v1/mail',
@@ -1060,11 +1270,6 @@ export class Application {
     );
 
     this.app.use(
-      '/api/v1/agent-activity',
-      createAgentActivityRouter(this.oauthProviderContainer),
-    );
-
-    this.app.use(
       '/api/v1/personal-access-tokens',
       createPatRouter(this.oauthProviderContainer),
     );
@@ -1138,6 +1343,13 @@ export class Application {
 
   async start(): Promise<void> {
     try {
+      // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
+      // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
+      await ensureSessionClock().catch(() => undefined);
+      // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
+      // A record held for retry is dropped, not written, once its organisation has been erased.
+      setHeldRecordGuard(erasedByNow);
+      await announceSessionEndReplay();
       await new Promise<void>((resolve, reject) => {
         // listen reports a bind failure (port in use, address not available) as an 'error' event, not a throw.
         const onError = (error: Error): void => {
@@ -1154,7 +1366,13 @@ export class Application {
         const host = process.env.PIPESHUB_BIND_HOST?.trim();
         if (host) this.server.listen(this.port, host, onListening);
         else this.server.listen(this.port, onListening);
+      }).catch(async (error: unknown) => {
+        // No replay will follow: the state this start announced is put back unless a later start has replaced it.
+        await withdrawSessionEndReplayAnnouncement();
+        throw error;
       });
+      // Not awaited: the session-end records are rewritten from the stored rows in the background, and a failure there never stops start-up.
+      this.sessionEndReplay = startSessionEndReplay();
       const internal = this.internalServer;
       if (internal) {
         const { host, port } = this.internalListener;
@@ -1206,6 +1424,7 @@ export class Application {
     return {
       entityManager: this.entityManagerContainer,
       auth: this.authServiceContainer,
+      oauthProvider: this.oauthProviderContainer,
       mcpServers: this.mcpServersContainer,
       skills: this.skillsContainer,
     };
@@ -1220,25 +1439,51 @@ export class Application {
   private async stopOnce(): Promise<void> {
     try {
       this.logger.info('Shutting down application...');
+      // the rewrite of session-end records ends with the process: its polls and timers are cleared
+      stopSessionEndReplay();
+      const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
-      // never hold the shutdown longer than the request drain does.
-      if (this.scheduleRepairPass) {
+      // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
+      // The schedule-repair pass and the session-end rewrite (stopped above) each get the same bounded wait, side by side.
+      const bound = Math.min(drainMs, SCHEDULE_REPAIR_WAIT_MS);
+      const boundedWait = async (pass: Promise<void> | null): Promise<void> => {
+        if (!pass) return;
         let waited: NodeJS.Timeout | undefined;
         await Promise.race([
-          this.scheduleRepairPass,
+          pass.catch(() => undefined),
           new Promise<void>((resolve) => {
-            waited = setTimeout(resolve, SHUTDOWN_DRAIN_MS);
+            waited = setTimeout(resolve, bound);
           }),
         ]).finally(() => clearTimeout(waited));
-      }
+      };
+      await Promise.all([
+        boundedWait(this.scheduleRepairPass),
+        boundedWait(this.sessionEndReplay),
+      ]);
       // Leadership first, so another replica takes over now and not when the
       // leases lapse; then the answers this process owes. The stores close
       // after both: a lease is released, and a request answered, through them.
       await EnterpriseSearchAgentContainer.quiesce();
-      await Promise.all(
-        this.drains.map((server) => server.drain(SHUTDOWN_DRAIN_MS)),
+      // Stop accepting first. Requests already in flight get the drain; answers
+      // still streaming get it too, and the rest are stopped, saving what they
+      // have, before their connections are cut and Mongo closes.
+      // The answers' own streams stay open until each has finished or been told
+      // the server is restarting; other event streams are cut once they have.
+      const runsEnded = drainRuns(drainMs).then(() => stopAllRuns(RUN_STOP_MS));
+      const drained = Promise.all(
+        this.drains.map((server) =>
+          server.drain(drainMs + RUN_STOP_MS, runsEnded),
+        ),
       );
+      const stopped = await runsEnded;
+      if (stopped > 0) {
+        this.logger.warn('Stopped answers still running after the drain', {
+          stopped,
+          drainMs,
+        });
+      }
+      await drained;
       try {
         await editionBoot.stop(this.logger, this.editionContainers());
       } catch (err) {
@@ -1295,8 +1540,8 @@ export class Application {
       // containers below are about to disconnect.
       await this.outboxDispatcher?.stop();
       this.outboxDispatcher = null;
-      await this.ttlSweeper?.stop();
-      this.ttlSweeper = null;
+      await this.janitor?.stop();
+      this.janitor = null;
 
       await NotificationContainer.dispose();
       await StorageContainer.dispose();

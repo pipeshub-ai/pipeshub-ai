@@ -63,7 +63,7 @@ describe('SkillCandidatesPanel reject', () => {
     mocks.api.rejectCandidate.mockRejectedValue({ response: { status: 500 } });
     renderInTheme(<SkillCandidatesPanel />);
     fireEvent.click(await screen.findByRole('button', { name: 'Reject' }));
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to update candidate'));
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to update candidate', expect.objectContaining({ showCloseButton: true })));
     expect(mocks.toast.info).not.toHaveBeenCalled();
     expect(mocks.api.getPendingCandidates).toHaveBeenCalledTimes(1);
   });
@@ -85,7 +85,7 @@ describe('SkillCandidatesPanel approve', () => {
     mocks.api.approveCandidate.mockRejectedValue({ response: { status: 409 } });
     renderInTheme(<SkillCandidatesPanel />);
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to update candidate'));
+    await waitFor(() => expect(mocks.toast.error).toHaveBeenCalledWith('Failed to update candidate', expect.objectContaining({ showCloseButton: true })));
     expect(mocks.toast.info).not.toHaveBeenCalled();
   });
 });

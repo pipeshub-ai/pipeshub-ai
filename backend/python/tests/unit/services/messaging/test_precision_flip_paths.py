@@ -186,6 +186,7 @@ async def test_postgres_a_flip_is_nacked_with_a_refund_and_never_dead_lettered()
     consumer._handbacks = {}
     consumer._handback_log = {}
     consumer._opened = {}
+    consumer._refunding = set()
     consumer.queue = MagicMock(nack=AsyncMock(), ack=AsyncMock())
     consumer._process = AsyncMock(side_effect=raised)
     consumer._abandon = AsyncMock()

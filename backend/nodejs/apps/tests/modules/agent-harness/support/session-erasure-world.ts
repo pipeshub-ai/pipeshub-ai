@@ -23,6 +23,8 @@ import {
 import { storedManifest } from './workspace-repository-contract';
 import { MongoMemoryStore } from '../../../../src/libs/repositories/agent-harness/memory/mongo';
 import { AgentMemoryModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
+import { AgentMemoryTombstoneModel } from '../../../../src/libs/repositories/agent-harness/memory/schema/memory-tombstone.schema';
+import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import { AgentSessionForkModel } from '../../../../src/libs/repositories/agent-harness/session-forks/schema/session-forks.schema';
 import { NextRunEraser } from '../../../../src/modules/agent-harness/domain/next-runs';
 import { memoryFixture } from './memory-store-contract';
@@ -57,6 +59,10 @@ import { InMemoryLiveBus } from '../../../../src/modules/agent-harness/adapters/
 import { RedisLiveBus, liveStreamKey } from '../../../../src/modules/agent-harness/adapters/redis/redis-live-bus';
 import { AuditedJournalStore } from '../../../../src/modules/agent-harness/application/audited-journal-store';
 import { SealedJournalStore } from '../../../../src/modules/agent-harness/application/sealed-journal-store';
+import { RecordingJournalStore } from '../../../../src/modules/agent-harness/application/recording-journal-store';
+import { recordIndexRecorder } from '../../../../src/modules/agent-harness/application/journal-record-redaction';
+import { MongoJournalRecordIndex } from '../../../../src/libs/repositories/agent-harness/journal-record-index/mongo';
+import { AgentJournalRecordRefModel } from '../../../../src/libs/repositories/agent-harness/journal-record-index/schema/journal-record-index.schema';
 import { PayloadReferencingJournalStore } from '../../../../src/modules/agent-harness/application/payload-referencing-journal-store';
 import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service';
 import { sealRunContent } from '../../../../src/modules/agent-harness/application/run-content-service';
@@ -69,6 +75,8 @@ import { ArtifactEraser, SessionDataEraser } from '../../../../src/modules/agent
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema';
+import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
+import { CLOSURE_REV, closureKey } from '../../../../src/modules/enterprise_search/services/conversation/privacy/closure';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
 import { HarnessConversationEraser } from '../../../../src/libs/repositories/agent-harness/conversation-eraser/mongo';
 import { getRedisProvider } from '../../../../src/libs/services/redis/connectionProviderFactory';
@@ -76,7 +84,7 @@ import { redisConnectionConfigFromHostPort } from '../../../../src/libs/services
 
 export const SENTINEL = 'SENTINEL-session-content';
 
-registerHarnessModels([AgentMemoryModel, AgentSessionForkModel] as unknown as Array<Model<never>>);
+registerHarnessModels([AgentMemoryModel, AgentMemoryTombstoneModel, AgentSessionForkModel, AgentJournalRecordRefModel] as unknown as Array<Model<never>>);
 export const INLINE_MAX = 2_000;
 
 /** The artifact registry as erasure sees it, in memory (Python's side has its own tests). */
@@ -142,11 +150,13 @@ export function world(): World {
   const cipher = testCipher();
   const payloads = new MongoPayloadStore();
   const sealed = new SealedJournalStore(new MongoJournalStore(mongoTimeFor(clock)), cipher);
+  // The journal's record index, as production composes it under the audit chain.
+  const recorder = recordIndexRecorder(new MongoJournalRecordIndex());
   const journal = new AuditedJournalStore(
-    new PayloadReferencingJournalStore(sealed, payloads),
+    new RecordingJournalStore(new PayloadReferencingJournalStore(sealed, payloads), [recorder]),
     new MongoAuditChainStore(),
   );
-  const journals = new JournalService(payloads, cipher, INLINE_MAX);
+  const journals = new JournalService(payloads, cipher, INLINE_MAX, [recorder]);
   const keys = new SessionWorkspaceKeys({ store: new MongoWorkspaceKeyStore(), cipher });
   const liveBus = redis !== null ? new RedisLiveBus(redis) : new InMemoryLiveBus();
   const artifacts = new FakeArtifacts();
@@ -246,6 +256,11 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
     ...writer,
     events: [workerEvent('tool.outcome', { invocationId: 'inv-2', status: 'ok', receipt: { body: { ref: formatContentRef({ writerRunId: first.run.runId, storeRef: legacyStoreRef }) } }, labels: { integrity: 'external' } })],
   });
+  // What a knowledge search added to the citation state: the record index names the record with the session.
+  await append(w, {
+    ...writer,
+    events: [workerEvent('x.pipeshub.citations.recorded', { callId: 'inv-2', records: { v1: { recordId: `rec-${sessionId}`, content: canary } } })],
+  });
   // A participant event on the session stream (SS1), as a shared session has.
   await append(w, sessionAppend(orgId, sessionId, [
     { type: 'session.participant_changed', schemaVersion: 1, critical: false, visibility: 'shared', data: { by: `p_${tenant.actorId}`, subject: 'p_collaborator', role: 'collaborator', prevRole: 'none' } },
@@ -289,6 +304,9 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
   for (const scope of ['session', 'user'] as const) {
     await memories.propose(memoryFixture({ orgId, sessionId, runId: first.run.runId, scope, ownerId: tenant.actorId, content: canary }));
   }
+  // ADR-MEM-03 D4: a conversation memory the person deleted, so the next proposal of it waits for review.
+  const deleted = tombstoneFor({ orgId, sessionId, scope: 'session', ownerId: tenant.actorId, content: `deleted ${canary}` }, Date.now());
+  if (deleted !== null) await memories.bury(deleted);
   // SS2: a collaborator's message waiting for the running task; SS3: a fork request naming the session.
   await AgentNextRunModel.create({
     _id: randomUUID(),
@@ -318,7 +336,7 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
     metadata: { orgId, mimeType: 'text/plain', recordId: `rec-${String(i)}`, recordName: 'r', origin: 'UPLOAD', extension: 'txt' },
   })));
   const citationIds = citations.map((c) => String(c._id));
-  await ChatSessionMessage.create({
+  const answer = await ChatSessionMessage.create({
     sessionId: new Types.ObjectId(sessionId),
     orgId: new Types.ObjectId(orgId),
     seq: 100,
@@ -326,6 +344,11 @@ export async function seed(w: World, options: { running: boolean; tenant?: { org
     content: canary,
     citations: citations.map((c) => ({ citationId: c._id })),
   });
+  // The reader check's stored closure of that answer's version, kept under the chat's id as the first read stores it.
+  const rowId = String(answer._id);
+  await new MongoConversationRepository().saveAnswerClosures(orgId, [
+    { _id: closureKey(rowId, 'legacy'), orgId, sessionId, rowId, ver: 'legacy', rev: CLOSURE_REV, self: {}, add: {}, chain: [], folded: false, size: 1, spans: [], pub: false, shares: {}, digest: 'sha256:seed', at: new Date() },
+  ]);
   // A chat attachment the owner uploaded and asked about (QA15-F4).
   const upload = new Types.ObjectId().toHexString();
   w.chatAttachments.upload(upload, { orgId, ownerId: tenant.actorId, content: canary });

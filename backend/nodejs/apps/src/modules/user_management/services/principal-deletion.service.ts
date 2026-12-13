@@ -53,6 +53,17 @@ export class PrincipalDeletionService {
    * they were shared with loses them. The job journals each move and erases
    * the uploads the user never sent.
    */
+  /** Throws as ``handOverUser`` would for want of an admin, writing nothing: a delete checks this before the steps that can
+   * hang, and hands over only after them, so a hung step leaves the person's conversations as they were. */
+  async assertHandOverPossible(orgId: string, userId: string): Promise<void> {
+    const owned = await ownedConversations(orgId, userId);
+    if (
+      owned.some((session) => session.shared) &&
+      (await earliestActiveAdmin(orgId, userId)) === null
+    )
+      throw new NoAdminForHandoverError();
+  }
+
   async handOverUser(
     orgId: string,
     userId: string,

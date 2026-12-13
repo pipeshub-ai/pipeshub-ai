@@ -152,6 +152,17 @@ class EntityLookupUnavailableError(IndexingError):
     pass
 
 
+class EntityLookupStoreUnavailableError(EntityLookupUnavailableError):
+    """The lookup could not run because the store behind it timed out or could not be reached.
+
+    Not the record's failure and not a bug: running the job again soon only
+    adds the same slow searches to a store that is already failing, so the
+    classify stage waits it out without spending attempts (a PAUSED outcome).
+    """
+
+    pass
+
+
 class MetadataProcessingError(IndexingError):
     """Raised when there's an error processing document metadata"""
 

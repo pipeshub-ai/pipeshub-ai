@@ -21,7 +21,7 @@ cannot pass, and the untouched mail and attachment must still be found after.
 Needs Docker services. A backend whose env var is set but cannot be reached
 fails, naming it; one that is not configured skips:
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \
     pytest tests/integration/test_soft_delete_mail_attachments_e2e.py -m integration
@@ -64,6 +64,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_trash_purge_e2e import _KV, DAY_MS, _Broker, _Lease
 from tests.support import it_backends
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -346,7 +347,7 @@ class _Producer:
 
 
 def _processor(w: _World, monkeypatch: pytest.MonkeyPatch) -> DataSourceEntitiesProcessor:
-    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, w.graph), MagicMock())
+    processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, w.graph), InMemoryConfigService())
     processor.messaging_producer = _Producer()
     processor.org_id = w.org_id
     monkeypatch.setattr(processor_module, "is_soft_delete_enabled", AsyncMock(return_value=True))

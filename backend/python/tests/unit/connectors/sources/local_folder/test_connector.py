@@ -284,6 +284,46 @@ async def test_code_in_a_git_repository_is_filed_under_the_repositorys_own_group
     assert [(p.email, p.type) for p in env.graph.perms] == [("dev@example.com", PermissionType.OWNER)] * 2 or {p.email for p in env.graph.perms} == {"dev@example.com"}
 
 
+async def test_a_repository_is_not_a_second_folder_of_the_same_name_in_the_browse_tree(env):
+    # The repository's group groups code for the code graph; it must not list as a second "shop" beside the root group
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    await env.c.run_sync()
+    by_id = {g.external_group_id: g for g in env.graph.groups}
+    assert by_id["folder:c1:shop-code-repository"].access_only is True
+    assert by_id["folder:c1"].access_only is False
+    # the file is reached through its folder in the root group, so it needs no second listing
+    assert env.graph.records["shop/pkg/a.py"].shared_with_me_record_group_ids == []
+
+
+async def test_a_sync_leaves_an_existing_repository_group_as_the_migration_left_it(env):
+    """A group an earlier release wrote is not made access only by a sync: its unchanged top-level files would not be listed in the root group
+    that sync, so they would be listed nowhere. The browse migration flags it once they are listed, and no later sync clears the flag."""
+    put(env.root, "shop/.git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "shop/pkg/a.py")
+    group_id = "folder:c1:shop-code-repository"
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=False)
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is False
+    env.graph.groups.clear()
+    env.graph.stored_groups[group_id] = types.SimpleNamespace(access_only=True)      # the migration has flagged it
+    await env.c.run_sync()
+    assert {g.external_group_id: g.access_only for g in env.graph.groups}[group_id] is True
+
+
+async def test_a_code_file_at_the_top_of_a_repository_that_is_the_root_is_also_listed_in_the_root_group(env):
+    put(env.root, ".git/HEAD", "ref: refs/heads/main\n")
+    put(env.root, "setup.py")
+    put(env.root, "pkg/a.py")
+    await env.c.run_sync()
+    recs = env.graph.records
+    assert recs["setup.py"].external_record_group_id == "folder:c1:.-code-repository"
+    # no folder above it and its own group is no browse row: without this it would be listed nowhere
+    assert recs["setup.py"].shared_with_me_record_group_ids == ["folder:c1"]
+    assert recs["setup.py"].shared_groups_complete is True
+    assert recs["pkg/a.py"].shared_with_me_record_group_ids == []
+
+
 async def test_a_sync_point_written_as_a_list_of_rows_by_an_earlier_version_is_still_read(env):
     put(env.root, "a.py")
     put(env.root, "b.py")
@@ -426,3 +466,35 @@ def test_loading_the_harness_leaves_the_real_application_container_in_place():
     from app.containers import connector as container
 
     assert sys.modules["app.containers.connector"] is container and hasattr(container, "initialize_container")
+
+
+async def test_every_failure_the_connector_logs_carries_no_error_text_path_or_org_and_user_id(tmp_path, caplog):
+    import logging
+
+    root = tmp_path / "org-secret-id" / "user-secret-id"
+    root.mkdir(parents=True)
+    (root / "a.py").write_text("a = 1\n")
+    c, graph, _ = make_connector(root)
+    c.logger = logging.getLogger("local-folder-leak-test")
+    text = f"{root} (secret-query)"  # a path and a driver's text, as an error of the file system or the store would carry them
+
+    def failing(exc):
+        async def load():
+            raise exc
+
+        return load
+
+    with caplog.at_level("DEBUG"):
+        c._load_config = failing(scan.PathRefused(text))
+        await c.init()  # no usable root yet
+        await c.test_connection_and_access()
+        with pytest.raises(ValueError):
+            await c.run_sync()  # refused: the message goes to the caller, the log line carries no text
+        c._load_config = failing(RuntimeError(text))
+        await c.init()  # init failed
+        del c._load_config
+        with patch.object(type(c), "_inspect", side_effect=OSError(text)):
+            await c.run_sync()  # a file that cannot be read
+    assert any(r.name == "local-folder-leak-test" and "local_folder." in r.getMessage() for r in caplog.records), "nothing was logged"
+    for t in (caplog.text, *(str(r.exc_text) for r in caplog.records)):
+        assert "secret-query" not in t and "org-secret-id" not in t and "user-secret-id" not in t, t

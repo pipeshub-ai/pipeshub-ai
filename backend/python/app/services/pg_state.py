@@ -27,6 +27,7 @@ COUNTER_PREFIX = "state:counter:"
 LEASE_PREFIX = "state:lease:"
 POOL_PREFIX = "state:pool:"
 WINDOW_PREFIX = "state:"
+MEMBERSHIP_TOKEN_PREFIX = "state:mtoken:"
 
 _ACQUIRE = """/* pipeshub:state.lock */
 INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
@@ -49,6 +50,13 @@ ON CONFLICT (key) DO UPDATE SET
   expires_at = CASE WHEN platform.kv_entries.expires_at <= now() THEN excluded.expires_at ELSE platform.kv_entries.expires_at END,
   updated_at = now()
 RETURNING convert_from(value, 'UTF8')::bigint AS n"""
+_INCR_FROM = """/* pipeshub:state.incrfrom */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+VALUES ($1, convert_to(($2::bigint + 1)::text, 'UTF8'), NULL, now())
+ON CONFLICT (key) DO UPDATE SET
+  value = convert_to((convert_from(platform.kv_entries.value, 'UTF8')::bigint + 1)::text, 'UTF8'),
+  expires_at = NULL, updated_at = now()
+RETURNING convert_from(value, 'UTF8')::bigint AS n"""
 _GET = """/* pipeshub:state.get */
 SELECT convert_from(value, 'UTF8') AS v FROM platform.kv_entries WHERE key = $1 AND (expires_at IS NULL OR expires_at > now())"""
 _SET = """/* pipeshub:state.set */
@@ -60,11 +68,29 @@ _DELETE = """/* pipeshub:state.delete */
 DELETE FROM platform.kv_entries WHERE key = ANY($1::text[])"""
 _ANY_LIVE = """/* pipeshub:state.anylive */
 SELECT count(*) FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
+# membership tokens (app/services/vector_db/membership_seq.py): one statement each
+_MTOKEN_OPEN = """/* pipeshub:state.mtokenopen */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+VALUES ($1, convert_to('b:' || $2, 'UTF8'), clock_timestamp() + make_interval(secs => $3::double precision), clock_timestamp())
+ON CONFLICT (key) DO NOTHING RETURNING true"""
+# rows are locked in key order, so two overlapping bumps cannot wait on each other; a key that does not exist is not created
+_MTOKEN_BUMP = """/* pipeshub:state.mtokenbump */
+WITH k AS (SELECT key FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > clock_timestamp())
+           ORDER BY 1 FOR UPDATE)
+UPDATE platform.kv_entries e SET value = convert_to('s:' || $2, 'UTF8'), updated_at = clock_timestamp()
+FROM k WHERE e.key = k.key"""
+_MTOKEN_CONFIRM = """/* pipeshub:state.mtokenconfirm */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = convert_to($2, 'UTF8')
+AND (expires_at IS NULL OR expires_at > clock_timestamp()) RETURNING true"""
 # capacity leases
 # a pool is serialised by a transaction-scoped advisory lock on a hash of its name: no row is left behind per pool, and it works
 # behind a transaction pooler because it is released at COMMIT (the two-integer lock classes are the kernel's; this one-key form is a different namespace)
 _POOL_LOCK = """/* pipeshub:state.poollock */
 SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))"""
+_LOCK_TIMEOUT = """/* pipeshub:state.locktimeout */
+SELECT set_config('lock_timeout', $1::text, true)"""
+_CLOCK_US = """/* pipeshub:state.clockus */
+SELECT (extract(epoch from clock_timestamp()) * 1e6)::bigint"""
 _LEASE_RENEW = """/* pipeshub:state.leaserenew */
 UPDATE platform.kv_entries SET expires_at = now() + make_interval(secs => $2::double precision), updated_at = now()
 WHERE key = $1 AND expires_at > now() RETURNING true"""
@@ -97,6 +123,11 @@ class LockedTx:
 
     def __init__(self, tx: Any) -> None:  # noqa: ANN401 - the unit of work
         self._tx = tx
+
+    async def now_us(self) -> int:
+        """The database clock in microseconds since the epoch. ``clock_timestamp()``, never ``now()``: ``now()`` is the
+        transaction's start, which a lock wait leaves stale."""
+        return int(await self._tx.fetchval(_CLOCK_US))
 
     async def get(self, key: str) -> str | None:
         return await self._tx.fetchval(_GET, WINDOW_PREFIX + key)  # type: ignore[no-any-return]
@@ -136,10 +167,16 @@ class PgState:
         return [(r["key"][len(WINDOW_PREFIX):], r["v"]) for r in rows]
 
     @contextlib.asynccontextmanager
-    async def locked(self, lock_name: str) -> AsyncIterator[LockedTx]:
+    async def locked(self, lock_name: str, *, lock_timeout_ms: int | None = None) -> AsyncIterator[LockedTx]:
         """One transaction holding the transaction-scoped advisory lock of ``lock_name`` (the pool pattern), so what runs
-        in it is serialised against every other ``locked`` of the same name; it commits when the block ends."""
+        in it is serialised against every other ``locked`` of the same name; it commits when the block ends.
+
+        With ``lock_timeout_ms`` the wait for the lock is bounded: the setting is made **before** the lock is taken (set
+        after it, it would not bound the very wait it is meant for, which then runs under the unit's own timeout), and a
+        wait that runs out raises ``LockTimeout``."""
         async with await self._tx() as tx:
+            if lock_timeout_ms is not None:
+                await tx.fetchval(_LOCK_TIMEOUT, str(int(lock_timeout_ms)))
             await tx.fetchval(_POOL_LOCK, lock_name)
             yield LockedTx(tx)
 
@@ -177,6 +214,12 @@ class PgState:
         async with await self._tx() as tx:
             return int(await tx.fetchval(_INCR, COUNTER_PREFIX + key, ttl_seconds))
 
+    async def incr_from(self, key: str, base: int) -> int:
+        """+1 on the counter stored under ``key`` (the whole key, no prefix added), creating it at ``base`` + 1. It never
+        expires. A counter lost and created again starts above ``base``, so it never returns to a value it had."""
+        async with await self._tx() as tx:
+            return int(await tx.fetchval(_INCR_FROM, key, base))
+
     async def get_int(self, key: str) -> int:
         async with await self._tx(write=False) as tx:
             v = await tx.fetchval(_GET, COUNTER_PREFIX + key)
@@ -193,6 +236,26 @@ class PgState:
             return bool(
                 await tx.fetchval(_ANY_LIVE, [COUNTER_PREFIX + k for k in keys])
             )
+
+    # membership tokens ----------------------------------------------------------------------------------------
+    async def mtoken_open(self, vrid: str, token: str, ttl_seconds: float) -> bool:
+        """Create the key holding ``b:<token>`` unless a live one exists. True when this call created it."""
+        async with await self._tx() as tx:
+            return bool(await tx.fetchval(_MTOKEN_OPEN, MEMBERSHIP_TOKEN_PREFIX + vrid, token, float(ttl_seconds)))
+
+    async def mtoken_bump(self, vrids: Sequence[str], token: str) -> None:
+        """Set ``s:<token>`` on the keys that exist (never creating one). Keys are passed and locked in sorted order."""
+        keys = sorted({MEMBERSHIP_TOKEN_PREFIX + v for v in vrids})
+        if not keys:
+            return
+        async with await self._tx() as tx:
+            await tx.execute(_MTOKEN_BUMP, keys, token)
+
+    async def mtoken_confirm(self, vrid: str, value: str) -> bool:
+        """Delete the key if it still holds ``value`` (the opened token, with its ``b:``): True only then. A write, so a read-only
+        database fails it."""
+        async with await self._tx() as tx:
+            return bool(await tx.fetchval(_MTOKEN_CONFIRM, MEMBERSHIP_TOKEN_PREFIX + vrid, value))
 
     # short-lived flags --------------------------------------------------------------------------------------
     async def set_flag(self, key: str, value: str, ttl_seconds: float | None) -> None:

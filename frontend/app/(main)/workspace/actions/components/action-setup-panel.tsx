@@ -121,6 +121,10 @@ export function ActionSetupPanel({
 
   const [schemaRaw, setSchemaRaw] = useState<unknown>(null);
   const [schemaLoading, setSchemaLoading] = useState(false);
+  const [schemaFailed, setSchemaFailed] = useState(false);
+  /** Editing: saving without the saved settings would replace them with blanks. */
+  const [savedSettingsFailed, setSavedSettingsFailed] = useState(false);
+  const [savedSettingsLoading, setSavedSettingsLoading] = useState(false);
   const [instanceName, setInstanceName] = useState('');
   const [authType, setAuthType] = useState('NONE');
   const [fieldValues, setFieldValues] = useState<Record<string, unknown>>({});
@@ -166,8 +170,11 @@ export function ActionSetupPanel({
   // Editing starts from the action's saved settings; a secret comes back masked and stays as it is.
   useEffect(() => {
     const instanceId = editing ? editInstance?.instanceId : undefined;
+    setSavedSettingsFailed(false);
+    setSavedSettingsLoading(false);
     if (!open || !instanceId) return;
     let cancelled = false;
+    setSavedSettingsLoading(true);
     ToolsetsApi.getToolsetInstance(instanceId)
       .then((inst) => {
         if (cancelled) return;
@@ -178,7 +185,12 @@ export function ActionSetupPanel({
         if (typeof saved.clientId === 'string') setClientId(saved.clientId);
       })
       .catch((e) => {
-        if (!cancelled) setError(apiErrorDetail(e));
+        if (cancelled) return;
+        setSavedSettingsFailed(true);
+        setError(apiErrorDetail(e));
+      })
+      .finally(() => {
+        if (!cancelled) setSavedSettingsLoading(false);
       });
     return () => {
       cancelled = true;
@@ -202,11 +214,15 @@ export function ActionSetupPanel({
     let cancelled = false;
     (async () => {
       setSchemaLoading(true);
+      setSchemaFailed(false);
       try {
         const raw = await ToolsetsApi.getToolsetRegistrySchema(toolsetType);
         if (!cancelled) setSchemaRaw(raw);
       } catch {
-        if (!cancelled) setSchemaRaw(null);
+        if (!cancelled) {
+          setSchemaRaw(null);
+          setSchemaFailed(true);
+        }
       } finally {
         if (!cancelled) setSchemaLoading(false);
       }
@@ -298,6 +314,8 @@ export function ActionSetupPanel({
   );
 
   const toolNames = useMemo(() => toolNamesFromSchema(schemaRaw), [schemaRaw]);
+
+  const setupFieldsMissing = schemaFailed && !isNoneAuthType(authType);
 
   /** A server named by host (a database) can't be held to a checked address: only admins add those. */
   const adminOnly = personal && manageFields.some((f) => ['host', 'hostname'].includes(f.name.toLowerCase()));
@@ -687,7 +705,7 @@ export function ActionSetupPanel({
       primaryLabel={editing ? t('action.save') : t('action.create')}
       secondaryLabel={t('action.cancel')}
       primaryLoading={saving}
-      primaryDisabled={saving || adminOnly}
+      primaryDisabled={saving || adminOnly || setupFieldsMissing || savedSettingsFailed || savedSettingsLoading}
       primaryTooltip={saving ? t('action.saving') : undefined}
       onPrimaryClick={() => void handleSubmit()}
       onSecondaryClick={() => onOpenChange(false)}
@@ -727,6 +745,17 @@ export function ActionSetupPanel({
           <Text as="div" size="2" weight="bold" style={{ color: 'var(--slate-12)' }}>
             {t('workspace.actions.configurationHeading')}
           </Text>
+
+          {setupFieldsMissing ? (
+            <Text size="2" color="red" role="alert">
+              {t('workspace.actions.errors.schemaLoadFailed', { name: displayName })}
+            </Text>
+          ) : null}
+          {savedSettingsFailed ? (
+            <Text size="2" color="red" role="alert">
+              {t('workspace.actions.errors.savedSettingsLoadFailed')}
+            </Text>
+          ) : null}
 
           {showOAuthRedirectUri ? (
             <Flex direction="column" gap="4" style={oauthRedirectCardShell}>
@@ -872,7 +901,7 @@ export function ActionSetupPanel({
                 />
               ))}
             </Flex>
-          ) : !isNoneAuthType(authType) && !personal ? (
+          ) : !isNoneAuthType(authType) && !personal && !schemaFailed ? (
             <FootNote icon="warning">{t('agentBuilder.noCredentialFields')}</FootNote>
           ) : null}
 

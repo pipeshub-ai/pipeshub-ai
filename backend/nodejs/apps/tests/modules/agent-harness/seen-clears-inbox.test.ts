@@ -42,7 +42,7 @@ function world(opts: { allowed?: boolean; inbox?: boolean } = {}) {
       runs: noRuns,
       seen: new InMemoryConversationSeenMarks(),
       access: {
-        assertAccess: async () => {
+        assertReader: async () => {
           if (opts.allowed === false) throw new HarnessNotFoundError('Conversation not found');
         },
       },

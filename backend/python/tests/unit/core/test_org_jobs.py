@@ -8,7 +8,7 @@ import logging
 import pytest
 
 from app.core import org_context
-from app.core.org_jobs import for_each_org, of_org
+from app.core.org_jobs import all_org_ids, for_each_org, of_org
 
 _LOG = logging.getLogger("test-org-jobs")
 
@@ -118,3 +118,14 @@ async def test_no_orgs_means_no_work(orgs, caplog) -> None:
 async def test_nothing_is_left_bound() -> None:
     _, after = await _detached(_Orgs([{"_key": "a"}]))
     assert after is None
+
+
+async def test_all_org_ids_lists_every_org_once_under_system_and_never_asks_for_external_organizations() -> None:
+    graph = _Orgs([{"_key": "org-1"}, {"id": "org-1"}, {"name": "no id"}])
+    assert await all_org_ids(graph, "demo_job") == ["org-1"]  # type: ignore[arg-type]
+    assert graph.calls == [("system", "system:demo_job", {"active": False, "raise_on_error": True})]
+
+
+async def test_all_org_ids_raises_a_failed_read() -> None:
+    with pytest.raises(RuntimeError, match="graph down"):
+        await all_org_ids(_Orgs(None, RuntimeError("graph down")), "demo_job")  # type: ignore[arg-type]

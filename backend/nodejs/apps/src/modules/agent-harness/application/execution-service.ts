@@ -1,3 +1,4 @@
+import { pinsHistory } from '../domain/admission';
 import { workerInput } from '../domain/worker-input';
 import { runTreeOf, skippedConnectsIn } from '../domain/answered-run';
 import { CONVERSATION_GRANTS_OFF_MESSAGE } from '../domain/run-policy-fields';
@@ -73,6 +74,7 @@ import {
   T_CLAIM_MS,
   INTERACTIVE_CLAIM_DEADLINE_MS,
   NOT_STARTED,
+  APPROVAL_EXPIRY_PRINCIPAL,
   TERMINAL_RUN_STATUSES,
   transitionJournalEvents,
   transitionOutbox,
@@ -99,6 +101,7 @@ import {
   TurnLabel,
 } from '../domain/turn-labels';
 import { leftInputs } from '../domain/steering';
+import { SourcesRead, sourcesReadOfRun } from '../domain/sources-read';
 import {
   assertControlCurrent,
   requestedInteractions,
@@ -106,6 +109,12 @@ import {
   runAsksKey,
 } from '../domain/interactions';
 import { isWorkingJob } from '../domain/run-lists';
+import {
+  APPROVAL_NOT_POSSIBLE_MESSAGE,
+  notApprovableAsks,
+  openNotApprovableAsks,
+} from '../domain/not-approvable';
+import type { NotApprovableReason } from '../contracts/generated/core/enums';
 import {
   ClaimSubject,
   ExecutionStore,
@@ -1629,7 +1638,59 @@ export class ExecutionService {
     const events = [...prior, ...pending];
     const transcript = runTranscript(events, run.runId);
     if (transcript === null) return undefined;
-    return { ...transcript, label: await this.turnLabel(run, events) };
+    const label = await this.turnLabel(run, events);
+    if (transcript.kind !== 'answer') return { ...transcript, label };
+    // What the run's tools read, cited or not, goes on its answer as a classic turn's does.
+    const read = await this.sourcesRead(run, events);
+    return {
+      ...transcript,
+      completion:
+        read === undefined
+          ? transcript.completion
+          : { ...transcript.completion, sourcesRead: read },
+      label,
+    };
+  }
+
+  /**
+   * The records the run's tool calls and its children's read (`sourcesReadOfRun`). A journal that cannot be read
+   * leaves it incomplete; the run's ending never waits on it.
+   */
+  private async sourcesRead(
+    run: HarnessRun,
+    events: readonly JournalEvent[],
+  ): Promise<SourcesRead | undefined> {
+    try {
+      return await this.sourcesReadOf(run.orgId, events, run.runId, 0);
+    } catch (error) {
+      this.logger.warn(
+        'sources_read.failed',
+        harnessLogMeta('sources_read.failed', {
+          ...runLogFields(run),
+          errorType: error instanceof Error ? error.name : typeof error,
+          choice: 'incomplete',
+        }),
+      );
+      return { recordIds: [], complete: false };
+    }
+  }
+
+  private async sourcesReadOf(
+    orgId: string,
+    events: readonly JournalEvent[],
+    runId: string,
+    depth: number,
+  ): Promise<SourcesRead | undefined> {
+    const children: Array<SourcesRead | undefined | null> = [];
+    for (const child of spawnedChildren(events, runId)) {
+      if (depth >= MAX_LABEL_CHILD_DEPTH) {
+        children.push(null);
+        continue;
+      }
+      const own = await this.runEvents(orgId, child);
+      children.push(await this.sourcesReadOf(orgId, own, child, depth + 1));
+    }
+    return sourcesReadOfRun(events, runId, children);
   }
 
   /** The tool calls a v2 run left open, from its journal (EV-06). */
@@ -1647,7 +1708,9 @@ export class ExecutionService {
    * The turn's label (P2.5a): the own work the worker pinned on its answer,
    * joined with its children's labels (read from their journals) and the
    * stored labels of the runs its model saw in full. Anything missing joins
-   * as unknown.
+   * as unknown. A run whose host pinned its earlier turns saw none of the
+   * session's runs: its label is its own work and its children's, and the
+   * host labels what it pinned (`hostRowFields`).
    */
   private async turnLabel(
     run: HarnessRun,
@@ -1657,7 +1720,7 @@ export class ExecutionService {
       return joinLabels([
         ownWorkLabel(events, run.runId),
         ...(await this.childLabels(run.orgId, events, run.runId, 0)),
-        ...(await this.store.historyLabels(run)),
+        ...(pinsHistory(run) ? [] : await this.store.historyLabels(run)),
       ]);
     } catch (error) {
       // A label that cannot be joined is unknown; the run's ending never waits on it.
@@ -1780,7 +1843,10 @@ export class ExecutionService {
     const subjects = new Map<string, ConversationGrant>();
     const editable = new Set<string>();
     const asks = new Map<string, DeclinableAsk>();
-    for (const event of await this.runEvents(run.orgId, run.runId)) {
+    const events = await this.runEvents(run.orgId, run.runId);
+    // 8f: read here, at decision time, from what the worker journaled with the ask; never from what a card was told.
+    const notApprovable = notApprovableAsks(events);
+    for (const event of events) {
       const id = event.data?.['interactionId'];
       if (typeof id !== 'string' || !ids.has(id)) continue;
       if (event.type === 'interaction.requested') open.add(id);
@@ -1808,6 +1874,18 @@ export class ExecutionService {
         throw new HarnessConflictError(
           'INTERACTION_NOT_OPEN',
           'The run has no open interaction with that id',
+        );
+      }
+      // 8f: the host's own checks refuse this call however it is answered, so no approval of it is taken, whoever
+      // gives it, as asked or edited, once or for the conversation; a denial still ends the ask.
+      if (
+        resolution.decision === 'approved' &&
+        notApprovable.has(resolution.interactionId)
+      ) {
+        throw new HarnessConflictError(
+          'APPROVAL_NOT_POSSIBLE',
+          APPROVAL_NOT_POSSIBLE_MESSAGE,
+          notApprovable.get(resolution.interactionId),
         );
       }
       // WP-69: the org's policy, not the worker's offer, decides whether an answer may hold for the conversation.
@@ -1859,6 +1937,14 @@ export class ExecutionService {
       }
     }
     return { grants: granted, declinable };
+  }
+
+  /** 8f: the run's open asks approving can't make run, by interaction id, as the worker journaled them. */
+  async notApprovableAsks(
+    run: Pick<HarnessRun, 'orgId' | 'runId' | 'harnessMajor'>,
+  ): Promise<Map<string, NotApprovableReason>> {
+    if (run.harnessMajor !== 2) return new Map();
+    return openNotApprovableAsks(await this.runEvents(run.orgId, run.runId));
   }
 
   /** DECIDE409: the run's decided interactions, each with its journaled decision. */
@@ -1944,21 +2030,16 @@ export class ExecutionService {
     }
     const limit = Math.min(Math.max(query.limit, 1), MAX_JOURNAL_PAGE);
     try {
-      const events =
+      return await this.journals.readResolved(() =>
         query.scope === 'run'
-          ? await this.journal.readRun(
-              run.orgId,
-              run.runId,
-              query.afterSeq,
-              limit,
-            )
-          : await this.journal.readStream(
+          ? this.journal.readRun(run.orgId, run.runId, query.afterSeq, limit)
+          : this.journal.readStream(
               run.orgId,
               journalStreamId(run),
               query.afterSeq,
               limit,
-            );
-      return await this.journals.resolve(events);
+            ),
+      );
     } catch (error) {
       if (error instanceof JournalPayloadMissingError) {
         await this.failRun(
@@ -2360,7 +2441,14 @@ export class ExecutionService {
               expired(run, reason);
             },
           };
-    const swept = await this.store.sweep(bound, observed);
+    // First: an expired approval resumes its run, which the store's sweep would otherwise fail at the same deadline.
+    const approvals = await this.expireApprovalWaits(bound);
+    // The stores read a sweep of 0 as 1, so a bound the expiry used up sweeps nothing more this tick.
+    const swept =
+      approvals +
+      (bound - approvals > 0
+        ? await this.store.sweep(bound - approvals, observed)
+        : 0);
     const orphans =
       bound - swept > 0 ? await this.cancelOrphans(bound - swept) : 0;
     const left = bound - swept - orphans;
@@ -2379,6 +2467,55 @@ export class ExecutionService {
       );
     }
     return swept + orphans + promoted + unstranded + notStarted;
+  }
+
+  /**
+   * APPROVAL-DEADLINE: an approval nobody decided within `HARNESS_APPROVAL_WAIT_HOURS` expires, and the run resumes
+   * with its working time back, as a decision would resume it: the worker folds `expired` as a refusal, and a coding
+   * engine that already answered completes with that answer. A run that moved meanwhile is left to the store's sweep.
+   */
+  private async expireApprovalWaits(limit: number): Promise<number> {
+    if (limit <= 0) return 0;
+    let expired = 0;
+    for (const run of await this.store.approvalWaitsDue(limit)) {
+      const commandId = `approval-expired:${run.runId}:${String(run.revision)}`;
+      try {
+        await forEnumeratedOrg(run.orgId, SWEEP_JOB, () =>
+          this.control({
+            commandId,
+            dispatchCommandId: `${commandId}:dispatch`,
+            orgId: run.orgId,
+            runId: run.runId,
+            expectedRevision: run.revision,
+            expectedStatus: run.status,
+            action: 'resolve',
+            by: APPROVAL_EXPIRY_PRINCIPAL,
+            resolutions: (run.openInteractions ?? []).map((interactionId) => ({
+              interactionId,
+              decision: 'expired' as const,
+              channel: 'system' as const,
+            })),
+          }),
+        );
+        expired += 1;
+        this.logger.info(
+          'run.approval_expired',
+          harnessLogMeta('run.approval_expired', {
+            ...runLogFields(run),
+            interactions: run.openInteractions?.length ?? 0,
+          }),
+        );
+      } catch (error) {
+        this.logger.info(
+          'run.approval_expiry_skipped',
+          harnessLogMeta('run.approval_expiry_skipped', {
+            ...runLogFields(run),
+            reason: refusalCode(error),
+          }),
+        );
+      }
+    }
+    return expired;
   }
 
   /**

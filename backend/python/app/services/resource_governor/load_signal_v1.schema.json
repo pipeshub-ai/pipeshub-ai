@@ -451,6 +451,71 @@
     }
    },
    "additionalProperties": false
+  },
+  "records": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": [
+      "number",
+      "null"
+     ]
+    },
+    "reason": {
+     "enum": [
+      "none",
+      "ramping",
+      "memory_target",
+      "memory_hard",
+      "memory_soft",
+      "cpu",
+      "downstream",
+      "frozen",
+      null
+     ]
+    },
+    "pools": {
+     "type": "object",
+     "propertyNames": {
+      "enum": [
+       "index_heavy",
+       "index_light"
+      ]
+     },
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "limit": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "reason": {
+        "enum": [
+         "none",
+         "ramping",
+         "memory_target",
+         "memory_hard",
+         "memory_soft",
+         "cpu",
+         "downstream",
+         "frozen",
+         null
+        ]
+       }
+      },
+      "additionalProperties": false
+     }
+    },
+    "leadSeconds": {
+     "type": [
+      "number",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": false
   }
  },
  "additionalProperties": false

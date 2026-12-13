@@ -26,7 +26,9 @@ from tests.integration.gitlab_simulated.glsim.model import (
     Call,
     Group,
     Issue,
+    Iteration,
     MergeRequest,
+    Milestone,
     Note,
     Project,
     User,
@@ -126,6 +128,20 @@ class Render:
                          full_name=g.full_path.replace("/", " / "), visibility=g.visibility,
                          parent_id=g.parent.id if g.parent else None, web_url=f"{self.base}/groups/{g.full_path}",
                          description="", created_at=iso(self.gl.clock.t), avatar_url=None)
+
+    def milestone(self, m: Milestone, owner: Project | Group) -> dict[str, Any]:
+        own = {"project_id": owner.id} if isinstance(owner, Project) else {"group_id": owner.id}
+        web = (self.web(owner, "milestones", m.iid) if isinstance(owner, Project)
+               else f"{self.base}/groups/{owner.full_path}/-/milestones/{m.iid}")
+        return spec.make("API_Entities_Milestone", id=m.id, iid=m.iid, title=m.title, description="", state=m.state,
+                         created_at=iso(m.created_at), updated_at=iso(m.updated_at), due_date=m.due_date,
+                         start_date=m.start_date, expired=False, web_url=web, **own)
+
+    def iteration(self, it: Iteration, group: Group) -> dict[str, Any]:
+        return spec.make("API_Entities_Iteration", id=it.id, iid=it.iid, sequence=it.sequence, group_id=group.id,
+                         title=it.title, description=None, state=it.state, created_at=iso(it.created_at),
+                         updated_at=iso(it.updated_at), start_date=it.start_date, due_date=it.due_date,
+                         web_url=f"{self.base}/groups/{group.full_path}/-/iterations/{it.id}")
 
     def web(self, p: Project, kind: str, iid: int) -> str:
         return f"{self.base}/{p.path_with_namespace}/-/{kind}/{iid}"
@@ -259,17 +275,21 @@ class Api:
         add("GET", rf"/api/v4/projects/{P}/members/all", self.project_members_all, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/issues", self.issues,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "pagination", "cursor", "scope"})
+             "page", "per_page", "pagination", "cursor", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)", self.issue, set())
         add("GET", rf"/api/v4/projects/{P}/issues/(?P<iid>\d+)/notes", self.issue_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
+        add("GET", rf"/api/v4/projects/{P}/milestones", self.milestones, {"include_ancestors", "state", "page", "per_page"})
+        add("GET", rf"/api/v4/projects/{P}/iterations", self.iterations, {"include_ancestors", "state", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests", self.mrs,
             {"updated_after", "updated_before", "created_after", "created_before", "order_by", "sort", "state",
-             "page", "per_page", "scope"})
+             "page", "per_page", "scope", "iids"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)", self.mr, set())
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/notes", self.mr_notes,
-            {"page", "per_page", "sort", "order_by"})
+            {"page", "per_page", "sort", "order_by", "activity_filter"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/changes", self.mr_changes, {"access_raw_diffs"})
+        add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/diffs", self.mr_diffs,
+            {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/merge_requests/(?P<iid>\d+)/commits", self.mr_commits, {"page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches", self.branches, {"search", "page", "per_page"})
         add("GET", rf"/api/v4/projects/{P}/repository/branches/(?P<branch>[^/]+)", self.branch, set())
@@ -360,7 +380,10 @@ class Api:
         u = self.gl.users.get(int(uid))
         if u is None:
             raise not_found("404 User Not Found")
-        return self.r.user_full(u, me=False)
+        out = self.r.user_full(u, me=False)
+        if me.is_admin:
+            out["email"] = u.email
+        return out
 
     # ------------------------------------------------------------ projects
 
@@ -400,6 +423,38 @@ class Api:
         chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/members/all")
         raise Reply(200, [self.r.member(self.gl.users[uid], m) for uid, (m, _) in chunk], h)
 
+    # ------------------------------------------------------------ milestones and iterations
+
+    @staticmethod
+    def _groups_of(p: Project, q: dict[str, str], *, ancestors_by_default: bool) -> list[Group]:
+        """The project's group and, with ``include_ancestors``, every group above it."""
+        if not isinstance(p.namespace, Group):
+            return []
+        wanted = q.get("include_ancestors", "true" if ancestors_by_default else "false").lower() in ("true", "1", "yes", "t")
+        return [p.namespace, *p.namespace.ancestors()] if wanted else [p.namespace]
+
+    def milestones(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        owned: list[tuple[Milestone, Project | Group]] = [(m, p) for m in p.milestones.values()]
+        if q.get("include_ancestors", "false").lower() in ("true", "1", "yes", "t"):
+            owned += [(m, g) for g in self._groups_of(p, q, ancestors_by_default=False) for m in g.milestones.values()]
+        if q.get("state") in ("active", "closed"):
+            owned = [(m, o) for m, o in owned if m.state == q["state"]]
+        owned.sort(key=lambda mo: (mo[0].due_date is None, mo[0].due_date or "", mo[0].id))  # GitLab's default: due_date_asc
+        chunk, h = self.paginate(owned, q, f"/api/v4/projects/{id}/milestones")
+        raise Reply(200, [self.r.milestone(m, o) for m, o in chunk], h)
+
+    _ITERATION_STATES = {"upcoming": {1}, "opened": {1, 2}, "current": {2}, "closed": {3}}
+
+    def iterations(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
+        p = self.readable_project(me, id)
+        rows = [(it, g) for g in self._groups_of(p, q, ancestors_by_default=True) for it in g.iterations.values()]
+        if q.get("state") in self._ITERATION_STATES:
+            rows = [(it, g) for it, g in rows if it.state in self._ITERATION_STATES[q["state"]]]
+        rows.sort(key=lambda ig: ig[0].id)
+        chunk, h = self.paginate(rows, q, f"/api/v4/projects/{id}/iterations")
+        raise Reply(200, [self.r.iteration(it, g) for it, g in chunk], h)
+
     # ------------------------------------------------------------ issues
 
     def _issue_listing(self, me: User, p: Project) -> list[Issue]:
@@ -426,11 +481,19 @@ class Api:
         desc = (q.get("sort") or "desc") == "desc"
         return sorted(items, key=lambda x: (getattr(x, key), x.id), reverse=desc)
 
+    @staticmethod
+    def _iids(items: list[Any], q: dict[str, str]) -> list[Any]:
+        """``iids[]``: only the items with these iids (the request parser joins the repeats with commas)."""
+        if "iids" not in q:
+            return items
+        wanted = {int(x) for x in q["iids"].split(",") if x.strip().isdigit()}
+        return [x for x in items if x.iid in wanted]
+
     def issues(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.readable_project(me, id)
         if q.get("state") and q["state"] != "all":
             pass
-        items = self._order(self._window(self._issue_listing(me, p), q), q)
+        items = self._order(self._window(self._iids(self._issue_listing(me, p), q), q), q)
         if q.get("state") in ("opened", "closed"):
             items = [i for i in items if i.state == q["state"]]
         if q.get("pagination") == "keyset" and self.gl.behaviour.issues_keyset:
@@ -468,6 +531,9 @@ class Api:
     def _notes(self, me: User, item: Any, q: dict[str, str], path: str) -> Any:  # noqa: ANN401
         p = item.project
         notes = [n for n in item.notes if not n.internal or self.gl.can_read_internal_note(me, p)]
+        activity = q.get("activity_filter", "all_notes")  # the spec layer refused any other value
+        if activity != "all_notes":
+            notes = [n for n in notes if n.system == (activity == "only_activity")]
         key = q.get("order_by") or "created_at"
         notes.sort(key=lambda n: (getattr(n, key), n.id), reverse=(q.get("sort") or "desc") == "desc")
         chunk, h = self.paginate(notes, q, path)
@@ -481,7 +547,7 @@ class Api:
     def mrs(self, me: User, q: dict[str, str], id: str) -> Any:  # noqa: A002, ANN401
         p = self.code_project(me, id)
         items = [m for m in p.mrs.values() if self.gl.can_read_mr(me, m)]
-        items = self._order(self._window(items, q), q)
+        items = self._order(self._window(self._iids(items, q), q), q)
         if q.get("state") in ("opened", "closed", "merged", "locked"):
             items = [m for m in items if m.state == q["state"]]
         chunk, h = self.paginate(items, q, f"/api/v4/projects/{id}/merge_requests")
@@ -506,6 +572,12 @@ class Api:
         body["changes"] = [dict(f) for f in m.files]
         body["overflow"] = False
         return body
+
+    def mr_diffs(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
+        """Paged, one entry per file, patches expanded (GitLab 15.7+, ``lib/api/merge_requests.rb``)."""
+        m = self._mr(me, id, iid)
+        chunk, h = self.paginate(m.files, q, f"/api/v4/projects/{id}/merge_requests/{iid}/diffs")
+        raise Reply(200, [dict(f) for f in chunk], h)
 
     def mr_commits(self, me: User, q: dict[str, str], id: str, iid: str) -> Any:  # noqa: A002, ANN401
         m = self._mr(me, id, iid)
@@ -709,6 +781,17 @@ class Api:
         return gql.execute(self.gl, self.r, me, body)
 
 
+def _graphql_operation(path: str, body: bytes) -> str:
+    """The work-item reads go by project ``ids``; the repository tree walk by ``fullPath``."""
+    if path != "/api/graphql":
+        return ""
+    try:
+        variables = (json.loads(body or b"{}") or {}).get("variables") or {}
+    except ValueError:
+        return ""
+    return "work_items" if "ids" in variables else "tree"
+
+
 class Server:
     def __init__(self, gl: World) -> None:
         self.gl = gl
@@ -757,7 +840,11 @@ class Server:
         raw_path = h.path
         parts = urlsplit(raw_path)
         path = parts.path
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
+        query = dict(pairs)
+        repeated = [v for k, v in pairs if k == "iids[]"]
+        if repeated:
+            query["iids"] = ",".join(repeated)  # an array parameter arrives as repeated iids[]; handlers read the joined list
         length = int(h.headers.get("Content-Length") or 0)
         body = h.rfile.read(length) if length else b""
         token = h.headers.get("PRIVATE-TOKEN")
@@ -779,7 +866,7 @@ class Server:
             limited = self._rate_limited(token)
         try:
             if fault is not None and fault.kind == "drop":
-                gl.calls.append(Call(method, path, query, 0, token, resource))
+                gl.calls.append(Call(method, path, query, 0, token, resource, _graphql_operation(path, body)))
                 h.close_connection = True
                 with contextlib.suppress(OSError):
                     h.connection.shutdown(socket.SHUT_RDWR)
@@ -811,7 +898,7 @@ class Server:
         except Exception as e:  # a simulator bug must show, not pass as a connector failure
             gl.gaps.append(f"simulator raised on {method} {path}: {e!r}")
             status, payload = 500, json.dumps({"message": "500 simulator error"}).encode()
-        gl.calls.append(Call(method, path, query, status, token, resource))
+        gl.calls.append(Call(method, path, query, status, token, resource, _graphql_operation(path, body)))
         if fault is not None and fault.kind == "truncate":
             payload = payload[: max(1, len(payload) // 2)]
         h.send_response(status)

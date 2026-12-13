@@ -4,9 +4,22 @@ from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-_SUSPEND_AWARE_CLOCK_ID: int = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+if TYPE_CHECKING:
+    from types import ModuleType
+
+
+def suspend_aware_clock_id(clock: ModuleType = time) -> int | None:
+    """The ``clock_gettime`` id that keeps counting through suspend; None where there is none.
+
+    Windows has neither clock id nor ``clock_gettime``: reading ``time.CLOCK_MONOTONIC`` there
+    raised at import and stopped every service that imports this module from starting.
+    """
+    return getattr(clock, "CLOCK_BOOTTIME", getattr(clock, "CLOCK_MONOTONIC", None))
+
+
+_SUSPEND_AWARE_CLOCK_ID = suspend_aware_clock_id()
 
 
 class Clock(Protocol):
@@ -37,6 +50,9 @@ class SystemClock:
     def suspend_aware(self) -> float:
         # Linux CLOCK_MONOTONIC stops during suspend, BOOTTIME does not; on
         # macOS CLOCK_MONOTONIC already includes sleep.
+        if _SUSPEND_AWARE_CLOCK_ID is None:
+            # Windows, as app/modules/transformers/stored_write.py's boottime() does.
+            return time.monotonic()
         return time.clock_gettime(_SUSPEND_AWARE_CLOCK_ID)
 
 

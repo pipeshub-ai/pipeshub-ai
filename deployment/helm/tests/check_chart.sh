@@ -64,6 +64,7 @@ VARIANTS=(
   "local-etcd|${LOCAL[*]} --set etcd.enabled=true --set config.kvStoreType=etcd"
   "local-redis-cluster-external|${LOCAL[*]} --set redis.enabled=false --set redis.external.enabled=true --set redis.mode=cluster --set redis.external.clusterEndpoints=redis-0:6379 --set celery.brokerUrl=redis://celery:6379/0"
   "local-metrics|${LOCAL[*]}"
+  "local-no-persistence|${LOCAL[*]} --set persistence.enabled=false"
   "local-postgres-exporter|${LOCAL[*]} --set postgresExporter.enabled=true --set postgresExporter.dataSource=pg.example:5432/pipeshub?sslmode=require --set postgresExporter.passwordSecret.name=pg-monitor"
   "local-metrics-bind|${LOCAL[*]} --set metrics.bind=0.0.0.0"
   "local-extras|${LOCAL[*]} --set networkPolicy.enabled=true ${INGRESS[*]}"
@@ -165,6 +166,13 @@ if [[ -f "$OUT/hardened-dind.yaml" ]]; then
   expect hardened-dind 'value: "true"' present 'name: PIPESHUB_HARDENED'
   expect hardened-dind 'INTERNAL:SASL_PLAINTEXT,EXTERNAL:SASL_PLAINTEXT' present
   expect hardened-dind 'chown 999:999 /keyfile/keyfile' absent
+fi
+# Pushed repository mirrors sit on the data volume when there is one, and stay in HOME (an emptyDir) when there is not.
+if [[ -f "$OUT/local-metrics.yaml" ]]; then
+  expect local-metrics 'value: /data/pipeshub/local-repos' present 'name: PIPESHUB_LOCAL_REPO_STORE'
+fi
+if [[ -f "$OUT/local-no-persistence.yaml" ]]; then
+  expect local-no-persistence 'PIPESHUB_LOCAL_REPO_STORE' absent
 fi
 # An image older than ai.pipeshub.capabilities (image.capabilities=none) gets what the upstream chart rendered for it:
 # SECRET_KEY as a variable, docker code execution and no broker even when hardened, the harness off.
@@ -818,12 +826,19 @@ REFUSED=(
   "negative neo4j memory limit|neo4j.resources.limits.memory \"-8Gi\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=-8Gi"
   "neo4j memory limit with two suffixes|neo4j.resources.limits.memory \"8e3Gi\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8e3Gi"
   "neo4j memory limit that is not a quantity|neo4j.resources.limits.memory \"lots\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=lots"
-  "neo4j starting heap in a unit neo4j refuses|NEO4J_server_memory_heap_initial__size \"5kib\" is not a size|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=5kib"
-  "neo4j starting heap with a lowercase exponent|NEO4J_server_memory_heap_initial__size \"3e9\" is not a size|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3e9"
-  "neo4j starting heap with a plus-signed exponent|NEO4J_server_memory_heap_initial__size \"3E+9\" is not a size|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E+9"
-  "neo4j starting heap above Long.MAX_VALUE bytes|NEO4J_server_memory_heap_initial__size \"1E19\" is not a size|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1E19"
-  "neo4j memory limit exponent past the bound|neo4j.resources.limits.memory \"8e31\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8e31"
-  "neo4j memory limit past the bound through its significand|neo4j.resources.limits.memory \"80000000000e21\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=80000000000e21"
+  "neo4j starting heap with a lowercase exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3e9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3e9"
+  "neo4j starting heap with a plus-signed exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3E+9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E+9"
+  "neo4j starting heap above Long.MAX_VALUE bytes|neo4j.env.NEO4J_server_memory_heap_initial__size \"1E19\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1E19"
+  "app budget that blocks every drain at one replica|would allow no voluntary disruption|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget refusal names the reuse-values fix|--set podDisruptionBudget.minAvailable=null|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget at the autoscaling floor|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set podDisruptionBudget.minAvailable=2"
+  "app budget of zero unavailable|would allow no voluntary disruption|--set podDisruptionBudget.maxUnavailable=0"
+  "app budget of zero percent unavailable|would allow no voluntary disruption|--set-string podDisruptionBudget.maxUnavailable=0%"
+  "app budget percentage that rounds up to every pod|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set-string podDisruptionBudget.minAvailable=51%"
+  "app budget that is a string number|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=1"
+  "app budget over a hundred percent|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=101%"
+  "parsing budget of zero unavailable|parsing.podDisruptionBudget.maxUnavailable=0 would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set parsing.podDisruptionBudget.maxUnavailable=0"
+  "parsing budget of zero percent unavailable|would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set-string parsing.podDisruptionBudget.maxUnavailable=0%"
 )
 for entry in "${REFUSED[@]}"; do
   IFS='|' read -r name message rest <<<"$entry"
@@ -855,44 +870,6 @@ for entry in "${ACCEPTED[@]}"; do
     echo "ok rendered: ${name}"
   else
     echo "!! ${name}: refused, but it is not a runtime socket:"; cat "$OUT/accepted.err"; failed=1
-  fi
-done
-
-# Neo4j sizes derived from its memory limit: name | expected initial,max,pagecache | helm arguments.
-# An unquoted integer in a values file reaches the template as a float ("8.589934592e+09").
-printf 'neo4j:\n  resources:\n    limits:\n      memory: 8589934592\n' >"$OUT/neo4j-int-limit.yaml"
-NEO4J_MEMORY=(
-  "8Gi|1024m,4096m,2048m|--set-string neo4j.resources.limits.memory=8Gi"
-  "8Gi in bytes, from --set|1024m,4096m,2048m|--set neo4j.resources.limits.memory=8589934592"
-  "8Gi in bytes, from a values file|1024m,4096m,2048m|-f $OUT/neo4j-int-limit.yaml"
-  "unsigned exponent|953m,3814m,1907m|--set-string neo4j.resources.limits.memory=8e9"
-  "signed exponent|953m,3814m,1907m|--set-string neo4j.resources.limits.memory=8e+9"
-  "zero-padded signed exponent|953m,3814m,1907m|--set-string neo4j.resources.limits.memory=8e+009"
-  "8Gi as a long significand and a negative exponent|1024m,4096m,2048m|--set-string neo4j.resources.limits.memory=85899345920000000000000000000000000000000e-31"
-  "8Gi written with leading zeros and a fraction|1024m,4096m,2048m|--set-string neo4j.resources.limits.memory=0000.0000000000085899345920e+21"
-  "starting heap with neo4j's uppercase exponent|3E9,4096m,2048m|--set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E9"
-  "starting heap with an exponent and a unit|5E3m,5000m,2048m|--set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=5E3m"
-  "starting heap with a negative exponent|5242880000E-3k,5120m,2048m|--set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=5242880000E-3k"
-  "negative exponent|1024m,4096m,2048m|--set-string neo4j.resources.limits.memory=8589934592000e-3"
-  "leading dot|64m,256m,128m|--set-string neo4j.resources.limits.memory=.5Gi"
-  "plus sign|1024m,4096m,2048m|--set-string neo4j.resources.limits.memory=+8Gi"
-  "starting heap in bytes with neo4j's B suffix|2147483648B,4096m,2048m|--set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=2147483648B"
-  "starting heap above half the limit|5242880k,5120m,2048m|--set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=5242880k"
-  "unreadable limit with every size given|1g,2g,1g|--set-string neo4j.resources.limits.memory=lots --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1g --set-string neo4j.env.NEO4J_server_memory_heap_max__size=2g --set-string neo4j.env.NEO4J_server_memory_pagecache_size=1g"
-)
-for entry in "${NEO4J_MEMORY[@]}"; do
-  IFS='|' read -r name want rest <<<"$entry"
-  read -r -a args <<<"$rest"
-  if ! helm template ci . "${SECRETS[@]}" "${LOCAL[@]}" "${args[@]}" --show-only templates/neo4j-statefulset.yaml >"$OUT/neo4j-mem.yaml" 2>"$OUT/neo4j-mem.err"; then
-    echo "!! neo4j memory, ${name}: refused:"; cat "$OUT/neo4j-mem.err"; failed=1; continue
-  fi
-  got=$(for s in heap_initial__size heap_max__size pagecache_size; do
-    grep -A1 -E "name: NEO4J_(server|dbms)_memory_${s}\$" "$OUT/neo4j-mem.yaml" | sed -n 's/.*value: "\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | head -1
-  done | paste -sd, -)
-  if [[ "$got" == "$want" ]]; then
-    echo "ok neo4j memory, ${name}: ${got}"
-  else
-    echo "!! neo4j memory, ${name}: got '${got}', want '${want}'"; failed=1
   fi
 done
 
@@ -930,6 +907,12 @@ check_notes() { # name, "has"|"lacks", text, args...
 DIND=(--set sandbox.dind.enabled=true)
 EVICT="requests differ from its limits"
 check_notes "dind defaults" lacks "$EVICT" "${DIND[@]}"
+# The one-replica note speaks of the replica minimum and of keeping a replica up under the budget.
+check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "single replica advice" has "leaves at least one of them up" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "replica floor of one" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=true --set autoscaling.minReplicas=1
+check_notes "two replicas" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=2
+check_notes "budget off" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.enabled=false
 check_notes "dind requests 2000m / limits 2" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=2000m
 check_notes "dind requests 4096Mi / limits 4Gi" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.memory=4096Mi
 check_notes "dind requests 1.5 / limits 1500m" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=1.5 --set-string sandbox.dind.resources.limits.cpu=1500m

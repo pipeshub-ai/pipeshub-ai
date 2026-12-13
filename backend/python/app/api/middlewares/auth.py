@@ -1,3 +1,6 @@
+import asyncio
+import json
+import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
@@ -14,11 +17,19 @@ from app.api.middlewares.caller_role import (
     CallerRoleStatus,
     fetch_caller_role,
     normalize_auth_role,
+    repeats_a_credential_header,
+)
+from app.api.middlewares.principal_kind import (
+    PRINCIPAL_APP,
+    PRINCIPAL_HUMAN,
+    PRINCIPAL_SERVICE,
+    PRINCIPAL_UNKNOWN,
+    oauth_principal_kind,
 )
 from app.api.middlewares.token_policy import (
-    ACCEPTED_SERVICE_SCOPES,
     AuthTokenType,
     ScopeLike,
+    accepted_service_scopes,
     has_service_scope,
     is_service_token,
     scope_value,
@@ -27,9 +38,11 @@ from app.api.middlewares.token_policy import (
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
 from app.core.org_context import OrgContext, set_request_context
+from app.utils import error_class
 from app.utils.logging_fields import log_once
 from app.utils.request_context import get_context as get_request_context
 from app.utils.request_context import set_context_org
+from app.utils.user_lookup import raise_if_unavailable
 
 # Marks the dependency that states which token classes a route accepts; the route
 # inventory test requires one on every route so no route admits service tokens by omission.
@@ -43,7 +56,16 @@ _OAUTH_DERIVED_CLAIMS = (
     "oauthClientId",
     "knowledgeLimit",
     "actsAsServiceAccount",
+    "principalKind",
+    "appId",
 )
+
+#: Who is behind a request, set here and never read from a claim (see
+#: `principal_kind`): `human` (a session, a PAT, an authorization-code token, or
+#: a delegated token acting as its person), `app` (a client_credentials token),
+#: `service_account` (a service account's own token), `service` (a
+#: service-to-service token). A run that must answer as a person refuses
+#: everything but `human`.
 
 #: What the user let a connected app see (``apps`` / ``recordGroups`` /
 #: ``records``), signed into the app's OAuth or personal access token by Node.
@@ -56,6 +78,17 @@ SERVICE_IDENTITY_CLAIM = "actsAsServiceAccount"
 _KNOWLEDGE_LIMIT_KEYS = ("apps", "recordGroups", "records")
 
 DEFAULT_SESSION_CHECK_TTL_SECONDS = 30.0
+
+#: Scopes no token may hold any more; mirrors ``RetiredTokenScopes`` in the Node API.
+RETIRED_TOKEN_SCOPES = frozenset({"config:write"})
+#: Client id prefix of a personal access token; mirrors ``PAT_APP_CLIENT_ID_PREFIX`` in the Node API.
+PAT_CLIENT_ID_PREFIX = "pat-system:"
+#: Scopes a personal access token keeps only while its owner is an org admin; mirrors ``AdminOnlyScopes``
+#: in the Node API.
+ADMIN_ONLY_TOKEN_SCOPES = frozenset({
+    "org:write", "org:admin", "user:invite", "user:delete", "usergroup:write", "team:write",
+    "crawl:write", "crawl:delete", "data_explorer:read",
+})
 
 
 def session_check_ttl_seconds() -> float:
@@ -91,6 +124,14 @@ def _invalid_credentials(reason: str) -> AuthRejected:
     return AuthRejected(status.HTTP_401_UNAUTHORIZED, "Could not validate credentials", reason=reason, headers=_BEARER)
 
 
+def _check_failed() -> AuthRejected:
+    # A bug in the check is ours, not the token's: a 401 would tell the client to drop a token that is fine.
+    rejected = AuthRejected(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error", reason="auth_error")
+    # The request line classifies a 500 by its cause; one that carries a status (an HTTP client's 404) is still ours.
+    error_class.mark_error(rejected, "internal")
+    return rejected
+
+
 async def get_config_service(request: Request) -> ConfigurationService:
     """Get configuration service from request container."""
     container = request.app.container
@@ -116,7 +157,7 @@ def extract_bearer_token(authorization_header: Optional[str]) -> str:
             status.HTTP_401_UNAUTHORIZED, "Authorization header is missing", reason="missing_header", headers=_BEARER,
         )
 
-    if not authorization_header.startswith("Bearer "):
+    if not authorization_header.isascii() or not authorization_header.startswith("Bearer "):
         raise AuthRejected(
             status.HTTP_401_UNAUTHORIZED, "Authorization header must start with 'Bearer '", reason="bad_scheme",
             headers=_BEARER,
@@ -146,6 +187,9 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
     """Add metadata and normalize OAuth tokens for scope enforcement."""
     payload["user"] = token
     payload["token_type"] = AuthTokenType.REGULAR.value
+    for claim in ("principalKind", "appId"):
+        payload.pop(claim, None)
+    payload["principalKind"] = PRINCIPAL_HUMAN
     limit = payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
     # Dropped unless the client_credentials branch below puts it back, so the
     # claim on a session or a user grant is never honoured.
@@ -156,10 +200,19 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         if not scopes:
             raise _invalid_credentials("no_scopes")
         payload["isOAuth"] = True
-        payload["oauthScopes"] = scopes
+        # A token issued before config:write was retired keeps it in its claim; it no longer
+        # counts (organization configuration changes only from an interactive session).
+        payload["oauthScopes"] = [s for s in scopes if s not in RETIRED_TOKEN_SCOPES]
         payload["oauthClientId"] = payload.get("client_id")
         if isinstance(limit, dict):
             payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(limit)
+        kind = oauth_principal_kind(payload)
+        if kind == PRINCIPAL_UNKNOWN:
+            raise _invalid_credentials("unknown_principal")
+        # A service account's own token keeps its `userId` (the account), so
+        # the routes that read as the account still do; the kind tells a route
+        # that needs a person that none is present.
+        payload["principalKind"] = kind
         # A client_credentials token has no caller of its own: its userId is
         # the client id. The `createdBy` claim carries the identity it acts
         # as, which Node resolves when minting the token — the application's
@@ -169,9 +222,15 @@ def _normalize_regular_payload(payload: dict[str, Any], token: str) -> dict[str,
         #
         # Pointing an application at a different identity revokes the tokens
         # it has already issued, so a claim reaching here is never stale.
-        if payload.get("userId") == payload.get("client_id") and payload.get("createdBy"):
-            payload["userId"] = payload["createdBy"]
-            payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
+        #
+        # `userId` keeps carrying that identity so every route that reads it
+        # behaves as before, but the request is marked as an app so that a
+        # route which needs a person can tell.
+        if kind == PRINCIPAL_APP:
+            payload["appId"] = payload["client_id"]
+            if payload.get("createdBy"):
+                payload["userId"] = payload["createdBy"]
+                payload[SERVICE_IDENTITY_CLAIM] = acts_as_service_account
 
     payload["role"] = normalize_auth_role(payload.get("role"))
     return payload
@@ -189,6 +248,8 @@ def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, 
         payload.pop(claim, None)
     payload["user"] = token
     payload["token_type"] = AuthTokenType.SCOPED.value
+    payload["principalKind"] = PRINCIPAL_SERVICE
+    payload.pop("appId", None)
     # A service token never carries org-admin rights, whatever its claims say.
     payload["role"] = "member"
     return payload
@@ -202,7 +263,7 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Regular tokens (``jwtSecret``) are user sessions and OAuth/PAT access tokens.
     Service tokens (``scopedJwtSecret``) are accepted only when they carry one of
-    ``ACCEPTED_SERVICE_SCOPES``; see ``token_policy`` for why the signature alone
+    ``accepted_service_scopes()``; see ``token_policy`` for why the signature alone
     is not enough.
 
     Args:
@@ -216,14 +277,21 @@ async def isJwtTokenValid(request: Request) -> dict:
 
     Raises:
         HTTPException: 401 if the token is invalid or its class is not accepted,
-            500 if the secrets are not configured
+            500 if the secrets are not configured or cannot be read,
+            503 (with Retry-After) if the store could not answer just now
     """
     logger = request.app.container.logger()
     try:
         config_service = await get_config_service(request)
-        secret_keys = await config_service.get_config(
-            config_node_constants.SECRET_KEYS.value, use_cache=True,
-        )
+        try:
+            secret_keys = await config_service.get_config(
+                config_node_constants.SECRET_KEYS.value, use_cache=True, raise_on_error=True,
+            )
+        except Exception as e:
+            # An outage is retried; any other failed read is a config fault, never the token's.
+            raise_if_unavailable(e)
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise ValueError("Secret keys configuration could not be read") from e
 
         if not secret_keys:
             raise ValueError("Secret keys configuration not found")
@@ -237,6 +305,11 @@ async def isJwtTokenValid(request: Request) -> dict:
         if not scoped_jwt_secret and log_once("auth.scoped_jwt_secret_missing", 3600):
             logger.warning("scopedJwtSecret not found in configuration - service tokens are disabled")
 
+        if repeats_a_credential_header(request.headers):
+            raise AuthRejected(
+                status.HTTP_401_UNAUTHORIZED, "Send each credential header only once.", reason="repeated_header",
+                headers=_BEARER,
+            )
         authorization_header = request.headers.get("Authorization")
         token = extract_bearer_token(authorization_header)
 
@@ -264,7 +337,7 @@ async def isJwtTokenValid(request: Request) -> dict:
             raise _invalid_credentials(regular_reason) from None
 
         scopes = token_scopes(payload)
-        if not scopes & ACCEPTED_SERVICE_SCOPES:
+        if not scopes & accepted_service_scopes():
             logger.warning(
                 "Rejected service token: scopes %s are not accepted by this service",
                 sorted(scopes),
@@ -282,8 +355,8 @@ async def isJwtTokenValid(request: Request) -> dict:
             status.HTTP_500_INTERNAL_SERVER_ERROR, "Authentication configuration error", reason="auth_config",
         ) from e
     except Exception as e:
-        logger.error(f"Unexpected error during authentication: {e}", exc_info=True)
-        raise _invalid_credentials("auth_error") from e
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
+        raise _check_failed() from e
 
 
 # Dependency for injecting authentication
@@ -317,8 +390,9 @@ async def authMiddleware(request: Request) -> Request:
         # Re-raise HTTP exceptions as-is to preserve status codes and details
         raise e
     except Exception as e:
-        logger.error(f"Unexpected error in authentication middleware: {e}", exc_info=True)
-        raise AuthRejected(status.HTTP_401_UNAUTHORIZED, "Not authenticated", reason="auth_error", headers=_BEARER) from e
+        raise_if_unavailable(e)
+        error_class.log_failure(logger, "auth.unexpected_error", e, error_class="internal", include_error_text=False)
+        raise _check_failed() from e
 
     return request
 
@@ -381,13 +455,160 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
                 payload.pop(KNOWLEDGE_LIMIT_CLAIM, None)
             else:
                 payload[KNOWLEDGE_LIMIT_CLAIM] = _normalize_knowledge_limit(caller.knowledge_limit)
+        # A personal access token outlives its owner's demotion; Node drops its admin-only scopes once the owner is
+        # no longer an admin, and so do we. Other tokens are left alone, as in Node. Node refuses a token left with
+        # none, so ``_refuse_unconfirmed`` above has already answered that one.
+        client_id = payload.get("client_id")
+        if caller.role != "admin" and isinstance(client_id, str) and client_id.startswith(PAT_CLIENT_ID_PREFIX):
+            payload["oauthScopes"] = [s for s in payload.get("oauthScopes", []) if s not in ADMIN_ONLY_TOKEN_SCOPES]
         return caller.role
 
+    # Node's remembered answer is reused only while Node has recorded that its session-end records are complete: just after
+    # a restart some may not be written yet, and until then Node is asked each time.
     caller = await _session_checks.get(
-        payload["user"], lambda: fetch_caller_role(request, config_service)
+        payload["user"],
+        lambda: fetch_caller_role(request, config_service),
+        use_cached=await _session_end_records_complete(config_service),
     )
     _refuse_unconfirmed(caller, "Your session has ended. Please sign in again.", "session_ended")
+    # Node's answer above may be up to ``SESSION_CHECK_CACHE_SECONDS`` old; a sign-out, password change, role change,
+    # lock or deletion since then is read here, on every request, from the store Node writes it to, so the token is
+    # refused at once.
+    await _refuse_if_session_ended(config_service, payload)
     return normalize_auth_role(payload.get("role"))
+
+
+#: Where Node records when an account's session last ended: ``<prefix><orgId>/<userId>`` holds
+#: ``{"at": epoch ms, "type": what ended it}``, and ``<prefix><orgId>/_org`` the same for a whole organisation that was
+#: removed (``SESSION_ENDED_PREFIX`` in the Node API). ``at`` is the latest such time. Plaintext, see ``UNENCRYPTED_PREFIXES``.
+SESSION_ENDED_PREFIX = "/services/platform/sessionEnded/"
+ORG_SESSION_ENDED_KEY = "_org"
+
+#: How long the store may take to answer before the request is told to come back (it is not left waiting on a store
+#: that retries for a minute).
+SESSION_ENDED_READ_TIMEOUT_SECONDS = 1.5
+
+
+#: Where Node records whether its session-end records are complete (``REPLAY_STATE_KEY`` in the Node API): ``{"state":
+#: "running" | "done", "at": epoch ms, "instance": id}``. Written at Node's start (``running``) and when it has finished
+#: writing the records again from its stored rows (``done``). Plaintext, under the same prefix as the records.
+REPLAY_STATE_KEY = f"{SESSION_ENDED_PREFIX}_replay"
+
+
+def _is_finite_json_number(value: object) -> bool:
+    """A JSON number that is finite, as Node reads the time of the replay state (a string, a boolean or an infinity is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _replay_state(value: object) -> str | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if isinstance(value, dict) and _is_finite_json_number(value.get("at")):
+        state = value.get("state")
+        if state in ("running", "done"):
+            return state
+    return None
+
+
+async def _session_end_records_complete(config_service: ConfigurationService) -> bool:
+    """Whether Node's remembered answers may be used: only when Node says its session-end records are complete.
+
+    A missing, ``running`` or unparsable state means they may not be, so the answer is no. A state that cannot be read at
+    all is the store not answering: remembered answers are dropped and the request is told to come back (503), as for any
+    other read of the session-end store, without asking Node.
+    """
+    return _replay_state(await _read_session_end(config_service, REPLAY_STATE_KEY)) == "done"
+
+
+def _epoch_ms(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def _session_end_time(recorded: object) -> float | None:
+    """The time in what Node stored (a record, or a bare number from before records), or None when there is none."""
+    if isinstance(recorded, dict):
+        return _epoch_ms(recorded.get("at"))
+    return _epoch_ms(recorded)
+
+
+def unconfirmed_caller() -> AuthRejected:
+    """Node, or the store it records session ends in, could not say whether the caller is still signed in or what
+    role they hold: retry, don't refuse.
+
+    A new exception per call: an exception carries its request's traceback and must not be shared."""
+    return AuthRejected(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
+        reason="unconfirmed",
+        headers={"Retry-After": "5"},
+    )
+
+
+def confirmed_role(caller: CallerRole) -> CallerRole:
+    """Node's answer about the caller, for a role check made after sign-in: when Node gave none, the sign-in 503, never
+    "not an administrator"."""
+    if caller.status is CallerRoleStatus.UNKNOWN:
+        raise unconfirmed_caller()
+    return caller
+
+
+async def _read_session_end(config_service: ConfigurationService, key: str) -> object:
+    try:
+        return await asyncio.wait_for(
+            config_service.get_config(key, use_cache=False, raise_on_error=True, keep_in_cache=False),
+            timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:  # a timeout or any store failure is "cannot confirm"
+        # Node's remembered answers are not trusted while the store holding the records does not answer.
+        _session_checks.drop_answers()
+        raise unconfirmed_caller() from exc
+
+
+async def _refuse_if_session_ended(config_service: ConfigurationService, payload: dict[str, Any]) -> None:
+    """Refuses a session token whose session began at or before the latest time anything ended it.
+
+    The session began at the token's ``sst`` (set at sign-in, never renewed by a refresh); a sign-out, password change,
+    role change, lock, deletion, a membership ending or the organisation being removed after that ends it, whatever
+    came after. A token with no ``sst`` is from before sessions had one and is refused. A store that cannot be read
+    is not "nothing happened": the answer is 503, quickly, with ``Retry-After``.
+    """
+    user_id, org_id = payload.get("userId"), payload.get("orgId")
+    if not isinstance(user_id, str) or not isinstance(org_id, str) or not user_id or not org_id:
+        return
+    started = _epoch_ms(payload.get("sst"))
+    if started is None:
+        raise _session_ended("no_session_start")
+    for key in (f"{SESSION_ENDED_PREFIX}{org_id}/{user_id}", f"{SESSION_ENDED_PREFIX}{org_id}/{ORG_SESSION_ENDED_KEY}"):
+        ended = _session_end_time(await _read_session_end(config_service, key))
+        if ended is not None and ended >= started:
+            _session_checks.forget(payload["user"])
+            raise _session_ended("session_ended")
+
+
+def _session_ended(reason: str) -> AuthRejected:
+    return AuthRejected(
+        status.HTTP_401_UNAUTHORIZED,
+        "Your session has ended. Please sign in again.",
+        reason=reason,
+        headers=_BEARER,
+    )
 
 
 def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reason: str) -> None:
@@ -395,12 +616,7 @@ def _refuse_unconfirmed(caller: CallerRole, rejected_detail: str, rejected_reaso
         raise AuthRejected(status.HTTP_401_UNAUTHORIZED, rejected_detail, reason=rejected_reason, headers=_BEARER)
     if caller.status is CallerRoleStatus.UNKNOWN:
         # Without Node's answer a revoked token looks exactly like a valid one.
-        raise AuthRejected(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "We couldn't confirm your sign-in just now. Please try again in a few seconds.",
-            reason="unconfirmed",
-            headers={"Retry-After": "5"},
-        )
+        raise unconfirmed_caller()
 
 
 @dataclass(frozen=True)
@@ -508,3 +724,91 @@ async def deny_service_tokens(request: Request) -> None:
 
 
 _tag_auth_policy(deny_service_tokens, "deny_service")
+
+
+#: Same wording as the Node API's session-only refusal (require-session-auth.middleware.ts).
+SESSION_ONLY_DETAIL = (
+    "This endpoint requires an interactive user session; OAuth access tokens and personal "
+    "access tokens are not accepted"
+)
+
+
+def refuse_delegated_caller(request: Request) -> None:
+    """403 for a caller on an OAuth access token, a personal access token or a
+    client_credentials token (all ``isOAuth``), whatever its scopes.
+
+    For writes that mint or hold credentials, point stored credentials at another host, or
+    run a local command. Node forwards the caller's own token, so a request Node makes for
+    an interactive session arrives as a session token and passes.
+    """
+    if _authenticated_user(request).get("isOAuth") is True:
+        raise AuthRejected(status.HTTP_403_FORBIDDEN, SESSION_ONLY_DETAIL, reason="session_required")
+
+
+async def require_interactive_session(request: Request) -> None:
+    """FastAPI dependency form of `refuse_delegated_caller` for a route as a whole."""
+    refuse_delegated_caller(request)
+
+
+def is_set_value(value: object) -> bool:
+    """Whether a body value sets anything: ``None``, ``{}`` and ``[]`` do not; an object or list
+    with any entry (a ``null`` entry included, since a handler may read it as "clear this") does,
+    and so does any scalar, an empty string or ``0`` among them. The key names inside are not
+    looked at."""
+    if value is None:
+        return False
+    if isinstance(value, (dict, list)):
+        return len(value) > 0
+    return True
+
+
+def _outside_allowlist(
+    body: object, allowed: Mapping[str, bool | Iterable[str]], empty_allowed: frozenset[str], prefix: str = "",
+) -> bool:
+    if not is_set_value(body):
+        return False
+    if not isinstance(body, dict):
+        return True
+    for key, value in body.items():
+        rule = allowed.get(key)
+        if rule is None or rule is False:
+            # Off the list: refused whenever present, unless this path may be sent empty.
+            if f"{prefix}{key}" in empty_allowed and not is_set_value(value):
+                continue
+            return True
+        if rule is True:
+            continue
+        if _outside_allowlist(value, dict.fromkeys(rule, True), empty_allowed, f"{prefix}{key}."):
+            return True
+    return False
+
+
+def require_interactive_session_except(
+    allowed: Mapping[str, bool | Iterable[str]],
+    empty_allowed: Iterable[str] = (),
+) -> Callable[..., Coroutine[Any, Any, None]]:
+    """Like `require_interactive_session`, but a delegated caller may still send the keys in
+    ``allowed`` (``True`` takes any value, a list of names takes an object whose own keys are
+    among them). Any other key is refused whenever it is present, even with an empty value, so a
+    field the handler reads but nobody listed (a credential, an OAuth app link, a host) can never
+    reach it from a token. ``empty_allowed`` names dotted paths of off-list keys that may be sent
+    empty (``{}``, ``[]``, ``null``) because a real caller does; name that caller where it is set.
+    An allowlist is used instead of a list of names to refuse because no such list is complete.
+    A body that is not valid JSON is left to the handler, which refuses it."""
+    rules = {name: (True if rule is True else list(rule)) for name, rule in allowed.items() if rule is not False}
+    empty = frozenset(empty_allowed)
+
+    async def _check_body(request: Request) -> None:
+        if _authenticated_user(request).get("isOAuth") is not True:
+            return
+        try:
+            body = await request.json()
+        except Exception:
+            return
+        if _outside_allowlist(body, rules, empty):
+            raise AuthRejected(status.HTTP_403_FORBIDDEN, SESSION_ONLY_DETAIL, reason="session_required")
+
+    # Read by the route tests to find which keys a route lets a token send.
+    _check_body.session_only_allowlist = rules  # type: ignore[attr-defined]
+    _check_body.session_only_empty_allowed = sorted(empty)  # type: ignore[attr-defined]
+    return _check_body

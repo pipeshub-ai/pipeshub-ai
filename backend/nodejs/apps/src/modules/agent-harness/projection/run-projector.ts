@@ -6,11 +6,12 @@ import { RETIRED } from '../domain/operator-controls';
 import { APPROVAL_COUNTED } from '../domain/interactions';
 import type { YieldReason } from '../contracts/generated/core/enums';
 import { JournalEvent } from '../domain/journal';
-import { frameFor, isQuestionTool } from './audiences';
+import { type AnswerAccess, frameFor, isQuestionTool } from './audiences';
 import { shapedForViewer } from '../domain/token-redaction';
 import { ArtifactAccess } from './artifact-access';
 import type { ChildRef } from './child-interactions';
 import { CitationAccess } from './citation-access';
+import type { OwnerRecords } from './owner-records';
 import {
   AguiFrame,
   AGUI,
@@ -100,6 +101,10 @@ export interface ProjectorContext {
   citations?: () => CitationAccess;
   /** The shared viewer's artifact access (SS0). Absent: every artifact is hidden. */
   artifacts?: () => ArtifactAccess;
+  /** Whether a shared viewer may read the run's answer. Absent: never. */
+  answer?: () => AnswerAccess;
+  /** The owner's access to what an ended run's tools read (`owner-records.ts`); absent or null: shown as it is. */
+  owner?: () => OwnerRecords | null;
   /** A child run's parent (P6.1): its snapshots nest under it. */
   parentRunId?: string;
   /**
@@ -544,12 +549,14 @@ export class RunProjector {
 
   private forAudience(frame: AguiFrame): AguiFrame | null {
     const audience = this.context.audience;
-    if (audience === 'owner') return frame;
+    if (audience === 'owner')
+      return this.context.owner?.()?.frame(frame) ?? frame;
     const shown = frameFor(audience, frame, {
       checkedCitations: () =>
         this.context.citations?.() ?? CitationAccess.denyRecords(),
       checkedArtifacts: () =>
         this.context.artifacts?.() ?? ArtifactAccess.hideAll(),
+      answer: () => this.context.answer?.() ?? 'withheld',
       asksUser: (toolCallId) => {
         const call =
           typeof toolCallId === 'string'
@@ -1390,7 +1397,10 @@ export class RunProjector {
     // Legacy's ask_user_question pause (main #3592) sends no answer delta: the card is the turn.
     const waitingInput =
       'status' in completion && completion.status === 'waiting_input';
-    if (!waitingInput) {
+    // Nor does a run that failed: its reason is never streamed as answer text, as legacy no longer streams it. The
+    // reason is the asker's, and the chat's other readers follow every streamed frame live; it goes whole in the final
+    // frame, and the error message saved from it is shown per reader.
+    if (!waitingInput && outcome !== 'error') {
       this.emit(out, 'j', {
         type: AGUI.STATE_DELTA,
         runId: this.context.runId,

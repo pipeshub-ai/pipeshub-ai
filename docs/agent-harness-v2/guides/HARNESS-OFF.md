@@ -21,7 +21,7 @@ PIPESHUB_HARDENED=true ./install.sh --upgrade      # the hardened profile, which
 The installer starts the broker and the egress proxy, and switches code execution to it once the broker is healthy.
 The setting it writes into `.env` on a plain upgrade (`AGENT_HARNESS_WORKER_ENABLED=true`, the default) is not such a
 request, so later plain upgrades keep docker. Then set `HARNESS_ENGINE_RUNS=true` (FLAGS.md) for the worker to run
-engines.
+engines. `./install.sh --enable-engines` does both, with gVisor and the engine images, in one run.
 
 **Resources and security.** With the server setting on, every install runs the harness worker, the Model Gateway and
 Tool Gateway, even while no organisation uses the harness. A fresh install and a hardened one also run the sandbox
@@ -41,8 +41,14 @@ behaviour a person or an organisation sees follows it; only process start-up fol
 turn is admitted (`org_disabled`), so no run is claimed, no sandbox is started and the harness makes no model call.
 The kill switch and infrastructure readiness only stop new runs: an org that turned the harness on keeps its
 surfaces while an operator works on them. Its pages and settings stay (among them AI settings, where an admin lifts a
-stop), the composer's **New agent harness** switch stays, off and disabled, saying new runs are paused, and Schedules
-says its schedules won't run until the harness is back.
+stop), and the composer's **New agent harness** switch stays, off and disabled, saying new runs are paused.
+
+**Schedules are not the harness's** ([ADR-SCH-02](../adr/ADR-SCH-02-schedules-without-the-harness.md)). Labs
+**Scheduled runs** (`ENABLE_SCHEDULED_RUNS`) is listed and saved on every install, the schedule and trigger routes
+are served whatever the switch (they answer 404 while the org's flag is off), the schedule firer starts with the app,
+and the Schedules page shows on the flag alone. With the harness off for the org a firing runs as the classic chat
+turn a person would start (a new conversation named after the schedule); a cost cap per run applies only to firings
+that run on the harness.
 
 | With Labs off, as with the server setting off | Node / Python / browser |
 |---|---|
@@ -94,17 +100,17 @@ switches so that an admin can turn it on.
 | Area | With the switch off |
 |---|---|
 | Processes (image entrypoint `deployment/process_monitor.sh`) | No durable worker (`app.harness_main`), so no Tool Gateway `:8098`. No Model Gateway `:8096` unless `MODEL_GATEWAY_ENABLED=true` says otherwise. Test: `backend/python/tests/unit/deployment/test_process_monitor_harness_switch.py`. |
-| Durable admission (Node) | `isAgentHarnessInfrastructureReady` is false, so every chat, agent, Slack and assistant turn takes the classic handler (`infrastructure_unavailable`). No harness background service starts: run sweeper, schedule firer, audit anchoring, capability refresh, relay wakeups. |
-| Labs | `ENABLE_AGENT_HARNESS`, `ENABLE_SCHEDULED_RUNS` and `ENABLE_KNOWLEDGE_PUBLICATIONS` are not listed (`/platform/feature-flags/available`), not answered (`/effective`, `/platform/settings`), and a save that names one, or `agentHarness`, is refused: `400` with "The agent harness is not enabled on this install…" (`reasonCode: agent_harness_off`). Other Labs flags save as before. |
-| Effective flags | `agentHarness: null`, `continuePrivately`, `engineRuns` and `harnessReconcile` are `false`; `featureFlags` has none of the three harness flags. |
-| Public harness routes | Not served. Every path in the harness's own namespace, `/api/v1/agent-harness/*`, answers a JSON `404` "The agent harness is not enabled on this install." for every method. This covers admin, runs, model and engine accounts, schedules, triggers, publications, memories, inbox and data exports. Upstream answered an unknown GET with the web app's HTML page; an API client gets one plain answer instead. Families nested in classic prefixes are not mounted, so the request reaches the classic router and gets the answer a release without the harness gives. These are `/api/v1/conversations/…/runs…`, `…/workspace`, `…/sandbox`, `…/grants` and `…/compact`, and `/api/v1/agents/{key}/runs`, `…/conversations/…` and `…/export\|import`. Wiring: `app.ts` (`harnessNamespaceWhileOff`, `whenHarnessSwitchedOn`). |
+| Durable admission (Node) | `isAgentHarnessInfrastructureReady` is false, so every chat, agent, Slack and assistant turn takes the classic handler (`infrastructure_unavailable`). No harness background service starts: run sweeper, audit anchoring, capability refresh, relay wakeups. The schedule firer is not the harness's and starts on every install (ADR-SCH-02); its firings run as classic chat turns. |
+| Labs | `ENABLE_AGENT_HARNESS` and `ENABLE_KNOWLEDGE_PUBLICATIONS` are not listed (`/platform/feature-flags/available`), not answered (`/effective`, `/platform/settings`), and a save that names one, or `agentHarness`, is refused: `400` with "The agent harness is not enabled on this install…" (`reasonCode: agent_harness_off`). Other Labs flags save as before. |
+| Effective flags | `agentHarness: null`, `continuePrivately`, `engineRuns` and `harnessReconcile` are `false`; `featureFlags` has neither harness flag. |
+| Public harness routes | Not served. Every path in the harness's own namespace, `/api/v1/agent-harness/*`, answers a JSON `404` "The agent harness is not enabled on this install." for every method. This covers admin, runs, model and engine accounts, publications, memories, inbox and data exports. Schedules (`/api/v1/agent-harness/schedules`) and triggers (`/api/v1/agent-harness/triggers`) are served on every install (ADR-SCH-02) and answer 404 while the org's Labs scheduled runs is off. Upstream answered an unknown GET with the web app's HTML page; an API client gets one plain answer instead. Families nested in classic prefixes are not mounted, so the request reaches the classic router and gets the answer a release without the harness gives. These are `/api/v1/conversations/…/runs…`, `…/workspace`, `…/sandbox`, `…/grants` and `…/compact`, and `/api/v1/agents/{key}/runs`, `…/conversations/…` and `…/export\|import`. Wiring: `app.ts` (`harnessNamespaceWhileOff`, `whenHarnessSwitchedOn`). |
 | Chat commands | Node sends `/name …` to the model as typed; the server-side expansion (SLASH1/2) is off. In the browser, typing `/` opens no menu and no catalog is read. |
 | Control-plane pin | `CONTROL_PLANE_PIN` unset reads `off`, so no `X-PipesHub-Resolved` pin is computed for a classic turn and no `503 RUN_CONFIG_UNAVAILABLE` path exists. An explicit value still decides. |
 | Gated questions | A classic turn reads no "answers a gated question" check, so no 503 when it can't be read. |
 | Classic agent loop (Python) | No flow guard on external writes (`HARNESS_FLOW_GUARD`), as before the harness. An agent chat runs the saved agent, not its latest published version (OWD-14 versions are a harness feature). |
 | Query service | `/api/v1/harness/*` (the in-process run claimer) is not mounted. |
 | MCP hub | `MCP_HUB` unset follows the switch, so it stays off: per-request MCP sessions. The MCP list's `mcpHub` and `mcpToolApproval` read `false`. |
-| Browser | No harness entry or page. Hidden: Jobs and Needs you, the inbox poll, Security, AI access, Run settings, Memory policy, File downloads, Schedules, Memories and AI accounts (each page guarded by address too). Also hidden: the plus-menu harness switch and run gates, Continue privately, the agent builder's engine, gates and environment, agent versions (one "Save changes" as before), agent export and import, organisation deletion, "Your data" exports and the composer's pasted-token check. |
+| Browser | No harness entry or page. Hidden: Jobs and Needs you, the inbox poll, Security, AI access, Run settings, Memory policy, File downloads, Memories and AI accounts (each page guarded by address too). Also hidden: the plus-menu harness switch and run gates, Continue privately, the agent builder's engine, gates and environment, agent versions (one "Save changes" as before), agent export and import, organisation deletion, "Your data" exports and the composer's pasted-token check. |
 
 ## Security profile: what an upgrade keeps (`PIPESHUB_HARDENED`)
 
@@ -123,11 +129,12 @@ Where compatibility differs from the hardened default, the service logs a warnin
 
 | Behaviour | Compatibility (upgrade default) | Hardened (fresh default) | Per-item override |
 |---|---|---|---|
-| Store credentials (SEC-D-06) | A missing `REDIS_PASSWORD`, `QDRANT_API_KEY`, `KAFKA_PASSWORD` or `MONGO_PASSWORD` starts that store as before (no `requirepass`, no API key, Kafka on PLAINTEXT, MongoDB without authentication), with a warning in its log; the app warns about an anonymous store. `install.sh --upgrade` still generates the missing ones (invisible: each store reads it at start). | The app refuses a store that answers anonymously. | `STORE_AUTH_CHECK=enforce\|warn` |
+| Store credentials (SEC-D-06) | A missing `REDIS_PASSWORD`, `QDRANT_API_KEY`, `KAFKA_PASSWORD` or `MONGO_PASSWORD` starts that store as before (no `requirepass`, no API key, Kafka on PLAINTEXT, MongoDB without authentication), with a warning in its log; the app warns about an anonymous store. `install.sh --upgrade` still generates the missing ones (invisible: each store reads it at start). | The app refuses a store that answers anonymously, and the bundled Redis and MongoDB containers exit with an error naming the missing password. | `STORE_AUTH_CHECK=enforce\|warn` (Compose passes it to the app, Redis and MongoDB; `warn` starts all three as on compatibility) |
 | `SECRET_KEY` strength (SEC-D-05) | A weak key is accepted, with a warning. The installer does not rotate it. | A weak key stops the service; the installer moves it to `SECRET_KEY_PREVIOUS` and generates one. | — |
 | Configuration encryption key (ADR-KEY-02) | New values are written under the SHA-256 key the previous release reads, so a rollback reads everything. HKDF values are still read. | New values are written under the HKDF key; SHA-256 values are still read. | `SECRET_KEY_KDF=sha256\|hkdf` |
+| Public requests to `/internal/` routes | Logged (`INTERNAL_ROUTES_PUBLIC_ACCESS` unset, blank or unknown reads `log`) and passed on. | Refused with 404 (unset, blank or unknown reads `deny`); the app's own services call over loopback and are not affected. | `INTERNAL_ROUTES_PUBLIC_ACCESS=log\|deny`, `INTERNAL_ROUTES_TRUSTED_CIDRS` |
 | App port (SEC-D-08) | Compose publishes on every interface, as before. | The installer writes `APP_BIND_ADDRESS` (127.0.0.1 unless a public URL is set). | `APP_BIND_ADDRESS` |
-| MongoDB | A replica set (`rs0`) either way. Authentication (the keyfile) only with a password: an install whose `MONGO_PASSWORD` was empty runs without it, as before. `install.sh --upgrade` creates the root user and writes the password first (R50OFF-FU-2), so nobody is locked out. | The same; the installer always writes a password. | `REPLICA_SET_AVAILABLE=false` for an external standalone |
+| MongoDB | A replica set (`rs0`) either way. Authentication (the keyfile) only with a password: an install whose `MONGO_PASSWORD` was empty runs without it, as before. `install.sh --upgrade` creates the root user and writes the password first (R50OFF-FU-2), so nobody is locked out. | A replica set with authentication. An empty `MONGO_PASSWORD` stops the bundled container (see Store credentials); the installer always writes a password. | `REPLICA_SET_AVAILABLE=false` for an external standalone; `STORE_AUTH_CHECK=warn` |
 | Code execution | `SANDBOX_MODE` unset reads `docker`: the app creates sandboxes through the Docker API proxy, as before (SEC-A-04's limits apply to each). The sandbox broker and egress proxy are not started (their own Compose profile, `sandbox-broker`). With no proxy token set, the proxy admits the app without one and warns. | The installer moves to the broker (`SANDBOX_MODE=broker`, profile `sandbox-broker`); the proxy refuses a caller without its token, and the app holds none in broker mode. | `SANDBOX_MODE`; `PIPESHUB_AGENT_HARNESS=on ./install.sh --upgrade` moves a compatibility install to the broker |
 | Node's internal listener `:3002` | Not started unless the harness is on or `SANDBOX_MODE=broker`. | The same. | — |
 | Refresh tokens (ADR-WEB-02 D9) | A refresh with a bearer token answers as before and does not rotate. The cookie session, and a client that sends `X-PipesHub-Refresh-Rotation: 1`, rotate; a token of a family that rotated is still checked for reuse. | Every refresh rotates. | `X-PipesHub-Refresh-Rotation` (per request) |
@@ -147,7 +154,7 @@ are written under the HKDF key, a rollback to the previous release cannot read t
 | Change | Why it stays | Upgrade |
 |---|---|---|
 | **Additive schema**: Mongo control-plane collections and indexes, Arango/Neo4j `agentVersions` and `knowledgePublications`, PostgreSQL `harness` migrations, nullable chat columns. | Created at startup; unused while off. | None. A rollback ignores them. |
-| **Classic chat internals**: the classic loop runs on the shared kernel seams (`agent_loop_lib`); citations and streaming refactored; an MCP tool whose server is gone is refused ("connect again") instead of called. A failed tool call's `TOOL_CALL_RESULT` carries `errorCode` (and `nothingSent` for a write) with empty `content`, not the error's text (ERR-UX: the model's tool message keeps the detail). | Shared code with the harness. | Covered by the classic e2e specs (R50-OFF lane). |
+| **Classic chat internals**: the classic loop runs on the shared kernel seams (`agent_loop_lib`); citations and streaming refactored; an MCP tool whose server is gone is refused ("connect again") instead of called. A failed tool call's `TOOL_CALL_RESULT` carries `errorCode` (and `nothingSent` for a write) with empty `content`, not the error's text, unless the tool or the executor's argument validation wrote words for the caller (`public_reason`, `errorCode` `invalid_call`): those are the `content` (ERR-UX: the model's tool message keeps the detail). | Shared code with the harness. | Covered by the classic e2e specs (R50-OFF lane). |
 | **Recents toggle and activity wording** in the chat sidebar and timeline. | Classic UI improvements merged with the programme. | None. |
 | **The control-plane capability-sync route and admin API** stay mounted. | The query service posts to it after agent, toolset and MCP writes. | None. |
 

@@ -38,16 +38,22 @@ from app.services.paid_cache.orphan import RecordGone, RecordHandBack, current_g
 from app.services.paid_cache.run import current_run
 from app.services.parsing.interface import (
     DOCLING_UNAVAILABLE_REASON,
+    DRAIN_MARK_HEADER,
+    STORED_ROWS_PART,
     ParseErrorCode,
     ParseResult,
     ParserProvider,
 )
 from app.services.parsing.remote_concurrency import remote_parse_concurrency
+from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.llm import LLMUnavailableError
+from app.utils.table_row_memory import encode_stored_tables, previous_row_texts
+from app.utils.user_errors import WAITING_FOR_PARSING_CAPACITY
 
 if TYPE_CHECKING:
-    from app.services.messaging.backpressure import BackpressureCoordinator
     from app.modules.parsers.pdf.docling_processor import DoclingProcessor
+    from app.services.messaging.backpressure import BackpressureCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -82,15 +88,33 @@ class ParsingClientError(Exception):
         code: ParseErrorCode,
         message: str,
         details: dict[str, Any] | None = None,
+        *,
+        queued_reason: str | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.details: dict[str, Any] = details or {}
+        # What the record waits for once it is queued again (``user_errors.retry_reason`` reads it); None keeps the
+        # generic retry text.
+        self.queued_reason = queued_reason
 
 
 MAX_PARSE_READ_TIMEOUT_SECONDS = 2400.0  # Docling's own PDF budget
 PARSE_SHARE_OF_RECORD_BUDGET = 0.8
+
+
+async def _stored_rows_part(record_name: str) -> tuple[str, bytes, str] | None:
+    """The stored version's table rows this delivery offered, as a part of the parse request, so the parsing service keeps an
+    unchanged row's text as indexing does. ``None`` when none were offered (not an update) or they are too large to send."""
+    tables = await previous_row_texts()
+    if not tables:
+        return None
+    raw = encode_stored_tables(tables)
+    if raw is None:
+        logger.warning("Parse of %s: the stored version's table rows are too large to send; its tables are described again", record_name)
+        return None
+    return ("stored_rows.json", raw, "application/json")
 
 
 class ParsingClient(BaseServiceClient):
@@ -132,6 +156,8 @@ class ParsingClient(BaseServiceClient):
         # Docling-backed providers defer block construction to keep the Parsing
         # service stateless; this client completes that phase locally on demand.
         self._docling_processor: DoclingProcessor | None = None
+        # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
+        self.on_backpressure = lambda _wait: note_parsing_capacity_wait()
 
     def _get_docling_processor(self) -> DoclingProcessor:
         if self._docling_processor is None:
@@ -233,10 +259,14 @@ class ParsingClient(BaseServiceClient):
             form_data["refresh_token"] = run.refresh_token
 
         record_budget = messaging_env.record_processing_timeout_for(extension, mime_type)
+        files = {"file": (record_name, file_content, mime_type or "application/octet-stream")}
+        stored_rows = await _stored_rows_part(record_name)
+        if stored_rows is not None:
+            files[STORED_ROWS_PART] = stored_rows
         try:
             response = await self._post_multipart(
                 "/api/v1/parse",
-                files={"file": (record_name, file_content, mime_type or "application/octet-stream")},
+                files=files,
                 data=form_data,
                 operation="parse",
                 budget_seconds=record_budget,
@@ -252,12 +282,19 @@ class ParsingClient(BaseServiceClient):
                     record_budget * PARSE_SHARE_OF_RECORD_BUDGET,
                 ),
                 org_id=org_id,
+                # A parse the service cut by stopping is sent again once, to a pod that is not stopping. Each send opens
+                # its own connection (HTTP/1.1, which allows the header), so a re-send within the call is not pinned to
+                # the pod that has just refused or is stopping.
+                extra_headers={"Connection": "close"},
+                resend_when_marked=DRAIN_MARK_HEADER,
             )
         except ServiceBackpressureError as exc:
+            # The service stayed busy for longer than this call waits: the record is still waiting for a parsing slot.
             raise ParsingClientError(
                 code=ParseErrorCode.PARSE_BACKPRESSURE,
                 message=str(exc),
                 details={"retry_after": exc.retry_after},
+                queued_reason=WAITING_FOR_PARSING_CAPACITY,
             ) from exc
 
         body = response.json()
@@ -277,6 +314,14 @@ class ParsingClient(BaseServiceClient):
                     raise DoclingUnavailableError(message)
                 # The service's Docling never received the file: wait for it, as the in-process path does.
                 raise DoclingNotServing(message)
+            if code == ParseErrorCode.PARSE_BACKPRESSURE and details.get("sent") is False and not earlier_attempt_delivered(response):
+                # The model provider refused before any request left (its circuit is open): carried as the cause, so the
+                # record waits for it without an attempt (``provider_refusal_wait``), as in process. After an earlier 5xx
+                # of this call (which may have sent the file's model calls) it stays counted, like Docling's answer.
+                message = error.get("message", "The model provider could not serve")
+                raise ParsingClientError(code=code, message=message, details=details) from LLMUnavailableError(
+                    message, sent=False, retry_after=details.get("retry_after")
+                )
             if code == ParseErrorCode.PASSWORD_REQUIRED:
                 # The typed error the legacy pipeline raises for the same file.
                 raise PasswordProtectedError(

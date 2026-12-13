@@ -55,7 +55,11 @@ from app.modules.parsers.code_parser.gitattributes import (
     parse_linguist_exclusions,
 )
 from app.modules.parsers.code_parser.lang_config import detect_language
-from app.modules.parsers.code_parser.path_policy import PathPolicy
+from app.modules.parsers.code_parser.path_policy import (
+    EXCLUDE_MEANING_VERSION,
+    PathPolicy,
+    exclude_meaning_stale,
+)
 from app.sources.client.gitlab.gitlab import _resolve_max_retry_after_seconds
 
 from .constants import (
@@ -117,6 +121,22 @@ class ReposSync:
         """Sync code repository using incremental compare when a checkpoint exists,
         falling back to a full sync when the compare fails."""
         c = self.c
+        # An unreadable Exclude entry stops the project before anything is read, not just before anything is written.
+        self._policy = PathPolicy(exclude_globs=code_exclude_globs(c.sync_filters))
+        for pattern, why in self._policy.legacy_patterns:
+            self.logger.warning(
+                "Exclude path %r for project %s is not matched exactly as git would (%s); it keeps its old meaning.",
+                pattern, project_path, why,
+            )
+        if self._policy.invalid_patterns:
+            # Ignoring an entry the admin wrote would index what was excluded: nothing is read or written until it is fixed.
+            c.note_sync_problem(
+                f"code of project {project_path}: Exclude path "
+                + "; ".join(f"{pattern!r} ({why})" for pattern, why in self._policy.invalid_patterns)
+                + " cannot be read; existing records kept"
+            )
+            await self._keep_stored_code(project_id, project_path)
+            return
         chosen_branch = code_branch(c.sync_filters)
         branch = chosen_branch or default_branch
         if branch is None:
@@ -184,6 +204,11 @@ class ReposSync:
                 "Project %s path is %s, code was synced as %s; walking the whole tree",
                 project_id, project_path, last_path,
             )
+            last_sha = None
+        exclude_globs = code_exclude_globs(c.sync_filters)
+        if last_sha is not None and exclude_globs and exclude_meaning_stale(exclude_globs, await self._get_exclude_meaning(project_id)):
+            # Saved Exclude entries are read differently than when this project was last synced: only a walk removes what they now exclude.
+            self.logger.info("Exclude Paths of project %s are read differently now; walking the whole tree", project_id)
             last_sha = None
         if last_sha is None:
             self.logger.info("No code-repo checkpoint for project %s; running full sync", project_id)
@@ -273,6 +298,19 @@ class ReposSync:
         except Exception:
             return None, None, None
 
+    async def _get_exclude_meaning(self, project_id: int) -> object:
+        """The Exclude-meaning version the project's code was last synced under (None for a checkpoint written before it was kept)."""
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.base.sync_point.sync_point import (
+            generate_record_sync_point_key,
+        )
+        try:
+            key = generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}-code-repository", "")
+            data = await self.c.record_sync_point.read_sync_point(key)
+            return (data or {}).get("exclude_meaning")
+        except Exception:
+            return None
+
     async def _update_code_repo_checkpoint(
         self, project_id: int, commit_sha: str, project_path: str, branch: str,
     ) -> None:
@@ -285,7 +323,10 @@ class ReposSync:
             Connectors.GITLAB.value, f"{project_id}-code-repository", ""
         )
         await self.c.record_sync_point.update_sync_point(
-            key, {GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch}
+            key, {
+                GitlabLiterals.LAST_COMMIT_SHA.value: commit_sha, "project_path": project_path, "branch": branch,
+                "exclude_meaning": EXCLUDE_MEANING_VERSION,
+            }
         )
         await self._record_synced_commit(project_id, commit_sha)
 

@@ -68,8 +68,10 @@ describe('AS1-13: the turn asks for the harness, and a conversation keeps its ha
   it('reads the conversation\'s harness from what it holds', () => {
     expect(conversationHarness(undefined)).toBe('new');
     expect(conversationHarness(slot({}))).toBe('new');
-    expect(conversationHarness(slot({ convId: 'c-1', messages: [durableAnswer] }))).toBe('durable');
+    expect(conversationHarness(slot({ convId: 'c-1', durable: true, messages: [durableAnswer] }))).toBe('durable');
     expect(conversationHarness(slot({ convId: 'c-1', messages: [legacyAnswer] }))).toBe('legacy');
+    // Today's loop saves its run id too: the server's `durable` says the harness, not a saved run id.
+    expect(conversationHarness(slot({ convId: 'c-1', durable: false, messages: [durableAnswer] }))).toBe('legacy');
   });
 
   const field = (overrides: Partial<Parameters<typeof chatHarnessField>[0]>) =>
@@ -115,7 +117,8 @@ describe('AS1-13: the turn asks for the harness, and a conversation keeps its ha
     serve();
     await ChatApi.streamMessage(request({ harness: 'durable' }), { onComplete: vi.fn(), onChunk: vi.fn() });
     expect(mockedStream).toHaveBeenLastCalledWith(
-      '/api/v1/conversations/stream',
+      // Every chat turn asks its final frame for that turn's rows alone, on the same route.
+      '/api/v1/conversations/stream?frame=turn',
       expect.objectContaining({ chatMode: 'agent', harness: 'durable' }),
       expect.any(Object),
     );

@@ -26,9 +26,11 @@ import {
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
 import { envFlag } from '../../../libs/utils/env-flags';
 import {
+  assertOnlyOwnersRowsFrom,
   copyBranchTurnArtifacts,
   createCompareBranch,
   messagesUpTo,
+  redactMarkedCitationRows,
   replaceTurnWithBranch,
 } from '../utils/fork-conversation';
 
@@ -206,6 +208,19 @@ const loadParent = async (
   return found;
 };
 
+/**
+ * Compare copies the chat's rows into a branch of the caller's own and, when the branch is chosen, rewrites the
+ * chat from the compared question on. Neither is for a chat others can read: refused while it is shared with
+ * anyone or open to its project.
+ */
+const assertNotShared = (c: ChatSessionDto): void => {
+  if ((c.sharedWith?.length ?? 0) > 0 || c.projectVisibility === 'project') {
+    throw new BadRequestError(
+      'Compare models is not available in shared chats',
+    );
+  }
+};
+
 const reserve = async (
   id: string,
   actor: SessionActor,
@@ -239,6 +254,7 @@ export const createCompareBranchHandler =
       const actor = actorOf(req);
       const { userMessageId } = req.body as { userMessageId: string };
       const parent = await loadParent(req);
+      assertNotShared(parent);
       const question = await repo().findMessage(
         parent._id,
         parent.orgId,
@@ -254,6 +270,16 @@ export const createCompareBranchHandler =
       const { conversation } = await unitOfWork.run((tx) =>
         createCompareBranch(parent, question, actor.userId, actor.orgId, tx),
       );
+      // After the commit: a redaction that cleared the parent after the copy read it. A branch whose repair failed is
+      // removed, never kept with what the copy read.
+      try {
+        await redactMarkedCitationRows(conversation._id, actor.orgId);
+      } catch (error) {
+        await repo().discardBranches(parent.orgId, parent._id, [
+          conversation._id,
+        ]);
+        throw error;
+      }
 
       // Two requests racing past the discard: the older branch stays, the newer is dropped.
       const mine = (
@@ -331,6 +357,7 @@ export const chooseCompare =
         res.status(200).json({ ok: true });
         return;
       }
+      assertNotShared(parent);
 
       const branches = await repo().listBranches(
         parent.orgId,
@@ -341,6 +368,8 @@ export const chooseCompare =
       if (!branch) {
         // A retry after the choice went through: nothing is left to choose from.
         if (branches.length === 0) {
+          // The repair after the move may have failed on the first try: it runs again before the retry succeeds.
+          await redactMarkedCitationRows(parent._id, parent.orgId);
           res.status(200).json({ ok: true, already: true });
           return;
         }
@@ -364,6 +393,8 @@ export const chooseCompare =
       if (total - keep < 2) {
         throw new ConflictError('The other answer has no response to keep yet');
       }
+      // Before anything is copied; checked again where the rows are replaced.
+      await assertOnlyOwnersRowsFrom(parent, keep);
 
       // Filed under the branch, which is deleted below: copy them under the parent first.
       const moved = artifacts
@@ -417,6 +448,8 @@ export const chooseCompare =
         );
         await repo().discardBranches(parent.orgId, parent._id, undefined, tx);
       });
+      // After the commit: a redaction that cleared the branch after the move read it.
+      await redactMarkedCitationRows(parent._id, parent.orgId);
       await removeArtifacts(artifacts, branchIds, req);
       for (const id of dropped) {
         await artifacts?.removeOne(id, req).catch((error: unknown) => {

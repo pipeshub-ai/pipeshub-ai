@@ -13,11 +13,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from neo4j.exceptions import ServiceUnavailable
 
+from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agents.actions.artifacts.artifacts import ArtifactManager
 from app.config.constants.arangodb import OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
+from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
 from app.services.graph_db.neo4j.neo4j_client import describe_neo4j_error
 from app.utils.error_class import mark_error
 from app.web.own_files import ISSUED_DOWNLOAD_LINKS_KEY, IssuedFile, issued_file
@@ -331,7 +333,7 @@ def _upload_record(**overrides) -> SimpleNamespace:
     fields = {
         "id": "rec-1", "org_id": "org-1", "origin": OriginTypes.UPLOAD,
         "external_record_id": "doc-1", "record_name": "salaries.xlsx",
-        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x",
+        "mime_type": "application/vnd.ms-excel", "weburl": "https://drive.example/x", "hide_weburl": False,
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
@@ -419,6 +421,31 @@ class TestGetRecordDownloadUrl:
         assert "No record found" in json.loads(payload)["error"]
         blob.get_download_url.assert_not_awaited()
 
+    @pytest.mark.parametrize(("people_ids", "minted"), [(["u-author"], True), (["u-someone-else"], False)])
+    async def test_a_record_not_by_the_turns_people_gets_no_signed_url(self, people_ids, minted) -> None:
+        """Readable, in no limited source, but the turn names people: only a record by them gets a link."""
+        from app.modules.retrieval.allowed_scope import frozen_scope
+
+        blob = MagicMock()
+        blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
+        graph = _record_graph(record=_upload_record(), acl_access=True)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "rec-1", "isFile": True}])
+        retrieval = MagicMock()
+        mine = {"v-1": "rec-1"} if minted else {}
+        retrieval.allowed_scope = AsyncMock(return_value=frozen_scope(checked=mine, accessible=mine, record_level=True)
+                                            if mine else frozen_scope(early={"status": "empty_response"}))
+        manager, _ = _make_manager(
+            graph_provider=graph, blob_store=blob, retrieval_service=retrieval,
+            filters={"kb": [], "people": [{"roles": ["author"], "ids": people_ids}]},
+        )
+
+        success, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert success is minted
+        if not minted:
+            assert "No record found" in json.loads(payload)["error"]
+            blob.get_download_url.assert_not_awaited()
+
     async def test_kb_access_without_direct_edge_gets_signed_url(self) -> None:
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
@@ -505,6 +532,24 @@ class TestRecordDownloadLinksAreRemembered:
 
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
 
+    async def test_connector_record_gives_its_source_link(self) -> None:
+        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
+        manager, _ = _make_manager(graph_provider=graph)
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert json.loads(payload)["source_url"] == "https://drive.example/x"
+
+    async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
+        """A link the record hides (an object-store console link) never reaches the model."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, hide_weburl=True)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "drive.example" not in payload
+        assert json.loads(payload)["source_url"] is None
+
     async def test_refused_request_remembers_nothing(self) -> None:
         blob = MagicMock()
         blob.get_download_url = AsyncMock(return_value="https://s3.example/signed")
@@ -545,6 +590,20 @@ class TestListArtifacts:
         assert entry["artifact_id"] == "art-1"
         assert entry["derived_from_code_artifact_id"] == "code-1"
         assert entry["derived_from_code_version"] == 2
+
+    async def test_the_listing_is_told_which_files_the_run_may_be_told_about(self) -> None:
+        """In a run others read, the tool lists only the files every member may open and the ones the request
+        picked, as the run's state says (`told_files`); outside a run, every file its asker may open."""
+        told = ToldFiles(every_member_only=True, picked=frozenset({"art-1"}))
+        registry = MagicMock()
+        registry.list_for_conversation = AsyncMock(return_value=[])
+        manager, _ = _make_manager(registry=registry, **{TOLD_FILES_KEY: told})
+        await manager.list_artifacts()
+        assert registry.list_for_conversation.await_args.kwargs["told"] is told
+
+        manager, _ = _make_manager(registry=registry)
+        await manager.list_artifacts()
+        assert registry.list_for_conversation.await_args.kwargs["told"] is None
 
     async def test_empty_conversation_returns_empty_list(self) -> None:
         registry = MagicMock()
@@ -827,8 +886,8 @@ class TestRecordDownloadUrlChecksAccess:
             try:
                 raise ServiceUnavailable("Couldn't connect to 10.0.0.7:7687")
             except ServiceUnavailable as cause:
-                raise RuntimeError("Neo4j reconnection failed") from cause
-        except RuntimeError as err:
+                raise Neo4jUnavailableError("Neo4j reconnection failed") from cause
+        except Neo4jUnavailableError as err:
             down = err
         _, cls, _, hide = describe_neo4j_error(down)  # the stamp the db layer gives it: unavailable, text not hidden
         mark_error(down, cls, hide_text=hide)

@@ -13,13 +13,13 @@ from langchain_core.embeddings import Embeddings
 from langchain_openai.embeddings import OpenAIEmbeddings
 
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EMBEDDING_SERVER_URL,
     EMBEDDING_PRIORITY_HEADER,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_MAX_RETRIES,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     PARSE_CLASS_HEADER,
+    fallback_embedding_model,
 )
 from app.exceptions.indexing_exceptions import EmbeddingPrecisionUnknownError
 from app.modules.parse_engine.pools import current_class
@@ -89,6 +89,20 @@ async def _note_response_async(response: httpx.Response) -> None:
     _note_response(response)
 
 
+def _guard_server_clients(*clients: object) -> None:
+    """The AI mode's request hook and, while the server's address is private, its dial guard (``app/ai_mode/guard.py``)."""
+    from app.ai_mode.guard import guard_http_client
+
+    for client in clients:
+        guard_http_client(client, "embedding", "default", {"configuration": {}})
+
+
+def _sdk_http_clients(embeddings: object) -> list[object]:
+    from app.services.model_identity.transport.client_paths import iter_http_clients
+
+    return list(iter_http_clients(embeddings))
+
+
 def _begin_attempt() -> None:
     """A new attempt of the call being made: what earlier attempts saw produced vectors that were thrown away."""
     seen = _responses.get()
@@ -108,7 +122,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         trust_remote_code: bool = False,
         backpressure_coordinator: "BackpressureCoordinator | None" = None,
     ) -> None:
-        self.model = model or DEFAULT_EMBEDDING_MODEL
+        self.model = model or fallback_embedding_model()
         self.max_retries = max_retries if max_retries is not None else _embedding_server_max_retries()
         self.timeout = timeout if timeout is not None else _embedding_server_timeout()
         self.trust_remote_code = trust_remote_code
@@ -125,6 +139,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._announcement: tuple[float, bool] | None = None
         self._http = httpx.Client(timeout=self.timeout, event_hooks={"response": [_note_response]})
         self._http_async = httpx.AsyncClient(timeout=self.timeout, event_hooks={"response": [_note_response_async]})
+        _guard_server_clients(self._http, self._http_async)
         # Falls back to the process-wide default so this shares a pause
         # signal with ParsingClient/DoclingClient in the same indexing
         # worker without every construction site needing to plumb one in.
@@ -177,6 +192,7 @@ class EmbeddingServerEmbeddings(Embeddings):
                 extra_body={"trust_remote_code": True} if self.trust_remote_code else None,
                 default_headers={PARSE_CLASS_HEADER: cls.value},
             )
+            _guard_server_clients(*_sdk_http_clients(inner))
         return inner
 
     def bulk_gate(self) -> BulkGate:
@@ -338,6 +354,7 @@ class EmbeddingServerEmbeddings(Embeddings):
             base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
             max_retries=0, timeout=self.timeout,
         )
+        _guard_server_clients(client._client)
         try:
             body = {"model": self.model, "input": texts, "trust_remote_code": self.trust_remote_code}
             return call_with_retry(
@@ -415,6 +432,34 @@ async def list_embedding_server_models() -> list[object]:
     finally:
         await client.close()
     return list(page.data)
+
+
+# How long a start-up warm-up waits for the bundled embedding server, which listens only once its model is loaded.
+SERVER_START_WAIT_SECONDS = 600.0
+SERVER_START_POLL_SECONDS = 2.0
+
+
+async def wait_until_serving(logger_: object, *, timeout_s: float = SERVER_START_WAIT_SECONDS) -> bool:
+    """Wait, quietly, until the bundled embedding server answers; False when it did not within ``timeout_s``. Says so
+    once at INFO when it had to wait, so a warm-up started with the stack does not log each refused connection."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    waited = False
+    while True:
+        try:
+            await list_embedding_server_models()
+            if waited:
+                logger_.info("embedding_server.ready: the warm-up goes on")  # type: ignore[attr-defined]
+            return True
+        except Exception:
+            if not waited:
+                logger_.info("embedding_server.starting: the warm-up waits for it")  # type: ignore[attr-defined]
+                waited = True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(SERVER_START_POLL_SECONDS)
 
 
 def get_embedding_server_embeddings(

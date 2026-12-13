@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { ProjectApi } from '@/chat/project-api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import type { ProjectDetail } from '@/chat/project-types';
 import {
   CharCount,
@@ -19,13 +20,6 @@ export interface CreateProjectDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (project: ProjectDetail) => void;
-}
-
-function extractApiError(e: unknown, fallback: string): string {
-  const detail = (e as { response?: { data?: { message?: string } } })?.response?.data?.message;
-  if (typeof detail === 'string' && detail.trim()) return detail.trim();
-  if (e instanceof Error && e.message) return e.message;
-  return fallback;
 }
 
 export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreateProjectDialogProps) {
@@ -86,7 +80,8 @@ export function CreateProjectDialog({ open, onOpenChange, onCreated }: CreatePro
       onCreated(project);
       onOpenChange(false);
     } catch (e: unknown) {
-      setError(extractApiError(e, t('chat.projects.createDialog.title')));
+      // `apiClient` rejects with a ProcessedError (its `message` is the server's reason), not an axios error.
+      setError(getUserFacingErrorMessage(e, t('chat.projects.createDialog.createFailed')));
       createRef.current = false;
     } finally {
       setCreating(false);

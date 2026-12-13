@@ -12,6 +12,7 @@ import {
   decodeDoc,
   docParam,
   jobsUnit,
+  jobsUnitAcrossOrgs,
   rowRegion,
   type PgKernelTx,
 } from '../pg-documents/pg';
@@ -28,7 +29,9 @@ const unit = <T>(
   opts: { write: boolean },
   fn: (k: PgKernelTx) => Promise<T>,
 ): Promise<T> =>
-  tx !== undefined ? inUnit(tx, opts, fn) : jobsUnit(REASON, opts, fn);
+  tx !== undefined
+    ? inUnit(tx, opts, fn)
+    : jobsUnitAcrossOrgs(REASON, opts, fn);
 
 const toItem = (doc: BackfillItem): BackfillItem => ({
   digest: doc.digest,
@@ -162,6 +165,7 @@ export class PgErasureBackfillStore implements ErasureBackfillStore<Tx> {
 
   async setItemStates(
     digest: string,
+    orgId: string,
     states: ReadonlyArray<{ sessionId: string; state: BackfillItemState }>,
     tx?: Tx,
   ): Promise<void> {
@@ -175,8 +179,8 @@ export class PgErasureBackfillStore implements ErasureBackfillStore<Tx> {
         `/* pipeshub:harness.erasure_backfill_items_state */ UPDATE harness.erasure_backfill_items i
             SET doc = jsonb_set(i.doc, '{state}', to_jsonb(s.state))
            FROM unnest($2::text[], $3::text[]) AS s(session_id, state)
-          WHERE i.digest = $1 AND i.session_id = s.session_id`,
-        [digest, [...last.keys()], [...last.values()]],
+          WHERE i.digest = $1 AND i.org_id = $4 AND i.session_id = s.session_id`,
+        [digest, [...last.keys()], [...last.values()], orgId],
       ),
     );
   }

@@ -16,6 +16,7 @@ from langchain_aws import ChatBedrock, ChatBedrockConverse
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mistralai import ChatMistralAI
 from langchain_openai import AzureChatOpenAI, ChatOpenAI
@@ -31,6 +32,7 @@ from app.agents.agent_loop.prompt_cache import (
     forget_cache_params,
     without_cache_markers,
 )
+from app.config.constants.arangodb import sanitize_content_type
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
     map_source_status,
@@ -40,6 +42,7 @@ from app.exceptions.non_retryable import NonRetryableError
 from app.modules.retrieval import degraded_notice
 from app.services.ai_models.discovery.catalog import lookup_catalog
 from app.services.llm_gateway.gateway import Invocable, get_llm_gateway, provider_key
+from app.services.llm_gateway.wire import forget_last_request
 from app.utils.aimodels import coerce_message_content_to_text
 
 # The sanitizer lives in app.utils.answer_links (imports only ``re``); its names stay importable from here.
@@ -60,6 +63,23 @@ from app.utils.citations import (
     normalize_citations_and_chunks,
     normalize_citations_and_chunks_for_agent,  # noqa: F401  # tests patch this module attribute
 )
+
+# The trailer parser lives in app.utils.confidence_trailer (imports only ``re``); its names stay importable from here.
+from app.utils.confidence_trailer import (
+    _CONFIDENCE_LINE_RE as _CONFIDENCE_LINE_RE,
+)
+from app.utils.confidence_trailer import (
+    _canonical_confidence_level as _canonical_confidence_level,
+)
+from app.utils.confidence_trailer import (
+    _is_horizontal_rule as _is_horizontal_rule,
+)
+from app.utils.confidence_trailer import (
+    parse_confidence_from_answer as parse_confidence_from_answer,
+)
+from app.utils.confidence_trailer import (
+    strip_partial_confidence_trailer as strip_partial_confidence_trailer,
+)
 from app.utils.error_class import log_failure
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
@@ -68,7 +88,7 @@ from app.utils.logger import create_logger
 from app.utils.message_chunks import merge_message_chunks_off_loop
 from app.utils.opik import get_llm_invoke_config, get_opik_tracer
 from app.utils.url_fetcher import private_addresses_blocked
-from app.utils.url_redaction import redact_urls_in_text
+from app.utils.url_redaction import has_signature_query, redact_urls_in_text
 
 CITE_BLOCK_RE = re.compile(r'(?:\s*\[[^\]]*\]\([^\)]*\))+')
 # search() tries every "[", so a scan stops at the next one: the last "[" before an unfinished
@@ -374,7 +394,7 @@ def create_stream_record_response(
     if additional_headers:
         headers.update(additional_headers)
 
-    media_type = mime_type if mime_type else "application/octet-stream"
+    media_type = sanitize_content_type(mime_type) or "application/octet-stream"
 
     return StreamingResponse(
         content_stream,
@@ -545,106 +565,6 @@ def extract_json_from_string(input_string: str) -> "dict[str, Any]":
         raise ValueError(f"Invalid JSON structure: {e}") from e
 
 
-# The confidence trailer asked for by `agent_loop/prompt_builder.py`'s
-# `_ANSWER_CONFIDENCE` and `modules/qna/prompt_templates.py`. Matched leniently
-# because a trailer that fails to parse is not a missing indicator — it is the
-# raw `Confidence: High` line rendered to the user as part of the answer. Models
-# routinely drop the `---` rule entirely, bold the label (`**Confidence:** High`),
-# or separate with a dash, so the rule is optional and emphasis is skipped
-# wherever it can appear.
-_CONFIDENCE_LINE_RE = re.compile(
-    r"^[ \t*_]*confidence(?:[ \t]+(?:level|score))?[ \t*_]*[:\-\u2013][ \t*_]*"
-    r"(very[ \t]+high|high|medium|low)[ \t*_]*[.!]?[ \t*_]*$",
-    re.IGNORECASE,
-)
-
-# Every shape `_CONFIDENCE_LINE_RE` accepts, with emphasis/whitespace squashed
-# out, so a streaming caller can ask "could this line still become a trailer?"
-# by prefix — `re` has no partial-match mode.
-_CONFIDENCE_TRAILER_FORMS = tuple(
-    f"confidence{separator}{level}"
-    for separator in (":", "-", "\u2013", "level:", "score:")
-    for level in ("veryhigh", "high", "medium", "low")
-)
-_EMPHASIS_AND_SPACE_RE = re.compile(r"[*_\s]+")
-
-
-def _canonical_confidence_level(raw: str) -> str:
-    """`"very  high"` / `"HIGH"` -> `"Very High"` / `"High"`, so the frontend
-    gets one spelling regardless of how the model cased or spaced it."""
-    return " ".join(word.capitalize() for word in raw.split())
-
-
-def _is_horizontal_rule(line: str) -> bool:
-    """A markdown rule line (`---`, `***`, `___`) including the partial forms a
-    streaming caller sees (`-`, `--`). A `- item` bullet has other characters,
-    so it never matches."""
-    stripped = line.strip()
-    return bool(stripped) and not stripped.strip("-*_ \t")
-
-
-def parse_confidence_from_answer(answer: str) -> tuple[str, str | None]:
-    """Split the trailing confidence line (plus the optional markdown rule above
-    it) off `answer`, returning `(clean_answer, level)`. `level` is `None` and
-    `answer` comes back untouched when the last non-blank line is not a
-    confidence line — the trailer only counts at the very end, never mid-body."""
-    lines = answer.split("\n")
-    end = len(lines)
-    while end > 0 and not lines[end - 1].strip():
-        end -= 1
-    if end == 0:
-        return answer, None
-
-    match = _CONFIDENCE_LINE_RE.match(lines[end - 1])
-    if match is None:
-        return answer, None
-
-    cut = end - 1
-    while cut > 0 and not lines[cut - 1].strip():
-        cut -= 1
-    if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-        cut -= 1
-    return "\n".join(lines[:cut]).rstrip(), _canonical_confidence_level(match.group(1))
-
-
-def _could_become_confidence_line(line: str) -> bool:
-    """True when `line` is the start of a confidence line, complete or not:
-    `""`, `"Conf"`, `"**Confidence:"`, `"Confidence: Med"`, ..."""
-    squashed = _EMPHASIS_AND_SPACE_RE.sub("", line).lower().rstrip(".!")
-    return not squashed or any(form.startswith(squashed) for form in _CONFIDENCE_TRAILER_FORMS)
-
-
-def strip_partial_confidence_trailer(text: str) -> str:
-    """Hide a still-being-generated confidence trailer.
-
-    `parse_confidence_from_answer` only matches the COMPLETE trailer, which is
-    all a caller finalizing a finished answer needs. A caller streaming the
-    model's own tokens live (`agent_loop/answer_streamer.py`) sees the trailer
-    arrive a few characters at a time and would flash every partial state on
-    screen, so it also has to drop the incomplete forms.
-
-    Only the final line is considered (plus a rule/blank lines above it), and
-    only while it could still become a confidence line — real content after a
-    rule, or a `- ` list item, is left alone.
-    """
-    lines = text.split("\n")
-    cut = len(lines) - 1
-    if _could_become_confidence_line(lines[cut]):
-        while cut > 0 and not lines[cut - 1].strip():
-            cut -= 1
-        if cut > 0 and _is_horizontal_rule(lines[cut - 1]):
-            cut -= 1
-    elif not _is_horizontal_rule(lines[cut]):
-        return text
-
-    # Nothing but trailing whitespace so far — no trailer to hide yet, and
-    # trimming it would churn the streamed text on every newline token.
-    if all(not line.strip() for line in lines[cut:]):
-        return text
-    return "\n".join(lines[:cut]).rstrip()
-
-
-
 async def handle_simple_mode(
     llm: BaseChatModel,
     messages: list[BaseMessage],
@@ -748,28 +668,17 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 artifact_type = art.get("artifactType", "")
                 version = art.get("version", "")
 
-                # PERSISTED markers must never carry a signed URL: it expires
-                # in ~10 min, so it would be permanent dead weight (and a
-                # URL-trust surface the frontend already has to defend
-                # against) in every saved message forever. `recordId` is
-                # the durable identity the frontend already prefers for
-                # streaming/download (`parseArtifactMarkers` in
-                # `parse-download-markers.ts`) — a stable placeholder in the
-                # `(url)` slot keeps that parser's regex (which requires a
-                # non-empty segment there) satisfied without a real URL.
-                # Only fall back to embedding a real URL for the rare
-                # artifact that has none (no recordId to stream through) —
-                # otherwise it would be permanently undownloadable.
-                if record_id:
-                    url = f"record:{record_id}"
-                else:
-                    url = art.get("signedUrl") or art.get("downloadUrl", "")
-                    if not url:
-                        continue
+                # Persisted markers must never carry a signed URL (it expires);
+                # recordId is the durable identity the frontend streams through.
+                # The `(url)` slot must be non-empty for the frontend parser.
+                if not record_id:
+                    logger.info("Skipping artifact marker without recordId: %s", fname)
+                    continue
+                url = f"record:{record_id}"
 
                 # One download card per artifact version, even when two
                 # producers (or a re-run) queued the same artifact twice.
-                dedupe_key = f"{record_id or doc_id or url}:{version}"
+                dedupe_key = f"{record_id}:{version}"
                 if dedupe_key in seen_artifacts:
                     continue
                 seen_artifacts.add(dedupe_key)
@@ -778,7 +687,11 @@ def _append_task_markers(answer: str, conversation_tasks: list | None) -> str:
                 )
         else:
             url = t.get("signedUrl") or t.get("downloadUrl", "")
-            if url:
+            if url and has_signature_query(url):
+                logger.info(
+                    "Skipping download marker with signed URL: %s", t.get("fileName", "Download")
+                )
+            elif url:
                 fname = t.get("fileName", "Download")
                 parts.append(f"::download_conversation_task[{fname}]({url})")
 
@@ -1018,6 +931,109 @@ def _without_number_bounds(schema: type[BaseModel]) -> type[BaseModel]:
     return _Unbounded
 
 
+# langchain-aws forces the tool for every Bedrock model id with "claude" in it, and newer Claude models refuse that:
+# 'tool_choice: type "tool" and "any" are not supported for this model'.
+_FORCED_TOOL_REFUSED = re.compile(r'tool_choice\W+type\W+tool\W+and\W+any\W+are not supported', re.IGNORECASE)
+# Bedrock models (id and thinking setting) that refused, so later calls skip the request that cannot work.
+_models_refusing_forced_tool: set[tuple[str, str]] = set()
+
+
+def _refuses_forced_tool(error: BaseException) -> bool:
+    response = getattr(error, "response", None)
+    code = (response.get("Error") or {}).get("Code") if isinstance(response, dict) else None
+    return code == "ValidationException" and bool(_FORCED_TOOL_REFUSED.search(str(error)))
+
+
+def _forced_tool_key(llm: ChatBedrockConverse) -> tuple[str, str]:
+    # Whether a model accepts forced tool use can depend on thinking, which is set per configuration.
+    thinking = ((getattr(llm, "additional_model_request_fields", None) or {}).get("thinking") or {})
+    return str(getattr(llm, "model_id", "") or ""), str(thinking.get("type", "") if isinstance(thinking, dict) else "")
+
+
+def _unforced_structured_output(
+    llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool = False,
+) -> Runnable[Any, Any]:
+    """The schema offered as a tool, not forced. A reply that calls it is parsed as forced output is; a reply that
+    does not comes back as the message itself, whose text the caller reads as JSON or asks again for. (langchain-aws's
+    own unforced path raises for some model ids instead, and drops an answer sent as text.)"""
+    from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+    from langchain_core.runnables import RunnableLambda
+
+    parser = PydanticToolsParser(tools=[schema], first_tool_only=True)
+
+    def parse(message: AIMessage) -> Any:  # noqa: ANN401
+        if not include_raw:
+            return parser.invoke(message) if message.tool_calls else message
+        if not message.tool_calls:
+            return {"raw": message, "parsed": None, "parsing_error": None}
+        try:
+            return {"raw": message, "parsed": parser.invoke(message), "parsing_error": None}
+        except Exception as e:
+            return {"raw": message, "parsed": None, "parsing_error": e}
+
+    return llm.bind_tools([schema]) | RunnableLambda(parse)
+
+
+class _UnforcedToolFallback(Runnable[Any, Any]):
+    """A Bedrock structured-output call that is sent again without forcing the tool when the model refuses forced
+    tool use."""
+
+    def __init__(self, llm: ChatBedrockConverse, schema: type[BaseModel], *, include_raw: bool) -> None:
+        self._llm = llm
+        self._schema = schema
+        self._include_raw = include_raw
+        self._key = _forced_tool_key(llm)
+        kwargs = {"include_raw": True} if include_raw else {}
+        self._forced = llm.with_structured_output(schema, **kwargs)
+        self._unforced: Runnable[Any, Any] | None = None
+
+    def _fallback(self) -> Runnable[Any, Any]:
+        if self._unforced is None:
+            self._unforced = _unforced_structured_output(self._llm, self._schema, include_raw=self._include_raw)
+        return self._unforced
+
+    def _refused(self, error: BaseException) -> bool:
+        if not _refuses_forced_tool(error):
+            return False
+        # The provider refused the request's shape, and it is sent again changed: not a failed send of this call.
+        forget_last_request()
+        if self._key not in _models_refusing_forced_tool:
+            _models_refusing_forced_tool.add(self._key)
+            logger.warning(
+                "Bedrock model %s refuses forced tool use; structured answers are asked for without forcing it",
+                self._key[0],
+            )
+        return True
+
+    def invoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return self._forced.invoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return self._fallback().invoke(input, config, **kwargs)
+
+    async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002, ANN401
+        if self._key not in _models_refusing_forced_tool:
+            try:
+                return await self._forced.ainvoke(input, config, **kwargs)
+            except Exception as e:
+                if not self._refused(e):
+                    raise
+        return await self._fallback().ainvoke(input, config, **kwargs)
+
+
+def _bedrock_structured_output(llm: ChatBedrockConverse, schema: type[BaseModel], **kwargs: Any) -> Runnable[Any, Any]:  # noqa: ANN401
+    forced = {"tool", "any"} & set(getattr(llm, "supports_tool_choice_values", None) or ())
+    if not forced or not (isinstance(schema, type) and issubclass(schema, BaseModel)) or set(kwargs) - {"include_raw"}:
+        return llm.with_structured_output(schema, **kwargs)
+    include_raw = bool(kwargs.get("include_raw"))
+    if _forced_tool_key(llm) in _models_refusing_forced_tool:
+        return _unforced_structured_output(llm, schema, include_raw=include_raw)
+    return _UnforcedToolFallback(llm, schema, include_raw=include_raw)
+
+
 def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, include_raw: bool = False) -> BaseChatModel:
     if getattr(llm, "native_structured_output", False) is True:
         # A harness run's model: its own transport chooses how the provider is asked.
@@ -1045,10 +1061,13 @@ def _apply_structured_output(llm: BaseChatModel, schema: type[BaseModel], *, inc
             additional_kwargs["include_raw"] = True
 
         try:
-            model_with_structure = llm.with_structured_output(
-                schema,
-                **additional_kwargs
-            )
+            if isinstance(llm, ChatBedrockConverse):
+                model_with_structure = _bedrock_structured_output(llm, schema, **additional_kwargs)
+            else:
+                model_with_structure = llm.with_structured_output(
+                    schema,
+                    **additional_kwargs
+                )
             logger.debug("Using structured output")
             return model_with_structure
         except Exception as e:
@@ -1080,8 +1099,17 @@ def cleanup_content(response_text: str) -> str:
     return response_text.strip()
 
 
+class _NoStructuredAnswerError(ValueError):
+    """The model replied without the structured answer: a tool-calling parser yields None for a reply with no tool call."""
+
+
 # An answer that does not fit the schema is the model's doing, not a bug of ours: a WARNING, as before.
-_ANSWER_PARSE_ERRORS = (ValidationError, OutputParserException)
+_ANSWER_PARSE_ERRORS = (ValidationError, OutputParserException, _NoStructuredAnswerError)
+
+
+def _require_answer(reply: Any) -> None:  # noqa: ANN401 - whatever the structured model returns
+    if reply is None:
+        raise _NoStructuredAnswerError("the reply did not contain the requested JSON answer")
 
 
 def _is_oversized_number(exc: BaseException) -> bool:
@@ -1445,7 +1473,10 @@ async def invoke_with_structured_output_and_reflection(
 
     # Try to parse the response
     parsed_response = None
+    # Unset when there is no reply text to show the model in the reflection turn.
+    response_content = None
     try:
+        _require_answer(response)
 
         if isinstance(response, dict):
             if 'content' in response:
@@ -1501,7 +1532,8 @@ async def invoke_with_structured_output_and_reflection(
         reflection_messages = list(messages)  # Copy the original messages
 
         # Add the failed response to context
-        reflection_messages.append(AIMessage(content=response_content))
+        if response_content is not None:
+            reflection_messages.append(AIMessage(content=response_content))
 
         reflection_prompt = f"""Your previous response could not be parsed correctly.
 Error: {str(parse_error)}
@@ -1517,6 +1549,7 @@ Respond only with valid JSON that matches the schema."""
             reflection_content = None
             try:
                 reflection_response = await _call(reflection_messages)
+                _require_answer(reflection_response)
                 if isinstance(reflection_response, dict):
                     if 'content' in reflection_response:
                         # Response is a dict with 'content' key (e.g., Bedrock non-structured response)

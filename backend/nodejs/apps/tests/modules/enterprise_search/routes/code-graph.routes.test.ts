@@ -70,6 +70,22 @@ describe('Code-graph dashboard route', () => {
     expect(res.json.called).to.equal(false)
   })
 
+  for (const status of [429, 503] as const) {
+    it(`keeps the query service's Retry-After on a ${status} repo listing`, async () => {
+      fetchStub.resolves(new Response(JSON.stringify({ error: 'busy' }), {
+        status, headers: { 'content-type': 'application/json', 'retry-after': '5' },
+      }))
+      const res = { status: sinon.stub().returnsThis(), json: sinon.stub() }
+      const next = sinon.spy()
+
+      await reposHandler()({ headers: { authorization: 'Bearer user-token' } }, res, next)
+
+      const error = next.firstCall.args[0]
+      expect(error.statusCode).to.equal(status)
+      expect(error.metadata?.retryAfter).to.equal('5')
+    })
+  }
+
   it('needs code:read on an OAuth token, not semantic:read', () => {
     const check = reposScopeCheck()
     const oauth = (oauthScopes: string[]) => ({ user: { isOAuth: true, oauthScopes } })

@@ -206,6 +206,17 @@ def env_proxy_applies(endpoint: str | None) -> bool:
     return False
 
 
+def backend_wraps(backend: object, kind: type | tuple[type, ...]) -> bool:
+    """Whether ``kind`` is anywhere in a chain of network-backend wrappers. SDKs share one cached client across models,
+    and two guards wrap its backend in turn: checking only the outermost layer let each re-wrap the other on every
+    model build, until a new connection overflowed the stack."""
+    while backend is not None:
+        if isinstance(backend, kind):
+            return True
+        backend = getattr(backend, "_inner", None)
+    return False
+
+
 @functools.cache
 def _note_proxied(host: str) -> None:
     logger.info(
@@ -236,10 +247,10 @@ def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str |
     pool = getattr(client._transport, "_pool", None)
     allow_private = private_allowed_for(endpoint)
     if isinstance(pool, httpcore.AsyncConnectionPool):
-        if not isinstance(pool._network_backend, VettedAsyncBackend):
+        if not backend_wraps(pool._network_backend, VettedAsyncBackend):
             pool._network_backend = VettedAsyncBackend(pool._network_backend, allow_private=allow_private)
     elif isinstance(pool, httpcore.ConnectionPool):
-        if not isinstance(pool._network_backend, VettedSyncBackend):
+        if not backend_wraps(pool._network_backend, VettedSyncBackend):
             pool._network_backend = VettedSyncBackend(pool._network_backend, allow_private=allow_private)
     else:
         raise TypeError(f"Cannot guard the connections of {type(client).__name__}: unexpected transport")
@@ -257,3 +268,97 @@ def guarded_async_client(endpoint: str | None, *, timeout: float) -> httpx.Async
     client = httpx.AsyncClient(timeout=timeout)
     guard_httpx_client(client, endpoint)
     return client
+
+
+def _vetted_urllib3_addresses(connection: Any, *, allow_private: bool) -> list[IPAddress]:  # noqa: ANN401
+    from urllib3.exceptions import NameResolutionError, NewConnectionError
+
+    host = connection._dns_host
+    literal = literal_ip(host)
+    if literal is not None:
+        addresses = [literal]
+    else:
+        try:
+            addresses = parse_answers(socket.getaddrinfo(host, connection.port, type=socket.SOCK_STREAM))
+        except socket.gaierror as e:
+            raise NameResolutionError(connection.host, connection, e) from e
+    if not addresses:
+        raise NewConnectionError(connection, f"Model endpoint {connection.host!r} does not resolve to any address")
+    reason = address_refusal(addresses, allow_private=allow_private)
+    if reason is not None:
+        logger.warning("Refused to connect to model endpoint %r: it resolves to %s", connection.host, reason)
+        raise NewConnectionError(connection, f"Model endpoint {connection.host!r} resolves to {reason}.")
+    return addresses
+
+
+def _vetted_new_conn(connection: Any, *, allow_private: bool) -> socket.socket:  # noqa: ANN401
+    """urllib3's ``HTTPConnection._new_conn`` dialing only checked addresses. ``_dns_host`` is left as it is:
+    ``host``, and with it SNI and the certificate check, is derived from it."""
+    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+    from urllib3.util import connection as urllib3_connection
+
+    failure: Exception | None = None
+    for ip in _vetted_urllib3_addresses(connection, allow_private=allow_private):
+        try:
+            sock = urllib3_connection.create_connection(
+                (str(ip), connection.port),
+                connection.timeout,
+                source_address=connection.source_address,
+                socket_options=connection.socket_options,
+            )
+        except TimeoutError as e:
+            failure = ConnectTimeoutError(
+                connection, f"Connection to {connection.host} timed out. (connect timeout={connection.timeout})"
+            )
+            failure.__cause__ = e
+        except OSError as e:
+            failure = NewConnectionError(connection, f"Failed to establish a new connection: {e}")
+            failure.__cause__ = e
+        else:
+            return sock
+    raise failure  # type: ignore[misc]  # the vetted list is never empty
+
+
+@functools.cache
+def _vetted_botocore_pool_classes(*, allow_private: bool) -> dict[str, type]:
+    from botocore.awsrequest import (
+        AWSHTTPConnection,
+        AWSHTTPConnectionPool,
+        AWSHTTPSConnection,
+        AWSHTTPSConnectionPool,
+    )
+
+    def _new_conn(self: Any) -> socket.socket:  # noqa: ANN401
+        return _vetted_new_conn(self, allow_private=allow_private)
+
+    http_conn = type("VettedAWSHTTPConnection", (AWSHTTPConnection,), {"_new_conn": _new_conn})
+    https_conn = type("VettedAWSHTTPSConnection", (AWSHTTPSConnection,), {"_new_conn": _new_conn})
+    return {
+        "http": type("VettedAWSHTTPConnectionPool", (AWSHTTPConnectionPool,), {"ConnectionCls": http_conn}),
+        "https": type("VettedAWSHTTPSConnectionPool", (AWSHTTPSConnectionPool,), {"ConnectionCls": https_conn}),
+    }
+
+
+def guard_botocore_client(client: Any, endpoint: str | None) -> None:  # noqa: ANN401
+    """Make a botocore client's direct connections dial only checked addresses, as
+    ``guard_httpx_client`` does for httpx: botocore resolves the name again for every new
+    connection, so a check made when the model was built or saved does not hold.
+
+    Only the direct-connection pool manager is guarded; requests botocore sends through an
+    ``HTTP(S)_PROXY`` keep the proxy's own lookup.
+
+    Raises:
+        TypeError: when the client does not hold botocore's urllib3 session (private API,
+            pinned by tests/unit/utils/test_model_egress.py). Failing here beats calling the
+            endpoint unguarded.
+    """
+    from botocore.httpsession import URLLib3Session
+
+    session = getattr(getattr(client, "_endpoint", None), "http_session", None)
+    manager = getattr(session, "_manager", None)
+    if not isinstance(session, URLLib3Session) or manager is None:
+        raise TypeError(f"Cannot guard the connections of {type(client).__name__}: unexpected HTTP session")
+    manager.pool_classes_by_scheme = _vetted_botocore_pool_classes(allow_private=private_allowed_for(endpoint))
+    manager.clear()
+    if endpoint and session._proxy_config.proxy_url_for(endpoint):
+        _note_proxied(_as_url(endpoint).host)

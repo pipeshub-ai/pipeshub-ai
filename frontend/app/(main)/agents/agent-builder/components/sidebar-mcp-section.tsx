@@ -191,8 +191,8 @@ export function AgentBuilderMcpSection(props: {
             configureTooltip={
               isServiceAccount
                 ? entry.isAuthenticated
-                  ? t('agentBuilder.manageAgentCredentialsTooltip')
-                  : t('agentBuilder.setAgentCredentialsTooltip')
+                  ? t('agentBuilder.manageAgentMcpCredentialsTooltip')
+                  : t('agentBuilder.setAgentMcpCredentialsTooltip')
                 : entry.isAuthenticated
                   ? t('agentBuilder.configureMcpTooltip')
                   : t('agentBuilder.authenticateMcpTooltip')

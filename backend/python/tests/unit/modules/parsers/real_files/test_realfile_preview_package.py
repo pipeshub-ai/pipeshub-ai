@@ -408,6 +408,7 @@ async def test_an_old_success_is_checked_again_before_a_final_refusal(monkeypatc
     monkeypatch.setattr(libreoffice_convert, "_run_libreoffice", failing_run)
     long_ago = time.monotonic() - 3600
     monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {("pptx", "pdf"): (True, long_ago)})
+    monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
     assert await libreoffice_convert.can_convert_known_good_file("pptx", "pdf") is False
 
 
@@ -421,6 +422,7 @@ async def test_the_shared_probe_runs_in_no_callers_context(monkeypatch: pytest.M
 
     monkeypatch.setattr(libreoffice_convert, "_run_libreoffice", fake_run)
     monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+    monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
     caller.set("org-1")
     assert await libreoffice_convert.can_convert_known_good_file("pptx", "pdf") is True
     assert seen == [None, None]

@@ -14,9 +14,15 @@ import { InternalServerError } from '../../../../src/libs/errors/http.errors'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { assertNotLogged } from '../../../helpers/mock-logger'
 import { oid, settle } from './chat-test-harness'
-import { AGENT_KEY, RUN, delta, finalAnswer, flows, startStream, Flow, appConfig } from './streaming-flows'
+import { AGENT_KEY, ORG, OWNER, RUN, StreamHandler, delta, finalAnswer, flows as requestFlows, startStream, Flow, appConfig, asOwnerRequest } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+/** The owner's requests, as the auth middleware runs them: in the org of the signed-in owner. */
+const asOwner = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+const flows: Flow[] = requestFlows.map((f) => ({ ...f, handler: (c) => ((req, res, next) => asOwner(() => f.handler(c)(req, res, next))) as StreamHandler }))
 
 const ANSWER = 'nightjar answer text'
 const ERROR_TEXT = 'nightjar provider said no'
@@ -29,7 +35,10 @@ const onlyEnd = (): Rec => {
   expect(ends(), 'exactly one chat_stream.end').to.have.length(1)
   return ends()[0] as Rec
 }
-const atLeastWarn = (): Rec[] => recs.filter((r) => r.level === 'warn' || r.level === 'error')
+/** A project bump another case left running can still warn while this one runs; it is no report of the stream's. */
+const UNRELATED = new Set(['Failed to bump project lastActivityAt'])
+const atLeastWarn = (): Rec[] =>
+  recs.filter((r) => (r.level === 'warn' || r.level === 'error') && !UNRELATED.has(r.message))
 
 const finish = async (run: Awaited<ReturnType<typeof startStream>>): Promise<void> => {
   run.ai.finish()
@@ -43,6 +52,9 @@ describe('N3: chat stream end line', () => {
 
   beforeEach(() => {
     recs = []
+    // A chat in a project bumps the project's activity without waiting for it; that write has no store here, and its
+    // warning would land in whichever case is running when it fails.
+    sinon.stub(ProjectService, 'touchActivity').resolves()
     for (const level of ['error', 'warn', 'info', 'debug'] as const) {
       sinon.stub(Logger.prototype, level).callsFake(function (message: string, meta?: unknown) {
         recs.push({ level, message, meta: (meta ?? {}) as Record<string, unknown> })
@@ -153,7 +165,7 @@ describe('N3: chat stream end line', () => {
         await settle()
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         const end = onlyEnd()
@@ -293,7 +305,7 @@ describe('N3: chat stream end line', () => {
         const run = await startStream(flow, undefined, (ai) => ai.stallOpen(), { wait: false })
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
         await run.done
 
@@ -309,7 +321,7 @@ describe('N3: chat stream end line', () => {
         await settle()
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         const end = onlyEnd()

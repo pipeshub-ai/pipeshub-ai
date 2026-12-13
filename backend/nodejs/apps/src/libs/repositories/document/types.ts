@@ -62,12 +62,32 @@ export interface DocumentTreeRow {
   versionHistory?: DocumentVersion[];
   isDeleted?: boolean;
   customMetadata?: { key: string; value?: unknown }[];
+  /** Local storage: where the file is on disk (a file URL). */
+  local?: Document['local'];
+}
+
+/** What the abandoned-upload sweep reads of a row. */
+export interface UnderPrefixRow {
+  _id: string;
+  documentPath: string;
+  createdAt?: number;
+  awaitingDirectUpload?: boolean;
+  customMetadata?: { key: string; value?: unknown }[];
 }
 
 /** The documents a connector owns: under its path prefixes, or tagged with its id. */
 export interface ConnectorScope {
   connectorId: string;
   prefixes: string[];
+}
+
+/** A connector's row as `pageConnectorDocuments` answers it. */
+export interface ConnectorDocumentRow {
+  _id: string;
+  documentName?: string;
+  documentPath?: string;
+  createdAt?: number;
+  customMetadata?: { key: string; value?: unknown }[];
 }
 
 /** The clock and the staleness bound of a delete claim, passed in so both stores judge it the same way. */
@@ -275,12 +295,64 @@ export interface DocumentRepository {
     after: string | undefined,
     limit: number,
   ): Promise<{ _id: string; documentName?: string; documentPath?: string }[]>;
+  /**
+   * Keyset page (`_id` ascending) of a connector's live rows with their tags and creation time; with `documentPath`,
+   * only the rows filed in exactly that folder.
+   */
+  pageConnectorDocuments(
+    orgId: string,
+    scope: ConnectorScope,
+    after: string | undefined,
+    limit: number,
+    documentPath?: string,
+  ): Promise<ConnectorDocumentRow[]>;
   /** Rows tagged with the connector but filed outside its prefixes, streamed. */
   streamTaggedOutsidePrefixes(
     orgId: string,
     scope: ConnectorScope,
   ): AsyncIterable<{ _id: string; documentPath?: string }>;
   deleteByConnector(orgId: string, scope: ConnectorScope): Promise<number>;
+  /**
+   * Keyset page (`documentPath`, then `_id`) over rows filed under `prefix` (ending in `/`), deleted ones included.
+   * Scans at most `scan` rows and returns those created inside `[createdAfter, createdBefore)`; `next` is null once
+   * the prefix is exhausted.
+   */
+  pageUnderPrefix(
+    orgId: string,
+    prefix: string,
+    after: { documentPath: string; _id: string } | undefined,
+    scan: number,
+    createdAfter: number,
+    createdBefore: number,
+  ): Promise<{
+    items: UnderPrefixRow[];
+    next: { documentPath: string; _id: string } | null;
+  }>;
+  /** Removes the row only while its write sequence is still `writeSeq` (no write since it was read). */
+  removeIfWriteSeq(
+    orgId: string,
+    id: string,
+    writeSeq: number,
+  ): Promise<boolean>;
+  /**
+   * Drops the stored-copy fields of these versions and stamps them `prunedAt`. The entries stay in `versionHistory`.
+   * With `storedAt` (version to the file location the caller removed), a version whose entry names another location
+   * now (it was moved meanwhile) is left as it is, so its file is still found. False when the row is gone.
+   */
+  markVersionsPruned(
+    orgId: string,
+    id: string,
+    versions: number[],
+    prunedAt: number,
+    storedAt?: Record<number, string>,
+  ): Promise<boolean>;
+  /** Keyset page (`_id` ascending) of versioned rows with more than `keep` entries in `versionHistory`. */
+  pageOverVersioned(
+    orgId: string,
+    keep: number,
+    after: string | undefined,
+    limit: number,
+  ): Promise<DocumentRow[]>;
 
   /**
    * Write state (STOR-FP). `beginWrite`, `renewWrite`, `endWrite` and `bumpSeq` never take part in a caller's unit of work:
@@ -288,8 +360,9 @@ export interface DocumentRepository {
    * the store's clock, never the pod's.
    *
    * Registers a writer (a random `token`, alive for `windowMs`) and bumps the sequence, in one atomic write. Expired tokens of
-   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight and
-   * `ServerClockUnavailable` when the clock cannot be read.
+   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight,
+   * `ServerClockUnavailable` when the clock cannot be read, and a 504 `GatewayTimeoutError` when the store times out (this and
+   * the other write-state calls; on MongoDB the token may then have been added anyway, and lives until it expires).
    */
   beginWrite(
     orgId: string,

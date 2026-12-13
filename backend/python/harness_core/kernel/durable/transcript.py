@@ -36,7 +36,7 @@ from harness_core.kernel.durable.audience import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from harness_core.contracts.generated.common import ContentRef
     from harness_core.journal.ports import ContentStorePort
@@ -133,6 +133,9 @@ class TranscriptRenderer:
         history: ImportedHistory | None = None,
         audience: HistoryAudience | None = None,
         run_id: str | None = None,
+        *,
+        answers_only: bool = False,
+        pinned: Sequence[Mapping[str, object]] | None = None,
     ) -> None:
         self._content = content
         self._model = model
@@ -140,9 +143,25 @@ class TranscriptRenderer:
         # Set in a shared session (SS2): other participants' turns render as a stub.
         self._audience = audience
         self._run_id = run_id
+        # The host pinned that others read the conversation: every earlier run renders as the person's messages and
+        # its final answer's text (``_answered``), never its tool calls or results; ``journal_context`` drops the
+        # compactions earlier runs wrote, whose summaries were made from those results.
+        self.answers_only = answers_only
+        # The host pinned the earlier turns this run's model is given (``x.pipeshub.history`` ``pinned``): exactly
+        # those, then the run's own entries, and nothing else of the session's journal (no imported history, no other
+        # run, no compaction an earlier run wrote: ``journal_context``). ``None``: the journal as it is.
+        self.pinned: tuple[dict[str, object], ...] | None = (
+            tuple(dict(turn) for turn in pinned) if pinned is not None else None
+        )
+        self._pinned_messages: list[Message] | None = None
         self._cache: dict[str, bytes] = {}
         # One rendering per transcript and attempt, as legacy seeds a request once.
         self._imported: dict[str, list[Message]] = {}
+
+    @property
+    def run_id(self) -> str | None:
+        """The run this transcript is rendered for, when the caller names none."""
+        return self._run_id
 
     async def blob(self, ref: ContentRef) -> bytes:
         cached = self._cache.get(ref.ref)
@@ -187,7 +206,14 @@ class TranscriptRenderer:
 
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a
-        product's rendering has (the citation refs of their attachments)."""
+        product's rendering has (the citation refs of their attachments).
+
+        A run whose host pinned its earlier turns primes those instead: its model is
+        given only them, so a resume seeds no ref from a row the asker may not see,
+        and its refs come in the same order as on its first attempt."""
+        if self.pinned is not None:
+            _ = await self.pinned_history()
+            return
         for entry in session.entries:
             if entry.role == "imported" and entry.text_ref is not None:
                 _ = await self.imported(entry.text_ref)
@@ -208,18 +234,32 @@ class TranscriptRenderer:
             messages.extend(item.messages)
         return messages, input_index
 
+    async def pinned_history(self) -> list[Message]:
+        """The host's pinned earlier turns as the model is given them, rendered once per transcript and attempt."""
+        if self.pinned is None:
+            return []
+        if self._pinned_messages is None:
+            self._pinned_messages = await self._history.messages(canonical_json(list(self.pinned)))
+        return [m.model_copy(deep=True) for m in self._pinned_messages]
+
     async def render_items(self, session: SessionState, run_id: str | None) -> list[HistoryItem]:
         """The transcript as history items (P4): an entry with its tool results, an imported
         history, or one item per foreign run (SS2's stub, or a passed turn carrying the
         provenance the context compiler quotes it with)."""
+        if self.pinned is not None:
+            return await self._pinned_items(session, run_id or self._run_id)
         items: list[HistoryItem] = []
         stubbed_run: str | None = None
         passed = _PassedTurn()
+        earlier = _EarlierRun()
         own = run_id or self._run_id
         for entry in session.entries:
             if passed.run_id is not None and entry.run_id != passed.run_id:
                 items.append(await self._passed(passed))
                 passed = _PassedTurn()
+            if earlier.run_id is not None and entry.run_id != earlier.run_id:
+                items.append(await self._answered(earlier))
+                earlier = _EarlierRun()
             # A person's /run and its output reach a model only when the person attaches them (SLASH3 SD9).
             if entry.run_id is not None and entry.run_id != own and entry.run_id in session.command_runs:
                 continue
@@ -243,6 +283,9 @@ class TranscriptRenderer:
                     items[-1] = replace(items[-1], last_seq=_last_seq(entry))
                 continue
             stubbed_run = None
+            if self.answers_only and entry.run_id is not None and entry.run_id != own:
+                earlier.take(entry)
+                continue
             if entry.role == "user":
                 user = await self._user(entry, run_id)
                 if user is not None:
@@ -252,6 +295,27 @@ class TranscriptRenderer:
                 items.append(await self._response(entry, entry.response))
         if passed.run_id is not None:
             items.append(await self._passed(passed))
+        if earlier.run_id is not None:
+            items.append(await self._answered(earlier))
+        return items
+
+    async def _pinned_items(self, session: SessionState, own: str | None) -> list[HistoryItem]:
+        """A run whose host pinned its earlier turns: those turns as one item before everything the journal holds,
+        then this run's own entries as they were; no imported history and no other run's entry is read."""
+        items: list[HistoryItem] = []
+        pinned = await self.pinned_history()
+        if pinned:
+            items.append(HistoryItem(first_seq=0, last_seq=0, messages=tuple(pinned)))
+        for entry in session.entries:
+            if own is None or entry.run_id != own or entry.role == "imported":
+                continue
+            if entry.role == "user":
+                user = await self._user(entry, own)
+                if user is not None:
+                    items.append(user)
+                continue
+            if entry.response is not None:
+                items.append(await self._response(entry, entry.response))
         return items
 
     async def _user(self, entry: SessionEntry, run_id: str | None) -> HistoryItem | None:
@@ -307,6 +371,24 @@ class TranscriptRenderer:
             artifact_meta=ToolMessageMeta.model_validate(meta) if meta else None,
         )
 
+    async def _answered(self, run: _EarlierRun) -> HistoryItem:
+        """An earlier run in a conversation others read (``answers_only``): what the person wrote into it and its
+        final answer's text, one item, nothing it read or called. A fact the current run states that no earlier
+        answer said must then come from its own tools, which cite it."""
+        messages: list[Message] = []
+        for entry in run.users:
+            user = await self._user(entry, None)
+            if user is not None:
+                messages.extend(user.messages)
+        answer = ""
+        for response in reversed(run.responses):
+            answer = text_of(decode_assistant(await self.blob(response.message_ref))).strip()
+            if answer:
+                break
+        if answer:
+            messages.append(AssistantMessage(content=[TextPart(text=answer)]))
+        return HistoryItem(first_seq=run.first_seq, last_seq=run.last_seq, messages=tuple(messages))
+
     async def _passed(self, turn: _PassedTurn) -> HistoryItem:
         """A turn whose label passed: its question and its final answer's text, nothing it read or called."""
         question = (await self.blob(turn.question)).decode("utf-8") if turn.question is not None else ""
@@ -344,6 +426,29 @@ class _PassedTurn:
                 self.question = entry.text_ref
         elif entry.response is not None:
             self.answer = entry.response
+
+
+class _EarlierRun:
+    """An earlier run as ``answers_only`` gives it: the person's messages (its input and their steering, not what
+    the run injected) and its responses, of which only the last answer's text is used."""
+
+    def __init__(self) -> None:
+        self.run_id: str | None = None
+        self.users: list[SessionEntry] = []
+        self.responses: list[ResponseRecord] = []
+        self.first_seq = 0
+        self.last_seq = 0
+
+    def take(self, entry: SessionEntry) -> None:
+        if self.run_id is None:
+            self.first_seq = entry.seq
+        self.last_seq = _last_seq(entry)
+        self.run_id = entry.run_id
+        if entry.role == "user":
+            if not entry.injected:
+                self.users.append(entry)
+        elif entry.response is not None:
+            self.responses.append(entry.response)
 
 
 def _last_seq(entry: SessionEntry) -> int:

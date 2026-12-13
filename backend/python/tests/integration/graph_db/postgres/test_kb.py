@@ -181,6 +181,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     await w.nodes("apps", {"_key": "k1", "type": "KB", "name": "Alpha"})
     await folder(w, "f1", "k0")
     await folder(w, "f2", "k0", "f1")
+    await folder(w, "f-trashed", "k0", isDeleted=True)
     await w.nodes("records", {"_key": "plain", "recordName": "plain", "mimeType": "text/plain"})
     await w.edge("belongsTo", ("records", "plain"), ("apps", "k0"))
 
@@ -206,7 +207,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     by = {k["id"]: k for k in kbs}
     assert by["k3"]["name"] == "Untitled" and by["k0"]["userRole"] == "OWNER"
     assert by["k0"]["folders"] == [{"id": "f1", "name": "f1", "createdAtTimestamp": 5, "webUrl": "/f1"}, {"id": "f2", "name": "f2", "createdAtTimestamp": 5, "webUrl": "/f2"}]
-    assert by["k1"]["folders"] == []
+    assert by["k1"]["folders"] == []                                                    # k0's trashed folder is not named
     assert set(by["k0"]) == {"id", "name", "description", "createdAtTimestamp", "updatedAtTimestamp", "createdBy", "userRole", "status", "folders", "foldersTruncated"}
 
 
@@ -392,6 +393,7 @@ async def test_folder_checks_know_membership_trash_names_depth_and_height(w: Wor
     assert await w.p.get_and_validate_folder_in_kb("kb2", "top") is None
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_a_folder_name_check_reads_the_parent_and_not_the_whole_organisation(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """Creating a folder asks whether its name is taken under the parent (or at the collection's root). The check reads that parent's children or that
     collection's records, so its cost does not grow with the records of the organisation's other connectors."""
