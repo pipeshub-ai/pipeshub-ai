@@ -1358,8 +1358,9 @@ export const uploadChatAttachments =
  * Fire-and-forget endpoint called by the frontend when the user removes an
  * attachment chip after its upload has completed. The Node.js layer simply
  * proxies to the Python Query service which handles graph cleanup.
- * Errors are NOT surfaced to the client — the chip is already gone from the
- * UI and a failed delete would only create a confusing error toast.
+ * A failure is answered with the query service's status and reason, so an
+ * API caller can tell a missing attachment from a failed delete; the web app
+ * asks for no error toast, since the chip is already gone from the UI.
  */
 export const deleteChatAttachment =
   (appConfig: AppConfig) =>
@@ -1388,6 +1389,14 @@ export const deleteChatAttachment =
         method: 'DELETE',
         headers: injectRequestHeaders(forwardHeaders),
       });
+      if (!aiRes.ok) {
+        // A bare status left API callers with an empty 500: pass the service's answer on, as other relays do.
+        const data: unknown = await aiRes.json().catch(() => undefined);
+        throw handleBackendError(
+          { statusCode: aiRes.status, data },
+          'Delete Chat Attachment',
+        );
+      }
       res.status(aiRes.status || 204).end();
     } catch (error: any) {
       next(handleBackendError(error, 'Delete Chat Attachment'));

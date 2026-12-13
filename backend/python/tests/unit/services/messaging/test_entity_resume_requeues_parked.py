@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -169,6 +169,7 @@ def _record(key: str, status: str, **fields: object) -> dict[str, Any]:
 def _service(graph: FakeGraph, producer: FakeProducer) -> EntityEventService:
     container = MagicMock()
     container.messaging_producer = producer
+    container.config_service.return_value.get_config = AsyncMock(return_value={})  # manual indexing off
     return EntityEventService(logging.getLogger("resume-test"), graph, container)
 
 
@@ -423,3 +424,36 @@ async def test_parked_requeue_skipped_when_indexing_change_full_sync_owed() -> N
 
     assert producer.sent == []
     assert graph.records()["parked"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+
+
+@pytest.mark.asyncio
+async def test_manual_indexing_releases_parked_records_without_indexing_them() -> None:
+    graph, producer = FakeGraph(), FakeProducer()
+    svc = _service(graph, producer)
+    svc.app_container.config_service.return_value.get_config = AsyncMock(return_value={
+        "filters": {"indexing": {"values": {"enable_manual_sync": {
+            "key": "enable_manual_sync", "type": "boolean", "operator": "is", "value": True,
+        }}}},
+    })
+    _set_active(graph, True)
+    graph.records()["parked"] = _record("parked", ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+
+    assert await svc._requeue_records_parked_while_off(CONNECTOR_ID) == 0
+
+    assert producer.sent == []
+    assert graph.records()["parked"]["indexingStatus"] == ProgressStatus.AUTO_INDEX_OFF.value
+    assert graph.records()["parked"]["reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_requeued_when_the_indexing_mode_cannot_be_read() -> None:
+    graph, producer = FakeGraph(), FakeProducer()
+    svc = _service(graph, producer)
+    svc.app_container.config_service.return_value.get_config = AsyncMock(side_effect=RuntimeError("down"))
+    _set_active(graph, True)
+    graph.records()["parked"] = _record("parked", ProgressStatus.AUTO_INDEX_OFF.value, reason=CONNECTOR_OFF)
+
+    assert await svc._requeue_records_parked_while_off(CONNECTOR_ID) == 0
+
+    assert producer.sent == []
+    assert graph.records()["parked"]["reason"] == CONNECTOR_OFF

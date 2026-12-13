@@ -14755,6 +14755,32 @@ describe('Enterprise Search Controller', () => {
         fetchStub.restore()
       })
 
+      // A query-service 500 is the gateway's failure to Node's callers (502).
+      for (const [status, detail, relayed] of [
+        [404, 'Attachment not found', 404],
+        [500, "Couldn't remove this attachment.", 502],
+      ] as const) {
+        it(`hands a ${status} from the query service to the error middleware as ${relayed}, not a bare status`, async () => {
+          const fetchStub = sinon.stub(globalThis, 'fetch').resolves(
+            new Response(JSON.stringify({ detail }), { status, headers: { 'content-type': 'application/json' } }),
+          )
+          const res = createMockResponse()
+          const next = createMockNext()
+
+          await deleteChatAttachment(createMockAppConfig())(
+            createMockRequest({ params: { recordId: 'my-record-id' }, headers: { authorization: 'Bearer tok' } }),
+            res,
+            next,
+          )
+
+          expect(res.end.called).to.equal(false)
+          expect(next.calledOnce).to.equal(true)
+          expect(next.firstCall.args[0].statusCode).to.equal(relayed)
+          if (relayed === status) expect(next.firstCall.args[0].message).to.equal(detail)
+          fetchStub.restore()
+        })
+      }
+
       it("sends the request's id and writes its call line", async () => {
         const fetchStub = sinon.stub(globalThis, 'fetch').resolves({ status: 204, ok: true } as Response)
         const debug = sinon.stub(Logger.prototype, 'debug')

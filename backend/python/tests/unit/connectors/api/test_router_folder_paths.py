@@ -47,3 +47,20 @@ def test_filter_values_that_are_not_an_object_are_a_400(values: object) -> None:
 @pytest.mark.parametrize("filters", [{"sync": {"values": {}}}, {"indexing": {"values": None}}, {"sync": {}}])
 def test_filter_values_that_are_an_object_or_unset_are_accepted(filters: dict) -> None:
     _require_filter_sections_are_objects(filters)
+
+
+def test_a_filter_saved_beside_values_is_a_400() -> None:
+    manual = {"operator": "is", "value": True, "type": "boolean"}
+    with pytest.raises(HTTPException) as exc_info:
+        _require_filter_sections_are_objects({"indexing": {"enable_manual_sync": manual}})
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == (
+        "filters.indexing has enable_manual_sync outside values; send it as filters.indexing.values.<name>"
+    )
+
+
+def test_keys_beside_values_that_are_not_filters_are_accepted() -> None:
+    _require_filter_sections_are_objects(
+        {"sync": {"values": {}, "schema": {"fields": []}}, "indexing": {"values": {}, "note": "x"}}
+    )

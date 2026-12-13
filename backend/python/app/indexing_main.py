@@ -38,6 +38,9 @@ from app.config.constants.arangodb import (
     OriginTypes,
     ProgressStatus,
 )
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    manual_indexing_on,
+)
 from app.containers.indexing import initialize_container
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import (
@@ -878,6 +881,7 @@ async def recover_in_progress_records(
                         handoff_lost=handoff_lost,
                         handoff_walk_store=walk_store,
                         handoff_budget_seconds=walk_seconds,
+                        manual_indexing=lambda connector_id: manual_indexing_on(app_container.config_service(), connector_id),
                     )
             except Exception as exc:
                 _org_pass_failed(logger, "stranded_republish", org_id, exc)
@@ -2443,6 +2447,7 @@ async def _republish_stranded_records(
     handoff_lost: Callable[[Mapping[str, Any]], Awaitable[bool]] | None = None,
     handoff_walk_store: HandoffWalkStore | None = None,
     handoff_budget_seconds: float | None = None,
+    manual_indexing: Callable[[str], Awaitable[bool]] | None = None,
 ) -> int:
     """Re-publish records that have been waiting on an event that never came.
 
@@ -2479,7 +2484,9 @@ async def _republish_stranded_records(
     died -- and for a record parked just after it ran. Such a record keeps its
     status here, as the others do, so the same age and back-off bound it, and
     its age also counts from the connector's enabledAtTimestamp, so nothing is
-    sent from here while that re-queue may still be sending it.
+    sent from here while that re-queue may still be sending it. A connector
+    with manual indexing on (``manual_indexing``), or whose mode cannot be read,
+    is skipped: its records are indexed only when someone asks.
 
     Also walked (``handoff_lost`` given): INDEXED records (``indexingStatus`` COMPLETED) whose classification is still QUEUED, or
     deferred to first use, and whose revision the stage runtime never recorded: the indexer stopped between the indexed write and
@@ -2893,6 +2900,14 @@ async def _republish_stranded_records(
                     break      # the index is missing or populating: this walk is skipped for the pass (the provider said so, once)
                 if not page:
                     break
+                if after_key == "" and manual_indexing is not None:
+                    try:
+                        manual = await manual_indexing(connector_id)
+                    except Exception as exc:
+                        logger.warning("Stranded sweep: manual indexing of connector %s unreadable, its parked records skipped: %s", connector_id, type(exc).__name__)
+                        manual = True
+                    if manual:
+                        break
                 # The org is not in the filter: a filter that is not a property of the index would sit in the keyset's ORDER BY
                 # (Neo4j reads index order only when it names the index's properties in sequence) and every page would sort the
                 # connector's matches. The connector is the org's already (``get_org_apps``); a row that names another org is dropped here.

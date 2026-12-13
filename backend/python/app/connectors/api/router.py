@@ -1752,11 +1752,23 @@ def _require_filter_sections_are_objects(filters: object) -> None:
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key} must be an object",
             )
-        values = filters.get(key, {}).get("values")
+        section = filters.get(key, {})
+        values = section.get("values")
         if values is not None and not isinstance(values, dict):
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key}.values must be an object",
+            )
+        # Every loader reads only ``values``: a filter beside it would be saved and then ignored,
+        # and the replaced section would drop the saved filters (manual indexing among them).
+        misplaced = sorted(
+            name for name, entry in section.items()
+            if name != "values" and isinstance(entry, dict) and ("operator" in entry or "value" in entry)
+        )
+        if misplaced:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"filters.{key} has {', '.join(misplaced)} outside values; send it as filters.{key}.values.<name>",
             )
 
 
