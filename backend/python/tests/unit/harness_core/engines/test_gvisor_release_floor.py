@@ -38,7 +38,12 @@ from harness_core.sandbox.errors import IsolationUnavailable
 from harness_core.sandbox.failover import FailoverSandboxBroker, SandboxProvider
 from harness_core.sandbox.ports import broker_gvisor_release
 from harness_core.sandbox.provider import BrokerSandboxProvider, SandboxProviderKind
-from harness_core.sandbox.types import GVISOR_RELEASE, BrokerHealth, RuntimeMode
+from harness_core.sandbox.types import (
+    FAREWELL_LABEL,
+    GVISOR_RELEASE,
+    BrokerHealth,
+    RuntimeMode,
+)
 from harness_core.testing.ids import SeededIds
 from harness_engines.release import release_default_wire
 from tests.support.log_capture import logged_line
@@ -329,8 +334,17 @@ async def test_gv15_a_gvisor_sandbox_is_reused_only_under_the_release_it_started
 
 
 async def test_gv15_adoption_removes_a_gvisor_sandbox_started_on_an_affected_release() -> None:
+    """A kept sign-in in it is signed out first (its farewell), as for every removal the broker makes on its own."""
     broker, api = await _gvisor_broker([], FIXED)
-    api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "k"})]
+    farewells: list[tuple[str, str, str, str]] = []
+
+    async def _farewell(sandbox_id: str, container_id: str, labels: dict[str, str], *, reason: str) -> None:
+        farewells.append((sandbox_id, container_id, labels.get(FAREWELL_LABEL, ""), reason))
+        assert api.removed == []
+
+    broker._farewell = _farewell  # type: ignore[method-assign]
+    api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "k", FAREWELL_LABEL: "claude"})]
     assert await broker._adopt("k", None) is None  # type: ignore[arg-type]
+    assert farewells == [("sbx-old", "c-old", "claude", "runsc_release_changed")]
     assert api.removed == ["c-old"]
     assert not broker.holds("sbx-old")

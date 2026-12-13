@@ -187,7 +187,10 @@ advisory to the same gap.
 - **Installer order and `--skip-gvisor`.** The installer reads the release whenever the daemon registers `runsc`,
   including under `--skip-gvisor` (which skips only its own gVisor steps; the broker still offers a registered
   `runsc`), and clears a recorded release once `runsc` is gone. A refusal it can already see (a `runsc` it will not
-  upgrade, at a refused release) stops the run before the Qdrant walk or anything else stops a service.
+  upgrade, at a refused release) stops the run before the Qdrant walk or anything else stops a service. For its own
+  `runsc` it downloads and checks the pinned release at that point too, and installs it only after the walk, so
+  `runsc` does not change before a prompt that can still be declined and a failed download stops nothing. A kept
+  sign-in in a sandbox removed for its release is signed out first (its farewell), as for any removal the broker makes.
 - **Not changed.** `run_code` and sandboxed MCP servers keep the broker's own modes: they are not engine runs and keep
   their own floor; the broker still offers gVisor to them.
 

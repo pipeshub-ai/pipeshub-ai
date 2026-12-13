@@ -57,7 +57,7 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_service_healthy
   remove_legacy_socket_proxies migrate_sandbox_to_broker gvisor_arch runsc_runtime_args runsc_runtime_path runsc_filters_syscalls
   gvisor_plan gvisor_sha512 runsc_release gvisor_release_normal gvisor_release_key gvisor_release_verdict
-  gvisor_release_problem fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate harden_gvisor
+  gvisor_release_problem download_gvisor fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate harden_gvisor
   gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
   ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
 for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val gen_secret; do
@@ -202,6 +202,20 @@ export CALLS TMP_ROOT
   contains "registers the runtime with its syscall filter" "$calls" "runsc install -- --oci-seccomp"
   contains "reloads, not restarts, the daemon" "$calls" "systemctl reload docker"
   [[ "$calls" != *"systemctl restart"* ]] && pass "never restarts Docker" || fail "never restarts Docker"
+)
+(
+  # The preflight downloads before anything stops; the upgrade after the walk installs that download.
+  PATH="$STUB:$PATH"; : >"$CALLS"
+  BIN_PRE="$TMP_ROOT/bin-prefetch"; mkdir -p "$BIN_PRE"
+  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$BIN_PRE"
+  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261130/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
+  download_gvisor x86_64 && pass "download_gvisor fetches and checks the release" || fail "download_gvisor fetches and checks the release"
+  [[ -z "$(ls -A "$BIN_PRE")" ]] && pass "and installs nothing" || fail "and installs nothing"
+  fetched="$GVISOR_FETCHED"
+  fetch_gvisor x86_64 "" && pass "fetch_gvisor then installs it" || fail "fetch_gvisor then installs it"
+  eq "with no second download" "$(grep -c '^curl ' "$CALLS")" "1"
+  [[ -x "$BIN_PRE/runsc" && ! -e "$fetched" && -z "$GVISOR_FETCHED" ]] \
+    && pass "the download is installed and its directory removed" || fail "the download is installed and its directory removed"
 )
 (
   PATH="$STUB:$PATH"; : >"$CALLS"; rm -f "$TMP_ROOT/registered"
@@ -453,8 +467,15 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   eq "a runsc the installer will not upgrade, at a refused release, stops the run before the walk" "$rc" "3"
   contains "saying nothing was stopped" "$(cat "$LOG")" "Nothing was stopped or changed."
   OWN_AT="${GVISOR_BIN_DIR%/}/runsc"; RUNSC_AT="$OWN_AT"
-  : >"$LOG"; ( preflight_gvisor_engines ); rc=$?
+  download_gvisor() { echo "download $1" >>"$LOG"; }
+  : >"$LOG"; ARCH=x86_64; ( preflight_gvisor_engines ); rc=$?
   eq "the installer's own runsc, which it upgrades in place, goes on to prepare_sandbox_plane" "$rc" "0"
+  contains "with the upgrade's download fetched and checked first" "$(cat "$LOG")" "download x86_64"
+  download_gvisor() { return 1; }
+  : >"$LOG"; GVISOR_RELEASE=20261130; ( preflight_gvisor_engines ); rc=$?
+  eq "a download that fails stops the run before the walk" "$rc" "3"
+  contains "saying so" "$(cat "$LOG")" "its download failed (see above). Nothing was stopped or changed."
+  download_gvisor() { echo "download $1" >>"$LOG"; }
   FLAG_SKIP_GVISOR=true; ( preflight_gvisor_engines ); rc=$?
   eq "under --skip-gvisor it is not upgraded, so it stops here" "$rc" "3"
   FLAG_SKIP_GVISOR=false; gvisor_privilege() { echo none; }; ( preflight_gvisor_engines ); rc=$?

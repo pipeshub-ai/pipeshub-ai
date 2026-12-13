@@ -1163,6 +1163,8 @@ class DockerSandboxBroker:
                 continue
             if not self._on_current_runsc(cast("dict[str, str]", info.get("Labels") or {})):
                 self._log.info("sandbox.runsc_release_changed", sandboxId=sandbox_id, keyDigest=key)
+                # A kept sign-in goes with the container: its farewell runs first, as for any removal the broker makes.
+                await self._farewell(sandbox_id, cast("str", info["Id"]), labels, reason="runsc_release_changed")
                 await self._remove(sandbox_id, info["Id"])
                 continue
             try:

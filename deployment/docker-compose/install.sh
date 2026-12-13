@@ -1373,6 +1373,9 @@ GVISOR_BIN_DIR="${PIPESHUB_GVISOR_BIN_DIR:-/usr/local/bin}"
 # The SHA-512 of another release's tarball, for whoever sets PIPESHUB_GVISOR_RELEASE.
 GVISOR_SHA512="${PIPESHUB_GVISOR_SHA512:-}"
 GVISOR_STATE="skip:not_checked"
+# The pinned release download_gvisor fetched and checked this run, and for which release/arch.
+GVISOR_FETCHED=""
+GVISOR_FETCHED_FOR=""
 # Registered with runsc: Docker's seccomp profile then filters each sandbox's syscalls inside gVisor's kernel too
 # (defence in depth; without it the guest has no filter of its own and may make user and network namespaces).
 GVISOR_RUNTIME_ARGS=(--oci-seccomp)
@@ -1489,14 +1492,16 @@ gvisor_release_problem() { # args: verdict
   esac
 }
 
-# Download the pinned release, verify its checksum and install runsc and its
-# containerd shim into GVISOR_BIN_DIR. Binaries are moved into place only after
-# the checksum passed; Docker runs the new ones for new containers.
-fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
-  local arch dir url sum sudo="$2"
+# Download the pinned release, verify its checksum and unpack runsc and its
+# containerd shim into GVISOR_FETCHED, a temporary directory, once per run:
+# nothing on the host changes, so it can run before anything is stopped.
+download_gvisor() { # args: arch(uname -m)
+  local arch dir url sum verdict
   arch="$(gvisor_arch "$1")"
   [[ -n "$arch" ]] || return 1
-  local verdict
+  if [[ -n "${GVISOR_FETCHED:-}" && "$GVISOR_FETCHED_FOR" == "${GVISOR_RELEASE}/${arch}" && -f "${GVISOR_FETCHED}/runsc" ]]; then
+    return 0
+  fi
   verdict="$(gvisor_release_verdict "$GVISOR_RELEASE")"
   if [[ "$verdict" != ok ]]; then
     warn "gVisor ${GVISOR_RELEASE} $(gvisor_release_problem "$verdict"). Nothing was installed."
@@ -1521,11 +1526,24 @@ fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
     warn "Could not unpack gVisor (needs tar and bzip2); nothing was installed."
     rm -rf "$dir"; return 1
   fi
-  if ! $sudo install -m 0755 "${dir}/runsc" "${dir}/containerd-shim-runsc-v1" "${GVISOR_BIN_DIR}/"; then
+  rm -f "${dir}/gvisor.tar.bz2"
+  GVISOR_FETCHED="$dir"
+  GVISOR_FETCHED_FOR="${GVISOR_RELEASE}/${arch}"
+}
+
+# download_gvisor (or what it already fetched this run), then install runsc and
+# its shim into GVISOR_BIN_DIR. Binaries are moved into place only after the
+# checksum passed; Docker runs the new ones for new containers.
+fetch_gvisor() { # args: arch(uname -m) sudo_prefix("" | sudo)
+  local sudo="$2" rc=0
+  download_gvisor "$1" || return 1
+  if ! $sudo install -m 0755 "${GVISOR_FETCHED}/runsc" "${GVISOR_FETCHED}/containerd-shim-runsc-v1" "${GVISOR_BIN_DIR}/"; then
     warn "Could not install gVisor into ${GVISOR_BIN_DIR}."
-    rm -rf "$dir"; return 1
+    rc=1
   fi
-  rm -rf "$dir"
+  rm -rf "$GVISOR_FETCHED"
+  GVISOR_FETCHED="" GVISOR_FETCHED_FOR=""
+  return "$rc"
 }
 
 # fetch_gvisor, then register the runtime in /etc/docker/daemon.json (runsc
@@ -1638,7 +1656,15 @@ preflight_gvisor_engines() {
   case "${SANDBOX_PLAN:-}" in broker|migrate) ;; *) return 0 ;; esac
   [[ "$(engines_wanted)" == true ]] || return 0
   record_gvisor_release
-  gvisor_upgrades_in_place && return 0
+  [[ "$(gvisor_release_verdict "${GVISOR_RUNSC_RELEASE:-}")" == ok ]] && return 0
+  if gvisor_upgrades_in_place; then
+    # The upgrade itself comes after the walk (runsc does not change before a
+    # prompt that can still be declined); its download, the step that can fail,
+    # is done and checked now.
+    download_gvisor "$ARCH" \
+      || die "Coding engines: the installer's gVisor needs upgrading to ${GVISOR_RELEASE} and its download failed (see above). Nothing was stopped or changed."
+    return 0
+  fi
   gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Nothing was stopped or changed."
 }
 
