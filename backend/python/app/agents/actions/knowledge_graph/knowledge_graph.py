@@ -81,7 +81,7 @@ from .ops.scope import (
     selection_browse_refusal,
     turn_picked_sources,
 )
-from .ops.search_budget import MAX_SEARCH_RECORDS, RESPONSE_FORMATS
+from .ops.search_budget import MAX_SEARCH_RECORDS, RESPONSE_FORMATS, limit_error
 from .ops.time_range import time_range_to_kh_filters
 from .ops.turn_people import ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
@@ -1096,6 +1096,10 @@ class KnowledgeGraph:
         # Not advertised: models send ``maxItems`` as the record cap. Refused, the call searched nothing and the
         # retry dropped the cap, so it is taken as ``limit``.
         if maxItems is not None:
+            # Each is checked alone first: True == 1 == 1.0, so comparing them first would let a bool or float in.
+            invalid = limit_error(limit) or limit_error(maxItems)
+            if invalid is not None:
+                return _failed_if_error(invalid)
             if limit is not None and limit != maxItems:
                 return _failed_if_error(json.dumps({
                     "status": "error",

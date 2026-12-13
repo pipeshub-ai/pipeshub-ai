@@ -348,6 +348,24 @@ class TestADatedSearch:
         assert "Also matching, but written outside your dates" not in result and "rec-release" not in result
 
     @pytest.mark.asyncio
+    async def test_with_nothing_in_the_dates_a_limit_still_counts_the_records_outside(self) -> None:
+        outside = {vrid: _THE_WEEK[vrid] for vrid in ("release", "retro", "summary", "older")}
+        state = _state(_Index(outside))
+
+        parsed = json.loads(await _run(state, **_DATES, limit=1))
+
+        assert parsed["result_count"] == 0
+        assert "1. Record ID: rec-release" in parsed["message"]
+        assert "rec-retro" not in parsed["message"] and "rec-summary" not in parsed["message"]
+        assert "rec-release" in state["known_record_ids"]
+        assert not {"rec-retro", "rec-summary"} & state["known_record_ids"]
+
+        # No limit: as many as ever.
+        state = _state(_Index(outside))
+        parsed = json.loads(await _run(state, **_DATES))
+        assert all(f"rec-{vrid}" in parsed["message"] for vrid in ("release", "retro", "summary"))
+
+    @pytest.mark.asyncio
     async def test_the_extra_search_keeps_every_filter_but_the_dates(self) -> None:
         index = _Index(_THE_WEEK)
         state = _state(index, recordGroups=["g1"], **{STRICT_SCOPE_FILTER_KEY: True, "entityFilters": {"x": ["y"]}})

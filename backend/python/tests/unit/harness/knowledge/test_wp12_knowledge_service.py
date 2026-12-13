@@ -372,6 +372,20 @@ async def test_the_search_tool_takes_max_items_as_its_limit() -> None:
     assert disagree.is_error and "disagree" in disagree.text, disagree.text
 
 
+async def test_limit_and_max_items_are_each_checked_before_they_are_compared() -> None:
+    """True == 1 == 1.0: compared first, a bool or float beside an equal whole number would pass as that number."""
+    retrieval = FakeRetrieval()
+    tool = KnowledgeGraph(chat_state("alice", retrieval))
+    for limit, max_items in ((True, 1), (1.0, 1), (1, True), (1, 1.0), (None, 2.0), (0, 0)):
+        out = await tool.search(query="launch plan", limit=limit, maxItems=max_items)  # type: ignore[arg-type]
+        assert isinstance(out, tuple) and out[0] is False, (limit, max_items, out)
+        assert "limit must be" in json.loads(out[1])["message"], (limit, max_items, out)
+    assert retrieval.calls == [], "an invalid call searches nothing"
+    with rendering():
+        both = await tool.search(query="launch plan", limit=2, maxItems=2)
+    assert "ALPHA7319" in str(both), both
+
+
 # ---- KN-08 (C3.23): untrusted provenance and the session taint ----
 
 

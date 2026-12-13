@@ -36,6 +36,7 @@ from app.agents.actions.knowledge_graph.ops.index_pending import (
     with_pending,
 )
 from app.agents.actions.knowledge_graph.ops.outside_dates import (
+    MAX_OUTSIDE_DATES_RECORDS,
     OUTSIDE_DATES_SEARCH_LIMIT,
     OutsideDatesRecord,
     outside_dates_for_model,
@@ -254,6 +255,7 @@ def _result_frame(
     preamble: str = "",
     passage_cap: PassageCap | None = None,
     per_record: int = 0,
+    limited: bool = False,
 ) -> _ResultFrame:
     """The summary, fetch plan and tail a result showing ``selection`` gets.
 
@@ -263,6 +265,9 @@ def _result_frame(
     ``passage_cap`` (``TARGETED_RETRIEVAL``) says which records lost passages
     to the per-record cap; the ones shown are named at the end, with how to
     read the rest, and a line at the top points there.
+
+    ``limited``: the search asked for its best few records, so the fetch list
+    names only those it shows, not every record the request has seen.
     """
     from app.modules.agents.record_escalation import (
         analyze_coverage,
@@ -287,7 +292,7 @@ def _result_frame(
     for entry in final_results:
         record = full_map.get(entry.get("virtual_record_id") or "")
         rid = record.get("id") if isinstance(record, dict) else None
-        if rid and rid not in seen_rids:
+        if rid and rid not in seen_rids and (not limited or entry.get("virtual_record_id") in shown_records):
             seen_rids.add(rid)
             records_in_order.append(record)
     plan = build_candidates(
@@ -557,9 +562,11 @@ async def _outside_dates_found(
     shown: list[dict[str, Any]],
     shown_records: dict[str, Any],
     log: logging.Logger,
+    limit: int | None = None,
 ) -> list[OutsideDatesRecord]:
     """What the search without dates (``task``) found that the bounds
-    ``time_range`` left out, apart from what the bounded search shows."""
+    ``time_range`` left out, apart from what the bounded search shows: at most
+    the search's ``limit`` of them (``MAX_OUTSIDE_DATES_RECORDS`` without one)."""
     found = await task
     if found is None:
         return []
@@ -573,6 +580,7 @@ async def _outside_dates_found(
         time_range,
         shown_virtual_ids=shown_virtual_ids,
         shown_record_ids=shown_record_ids,
+        limit=MAX_OUTSIDE_DATES_RECORDS if limit is None else min(limit, MAX_OUTSIDE_DATES_RECORDS),
     )
 
 
@@ -1289,6 +1297,8 @@ async def _execute_search(
                 shown=search_results,
                 shown_records=virtual_to_record_map,
                 log=logger_instance,
+                # Kept to the limit here, before any result can list them; the content shown narrows it further.
+                limit=limit,
             )
 
         if title_task is not None:
@@ -1511,6 +1521,7 @@ async def _execute_search(
                 preamble=preamble,
                 passage_cap=passage_cap,
                 per_record=per_record,
+                limited=limit is not None,
             )
 
         # Everything else in the result is sized first, so the records are cut

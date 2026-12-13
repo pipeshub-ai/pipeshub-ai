@@ -184,6 +184,27 @@ class TestFitsTheToolResultCap:
         assert "left out" not in result
 
 
+class TestALimitAfterAnEarlierSearch:
+    @pytest.mark.asyncio
+    async def test_the_fetch_list_names_only_the_records_this_search_shows(self) -> None:
+        """Coverage is the request's, but a limited search lists for fetching only the records it shows."""
+        records = {f"v{i}": _record(f"v{i}") for i in range(3)}
+        units = [_unit(f"v{i}", 1, f"v{i} passage", 0.9 - i / 10) for i in range(3)]
+        state = _state()
+
+        everything = await _search(state, records, units)
+        assert isinstance(everything, str)
+        assert all(f"rec-v{i}" in everything for i in range(3)), everything
+
+        best = await _search(state, records, units, limit=1)
+
+        assert isinstance(best, str)
+        assert "v0 passage" in best and "rec-v0" in best
+        assert "rec-v1" not in best and "rec-v2" not in best, best
+        # The request's coverage stays whole for the next search.
+        assert {u["virtual_record_id"] for u in state["final_results"]} == {"v0", "v1", "v2"}
+
+
 class TestVectorAndGrepHits:
     @pytest.mark.asyncio
     async def test_both_are_shown_and_both_are_recorded_as_shown(self) -> None:
