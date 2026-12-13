@@ -251,6 +251,18 @@ def test_a_fall_that_the_process_released_itself_is_not_relief() -> None:
     assert ledger._holds_bytes(30.0) == 0
 
 
+def test_a_fall_after_the_process_released_memory_is_held_in_full() -> None:
+    ledger = _ledger(first=3.0)
+    for key in (1, 2):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger.observe(_snap(4.0), 20.0)  # the rise teaches a ratio of about 6.7: a released heavy record was reserved about 1 GiB
+    ledger.settle(HEAVY, 1, 21.0, released=True)
+    ledger.observe(_snap(3.1), 30.0)  # 0.9 GiB leaves: the release's own memory, explained, no hold
+    assert ledger._holds_bytes(30.0) == 0
+    ledger.observe(_snap(2.1), 40.0)  # another process frees a whole GiB; only 0.1 GiB of the release's credit is left to excuse it
+    assert ledger._holds_bytes(40.0) == pytest.approx(0.9 * GIB, rel=0.02)
+
+
 def test_a_small_fall_is_noise() -> None:
     ledger = _ledger(first=3.0)
     _with_a_record_ever(ledger)

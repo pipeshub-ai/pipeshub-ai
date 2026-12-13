@@ -145,7 +145,7 @@ class ReservationLedger:
         self._base: int | None = None  # what the cgroup held without this process's records, as far as known
         self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
         self._settling = 0
-        self._released: list[tuple[int, float]] = []  # (reading number, bytes reserved by a record that was released)
+        self._released: list[list[float]] = []  # [reading number, bytes still to leave] for each released record: a fall excuses each byte once
         self._readings = 0
         self._turned = 0  # records released since the ratio was last read
         self._sized = False  # a reading has seen the first cohort's memory stop moving
@@ -176,7 +176,7 @@ class ReservationLedger:
             if released:
                 del self._open[(pool, key)]
                 self._settling = RELEASE_SETTLE_READINGS
-                self._released.append((self._readings, self._ratio.value * held.declared_gb * GIB))
+                self._released.append([self._readings, self._ratio.value * held.declared_gb * GIB])
                 self._turned += 1
             elif not held.landed:
                 held.landed = True
@@ -222,8 +222,14 @@ class ReservationLedger:
             self._readings += 1
             if previous is not None and limit and self._ever_reserved:
                 self._take_back(raw - previous)
-                self._released = [(n, b) for n, b in self._released if self._readings - n <= RELEASE_NET_READINGS]
-                fall = previous - raw - sum(b for _, b in self._released)
+                self._released = [e for e in self._released if self._readings - e[0] <= RELEASE_NET_READINGS]
+                # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
+                # drains over); only what is left of it was freed by someone else.
+                fall = previous - raw
+                for entry in self._released:
+                    take = min(entry[1], max(0.0, fall))
+                    entry[1] -= take
+                    fall -= take
                 if fall >= RELIEF_MIN_FRACTION * limit:
                     self._holds.append((now, int(fall)))
                     if self._base is not None:
