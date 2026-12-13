@@ -144,7 +144,8 @@ function nonEmpty(value: string | undefined): string | undefined {
 /** The storage service's own endpoint for an S3-compatible store (MinIO, SeaweedFS, ...). */
 export const STORAGE_S3_ENDPOINT_ENV = 'PIPESHUB_STORAGE_S3_ENDPOINT';
 /** `true` addresses the bucket in the path, as most S3-compatible stores need. */
-export const STORAGE_S3_FORCE_PATH_STYLE_ENV = 'PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE';
+export const STORAGE_S3_FORCE_PATH_STYLE_ENV =
+  'PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE';
 const LEGACY_ENDPOINT_ENV = 'AWS_ENDPOINT_URL_S3';
 /** The SDK-wide endpoint every AWS SDK in the process reads for every service. */
 const GLOBAL_ENDPOINT_ENV = 'AWS_ENDPOINT_URL';
@@ -165,22 +166,42 @@ function envValue(name: string): string | undefined {
   return nonEmpty(process.env[name]?.trim());
 }
 
-function warnOnce(message: string): void {
+function warnOnce(message: string, variable: string): void {
   if (endpointWarned) {
     return;
   }
   endpointWarned = true;
-  Logger.getInstance({ service: 'S3Client' }).warn(message);
+  // A fixed message; the variable's name goes in a field and its value nowhere.
+  Logger.getInstance({ service: 'S3Client' }).warn(message, {
+    variable,
+    storage_variable: STORAGE_S3_ENDPOINT_ENV,
+  });
 }
+
+/** The fixed text of the one-time endpoint warning. */
+export const LEGACY_ENDPOINT_WARNINGS = {
+  /** An old variable next to the new one, while other AWS SDKs still read it. */
+  besideOwn:
+    'An old S3 endpoint variable is set next to the storage endpoint variable. Storage uses its own variable, but other AWS SDKs in the same container, including boto3 in the Python services and so the S3 connector, read the old one and send their requests to it. Unset it unless another component needs it.',
+  /** Storage falls back to an old variable that other AWS SDKs also read. */
+  fallback:
+    'Storage uses an old S3 endpoint variable. Set the storage endpoint variable instead (for AWS S3 itself, to the regional S3 endpoint), and unset the old one unless another component needs it: other AWS SDKs in the same container, including boto3 in the Python services and so the S3 connector, also read it and send their requests to the storage endpoint.',
+  /** Storage falls back to AWS_ENDPOINT_URL_S3 while AWS_IGNORE_CONFIGURED_ENDPOINT_URLS keeps other SDKs off it. */
+  fallbackOnlyReader:
+    'Storage uses an old S3 endpoint variable. Set the storage endpoint variable instead. Storage is its only reader here: AWS_IGNORE_CONFIGURED_ENDPOINT_URLS is true, so other AWS SDKs in the container ignore it.',
+} as const;
 
 /**
  * The endpoint the storage service talks to, or undefined for AWS itself.
  * Storage never follows an endpoint it did not choose, so the answer is the
  * first of `PIPESHUB_STORAGE_S3_ENDPOINT`, `AWS_ENDPOINT_URL_S3`, then
  * `AWS_ENDPOINT_URL` (the last two for installs that set them for storage,
- * with a warning). Every AWS SDK in the container (boto3 in the Python
- * services, so the S3 connector) also reads those two and would send its
- * requests to the storage endpoint. The client is built with
+ * with a warning). Unless `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` is `true`,
+ * every AWS SDK in the container (boto3 in the Python services, so the S3
+ * connector) also reads those two and would send its requests to the storage
+ * endpoint; with the flag, storage is their only reader, which the fallback
+ * warning says, and an old variable next to the new one is not warned
+ * about. The client is built with
  * `ignoreConfiguredEndpointUrls`, so the SDK picks up no endpoint from the
  * environment or the shared AWS config file (a `endpoint_url` there no longer
  * moves storage, and this is not warned about). At
@@ -198,10 +219,9 @@ export function resolveStorageS3Endpoint(): string | undefined {
     ...(ignoreGlobal ? [] : [GLOBAL_ENDPOINT_ENV]),
   ].find((name) => envValue(name) !== undefined);
   if (own !== undefined) {
-    if (legacyName !== undefined) {
-      warnOnce(
-        `${legacyName} is set next to ${STORAGE_S3_ENDPOINT_ENV}. Storage uses ${STORAGE_S3_ENDPOINT_ENV}, but AWS SDKs in the same container, including boto3 in the Python services and so the S3 connector, read ${legacyName} and send their requests to it. Unset ${legacyName} unless another component needs it.`,
-      );
+    // Under the flag no other SDK reads the old variable, so it misleads nothing.
+    if (legacyName !== undefined && !ignoreGlobal) {
+      warnOnce(LEGACY_ENDPOINT_WARNINGS.besideOwn, legacyName);
     }
     return stripTrailingSlashes(own);
   }
@@ -209,7 +229,10 @@ export function resolveStorageS3Endpoint(): string | undefined {
     return undefined;
   }
   warnOnce(
-    `${legacyName} is used as the storage endpoint. Set ${STORAGE_S3_ENDPOINT_ENV} instead (for AWS S3 itself, to the regional S3 endpoint), and unset ${legacyName} unless another component needs it: AWS SDKs in the same container, including boto3 in the Python services and so the S3 connector, also read ${legacyName} and send their requests to the storage endpoint.`,
+    ignoreGlobal
+      ? LEGACY_ENDPOINT_WARNINGS.fallbackOnlyReader
+      : LEGACY_ENDPOINT_WARNINGS.fallback,
+    legacyName,
   );
   return stripTrailingSlashes(envValue(legacyName) as string);
 }

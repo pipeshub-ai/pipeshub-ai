@@ -70,6 +70,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
   private readonly s3: S3Service;
   private readonly bucketName: string;
   private readonly region: string;
+  /** The endpoint the client was built for ('' for AWS): the capability memo's key, so it never follows a later env change. */
+  private readonly endpointKey: string;
   private readonly usingIamRole: boolean;
   private readonly logger = Logger.getInstance({ service: 'AmazonS3Adapter' });
 
@@ -109,6 +111,8 @@ class AmazonS3Adapter implements StorageServiceInterface {
       }
       this.usingIamRole = resolvedCredentials.kind === 'iamRole';
 
+      // Read with the client, which resolves the same endpoint once, at construction.
+      this.endpointKey = resolveStorageS3Endpoint() ?? '';
       // Retries (maxAttempts) and Signature V4 live in createS3Service.
       this.s3 = buildS3Service({
         region: sanitizedRegion,
@@ -827,7 +831,7 @@ class AmazonS3Adapter implements StorageServiceInterface {
    * purge take their safe re-list path. See `probeConditionalSupport`.
    */
   async conditionalCapabilities(): Promise<ConditionalCapabilities> {
-    const memoKey = `${resolveStorageS3Endpoint() ?? ''}|${this.bucketName}`;
+    const memoKey = `${this.endpointKey}|${this.bucketName}`;
     // Never an error and never a wait without end: a probe that is denied or cannot tell answers "not supported" for a
     // while (the sweep and the purge then take their safe re-list path, as before conditional deletes existed) and is
     // asked again afterwards. Callers arriving meanwhile share the attempt in flight.

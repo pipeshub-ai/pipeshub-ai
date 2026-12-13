@@ -8,6 +8,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import {
   createS3Service,
+  LEGACY_ENDPOINT_WARNINGS,
   resetLegacyEndpointWarning,
   resolveStorageS3Endpoint,
   resolveStorageS3ForcePathStyle,
@@ -61,9 +62,10 @@ describe('createS3Service storage endpoint variables', () => {
     await build()
     expect(first.origin).to.equal('http://legacy.internal:9000')
     expect(warn.callCount).to.equal(1)
-    const text = String(warn.firstCall.args[0])
-    expect(text).to.contain('PIPESHUB_STORAGE_S3_ENDPOINT').and.to.contain('boto3')
-    expect(text).not.to.contain('legacy.internal')
+    expect(warn.firstCall.args[0]).to.equal(LEGACY_ENDPOINT_WARNINGS.fallback)
+    expect(String(warn.firstCall.args[0])).to.contain('boto3')
+    expect(warn.firstCall.args[1]).to.deep.equal({ variable: 'AWS_ENDPOINT_URL_S3', storage_variable: 'PIPESHUB_STORAGE_S3_ENDPOINT' })
+    expect(JSON.stringify(warn.firstCall.args)).not.to.contain('legacy.internal')
   })
 
   it('the new variable wins over the old one (and the old one is warned about)', async () => {
@@ -125,16 +127,34 @@ describe('createS3Service storage endpoint variables', () => {
     expect(resolveStorageS3ForcePathStyle()).to.equal(true)
   })
 
-  it('two endpoints for one bucket do not share a conditional-capability answer', async () => {
+  function adapterUnder(variable: string, endpoint: string, bucket: string, answer: { conditionalDelete: boolean; bump: boolean }) {
+    process.env[variable] = endpoint
     const adapter = new (AmazonS3Adapter as any)({
-      accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 's', region: 'us-east-1', bucket: 'endpoint-memo-bucket',
+      accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 's', region: 'us-east-1', bucket,
     })
-    const probe = sinon.stub(adapter, 'probeConditionalSupport').resolves({ ifNoneMatch: true, ifMatch: true })
-    process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://one.internal:9000'
-    await adapter.conditionalCapabilities()
-    process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://two.internal:9000'
-    await adapter.conditionalCapabilities()
-    expect(probe.callCount).to.equal(2)
+    const probe = sinon.stub(adapter, 'probeConditionalSupport').resolves(answer)
+    return { adapter, probe }
+  }
+
+  it('two endpoints for one bucket do not share a conditional-capability answer', async () => {
+    const one = adapterUnder('PIPESHUB_STORAGE_S3_ENDPOINT', 'http://one.internal:9000', 'endpoint-memo-bucket', { conditionalDelete: true, bump: true })
+    const two = adapterUnder('PIPESHUB_STORAGE_S3_ENDPOINT', 'http://two.internal:9000', 'endpoint-memo-bucket', { conditionalDelete: false, bump: false })
+    const first = await one.adapter.conditionalCapabilities()
+    const second = await two.adapter.conditionalCapabilities()
+    expect(one.probe.callCount).to.equal(1)
+    expect(two.probe.callCount).to.equal(1)
+    expect(first).to.not.deep.equal(second)
+  })
+
+  it('an adapter keys its answer by the endpoint its client was built for, not the one in the environment now', async () => {
+    const one = adapterUnder('PIPESHUB_STORAGE_S3_ENDPOINT', 'http://built-one.internal:9000', 'endpoint-memo-built', { conditionalDelete: true, bump: true })
+    process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://built-two.internal:9000'
+    await one.adapter.conditionalCapabilities()
+    // An adapter built now, under the second endpoint, must ask its own store, not reuse the first one's answer.
+    const two = adapterUnder('PIPESHUB_STORAGE_S3_ENDPOINT', 'http://built-two.internal:9000', 'endpoint-memo-built', { conditionalDelete: false, bump: false })
+    await two.adapter.conditionalCapabilities()
+    expect(one.probe.callCount).to.equal(1)
+    expect(two.probe.callCount).to.equal(1)
   })
 
   it('warns once across many clients and reads, naming no value', async () => {
@@ -150,9 +170,9 @@ describe('createS3Service storage endpoint variables', () => {
     process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true'
     expect((await build()).origin).to.equal('http://global.internal:9000')
     expect(warn.callCount).to.equal(1)
-    const text = String(warn.firstCall.args[0])
-    expect(text).to.contain('PIPESHUB_STORAGE_S3_ENDPOINT').and.to.contain('AWS_ENDPOINT_URL').and.to.contain('boto3')
-    expect(text).not.to.contain('global.internal')
+    expect(warn.firstCall.args[0]).to.equal(LEGACY_ENDPOINT_WARNINGS.fallback)
+    expect(warn.firstCall.args[1]).to.deep.equal({ variable: 'AWS_ENDPOINT_URL', storage_variable: 'PIPESHUB_STORAGE_S3_ENDPOINT' })
+    expect(JSON.stringify(warn.firstCall.args)).not.to.contain('global.internal')
   })
 
   it('AWS_ENDPOINT_URL_S3 wins over AWS_ENDPOINT_URL', () => {
@@ -168,9 +188,9 @@ describe('createS3Service storage endpoint variables', () => {
     expect((await build()).origin).to.equal('http://new.internal:9000')
     await build()
     expect(warn.callCount).to.equal(1)
-    const text = String(warn.firstCall.args[0])
-    expect(text).to.contain('AWS_ENDPOINT_URL').and.to.contain('boto3')
-    expect(text).not.to.contain('global.internal')
+    expect(warn.firstCall.args[0]).to.equal(LEGACY_ENDPOINT_WARNINGS.besideOwn)
+    expect(warn.firstCall.args[1]).to.include({ variable: 'AWS_ENDPOINT_URL' })
+    expect(JSON.stringify(warn.firstCall.args)).not.to.contain('global.internal')
   })
 
   it('warns when the new variable and AWS_ENDPOINT_URL_S3 are both set', () => {
@@ -178,7 +198,8 @@ describe('createS3Service storage endpoint variables', () => {
     process.env.AWS_ENDPOINT_URL_S3 = 'http://legacy.internal:9000'
     resolveStorageS3Endpoint()
     expect(warn.callCount).to.equal(1)
-    expect(String(warn.firstCall.args[0])).to.contain('AWS_ENDPOINT_URL_S3')
+    expect(warn.firstCall.args[0]).to.equal(LEGACY_ENDPOINT_WARNINGS.besideOwn)
+    expect(warn.firstCall.args[1]).to.include({ variable: 'AWS_ENDPOINT_URL_S3' })
   })
 
   it('with no storage variable the SDK cannot move storage through a shared-config endpoint_url', async () => {
@@ -203,7 +224,8 @@ describe('createS3Service storage endpoint variables', () => {
   it('the fallback warning advises the new variable and keeping the old one only if another component needs it', () => {
     process.env.AWS_ENDPOINT_URL_S3 = 'http://legacy.internal:9000'
     resolveStorageS3Endpoint()
-    expect(String(warn.firstCall.args[0])).to.contain('PIPESHUB_STORAGE_S3_ENDPOINT').and.to.contain('another component needs it')
+    expect(String(warn.firstCall.args[0])).to.contain('storage endpoint variable').and.to.contain('another component needs it')
+    expect(warn.firstCall.args[1]).to.include({ storage_variable: 'PIPESHUB_STORAGE_S3_ENDPOINT' })
   })
 
   it('an empty new path-style variable is unset: the old one applies', () => {
@@ -226,15 +248,11 @@ describe('createS3Service storage endpoint variables', () => {
   })
 
   it('the memo key follows the SDK-wide fallback: two AWS_ENDPOINT_URL values, two probes', async () => {
-    const adapter = new (AmazonS3Adapter as any)({
-      accessKeyId: 'AKIAIOSFODNN7EXAMPLE', secretAccessKey: 's', region: 'us-east-1', bucket: 'endpoint-memo-global',
-    })
-    const probe = sinon.stub(adapter, 'probeConditionalSupport').resolves({ ifNoneMatch: true, ifMatch: true })
-    process.env.AWS_ENDPOINT_URL = 'http://one.internal:9000'
-    await adapter.conditionalCapabilities()
-    process.env.AWS_ENDPOINT_URL = 'http://two.internal:9000'
-    await adapter.conditionalCapabilities()
-    expect(probe.callCount).to.equal(2)
+    const one = adapterUnder('AWS_ENDPOINT_URL', 'http://one.internal:9000', 'endpoint-memo-global', { conditionalDelete: true, bump: true })
+    const two = adapterUnder('AWS_ENDPOINT_URL', 'http://two.internal:9000', 'endpoint-memo-global', { conditionalDelete: true, bump: true })
+    await one.adapter.conditionalCapabilities()
+    await two.adapter.conditionalCapabilities()
+    expect(one.probe.callCount + two.probe.callCount).to.equal(2)
   })
 
   it('the ignore flag is read case-insensitively: TRUE skips AWS_ENDPOINT_URL', () => {
@@ -250,14 +268,23 @@ describe('createS3Service storage endpoint variables', () => {
     expect(warn.callCount).to.equal(1)
   })
 
-  it('under the ignore flag the new variable next to AWS_ENDPOINT_URL_S3 still warns, and next to AWS_ENDPOINT_URL does not', () => {
+  it('under the ignore flag no SDK but storage reads the old variables, so one next to the new variable is not warned about', () => {
     process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = 'true'
     process.env.PIPESHUB_STORAGE_S3_ENDPOINT = 'http://new.internal:9000'
     process.env.AWS_ENDPOINT_URL = 'http://global.internal:9000'
     resolveStorageS3Endpoint()
-    expect(warn.called).to.equal(false)
     process.env.AWS_ENDPOINT_URL_S3 = 'http://legacy.internal:9000'
-    resolveStorageS3Endpoint()
+    expect(resolveStorageS3Endpoint()).to.equal('http://new.internal:9000')
+    expect(warn.called).to.equal(false)
+  })
+
+  it('under the ignore flag the fallback warning says storage is the only reader and does not mention boto3', () => {
+    process.env.AWS_IGNORE_CONFIGURED_ENDPOINT_URLS = 'true'
+    process.env.AWS_ENDPOINT_URL_S3 = 'http://legacy.internal:9000'
+    expect(resolveStorageS3Endpoint()).to.equal('http://legacy.internal:9000')
     expect(warn.callCount).to.equal(1)
+    expect(warn.firstCall.args[0]).to.equal(LEGACY_ENDPOINT_WARNINGS.fallbackOnlyReader)
+    expect(String(warn.firstCall.args[0])).not.to.contain('boto3')
+    expect(warn.firstCall.args[1]).to.include({ variable: 'AWS_ENDPOINT_URL_S3' })
   })
 })
