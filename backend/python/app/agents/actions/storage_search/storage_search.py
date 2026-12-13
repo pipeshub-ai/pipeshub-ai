@@ -556,17 +556,16 @@ _ONE_FOLDER_NAME = re.compile(r"[^/\\:\x00-\x1f\x7f-\x9f]{1,%d}" % LOCAL_MOUNT_N
 
 
 def _stored_mount_name(storage_cfg: dict | None) -> object:
-    """The mount name as Node saves it: inside the ``local`` JSON string (a top-level ``mountName`` is read too). A
-    missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
-    cfg = storage_cfg or {}
-    local = cfg.get("local")
+    """The mount name as Node saves and reads it: inside the ``local`` JSON string (a top-level ``mountName`` is not
+    read, as Node does not). A missing, blank or unreadable one is ``PipesHub``, as Node reads it."""
+    local = (storage_cfg or {}).get("local")
     if isinstance(local, str):
         try:
             local = json_mod.loads(local)
         except ValueError:
             local = None
     nested = local.get("mountName") if isinstance(local, dict) else None
-    return nested or cfg.get("mountName") or "PipesHub"
+    return nested or "PipesHub"
 
 
 def _is_valid_mount_name(mount_name: object) -> bool:

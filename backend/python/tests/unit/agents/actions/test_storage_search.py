@@ -713,7 +713,7 @@ class TestConnectorPathResolution:
         state = _make_state()
         state["org_id"] = "org-1"
         state["config_service"].get_config = AsyncMock(
-            return_value={"storageType": "local", "mountName": "../outside"}
+            return_value={"storageType": "local", "local": '{"mountName":"../outside"}'}
         )
         path, err = await StoragePatternMatch(state)._resolve_connector_path("conn-id")
         assert path is None
@@ -739,7 +739,7 @@ class TestConnectorPathResolution:
         ("cfg", "expected"),
         [
             ({"storageType": "local", "local": {"mountName": "uploads"}}, "uploads"),
-            ({"storageType": "local", "mountName": "uploads"}, "uploads"),
+            ({"storageType": "local", "mountName": "uploads"}, "PipesHub"),
             ({"storageType": "local", "local": "not json"}, "PipesHub"),
             ({"storageType": "local", "local": '{"mountName":""}'}, "PipesHub"),
             ({"storageType": "local", "local": "[]"}, "PipesHub"),
@@ -2777,7 +2777,9 @@ async def test_startup_sweep_reads_each_orgs_storage_in_its_own_context(monkeypa
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}, {"_key": "org-2"}, {"_key": "org-3"}])
     mounts = {"org-1": "shared", "org-2": "shared", "org-3": "own"}
     config = MagicMock()
-    config.get_config = AsyncMock(side_effect=lambda *_a, **_k: {"mountName": mounts[org_context.current_org_id()]})
+    config.get_config = AsyncMock(
+        side_effect=lambda *_a, **_k: {"local": json.dumps({"mountName": mounts[org_context.current_org_id()]})}
+    )
     swept: list[str] = []
     monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
     monkeypatch.setattr(ss, "_resolve_mount_root", lambda name: f"/data/{name}")
@@ -2796,7 +2798,7 @@ async def test_startup_sweep_walks_no_mount_that_is_not_a_directory_name(monkeyp
     graph = MagicMock()
     graph.get_all_orgs = AsyncMock(return_value=[{"_key": "org-1"}])
     config = MagicMock()
-    config.get_config = AsyncMock(return_value={"mountName": mount})
+    config.get_config = AsyncMock(return_value={"local": json.dumps({"mountName": mount})})
     swept: list[str] = []
     monkeypatch.setattr(ss, "is_local_storage", lambda _cfg: True)
     monkeypatch.setattr(ss, "sweep_orphan_views", swept.append)
