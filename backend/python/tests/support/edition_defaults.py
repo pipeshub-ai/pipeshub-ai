@@ -211,7 +211,7 @@ def extra_edge_collections() -> frozenset[str]:
 
 def connectors_exact_open_path() -> str:
     """An exact open path of the connectors service other than ``/health`` (``tests/unit/api/middlewares/test_websocket_auth.py``)."""
-    return "/drive/webhook"
+    return "/health/graph-db"
 
 
 def refused_record_group_reindex_code() -> int:
