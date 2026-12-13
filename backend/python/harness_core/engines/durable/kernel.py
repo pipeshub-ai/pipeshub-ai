@@ -240,7 +240,11 @@ from harness_core.kernel.durable.capability import (
     returned,
     withdrawn_servers,
 )
-from harness_core.kernel.durable.driver import MAX_ATTEMPTS, Disposition
+from harness_core.kernel.durable.driver import (
+    MAX_ATTEMPTS,
+    Disposition,
+    attempts_exhausted,
+)
 from harness_core.kernel.durable.lease import (
     JournalGone,
     Lease,
@@ -845,7 +849,7 @@ class _EngineAttemptRun:
             await self.sync()
             if self.state.terminal:
                 return Disposition(_terminal(self.state.status), self.state.outcome)
-            if self.claim.attempt > self.k.max_attempts:
+            if attempts_exhausted(self.claim.attempt - 1, self.k.max_attempts):
                 self.log.warning(
                     "engine.kernel.quarantine", reason="crash_loop", attempt=self.claim.attempt,
                     maxAttempts=self.k.max_attempts,

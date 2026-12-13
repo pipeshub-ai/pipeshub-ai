@@ -18,6 +18,7 @@ from harness_core.driver import (
 )
 from harness_core.kernel.durable import ToolExecution
 from harness_core.kernel.durable.capability import CAPABILITY_RECHECK_S
+from harness_core.kernel.durable.driver import MAX_ATTEMPTS
 from harness_core.sandbox.errors import (
     IsolationUnavailable,
     PolicyUnenforceable,
@@ -271,6 +272,25 @@ async def test_a_failing_build_is_released_and_quarantined_at_the_attempt_cap() 
     assert world.journal.status(RUN) == "quarantined"
     (event,) = world.events("run.quarantined")
     assert event.data == {"attempts": 3, "lastErrorType": "assembly_failed"}
+
+
+@pytest.mark.parametrize(
+    ("attempt", "status"),
+    [(MAX_ATTEMPTS - 1, "released"), (MAX_ATTEMPTS, "quarantined"), (MAX_ATTEMPTS + 1, "quarantined")],
+)
+async def test_a_failing_build_is_quarantined_on_the_attempt_that_uses_the_last_try(attempt: int, status: str) -> None:
+    """The loop kernel's cap, applied after the attempt: the ``MAX_ATTEMPTS``-th failed build quarantines at once,
+    where the kernel would quarantine the claim after it, so no run gets an extra try (``attempts_exhausted``)."""
+    world = World()
+    world.admit()
+    for _ in range(attempt - 1):
+        dead = await world.journal.claim(RUN, worker_id="dead")
+        assert dead is not None
+        world.expire()
+    claim = await world.claim()
+    assert claim.attempt == attempt
+    driver = _driver(world, _Assembler(world, fail=ConnectionError("graph down")))
+    assert (await driver.run_claimed(claim)).status == status
 
 
 async def test_drain_reaches_a_running_attempt() -> None:

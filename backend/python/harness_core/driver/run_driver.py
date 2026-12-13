@@ -50,6 +50,7 @@ from harness_core.kernel.durable.driver import (
     Disposition,
     DispositionStatus,
     DurableKernel,
+    attempts_exhausted,
 )
 from harness_core.kernel.durable.lease import JournalGone, Lease, while_leased
 from harness_core.kernel.durable.ports import allow_all
@@ -433,7 +434,7 @@ class RunDriver:
 
     async def _build_failed(self, attempt: _Attempt) -> Disposition:
         claim = attempt.claim
-        if claim.attempt >= self.max_attempts:
+        if attempts_exhausted(claim.attempt, self.max_attempts):
             attempt.log.warning(
                 "run.quarantine",
                 reason="assembly_failed",
