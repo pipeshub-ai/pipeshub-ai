@@ -558,7 +558,7 @@ def _flat_8h(tmp_path: Path, name: str, marks: list) -> Path:
     return fx.quiet_run(tmp_path / name, ticks=5760, marks=marks)
 
 
-@pytest.mark.parametrize("mark_at_s", [30, 900, 1800, 7 * 3600])
+@pytest.mark.parametrize("mark_at_s", [30, 900, 1800, 7 * 3600, int(7.5 * 3600)])
 def test_a_mark_in_a_long_flat_run_leaves_a_run_that_passes(tmp_path: Path, mark_at_s: int) -> None:
     """The unmarked stretch before a mark, or a short declared phase beside a long one, does not veto a verdict."""
     real = json.loads((Path(soak_report.__file__).with_name("soak_thresholds.json")).read_text(encoding="utf-8"))
@@ -567,6 +567,49 @@ def test_a_mark_in_a_long_flat_run_leaves_a_run_that_passes(tmp_path: Path, mark
     assert v.verdict == "pass", [
         (c.name, c.status, c.detail[:90]) for c in v.checks if c.status not in ("pass", "info")
     ]
+
+
+def _real_thresholds() -> dict:
+    return json.loads((Path(soak_report.__file__).with_name("soak_thresholds.json")).read_text(encoding="utf-8"))
+
+
+def test_samples_that_stop_at_an_early_mark_are_not_a_pass(tmp_path: Path) -> None:
+    """An 8 h run whose samples end at a +2 h mark judged nothing after it: the 2 h lead cannot vouch for the run."""
+    rows = []
+    for k in range(1440):
+        rows.append(fx.sample("app", "indexing", 10, 100, k, rss_mb=400, cpu_s=0.01 * k))
+        rows.append(fx.cgroup("app", k, anon_mb=100))
+    run = fx.write_run(tmp_path / "s", rows, ticks=5760, marks=[{"t": T + 7200, "kind": "fault", "label": "mark"}])
+    v = soak_report.build(run, _real_thresholds())
+    assert v.verdict != "pass", [(c.name, c.status, c.detail[:90]) for c in v.checks]
+
+
+def test_a_climb_before_the_first_mark_is_still_judged(tmp_path: Path) -> None:
+    """A lead shorter than min_leak_phase_s but long enough to have floors is a phase: a 200 MB/h climb in it fails."""
+
+    def climb(k: int) -> float:
+        return 400.0 + 200.0 * min(k * fx.INTERVAL, 7200) / 3600
+
+    run = fx.quiet_run(tmp_path / "c", ticks=5760, rss=climb, marks=[{"t": T + 7200, "kind": "fault", "label": "mark"}])
+    v = soak_report.build(run, _real_thresholds())
+    assert "fail" in _status(v, "leak service:indexing [run:run]"), [(c.name, c.status) for c in v.checks]
+    assert v.verdict == "fail"
+
+
+def test_a_container_whose_probe_never_answered_leaves_the_run_inconclusive(tmp_path: Path) -> None:
+    gaps = [
+        {"type": "gap", "container": "db", "t": T + k * 60, "reason": "python_probe_unanswered"} for k in range(360)
+    ]
+    v = soak_report.build(fx.quiet_run(tmp_path / "u", ticks=5760, extra=gaps), _real_thresholds())
+    assert v.verdict == "inconclusive"
+    assert any("db" in c.detail for c in v.checks if c.name == "data" and c.status == "inconclusive"), v.checks
+    # The same gaps from a container that answered later and was measured are only gaps.
+    later = [
+        *gaps,
+        {"type": "membership", "t": T + 3600, "event": "added", "container": "db", "service": "db", "id": "x"},
+    ]
+    v = soak_report.build(fx.quiet_run(tmp_path / "a", ticks=5760, extra=later), _real_thresholds())
+    assert not [c for c in v.checks if c.name == "data"], v.checks
 
 
 def test_a_classified_container_with_no_process_samples_is_inconclusive(tmp_path: Path) -> None:

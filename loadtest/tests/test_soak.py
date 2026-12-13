@@ -471,3 +471,25 @@ def test_the_payload_reaches_the_client_through_the_watcher(tmp_path: Path, monk
         assert next(iter(stream.lines("stdout"))) == "payload line"
     finally:
         stream.close()
+
+
+def test_a_probe_that_never_answers_is_asked_once_per_round(stub, tmp_path: Path, monkeypatch) -> None:
+    """Three asks at the start, then one a round: an exec that hangs to its timeout costs one wait a round."""
+    docker, d, env = stub
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    asked: list = []
+
+    def never(self, container: str):
+        asked.append(container)
+        return None
+
+    monkeypatch.setattr(Target, "has_python", never)
+    plan = soak.SoakPlan(duration_s=6, interval_s=1, segment_s=600, round_s=1, state_s=1, stop_grace_s=5)
+    out = tmp_path / "run"
+    soak.run_soak(Target(base_url="", container="", docker=str(docker)), soak.RealClock(), out, plan, threading.Event())
+    rows = [json.loads(x) for x in (out / "samples.jsonl").read_text().splitlines()]
+    for name in set(asked):
+        rounds = sum(1 for r in rows if r.get("reason") == "python_probe_unanswered" and r["container"] == name)
+        assert rounds >= 2, rows
+        assert asked.count(name) == 3 + rounds, (name, asked.count(name), rounds)

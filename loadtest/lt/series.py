@@ -163,6 +163,9 @@ class Growth:
     upper_mb_per_h: Optional[float] = None
     min_run_s: Optional[float] = None
     notes: list = field(default_factory=list)
+    # The phase was too short to judge (too few floors, or shorter than min_phase_s): says so, but is not evidence
+    # either way, so a run with another phase that was judged does not wait on it.
+    too_short: bool = False
 
     def as_dict(self) -> dict:
         return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.__dict__.items()}
@@ -346,6 +349,7 @@ def growth(
             f"Minimum run {warmup_s + lim.min_floors * bucket_s:.0f} s at this warm-up and bucket",
             floors=n,
             min_run_s=warmup_s + lim.min_floors * bucket_s,
+            too_short=True,
         )
     vals = [v for _, v in fl]
     med = statistics.median(vals)
@@ -476,6 +480,7 @@ def growth(
         judged_s = phase_s if phase_s is not None else max(t for t, _ in series) - min(t for t, _ in series)
         if min_phase_s and judged_s < min_phase_s:
             result.verdict = "inconclusive"
+            result.too_short = True
             result.reason = (
                 f"inconclusive (short phase: {judged_s / 3600:.1f} h judged, "
                 f"a leak verdict needs {min_phase_s / 3600:.1f} h)"

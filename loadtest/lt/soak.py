@@ -332,16 +332,16 @@ def run_soak(
     classified = set(plan.classified)
     python_ok: dict = {}
 
-    def is_app(ref: ContainerRef) -> bool:
+    def is_app(ref: ContainerRef, attempts: int = 3) -> bool:
         if ref.name not in python_ok:
-            # A container still starting or a busy daemon can fail a probe: ask up to three times. Only an answer is
-            # remembered; "could not ask" is asked again next round (and the container is not measured until it is).
-            for attempt in range(3):
+            # A container still starting or a busy daemon can fail a probe: ask up to `attempts` times. Only an answer
+            # is remembered; "could not ask" is asked again next round (and the container is not measured until it is).
+            for attempt in range(attempts):
                 answer = target.has_python(ref.name)
                 if answer is not None:
                     python_ok[ref.name] = answer
                     break
-                if stop.wait(1.0 if attempt < 2 else 0):
+                if stop.wait(1.0 if attempt < attempts - 1 else 0):
                     break
         return ref.name in classified or (auto and python_ok.get(ref.name, False))
 
@@ -374,7 +374,9 @@ def run_soak(
 
     def ensure(ref: ContainerRef, first_vm: bool) -> None:
         if auto and ref.name not in classified and ref.name not in python_ok:
-            is_app(ref)
+            # Once per round, not three times: each ask can wait out the exec timeout, and this thread also takes the
+            # state snapshots, so a wedged exec must not stall them for a minute every round.
+            is_app(ref, attempts=1)
             if ref.name not in python_ok:
                 sink({"type": "gap", "container": ref.name, "t": clock.now(), "reason": "python_probe_unanswered"})
                 return  # not measured yet: the next round asks again

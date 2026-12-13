@@ -587,7 +587,9 @@ def _leak_checks(run: Run, ph: list, cfg: dict) -> list:
 def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list] = None) -> Verdict:
     cfg = thresholds or load_thresholds()
     run = load(out_dir)
-    ph = phases(run, max(900.0, float(cfg["leak"]["min_leak_phase_s"])))
+    # The lead before the first mark is dropped only while it is inside the warm-up, where it has no floors and
+    # cannot fail; a longer lead is a phase, so a climb in it is judged (a short flat one is only too short, below).
+    ph = phases(run, float(cfg["leak"]["warmup_s"]))
     checks: list = []
 
     # -- data and caps --------------------------------------------------------
@@ -608,6 +610,19 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
                 "inconclusive",
                 "every classified container needs process samples",
                 f"no process rows from {unmeasured}: the sampler never ran there",
+            )
+        )
+    # A container auto mode could never ask about (its interpreter probe never answered) was never measured at all:
+    # its gaps are the only trace, and a run that never looked at it cannot vouch for it.
+    added = {m["container"] for m in run.membership if m.get("event") == "added"}
+    unprobed = sorted({g["container"] for g in run.gaps if g.get("reason") == "python_probe_unanswered"} - added)
+    if unprobed:
+        checks.append(
+            Check(
+                "data",
+                "inconclusive",
+                "a container whose interpreter probe never answered was never measured",
+                f"no answer from {unprobed} for the whole run: neither process nor cgroup rows",
             )
         )
     if run.truncated:
@@ -753,7 +768,7 @@ def build(out_dir: Path, thresholds: Optional[dict] = None, allow: Optional[list
     # A phase too short to judge says so, but does not veto a run that has a phase long enough to be judged.
     if any(c.status in ("pass", "fail") for c in leak_checks):
         for c in leak_checks:
-            if c.status == "inconclusive" and "short phase" in c.detail:
+            if c.status == "inconclusive" and c.numbers.get("too_short"):
                 c.status = "info"
     checks += leak_checks
 
