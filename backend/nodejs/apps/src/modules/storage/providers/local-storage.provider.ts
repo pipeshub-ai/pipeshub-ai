@@ -1395,8 +1395,10 @@ class LocalStorageAdapter implements StorageServiceInterface {
     // Build the full local filesystem path
     const fullPath = path.join(this.mountPath, filePath);
 
-    // Convert backslashes to forward slashes for URL format
-    const urlPath = fullPath.replace(/\\/g, '/');
+    // Backslashes are path separators only on Windows. On POSIX a backslash is a
+    // literal file-name character: keep it so it is percent-encoded (%5C) below.
+    const urlPath =
+      process.platform === 'win32' ? fullPath.replace(/\\/g, '/') : fullPath;
 
     // Encode each path component to handle #, ?, %, spaces, etc.
     // On Windows, don't encode the drive letter (first component)

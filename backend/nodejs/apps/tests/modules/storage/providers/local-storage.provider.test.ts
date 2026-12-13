@@ -396,6 +396,30 @@ describe('LocalStorageAdapter', () => {
       const url = (adapter as any).getFileUrl('folder/file name.pdf')
       expect(url).to.include('file%20name.pdf')
     })
+
+    describe('backslashes', () => {
+      const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const setPlatform = (value: string) =>
+        Object.defineProperty(process, 'platform', { value, configurable: true })
+      afterEach(() => Object.defineProperty(process, 'platform', realPlatform))
+
+      it('keeps a literal backslash in a POSIX path as %5C', () => {
+        setPlatform('linux')
+        const adapter = createAdapter()
+        const url = (adapter as any).getFileUrl('dir\\name/key\\file.pdf')
+        expect(url).to.include('dir%5Cname/key%5Cfile.pdf')
+        expect(url.startsWith('file:///')).to.equal(true)
+        expect((adapter as any).getLocalPathFromUrl(url)).to.equal('dir\\name/key\\file.pdf')
+      })
+
+      it('converts backslash separators to slashes on Windows', () => {
+        setPlatform('win32')
+        const adapter = createAdapter()
+        ;(adapter as any).mountPath = 'C:\\data\\mount'
+        const url = (adapter as any).getFileUrl('folder\\file.pdf')
+        expect(url).to.equal('file:///C:/data/mount/folder/file.pdf')
+      })
+    })
   })
 
   // -------------------------------------------------------------------------
