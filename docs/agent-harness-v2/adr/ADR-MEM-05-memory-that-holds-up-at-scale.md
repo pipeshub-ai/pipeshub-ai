@@ -203,6 +203,12 @@ Invariants:
   which does not pass. A 100% gate is sized for the bound it claims: 300 cases with no failure bound the true failure
   rate at 1%. The numbers above are minimums; the full set runs once per release, spread over nightly runs that each
   stay within the per-run cap, and each nightly run reports its share as a smoke signal.
+- What passing takes is said plainly. At these sizes a system passes reliably only well above its target: true
+  precision near 98%, extraction recall near 86%, update correctness near 94%, and false review near 2–3% (a system
+  exactly at its target is usually "not shown"). A 100% gate fails on any single failure. "Not shown" does not pass:
+  a change whose gate is not shown does not ship, and a nightly result that is not shown is reported, not ignored.
+  The report states, for each gate, the observed rate needed to pass at its size. The cost of a live case is
+  measured in a pilot before the release schedule is fixed.
 - Every gate that a suite could pass by refusing is paired with the opposite measure: review of destinations and
   endorsements with the false-review ceiling, opinions kept out of the profile with profile recall.
 - Duplicates are counted in two parts: exact restatements (the same `memoryKey`), which D3's store rule makes zero, and
@@ -238,7 +244,9 @@ run as a smoke signal only.
 
 Decision: admission and `recall_memories` read every current accepted memory the run could be given (the person's
 `user` memories, this conversation's `session` memories, and the run's agent's memories) and rank them in Node with
-today's BM25 and tokeniser. The store does no text search. Each person has a visible bound of 1,000 current accepted
+today's BM25 and tokeniser. Each memory stores its tokens, computed when it is written with today's tokeniser and
+marked with that tokeniser's version, so ranking does not tokenise every memory on every turn; a tokeniser change
+recomputes them. The store does no text search. Each person has a visible bound of 1,000 current accepted
 memories, which keeps that set small enough to read whole on every turn.
 
 Invariants:
@@ -269,8 +277,10 @@ Rejected:
   on the whole set, so scoring only the candidates reorders results (in a probe of 300 generated people, the top 10
   changed order for most of them and changed membership for over a quarter). The stores' text indexes also drop words
   today's tokeniser keeps (stop words such as "down" and "own", plurals such as "Policies") and disagree with each
-  other. At the bound, PostgreSQL returns a person's whole set in about a millisecond (measured without row security;
-  the build PR measures it with row security and on MongoDB) and Node ranks 1,000 memories in under 10 ms.
+  other. At the bound, PostgreSQL with row security returns a person's 1,100 rows in about 1 ms warm and 5 ms cold;
+  MongoDB returns them in 8–13 ms, mostly transfer, so the read takes tokens and metadata and fetches text only for
+  the memories being served. Ranking 1,000 memories from stored tokens takes about a millisecond, against about 4–8
+  ms when every memory is tokenised again.
 - Least-recently-used eviction, an unseen delete of something the person chose to keep.
 
 ### D3. A fact is stored once (MEM-05c)
@@ -285,31 +295,43 @@ model-judged merge or delete. "The same fact" means the same normalised content 
 Invariants:
 
 - Every memory records the conversations it was learned in. A restatement that settles as a duplicate adds its
-  conversation to the existing memory's set and changes nothing else about it. D11 says what deleting a conversation
-  does with that set.
+  conversation to the existing memory's set and changes nothing else about it. An empty set means the memory is held
+  by the person alone (kept from a deleted conversation, or learned before this record existed); it is never read as
+  "just emptied". D11 says what deleting a conversation does with that set.
 - At most one current settled memory (`proposed` or `accepted`, suppressed included) per `user` or `session` fact,
   under concurrent turns too, enforced by a uniqueness rule in both stores. A proposal that would make a second one
   settles as a duplicate and is logged as such.
-- Each row settles in one store transaction that reads its twin and its tombstone and writes. A uniqueness or write
-  conflict retries that row a bounded number of times; it is never thrown out of the run's settlement. A row still
-  undecided stays pending for the sweep while the run's other rows settle.
+- Each row settles in one store transaction that reads its twin, its tombstone and any target, and writes. The
+  transaction locks what it read before deciding (PostgreSQL's default isolation alone lets a concurrent erasure
+  delete the twin under it and the write silently change nothing). On both stores a conditional write that changes no
+  row is a conflict, never success: the row is retried a bounded number of times, and a row still undecided stays
+  pending for the sweep while the run's other rows settle. Nothing is thrown out of the run's settlement, and both
+  stores reach the same outcome under the same interleaving.
 - Which copy stays when a twin exists. A new row that would settle accepted replaces the existing copy when that copy
   is waiting for review, or when it is accepted and the new row's sources are a strict subset of its sources (the new
   row can be served to everyone the old one could, and more). The existing copy then retires naming the new row and
   hands it its conversations. In every other case the existing copy absorbs the new row: the new row would itself
   wait, the existing copy is suppressed ("Don't use this again" survives restatement), or its sources are no wider.
+  Whichever row survives takes the higher of the two kinds, so a fact never leaves the standing layer this way.
   So a person's own statement is never absorbed by a waiting proposal, and a withdrawn proposal can no longer be
   reviewed, so rejecting it buries nothing.
 - A duplicate that would settle accepted may move the existing copy into the standing layer (`fact` to `profile` or
   `preference`), never out of it.
 - A correction (`replaces`) whose text equals another current memory settles as a duplicate of that memory and still
   retires its target, naming that memory. A correction's target retires and the correction becomes current in the
-  same transaction, target first, so the fact never has two current copies or none.
+  same transaction, target first, so the fact never has two current copies or none. A target retires only if it is
+  still current: when another correction retired it first, a correction from a turn waits for review, naming the
+  version now current, and an edit is refused as changed, so two corrections of one memory never both become
+  current.
 - The duplicate test counts rows the serving rule would not serve (waiting for review, suppressed), so always-review
   does not queue the same fact twice.
-- A fact is never lost to a row that did not survive: a row discarded at settlement does not block its twin, and a
-  restatement racing a delete of its twin ends waiting for review (the tombstone), never lost. A row rejected in
-  review or deleted does not bring its duplicates back.
+- A fact is never lost to a row that did not survive: a row discarded at settlement does not block its twin. A
+  delete buries the fact and removes its row in one transaction, so a settling restatement sees the fact either
+  before the delete (it joins the memory, which the person's delete then removes, as any later delete would) or after
+  it (it waits for review, because of the tombstone), never half deleted. A row rejected in review or deleted does
+  not bring its duplicates back.
+- Review and delete act only on a row that is still current; a row retired meanwhile answers that the memory
+  changed, so rejecting a withdrawn proposal can never bury a fact that is current in another row.
 - The same fact in another conversation is that conversation's own `session` memory, so it can recall it.
 - For an `agent` fact, the settling person's copy merges only into an existing copy they can read now, checked with
   their credential at settlement. Where the check cannot run, a further copy is stored with their own label, so
@@ -454,10 +476,12 @@ learned. The `recall_memories` description tells the model to look whenever the 
 Invariants:
 
 - The standing layer (D5) is the only part served without a match.
-- The floor depends on the request and the memory, not on how many memories the person holds: the same request and
-  memory are served, or not, at 20, 200 and 2,000 memories. A raw BM25 score cannot be that floor, since the same
-  one-word match scores more than twice as high at 2,000 memories as at 20; the build PR uses a relative measure (for
-  example a share of the request's term weight that the memory matches) and shows it holds at those sizes.
+- The floor never depends on how many memories the person holds: memories that share no word with the request never
+  change whether a memory is served, at 20, 200 or 2,000 memories. A raw BM25 score cannot be that floor (the same
+  one-word match scores more than twice as high at 2,000 memories as at 20), nor can BM25's own term weight, which
+  counts every memory. The floor is the share of the request's word weight that the memory matches, where a word
+  weighs less the more of the person's memories hold it, measured against a fixed reference size rather than their
+  total. A word many of their memories share therefore counts for less, which is the intended behaviour.
 - The floor and the bound are tuned on D1's development cases and judged on the held-out cases only, and stated in
   the build PR. The 40-of-40 lexical cases still pass; recency cases that relied on padding are reported, and
   `recall_memories` is their path. Live answers about facts that are present stay no worse than today's BM25 beyond
@@ -507,16 +531,20 @@ Invariants:
   is part of that message's request, so the first turn never races the switch.
 - Delete all removes every one of the person's own `user` and `session` memories, waiting ones and their history
   included, after one confirmation. In that confirmation the person chooses whether the deleted facts may be learned
-  again on their own or must ask first, since burying them all would send every later restatement to review. Pause
+  again on their own (the default: a reset) or must ask first, since burying them all would send every later
+  restatement to review. Pause
   keeps memories; delete all does not.
 - Runs that already used a memory keep their record of that run (the memory text they were given) with their
   conversation, so a replay stays true; it goes when that conversation is deleted. Delete and delete all say so.
 - The export holds what the person's Memories page shows them, in a documented machine-readable format. It says how
   many memories it leaves out because the person can no longer open their sources; it is not a copy of everything
   stored.
-- A memory is held by the conversations it was learned in (D3). Deleting a conversation removes it from each memory's
-  set, and a memory for which it was the last one is forgotten unless the person keeps it. A memory another remaining
-  conversation also taught stays, as a fact stored twice stays today.
+- A memory is held by the conversations it was learned in (D3). Deleting a conversation forgets exactly the memories
+  whose set is that conversation alone, unless the person keeps them, and removes it from every other set, in one
+  step per memory. A memory another remaining conversation also taught stays, as a fact stored twice stays today. A
+  memory held by no conversation is never erased by a conversation delete.
+- No memory that survives names a deleted conversation or its runs: one that pointed at it now points at a remaining
+  conversation that taught it, or at none, and at no run.
 - The conversation-delete prompt says why it asks ("memories learned in this conversation are forgotten with it
   unless you keep them") and lists, by their text and none selected, the memories it would forget that the person
   can still read. It gives a count of any others it would forget, whose sources the person can no longer open; their
@@ -524,12 +552,14 @@ Invariants:
 - Closing the prompt cancels the delete. Deleting with nothing selected keeps nothing.
 - The keep list is stored with the deletion request, so a restart still honours it. When erasure runs, a kept memory
   is resolved to the current version of its fact: a correction settled since the prompt was shown is kept in its
-  place. A kept memory stays as it was, waiting ones still waiting, and no longer names the deleted conversation or
-  its runs; it is then held by no conversation, so only the person, delete all or the erasure of their account
-  removes it.
+  place. Keeping removes only the deleted conversation from the memory's set; a version another conversation also
+  holds keeps that claim, so deleting that conversation later still asks. A kept memory stays as it was, waiting ones
+  still waiting; one left held by no conversation is removed only by the person, delete all or the erasure of their
+  account.
 - Erasure never leaves a memory pointing at an erased correction. When the current version of a fact is forgotten
   and an older version is still held by another conversation, that older version comes back waiting for the person's
-  review, never served unasked.
+  review, never served unasked. It comes back through D3's rule like any settlement, so if the same fact is already
+  current it joins that memory instead; it never makes the erasure fail.
 - `session` memories always go with their conversation: no other conversation can recall them. `agent` memories are
   held by their conversations in the same way and are never listed in the prompt.
 - An erasure no person chose in that prompt (retention, user or org erasure) keeps nothing: retention erases a
@@ -707,9 +737,33 @@ listing cost, and the statistics of the gates). Its findings changed these decis
 12. Smaller corrections: one normaliser (`memoryKey`) with shared test vectors; the agent-memory rule is a check at
     settlement, not a store rule; an edit shows both dates.
 
-The owner is asked to confirm three of these before the build: delete all's choice about relearning, the D8
+The owner then adopted the recommendations on delete all's choice about relearning (a reset by default), the D8
 window and random sampling, and an older version coming back for review when its correction's conversation is
 deleted.
+
+## Amendments after design review r2 (2026-12-13)
+
+A second review ran interleavings on both stores and probes of the new mechanisms. Its findings changed these
+decisions:
+
+1. **D3: settlement locks what it reads.** At PostgreSQL's default isolation an erasure could delete the twin under a
+   settling restatement and its update change nothing, losing the fact; MongoDB raised a conflict instead. The
+   transaction now locks the rows it reads, and a write that changes no row is a conflict to retry on both stores.
+2. **D3 and D11: an empty set means held by the person.** Erasure forgets exactly the memories whose set is the
+   deleted conversation alone, so memories kept earlier and older memories are never swept up.
+3. **D11: no surviving memory names a deleted conversation or its runs**, including memories another conversation
+   keeps alive.
+4. **D3: a delete is one transaction**, so a restatement never joins a memory halfway through being deleted.
+5. **D3: review and delete act only on current rows**, so rejecting a withdrawn proposal cannot bury a current fact.
+6. **D11: an older version comes back through D3's rule**, so it cannot collide with a current copy or stall erasure.
+7. **D3: a target retires only if still current**, so two corrections of one memory cannot both become current.
+8. **D9: the floor ignores memories that share no word with the request**; its word weights use a fixed reference
+   size instead of the person's total.
+9. **D1: what passing takes is stated**, and "not shown" blocks the change it gates.
+10. **D2: memories store their tokens**, since reading and re-tokenising a whole set on MongoDB would likely miss the
+    latency budget.
+11. **D11: keeping a memory removes only the deleted conversation's claim.**
+12. **D3: the surviving copy keeps the higher kind.**
 
 ## Sources
 
