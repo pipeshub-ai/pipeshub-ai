@@ -2,7 +2,7 @@
 #
 # Generic high-availability preset for managed Kubernetes (EKS / GKE / AKS /
 # OpenShift / Rancher / on-prem). The chart's own defaults already encode HA
-# topology (3 app replicas + 3-node Mongo replicaset + Redis master and replica as
+# topology (2 app replicas + 3-node Mongo replicaset + Redis master and replica as
 # the message broker + 3 Qdrant); this file pins them explicitly and adds the storage + ingress
 # placeholders you MUST fill in for your environment.
 #

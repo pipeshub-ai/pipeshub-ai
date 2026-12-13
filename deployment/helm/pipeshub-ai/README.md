@@ -956,8 +956,8 @@ yet group 1000), turning on Kafka's login restarts the brokers one by one onto S
 CNI that enforces it and the right `networkPolicy.ingressControllers`. What changes in the services is in
 [HARNESS-OFF.md](../../../docs/agent-harness-v2/guides/HARNESS-OFF.md), "Security profile".
 
-Unchanged by the profile: the image tag. Empty `image.tag` renders the chart's `appVersion`, where the chart before
-rendered `latest`; a chart upgrade then moves to that release's image, which is what upgrading the chart means.
+Unchanged by the profile: the image tag. Empty `image.tag` renders the chart's `appVersion` with the `image.variant`
+suffix (`<appVersion>-slim` by default; `<appVersion>` with `image.variant: ""`), where the chart before rendered `latest`; a chart upgrade then moves to that release's image, which is what upgrading the chart means.
 
 ## Agent harness
 
