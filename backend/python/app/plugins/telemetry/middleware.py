@@ -31,7 +31,7 @@ class MetricsMiddleware:
         self.service_name = service_name
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # Nothing is collected while the flag or the admin's switch is off.
+        # Nothing is collected while the flag, or a switch that recording waits for, is off.
         if scope["type"] != "http" or not telemetry_collecting():
             await self.app(scope, receive, send)
             return
