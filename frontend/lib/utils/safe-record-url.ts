@@ -19,6 +19,8 @@ export function safeRecordUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const link = value.trim();
   if (!link) return undefined;
+  // The URL parser drops tabs and newlines inside a link, so `ht\ttps:` would slip past the scheme check below.
+  if (Array.from(link).some((c) => c < ' ' || c === '\u007f')) return undefined;
   const absolute = parse(link);
   if (absolute) {
     if (absolute.protocol !== 'https:' && absolute.protocol !== 'http:') return undefined;
