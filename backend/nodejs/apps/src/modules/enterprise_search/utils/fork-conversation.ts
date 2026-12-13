@@ -839,10 +839,10 @@ async function forkerMaySee<R extends object>(
         stored: r,
         view: withoutOthersSteps(
           {
-            ...(judged.cardWithheld === true || answersACard(r)
+            ...((judged.cardWithheld === true || answersACard(r)
               ? withheldCardAnswer(withoutQuote(row))
-              : withoutQuote(row)),
-          } as Record<string, unknown>,
+              : withoutQuote(row)) as Record<string, unknown>),
+          },
           r.messageType as string | undefined,
           r,
         ) as unknown as R,
@@ -951,7 +951,7 @@ const compareCopyOf =
           dto: withoutOthersSteps(
             {
               ...(answersACard(dto) ? withheldCardAnswer(row.dto) : row.dto),
-            } as Record<string, unknown>,
+            },
             dto.messageType as string | undefined,
             dto,
           ) as unknown as typeof row.dto,

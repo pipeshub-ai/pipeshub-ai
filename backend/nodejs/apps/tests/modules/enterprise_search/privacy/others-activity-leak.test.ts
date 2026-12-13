@@ -17,7 +17,7 @@ import { AGUI } from '../../../../src/modules/agent-harness/projection/frames'
  */
 const SECRET = 'SECRET-PAYROLL.xlsx'
 const copySessionUpToMessage = ((...args: Parameters<typeof copyUnbound>) =>
-  asRequestUser({ orgId: String(args[3]) }, () => copyUnbound(...args))) as typeof copyUnbound
+  asRequestUser({ orgId: args[3] }, () => copyUnbound(...args))) as typeof copyUnbound
 
 const direct = (records: string[]) => ({ records, vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] })
 

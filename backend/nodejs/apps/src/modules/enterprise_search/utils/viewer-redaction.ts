@@ -755,7 +755,7 @@ const jobCardOf = (part: PartEntry): PartEntry => {
     codeTaskHandoff: _handoff,
     ...card
   } = part as PartEntry & Record<string, unknown>;
-  return { ...card, parts: [] } as PartEntry;
+  return { ...card, parts: [] };
 };
 export interface ViewerMessage {
   _id?: unknown;
