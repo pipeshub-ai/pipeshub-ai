@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import gc
 import logging
-import time
 from collections import Counter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -494,25 +493,26 @@ async def test_a_new_org_whose_setting_differs_is_read_once_and_holds_back_no_ot
 
 
 @pytest.mark.parametrize("mixed", [True, False])
-async def test_ten_thousand_orgs_cost_no_setting_reads_and_no_slow_tick_once_settled(mixed: bool) -> None:
-    """1 ms per store read and graph call. Before: every org's setting read one after another each minute (a 46 s
-    tick at 10,000 orgs) and, with mixed settings, every org listed on every tick."""
+async def test_ten_thousand_orgs_cost_no_setting_reads_and_a_few_graph_calls_a_tick_once_settled(mixed: bool) -> None:
+    """Counted, not timed (a busy host makes any wall-clock bound flaky). Before: every org's setting read one after
+    another each minute (a 46 s tick at 10,000 orgs at 1 ms a read) and, with mixed settings, every org listed on
+    every tick."""
     n = 10_000
     on = {f"org-{i:05d}" for i in range(0, n, 3)} if mixed else set()
-    world = _FeedWorld(n, on, latency_s=0.001)
+    world = _FeedWorld(n, on)
     rebuilder = world.rebuilder()
     await _settled(world, rebuilder)
     world.store_reads.clear()
     world.graph_calls.clear()
 
-    slowest = 0.0
+    most_graph_calls = 0
     with _no_collection():
         for _ in range(60):  # two minutes of busy-interval ticks
             world.now[0] += 2000
-            started = time.perf_counter()
+            calls_before = sum(world.graph_calls.values())
             assert await rebuilder.tick() == "idle"
-            slowest = max(slowest, time.perf_counter() - started)
-    assert slowest <= 1.0
+            most_graph_calls = max(most_graph_calls, sum(world.graph_calls.values()) - calls_before)
+    assert most_graph_calls <= 4  # a few queries a tick (the org list once a window), never one per org
     assert world.settings_reads() == 0
     assert world.graph_calls["get_all_orgs"] <= 2  # once a window
 
@@ -525,20 +525,17 @@ async def test_ten_thousand_orgs_cost_no_setting_reads_and_no_slow_tick_once_set
 
 async def test_without_a_feed_ten_thousand_orgs_are_read_once_a_window_a_bounded_number_a_tick() -> None:
     n = 10_000
-    world = _FeedWorld(n, set(), latency_s=0.001)
+    world = _FeedWorld(n, set())
     world.config.store.publish_change = AsyncMock()  # type: ignore[method-assign]  # a store that notifies no one
     rebuilder = world.rebuilder()
 
-    slowest, outcomes, most_reads = 0.0, Counter(), 0
+    outcomes, most_reads = Counter(), 0
     with _no_collection():
         for _ in range(90):  # three minutes of busy-interval ticks, the first start included
             world.now[0] += 2000
             reads_before = world.settings_reads()
-            started = time.perf_counter()
             outcomes[await rebuilder.tick()] += 1
-            slowest = max(slowest, time.perf_counter() - started)
             most_reads = max(most_reads, world.settings_reads() - reads_before)
-    assert slowest <= 1.0
     assert most_reads == 500  # the bound itself: a start reads 10,000 settings over 20 ticks, not in one
     assert world.settings_reads() <= 4 * n  # once at the start, then once a window
     assert outcomes["settings"] >= n // 500
@@ -589,6 +586,24 @@ async def test_one_announced_key_every_org_read_is_read_a_bounded_number_of_orgs
 
     assert per_tick == [NAMED_SETTINGS_READS_PER_TICK, NAMED_SETTINGS_READS_PER_TICK, 200, 0]
     assert sorted(orgs_read) == sorted(world.graph.docs[ORGS])  # every org got the new value, each once
+
+
+async def test_an_org_read_before_it_was_listed_still_gets_a_change_announced_meanwhile() -> None:
+    """An org created since the orgs were listed is read when it comes up as due; a change announced for it before the
+    next listing must not be dropped, or the listing finds its setting already read and keeps the old one."""
+    world = _FeedWorld(3, set())
+    rebuilder = world.rebuilder()
+    await _settled(world, rebuilder)
+    world.graph.docs[ORGS]["org-00003"] = _org("org-00003")
+    await _run_until_idle(rebuilder)
+    assert world.graph.docs[ORGS]["org-00003"][EntityIndexState.STATE] == ORG_MARKER
+
+    await world.config.set_config("/org-00003/named", True)
+    await _run_until_idle(rebuilder)
+    world.now[0] += NAMED_SETTINGS_RECHECK_MS  # the next listing
+    await _run_until_idle(rebuilder)
+
+    assert world.graph.docs[ORGS]["org-00003"][EntityIndexState.STATE] == NAMED_MARKER
 
 
 async def test_a_failed_read_of_an_announced_org_reads_only_that_org_again() -> None:

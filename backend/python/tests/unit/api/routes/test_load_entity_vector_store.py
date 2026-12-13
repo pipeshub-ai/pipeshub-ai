@@ -140,8 +140,8 @@ class TestTheWarmUpWaitsForTheBundledEmbedder:
 
     @pytest.mark.asyncio
     async def test_the_embedder_is_the_one_start_up_reads_with_no_org_bound(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """An edition may keep the AI models per org, so the warm-up, which runs with no org bound, asks the edition's
-        start-up reader for the embedding models instead of reading the document itself."""
+        """A build may keep the AI models per org, so the warm-up, which runs with no org bound, asks the start-up reader
+        `edition_services` supplies for the embedding models instead of reading the document itself."""
         from app import edition_services
         from app.utils import embedding_server_client as client
         from tests.support.embedding_config import embedding_config

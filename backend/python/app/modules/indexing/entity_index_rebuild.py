@@ -497,7 +497,11 @@ class EntityIndexRebuilder:
         with self._named_lock:
             changed, all_changed = self._named_changed, self._named_all_changed
             self._named_changed, self._named_all_changed = set(), False
-        done: set[str] = set()  # the orgs whose setting this tick read: a failure puts back only the others
+        # Every announced org this tick does not read stays announced, whatever the tick's outcome: past the bound, not
+        # listed yet (read when it came up as due, before the orgs were listed again), or a read that failed. Only the
+        # orgs this tick read, or forgot as gone, are taken off.
+        done: set[str] = set()
+        forgotten: set[str] = set()
         try:
             window = self._named_read_at is None or now - self._named_read_at >= NAMED_SETTINGS_RECHECK_MS
             live = self._feed_live()
@@ -507,6 +511,7 @@ class EntityIndexRebuilder:
                 await self._list_orgs()
                 for gone in (set(self._named_by_org) | set(self._named_pending)) - set(self._org_order):
                     self._forget_named(gone)
+                    forgotten.add(gone)
             if window:
                 self._named_read_at = now
             listed = set(self._org_order)
@@ -515,13 +520,8 @@ class EntityIndexRebuilder:
             else:
                 self._named_pending.update(dict.fromkeys(org for org in self._org_order if org not in self._named_by_org))
             # Announced changes first, each a setting known to have changed, within the same bound: one announced key
-            # can be read by every org (the platform settings), and the orgs past the bound stay announced for the
-            # next ticks.
-            announced = sorted(changed & listed)
-            batch = announced[:NAMED_SETTINGS_READS_PER_TICK]
-            if len(announced) > len(batch):
-                with self._named_lock:
-                    self._named_changed.update(announced[len(batch):])
+            # can be read by every org (the platform settings).
+            batch = sorted(changed & listed)[:NAMED_SETTINGS_READS_PER_TICK]
             for org in batch:
                 self._named_pending.pop(org, None)
             for org in list(self._named_pending)[: max(0, NAMED_SETTINGS_READS_PER_TICK - len(batch))]:
@@ -530,9 +530,12 @@ class EntityIndexRebuilder:
             await self._read_named(batch, done)
         except BaseException:
             with self._named_lock:
-                self._named_changed |= changed - done
                 self._named_all_changed |= all_changed
             raise
+        finally:
+            if left := changed - done - forgotten:
+                with self._named_lock:
+                    self._named_changed |= left
         return self._named_by_org
 
     async def _read_named(self, org_ids: list[str], done: set[str] | None = None) -> None:
@@ -1265,8 +1268,16 @@ async def run_entity_index_rebuild_loop(
                         logger, redis_config, owner, key=LEADER_KEY,
                     )
                     if rebuilder is not None:
-                        rebuilder.close()
-                    rebuilder = None
+                        # Kept across a failed tick, with the new lock and the store as resolved now: its orgs'
+                        # settings, and the changes announced for them, carry on, where a new rebuilder would read
+                        # every org's setting again.
+                        store = await resolve_entity_store(app_container)
+                        if store is None:
+                            rebuilder.close()
+                            rebuilder = None
+                        else:
+                            rebuilder.lock = lock
+                            rebuilder.store = store
                 if rebuilder is None:
                     store = await resolve_entity_store(app_container)
                     if store is not None:

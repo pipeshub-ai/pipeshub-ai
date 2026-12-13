@@ -467,7 +467,7 @@ class ConfigurationService:
         try:
             await self.store.publish_heartbeat(CHANGE_HEARTBEAT_KEY)
         except Exception as e:
-            self.logger.warning("⚠️ Failed to publish the change heartbeat: %s", str(e))
+            self.logger.warning("Failed to publish the change heartbeat: %s", str(e))
 
     def _log_safe(self, msg: str, level: str = "info") -> None:
         """Log a message, suppressing errors from closed file handles during shutdown."""

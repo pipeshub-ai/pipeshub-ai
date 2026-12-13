@@ -584,7 +584,7 @@ class CachingConfig(FakeConfig):
         return document
 
     def cached_at(self, key: str) -> float | None:
-        # The one document under whatever prefix the edition reads it; nothing else is cached.
+        # The one document under whatever prefix the build reads it; nothing else is cached.
         return self.fetched[0] if key.endswith(AI_MODELS) and self.fetched is not None else None
 
 
@@ -607,7 +607,7 @@ async def test_a_cloud_reading_expires_with_the_document_it_came_from(clock: Clo
 async def test_the_age_kept_is_the_one_the_edition_reports_for_the_org_resolved(
     clock: Clock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An edition that keeps a document per org knows the age of the one it read for this org, not of another's."""
+    """A build that keeps a document per org knows the age of the one it read for this org, not of another's."""
     from app import edition_services
 
     config = CachingConfig(clock, doc("cloud"), feed_live=False)
