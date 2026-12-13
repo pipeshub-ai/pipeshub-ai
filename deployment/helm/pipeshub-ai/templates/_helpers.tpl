@@ -126,7 +126,12 @@ The application image: image.tag defaults to the chart's appVersion, never a
 moving tag. Usage: include "pipeshub-ai.appImage" .
 */}}
 {{- define "pipeshub-ai.appImage" -}}
-{{- include "pipeshub-ai.image" (dict "image" .Values.image "global" .Values.global "defaultTag" .Chart.AppVersion) -}}
+{{- $variant := .Values.image.variant | default "" | toString -}}
+{{- if not (has $variant (list "" "slim")) -}}
+{{- fail (printf "image.variant %q is not one of \"slim\" or \"\" (the full image)" $variant) -}}
+{{- end -}}
+{{- $defaultTag := ternary (printf "%s-%s" .Chart.AppVersion $variant) .Chart.AppVersion (ne $variant "") -}}
+{{- include "pipeshub-ai.image" (dict "image" .Values.image "global" .Values.global "defaultTag" $defaultTag) -}}
 {{- end }}
 
 {{/*
@@ -395,15 +400,16 @@ This helper is called during template rendering to fail fast with clear error me
        one pod can attach the volume and the remaining replicas will be stuck Pending
        with "Multi-Attach error". Block the install with a clear message instead.
 */ -}}
+{{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
 {{- $effectiveReplicas := .Values.replicaCount | int }}
-{{- if .Values.autoscaling.enabled }}
-  {{- $effectiveReplicas = max $effectiveReplicas (.Values.autoscaling.minReplicas | int) }}
+{{- if $range.set }}
+  {{- $effectiveReplicas = max $effectiveReplicas (int $range.min) }}
 {{- end }}
 {{- if and .Values.persistence.enabled (gt $effectiveReplicas 1) }}
   {{- $modes := .Values.persistence.accessModes | default (list) }}
   {{- $hasRWX := has "ReadWriteMany" $modes }}
   {{- if not $hasRWX }}
-    {{- fail (printf "persistence requires ReadWriteMany when running >1 replica (effective replicas: %d). The app Deployment shares one PVC across all pods; with ReadWriteOnce (EBS gp2/gp3, GKE pd-standard, AKS managed-disk) only one pod can attach and the rest stay Pending with Multi-Attach error. Fix one of: (a) use an RWX StorageClass (EFS on EKS / Filestore on GKE / Azure Files on AKS) with --set 'persistence.accessModes={ReadWriteMany}' --set persistence.storageClass=<rwx-class>; (b) single replica: --set replicaCount=1 --set autoscaling.enabled=false; (c) disable shared persistence: --set persistence.enabled=false." $effectiveReplicas) }}
+    {{- fail (printf "persistence requires ReadWriteMany when running >1 replica (effective replicas: %d). The app Deployment shares one PVC across all pods; with ReadWriteOnce (EBS gp2/gp3, GKE pd-standard, AKS managed-disk) only one pod can attach and the rest stay Pending with Multi-Attach error. Fix one of: (a) use an RWX StorageClass (EFS on EKS / Filestore on GKE / Azure Files on AKS) with --set 'persistence.accessModes={ReadWriteMany}' --set persistence.storageClass=<rwx-class>; (b) single replica: --set replicaCount=1 with replicaRange left empty; (c) disable shared persistence: --set persistence.enabled=false." $effectiveReplicas) }}
   {{- end }}
 {{- end }}
 {{- end }}
@@ -646,12 +652,13 @@ pod. Empty otherwise.
 */}}
 {{- define "pipeshub-ai.sandboxCapacityDivisor" -}}
 {{- if and (eq (include "pipeshub-ai.sandboxPath" .) "external") (not (include "pipeshub-ai.sandboxMaxTotal" .)) -}}
+{{- $range := include "pipeshub-ai.replicaRange" . | fromJson -}}
 {{- $pods := int .Values.replicaCount -}}
-{{- if .Values.autoscaling.enabled -}}
-{{- $pods = int .Values.autoscaling.maxReplicas -}}
+{{- if $range.set -}}
+{{- $pods = int $range.max -}}
 {{- end -}}
 {{- if gt $pods 64 -}}
-{{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (autoscaling.maxReplicas or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
+{{- fail (printf "%d pods share one external Docker daemon, but the code sandbox splits its capacity at most 64 ways: lower the pod count (replicaRange.max or replicaCount) or set sandbox.capacity.maxTotal" $pods) -}}
 {{- end -}}
 {{- if gt $pods 1 -}}
 {{- $pods -}}
@@ -780,11 +787,78 @@ lowercase (pipeshub-ai.brokerType); anything else (a would render no broker and 
 {{- end -}}
 
 {{/*
-The live Kafka StatefulSet of this release as JSON ("{}" when there is none, and always under `helm template`).
-A named define so a test can hand the check a chosen answer.
+The last maxmemory-policy Redis ends up with for .conf (redis.conf text) followed by .flags (command-line flags, each
+"--name value"), "" when never set. Redis takes the last line, and the bundled subchart appends a role's configuration
+and extraFlags after commonConfiguration.
+*/}}
+{{- define "pipeshub-ai.redisPolicy" -}}
+{{- $lines := splitList "\n" (.conf | default "" | toString) -}}
+{{- $flags := list -}}
+{{- range .flags | default (list) -}}
+{{- $flags = concat $flags (regexSplit "\\s+" (trim (toString .)) -1) -}}
+{{- end -}}
+{{- $policy := "" -}}
+{{- range $lines -}}
+{{- $fields := regexSplit "\\s+" (trim .) -1 -}}
+{{- if and (ge (len $fields) 2) (eq (lower (index $fields 0)) "maxmemory-policy") -}}
+{{- $policy = trimAll "\"'" (index $fields 1) -}}
+{{- end -}}
+{{- end -}}
+{{- range $i, $flag := $flags -}}
+{{- if and (lt (add1 $i) (len $flags)) (eq (lower (trimPrefix "--" $flag)) "maxmemory-policy") -}}
+{{- $policy = trimAll "\"'" (index $flags (add1 $i)) -}}
+{{- end -}}
+{{- end -}}
+{{- $policy -}}
+{{- end -}}
+
+{{/*
+Redis as the message broker holds queued work, so its maxmemory-policy must be noeviction: any other policy evicts
+stream entries when memory is full, and an evicted entry is an event that is never processed, with nothing reporting it.
+For the bundled subchart this reads the policy each Redis pod ends up with (commonConfiguration, then its role's
+configuration and extraFlags, the last setting wins, any case; every extraFlags item is read, so a flag and its
+value may be two items; no setting at all is Redis' own default, noeviction); for the chart-owned Redis it is redis.builtin.maxmemoryPolicy.
+An external Redis is the operator's to configure.
+*/}}
+{{- define "pipeshub-ai.validateRedisBroker" -}}
+{{- if eq (include "pipeshub-ai.brokerType" .) "redis" -}}
+{{- $fix := "Set maxmemory-policy noeviction (and a maxmemory below the container's memory limit). If this upgrade uses --reuse-values, the previous release's chart defaults replace this chart's: use --reset-then-reuse-values (Helm 3.14 or later) or pass your values files." -}}
+{{- if .Values.redis.enabled -}}
+{{- $redis := .Values.redis -}}
+{{- $roles := list (list "master" ($redis.master | default dict)) -}}
+{{- if ne (toString $redis.architecture) "standalone" -}}
+{{- $roles = append $roles (list "replica" ($redis.replica | default dict)) -}}
+{{- end -}}
+{{- range $roles -}}
+{{- $role := index . 1 -}}
+{{- $conf := printf "%s\n%s" ($redis.commonConfiguration | default "" | toString) ($role.configuration | default "" | toString) -}}
+{{- $policy := include "pipeshub-ai.redisPolicy" (dict "conf" $conf "flags" $role.extraFlags) -}}
+{{- if and $policy (ne (lower $policy) "noeviction") -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but the %s's maxmemory-policy is %q: it must be noeviction (an evicted stream entry is an event that is never processed). %s" (index . 0) $policy $fix) -}}
+{{- end -}}
+{{- end -}}
+{{- else if .Values.redis.builtin.enabled -}}
+{{- if ne (lower (toString .Values.redis.builtin.maxmemoryPolicy)) "noeviction" -}}
+{{- fail (printf "messageBroker.type=redis keeps queued events in Redis, but redis.builtin.maxmemoryPolicy is %q: it must be noeviction (an evicted stream entry is an event that is never processed)." (toString .Values.redis.builtin.maxmemoryPolicy)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The live objects the upgrade checks read with lookup, each as JSON ("{}" when there is none, always on `helm template`).
+Named defines so a test can hand a check a chosen answer.
 */}}
 {{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
 {{- lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-kafka" (include "pipeshub-ai.fullname" .)) | toJson -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.live.appDeployment" -}}
+{{- lookup "apps/v1" "Deployment" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
+{{- end -}}
+
+{{- define "pipeshub-ai.live.appHpa" -}}
+{{- lookup "autoscaling/v2" "HorizontalPodAutoscaler" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
 {{- end -}}
 
 {{/*
@@ -804,6 +878,29 @@ values file, or a preset that now defaults to Redis).
 {{- if .Release.IsUpgrade -}}
 {{- include "pipeshub-ai.brokerSwitchCheck" (dict "statefulSet" (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) "type" (include "pipeshub-ai.brokerType" .)) -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+"true" when an earlier version of this chart created the app HorizontalPodAutoscaler for this release (it exists, and
+Helm's ownership annotations name this release), which an upgrade deletes now this chart renders none.
+*/}}
+{{- define "pipeshub-ai.appHpaFromRelease" -}}
+{{- if .Release.IsUpgrade -}}
+{{- $hpa := include "pipeshub-ai.live.appHpa" . | fromJson -}}
+{{- if and $hpa (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $hpa) .Release.Name) (eq (dig "metadata" "annotations" "meta.helm.sh/release-namespace" "" $hpa) .Release.Namespace) -}}
+true
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The pod count the Deployment renders when replicaRange hands the count to a controller you run (not one this chart
+ships): the count the Deployment has now, so the upgrade does not reset what that controller chose, else replicaCount
+(a first install, or a render without cluster access).
+*/}}
+{{- define "pipeshub-ai.appReplicasHeld" -}}
+{{- $live := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+{{- dig "spec" "replicas" .Values.replicaCount $live | int -}}
 {{- end -}}
 
 {{/*
@@ -1219,13 +1316,61 @@ fi
 {{- end -}}
 
 {{/*
-Most app replicas this release can run: replicaCount, or the autoscaler's
-ceiling when autoscaling is on.
+The app Deployment's pod range, as JSON {"min", "max", "set", "chart"}: the range "pipeshub-ai.hooks.replicaRange" returns
+(the build's hook file), else replicaRange.min and .max, else replicaCount for both. set says the range did not come from
+replicaCount, so something outside the Deployment sets the pod count; chart says the range came from the hook, so the
+chart ships that controller. Refuses a range given both ways, half a range,
+a value that is not a whole number of pods, a minimum below one and a minimum above the maximum.
 */}}
+{{- define "pipeshub-ai.replicaRange" -}}
+{{- $from := .Values.replicaRange | default dict -}}
+{{- $chart := include "pipeshub-ai.hooks.replicaRange" . | fromJson -}}
+{{- if hasKey $chart "Error" -}}
+{{- fail (printf "pipeshub-ai.hooks.replicaRange must return JSON {\"min\": n, \"max\": n}, or {} for none: %s" $chart.Error) -}}
+{{- end -}}
+{{- $fromChart := gt (len $chart) 0 -}}
+{{- if $chart -}}
+{{- range list $from.min $from.max -}}
+{{- if and (not (kindIs "invalid" .)) (ne (toString .) "") -}}
+{{- fail (printf "replicaRange is set (%v to %v), but this chart already sets the app's pod range (%v to %v): leave replicaRange empty." $from.min $from.max $chart.min $chart.max) -}}
+{{- end -}}
+{{- end -}}
+{{- $from = $chart -}}
+{{- end -}}
+{{- $min := "" -}}
+{{- $max := "" -}}
+{{- if not (kindIs "invalid" $from.min) -}}{{- $min = toString $from.min | trim -}}{{- end -}}
+{{- if not (kindIs "invalid" $from.max) -}}{{- $max = toString $from.max | trim -}}{{- end -}}
+{{- if and (eq $min "") (eq $max "") -}}
+{{- dict "min" (int .Values.replicaCount) "max" (int .Values.replicaCount) "set" false "chart" false | toJson -}}
+{{- else -}}
+{{- if or (eq $min "") (eq $max "") -}}
+{{- fail (printf "replicaRange.min (%q) and replicaRange.max (%q) are set together: both, or neither for replicaCount pods." $min $max) -}}
+{{- end -}}
+{{- if not (and (regexMatch "^[0-9]+$" $min) (regexMatch "^[0-9]+$" $max)) -}}
+{{- fail (printf "replicaRange.min (%q) and replicaRange.max (%q) must each be a whole number of pods." $min $max) -}}
+{{- end -}}
+{{- if lt (atoi $min) 1 -}}
+{{- fail (printf "replicaRange.min is %s: at least one pod. To stop the app, leave replicaRange empty and set replicaCount=0." $min) -}}
+{{- end -}}
+{{- if gt (atoi $min) (atoi $max) -}}
+{{- fail (printf "replicaRange.min (%s) is above replicaRange.max (%s)." $min $max) -}}
+{{- end -}}
+{{- dict "min" (atoi $min) "max" (atoi $max) "set" true "chart" $fromChart | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}
+{{- define "pipeshub-ai.minReplicas" -}}
+{{- include "pipeshub-ai.replicaRange" . | fromJson | dig "min" 0 | int -}}
+{{- end -}}
+
+{{/* Most app pods this release can run: replicaCount, or replicaRange.max when that is set and larger. */}}
 {{- define "pipeshub-ai.maxReplicas" -}}
+{{- $range := include "pipeshub-ai.replicaRange" . | fromJson -}}
 {{- $replicas := .Values.replicaCount | int -}}
-{{- if .Values.autoscaling.enabled -}}
-{{- $replicas = max $replicas (.Values.autoscaling.maxReplicas | int) -}}
+{{- if $range.set -}}
+{{- $replicas = max $replicas (int $range.max) -}}
 {{- end -}}
 {{- $replicas -}}
 {{- end -}}
@@ -1246,6 +1391,7 @@ securityContext:
 The Kafka SCRAM login (SEC-D-06), for the broker and its init container. Not KAFKA_-prefixed: the cp-kafka image
 writes every KAFKA_ variable into server.properties.
 */}}
+
 {{- define "pipeshub-ai.kafkaLoginEnv" -}}
 - name: PIPESHUB_KAFKA_USERNAME
   valueFrom:

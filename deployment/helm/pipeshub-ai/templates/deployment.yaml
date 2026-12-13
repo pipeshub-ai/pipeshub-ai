@@ -3,6 +3,7 @@
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
 {{- include "pipeshub-ai.validateMessageBroker" . }}
+{{- include "pipeshub-ai.validateRedisBroker" . }}
 {{- include "pipeshub-ai.brokerUpgradeCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -11,8 +12,11 @@ metadata:
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
 spec:
-  {{- if not .Values.autoscaling.enabled }}
+  {{- $range := include "pipeshub-ai.replicaRange" . | fromJson }}
+  {{- if not $range.set }}
   replicas: {{ .Values.replicaCount }}
+  {{- else if not $range.chart }}
+  replicas: {{ include "pipeshub-ai.appReplicasHeld" . }}
   {{- end }}
   strategy:
     type: RollingUpdate
@@ -120,7 +124,7 @@ spec:
             - name: NODE_LOG_FILES
               value: {{ .Values.logging.nodeFiles.enabled | quote }}
             {{- if .Values.metrics.enabled }}
-            # Node serves its event-loop utilization here (/metrics), the autoscaler's per-process signal.
+            # Node serves its event-loop utilization here (/metrics), for a scraper.
             - name: METRICS_PORT
               value: {{ .Values.metrics.node.port | quote }}
             {{- end }}

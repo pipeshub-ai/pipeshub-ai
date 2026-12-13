@@ -1,12 +1,16 @@
-"""A copy of the chart with its cluster reads answered from values, for tests.
+"""A copy of the chart with its cluster reads and build hooks answered from values, for tests.
 
-The upgrade check reads the release's live Kafka StatefulSet with `lookup`, which `helm template` cannot do. The read
-is a named define (pipeshub-ai.live.kafkaStatefulSet), so a test can hand the real templates a chosen answer: this
-module adds a template file that redefines it from `.Values.probe`, and the test renders the whole chart with
-`--is-upgrade`, so the check runs exactly where the chart wires it. The extra file's path sorts last in Helm's load
-order, so its define wins.
+The upgrade checks read the release's live objects with `lookup`, which `helm template` cannot do. Each read is a named
+define (pipeshub-ai.live.*), and a build's hooks are named defines too (pipeshub-ai.hooks.*), so a test can hand the
+real templates a chosen answer: this module adds a template file that redefines them from `.Values.probe`, and the
+test renders the whole chart with `--is-upgrade`, so the checks run exactly where the chart wires them. The extra
+file's path sorts last in Helm's load order, so its defines win.
 
-probe.kafka=true   the release has a Kafka StatefulSet
+probe.kafka=true             the release has a Kafka StatefulSet
+probe.liveReplicas=N         the app Deployment has N replicas
+probe.hpa=true               the release owns an app HorizontalPodAutoscaler (probe.hpaRelease names another release)
+probe.autoscaler=true        this build ships an application autoscaler
+probe.hookMax=N              this build's pod range is 2 to N (hooks.replicaRange)
 """
 
 from __future__ import annotations
@@ -22,9 +26,21 @@ PROBE = r"""
 {{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
 {{- if (.Values.probe).kafka -}}{{- dict "metadata" (dict "name" "ci-pipeshub-ai-kafka") | toJson -}}{{- else -}}{}{{- end -}}
 {{- end -}}
+{{- define "pipeshub-ai.live.appDeployment" -}}
+{{- if (.Values.probe).liveReplicas -}}{{- dict "spec" (dict "replicas" (.Values.probe.liveReplicas | int)) | toJson -}}{{- else -}}{}{{- end -}}
+{{- end -}}
+{{- define "pipeshub-ai.live.appHpa" -}}
+{{- if (.Values.probe).hpa -}}
+{{- dict "metadata" (dict "annotations" (dict "meta.helm.sh/release-name" (.Values.probe.hpaRelease | default .Release.Name) "meta.helm.sh/release-namespace" .Release.Namespace)) | toJson -}}
+{{- else -}}{}{{- end -}}
+{{- end -}}
+{{- define "pipeshub-ai.hooks.appAutoscaling" -}}{{- if (.Values.probe).autoscaler -}}true{{- end -}}{{- end -}}
+{{- define "pipeshub-ai.hooks.replicaRange" -}}
+{{- if (.Values.probe).hookMax -}}{{- dict "min" 2 "max" (.Values.probe.hookMax | int) | toJson -}}{{- else -}}{}{{- end -}}
+{{- end -}}
 """
 
-# Bitnami's MongoDB subchart refuses an upgrade render without this.
+# Bitnami's MongoDB subchart refuses an upgrade render without these.
 UPGRADE_SECRETS = [*SECRETS, "--set", "mongodb.auth.replicaSetKey=ci-key"]
 
 
@@ -33,6 +49,10 @@ class probe_chart:
         self._dir = tempfile.TemporaryDirectory()
         chart = Path(self._dir.name) / "pipeshub-ai"
         shutil.copytree(CHART, chart, symlinks=True)
+        # The hooks below stand in for whatever the build ships; its own subdirectory of templates would contradict them.
+        for sub in (chart / "templates").iterdir():
+            if sub.is_dir():
+                shutil.rmtree(sub)
         (chart / "templates" / "_a.tpl").write_text(PROBE, encoding="utf-8")
         return chart
 

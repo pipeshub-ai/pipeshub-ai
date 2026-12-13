@@ -77,21 +77,21 @@ VARIANTS=(
   "broker-netpol|--set config.sandboxMode=broker --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set networkPolicy.enabled=true"
   "broker-etcd|--set hardened=true --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set etcd.enabled=true --set config.kvStoreType=etcd"
   "netpol-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set networkPolicy.enabled=false"
-  "hpa-event-loop|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set monitoring.serviceMonitor.enabled=true --set autoscaling.eventLoopUtilization.enabled=true"
   "harness-metrics|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set metrics.harness.enabled=true --set metrics.harness.remoteWrite.url=http://prometheus.monitoring:9090/api/v1/write --set metrics.harness.remoteWrite.peers[0].namespaceSelector.matchLabels.kubernetes\\.io/metadata\\.name=monitoring --set metrics.harness.remoteWrite.bearerTokenSecret.name=prom-rw --set metrics.harness.remoteWrite.bearerTokenSecret.key=token"
   "legacy-docker-dind|--set hardened=true --set config.sandboxMode=docker --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
-  "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2 --set autoscaling.enabled=false"
-  "external-daemon-max-total|${EXTERNAL[*]} --set replicaCount=2 --set autoscaling.enabled=false --set sandbox.capacity.maxTotal=10"
-  "external-daemon-max-total-0|${EXTERNAL[*]} --set replicaCount=2 --set autoscaling.enabled=false --set sandbox.capacity.maxTotal=0"
+  "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
+  "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2"
+  "external-daemon-max-total|${EXTERNAL[*]} --set replicaCount=2 --set sandbox.capacity.maxTotal=10"
+  "external-daemon-max-total-0|${EXTERNAL[*]} --set replicaCount=2 --set sandbox.capacity.maxTotal=0"
   "dind-max-total-0|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set-string sandbox.capacity.maxTotal=0 --set sandbox.proxy.reapUnlabeled=true"
   "dind-capacity-zeros|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.capacity.slotWaitSeconds=0 --set sandbox.capacity.maxPerOrg=0"
-  "external-daemon-max-total-float|${EXTERNAL[*]} --set replicaCount=2 --set autoscaling.enabled=false --set-string sandbox.capacity.maxTotal=4.0"
-  "external-daemon-1-pod|${EXTERNAL[*]} --set replicaCount=1 --set autoscaling.enabled=false"
-  "external-daemon-autoscaled|${EXTERNAL[*]} --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=3"
+  "external-daemon-max-total-float|${EXTERNAL[*]} --set replicaCount=2 --set-string sandbox.capacity.maxTotal=4.0"
+  "external-daemon-1-pod|${EXTERNAL[*]} --set replicaCount=1"
+  "external-daemon-range|${EXTERNAL[*]} --set replicaCount=1 --set-string replicaRange.min=1 --set-string replicaRange.max=3"
   "eks|-f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-hardened|--set hardened=true -f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az|--set hardened=true -f values-eks.yaml -f values-eks-single-az.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set-string nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string mongodb.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string redis.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string qdrant.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string neo4j.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
@@ -206,11 +206,15 @@ if [[ -f "$OUT/local-postgres-exporter.yaml" ]]; then
   expect local-postgres-exporter 'kind: Service' present 'port: 9187'
 fi
 if [[ -f "$OUT/cloud.yaml" ]]; then
+  # The cloud preset runs Redis Streams, so no ZooKeeper; with Kafka it runs the three-node ensemble below.
+  expect cloud 'ZOOKEEPER_SERVERS' absent
+fi
+if [[ -f "$OUT/cloud-kafka.yaml" ]]; then
   # shellcheck disable=SC2016 # the literal template text, not an expansion
-  expect cloud 'export ZOOKEEPER_SERVERS="$servers"' present
-  expect cloud 'for i in {0..2}; do' present
-  expect cloud 'publishNotReadyAddresses: true' present 'name: ci-pipeshub-ai-zookeeper-headless'
-  expect cloud 'ZOO_SERVERS' absent
+  expect cloud-kafka 'export ZOOKEEPER_SERVERS="$servers"' present
+  expect cloud-kafka 'for i in {0..2}; do' present
+  expect cloud-kafka 'publishNotReadyAddresses: true' present 'name: ci-pipeshub-ai-zookeeper-headless'
+  expect cloud-kafka 'ZOO_SERVERS' absent
   expect local-neo4j 'ZOOKEEPER_SERVERS' absent
 fi
 if [[ -f "$OUT/local-kafka.yaml" ]]; then
@@ -588,7 +592,7 @@ expect_env external-daemon-max-total-float SANDBOX_CAPACITY_DIVISOR missing
 expect_env dind-capacity-zeros SANDBOX_SLOT_WAIT_S '"0"'
 expect_env dind-capacity-zeros SANDBOX_MAX_PER_ORG '"0"'
 expect_env defaults-dind SANDBOX_SLOT_WAIT_S missing
-expect_env external-daemon-autoscaled SANDBOX_CAPACITY_DIVISOR '"3"'
+expect_env external-daemon-range SANDBOX_CAPACITY_DIVISOR '"3"'
 
 # Live limit: on the dind sidecar the app reads the sidecar's own cgroup,
 # exported by a loop in the dind container and served by docker-proxy; never
@@ -742,7 +746,7 @@ REFUSED=(
   "live limit memHigh above the default memHard|memHigh must be below memHard|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.96"
   "live limit memHard below the default memHigh|memHigh must be below memHard|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHard=0.9"
   "live limit memHard just under 0.01 above memHigh|memHigh must be below memHard|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.70 --set sandbox.dind.liveLimit.memHard=0.70995"
-  "fractional sandbox maxTotal|must be a whole number of sandboxes|${EXTERNAL[*]} --set replicaCount=2 --set autoscaling.enabled=false --set-string sandbox.capacity.maxTotal=4.5"
+  "fractional sandbox maxTotal|must be a whole number of sandboxes|${EXTERNAL[*]} --set replicaCount=2 --set-string sandbox.capacity.maxTotal=4.5"
   "live limit memHard closer than 0.01 to memHigh|memHigh must be below memHard|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.9 --set sandbox.dind.liveLimit.memHard=0.905"
   "live limit export interval out of range|exportIntervalSeconds must be 2..15|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.exportIntervalSeconds=1"
   "live limit export interval past the proxy's staleness|exportIntervalSeconds must be 2..15|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.exportIntervalSeconds=16"
@@ -775,23 +779,22 @@ REFUSED=(
   "parsing name colliding with the app name|equals the main application's name|${LOCAL[*]} --set parsing.enabled=true --set nameOverride=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-parsing"
   "parsing object names colliding with the app names|equals the main application's name|${LOCAL[*]} --set parsing.enabled=true --set nameOverride=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-parsing"
   "parsing object names colliding, shorter override|equals the main application's name|${LOCAL[*]} --set parsing.enabled=true --set nameOverride=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-parsing"
-  "external daemon shared by more pods than the capacity split allows|splits its capacity at most 64 ways|${EXTERNAL[*]} --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=65"
+  "external daemon shared by more pods than the capacity split allows|splits its capacity at most 64 ways|${EXTERNAL[*]} --set replicaCount=1 --set-string replicaRange.min=1 --set-string replicaRange.max=65"
   "run-time cap set through extraEnv|Set config.sandboxMaxRunTimeoutS instead|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set extraEnv[0].name=SANDBOX_MAX_RUN_TIMEOUT_S --set-string extraEnv[0].value=900"
   "local sandbox with a string false flag|refuses it unless config.sandboxAllowLocal=true|${LOCAL[*]} --set-string config.sandboxAllowLocal=false"
   "harness metrics with nowhere to write|needs metrics.harness.remoteWrite.url|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set metrics.harness.enabled=true"
-  "event-loop autoscaling without metrics|needs metrics.enabled|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set autoscaling.eventLoopUtilization.enabled=true --set metrics.enabled=false"
   "negative neo4j memory limit|neo4j.resources.limits.memory \"-8Gi\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=-8Gi"
   "neo4j memory limit with two suffixes|neo4j.resources.limits.memory \"8e3Gi\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8e3Gi"
   "neo4j memory limit that is not a quantity|neo4j.resources.limits.memory \"lots\" is not a memory quantity|${LOCAL[*]} --set-string neo4j.resources.limits.memory=lots"
   "neo4j starting heap with a lowercase exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3e9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3e9"
   "neo4j starting heap with a plus-signed exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3E+9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E+9"
   "neo4j starting heap above Long.MAX_VALUE bytes|neo4j.env.NEO4J_server_memory_heap_initial__size \"1E19\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1E19"
-  "app budget that blocks every drain at one replica|would allow no voluntary disruption|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
-  "app budget refusal names the reuse-values fix|--set podDisruptionBudget.minAvailable=null|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
-  "app budget at the autoscaling floor|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set podDisruptionBudget.minAvailable=2"
+  "app budget that blocks every drain at one replica|would allow no voluntary disruption|--set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget refusal names the reuse-values fix|--set podDisruptionBudget.minAvailable=null|--set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget at the replica range floor|would allow no voluntary disruption|--set-string replicaRange.min=2 --set-string replicaRange.max=6 --set podDisruptionBudget.minAvailable=2"
   "app budget of zero unavailable|would allow no voluntary disruption|--set podDisruptionBudget.maxUnavailable=0"
   "app budget of zero percent unavailable|would allow no voluntary disruption|--set-string podDisruptionBudget.maxUnavailable=0%"
-  "app budget percentage that rounds up to every pod|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set-string podDisruptionBudget.minAvailable=51%"
+  "app budget percentage that rounds up to every pod|would allow no voluntary disruption|--set-string replicaRange.min=2 --set-string replicaRange.max=6 --set-string podDisruptionBudget.minAvailable=51%"
   "app budget that is a string number|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=1"
   "app budget over a hundred percent|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=101%"
   "parsing budget of zero unavailable|parsing.podDisruptionBudget.maxUnavailable=0 would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set parsing.podDisruptionBudget.maxUnavailable=0"
@@ -865,11 +868,11 @@ DIND=(--set sandbox.dind.enabled=true)
 EVICT="requests differ from its limits"
 check_notes "dind defaults" lacks "$EVICT" "${DIND[@]}"
 # The one-replica note speaks of the replica minimum and of keeping a replica up under the budget.
-check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
-check_notes "single replica advice" has "leaves at least one of them up" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
-check_notes "replica floor of one" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=true --set autoscaling.minReplicas=1
-check_notes "two replicas" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=2
-check_notes "budget off" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.enabled=false
+check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set replicaCount=1
+check_notes "single replica advice" has "leaves at least one of them up" "${DIND[@]}" --set replicaCount=1
+check_notes "replica floor of one" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set replicaCount=3 --set-string replicaRange.min=1 --set-string replicaRange.max=6
+check_notes "two replicas" lacks "single replica" "${DIND[@]}" --set replicaCount=2
+check_notes "budget off" lacks "single replica" "${DIND[@]}" --set replicaCount=1 --set podDisruptionBudget.enabled=false
 check_notes "dind requests 2000m / limits 2" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=2000m
 check_notes "dind requests 4096Mi / limits 4Gi" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.memory=4096Mi
 check_notes "dind requests 1.5 / limits 1500m" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=1.5 --set-string sandbox.dind.resources.limits.cpu=1500m
@@ -879,9 +882,9 @@ check_notes "dind no requests" has "$EVICT" "${DIND[@]}" --set sandbox.dind.reso
 check_notes "dind sized" has "the smallest of" "${DIND[@]}"
 check_notes "dind maxTotal 5" has "Each pod runs at most 5 code sandboxes" "${DIND[@]}" --set sandbox.capacity.maxTotal=5
 check_notes "dind maxTotal 0" has "the smallest of" "${DIND[@]}" --set sandbox.capacity.maxTotal=0
-check_notes "external 2 pods" has "each pod uses 1/2 of its capacity" "${EXTERNAL[@]}" --set replicaCount=2 --set autoscaling.enabled=false
-check_notes "external 2 pods maxTotal 0" has "each pod uses 1/2 of its capacity" "${EXTERNAL[@]}" --set replicaCount=2 --set autoscaling.enabled=false --set-string sandbox.capacity.maxTotal=0
-check_notes "external 2 pods maxTotal 4" lacks "each pod uses 1/2" "${EXTERNAL[@]}" --set replicaCount=2 --set autoscaling.enabled=false --set sandbox.capacity.maxTotal=4
+check_notes "external 2 pods" has "each pod uses 1/2 of its capacity" "${EXTERNAL[@]}" --set replicaCount=2
+check_notes "external 2 pods maxTotal 0" has "each pod uses 1/2 of its capacity" "${EXTERNAL[@]}" --set replicaCount=2 --set-string sandbox.capacity.maxTotal=0
+check_notes "external 2 pods maxTotal 4" lacks "each pod uses 1/2" "${EXTERNAL[@]}" --set replicaCount=2 --set sandbox.capacity.maxTotal=4
 check_notes "external run cap" has "SANDBOX_MAX_RUN_TIMEOUT_S=900" "${EXTERNAL[@]}" --set config.sandboxMaxRunTimeoutS=900
 
 # The eksctl config: it parses, and the parsing node group carries the taint and label and
@@ -916,23 +919,32 @@ for e in errors:
 sys.exit(1 if errors else 0)
 PY
 
-# The EKS preset's most app pods fit the app node group as created: each pod's
+# No variant renders a HorizontalPodAutoscaler: the app runs replicaCount pods, or leaves the count to a controller
+# outside the chart when replicaRange is set.
+if hpas="$(grep -l -E '^kind: HorizontalPodAutoscaler' "$OUT"/*.yaml 2>/dev/null)"; then
+  echo "!! a variant renders a HorizontalPodAutoscaler: ${hpas//$'\n'/ }"
+  failed=1
+else
+  echo "ok no variant renders a HorizontalPodAutoscaler"
+fi
+
+# The EKS preset's app pods fit the app node group as created: each pod's
 # summed CPU requests against an m7i.2xlarge's CPU left after kubelet reserve and
 # daemonsets (about 7.5 of 8).
-if [[ -f "$OUT/eks.yaml" ]] && python3 - "$OUT/eks.yaml" "$AWS_DIR/cluster.yaml" <<'PY'; then echo "ok eks: max app pods fit the app node group"; else failed=1; fi
+if [[ -f "$OUT/eks.yaml" ]] && python3 - "$OUT/eks.yaml" "$AWS_DIR/cluster.yaml" <<'PY'; then echo "ok eks: the app pods fit the app node group"; else failed=1; fi
 import sys, yaml
 def cpu(v):
     v = str(v)
     return float(v[:-1]) / 1000 if v.endswith("m") else float(v)
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-pod = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")["spec"]["template"]["spec"]
+deployment = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+pod = deployment["spec"]["template"]["spec"]
 per_pod = sum(cpu((c.get("resources") or {}).get("requests", {}).get("cpu", 0)) for c in pod["containers"])
-hpa = next(d for d in docs if d["kind"] == "HorizontalPodAutoscaler" and d["metadata"]["name"] == "ci-pipeshub-ai")
 app = next(g for g in yaml.safe_load(open(sys.argv[2]))["managedNodeGroups"] if g["name"] == "app")
 assert app["instanceType"] == "m7i.2xlarge", app["instanceType"]
 fit = int(7.5 // per_pod) * app["desiredCapacity"]
-if hpa["spec"]["maxReplicas"] > fit:
-    print(f"!! eks: maxReplicas {hpa['spec']['maxReplicas']} but {app['desiredCapacity']} app nodes hold {fit} pods of {per_pod:g} CPU")
+if deployment["spec"]["replicas"] > fit:
+    print(f"!! eks: {deployment['spec']['replicas']} app pods but {app['desiredCapacity']} app nodes hold {fit} pods of {per_pod:g} CPU")
     sys.exit(1)
 PY
 
