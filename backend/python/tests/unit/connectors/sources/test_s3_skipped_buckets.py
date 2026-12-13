@@ -517,12 +517,23 @@ class TestErrorTextIsNeverLogged:
         assert_text_free(caplog.records, SECRET, "internal.example")
 
 
-def test_a_huge_dotted_text_is_scrubbed_quickly() -> None:
-    import time
+def test_a_huge_dotted_text_is_scanned_only_up_to_the_scan_limit(monkeypatch) -> None:
+    """The host pattern costs more than linear time on "a.a.a." text, so no pattern sees more than the scan limit."""
+    from app.connectors.sources.s3 import base_connector
 
-    start = time.perf_counter()
-    shown = _scrubbed("InvalidArgument: " + "a." * 20000 + "!")
-    assert time.perf_counter() - start < 0.2
+    scanned: list[int] = []
+
+    class Spy:
+        def __init__(self, pattern) -> None:
+            self.pattern = pattern
+
+        def sub(self, replacement: str, text: str) -> str:
+            scanned.append(len(text))
+            return self.pattern.sub(replacement, text)
+
+    monkeypatch.setattr(base_connector, "_SCRUB", [Spy(p) for p in base_connector._SCRUB])
+    shown = _scrubbed("InvalidArgument: " + "a." * 20000 + "! " + "b " * 10)
+    assert scanned and max(scanned) <= base_connector._SCAN_LIMIT
     assert len(shown) <= 205
 
 
