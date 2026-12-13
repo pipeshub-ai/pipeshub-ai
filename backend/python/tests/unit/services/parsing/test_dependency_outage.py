@@ -226,6 +226,6 @@ async def test_a_refusal_after_an_earlier_delivered_answer_is_counted_through_it
         ServiceUnavailableError("refused", delivered=False, service_name="ParsingService"),
     ):
         client = _client()
-        with patch.object(client, "_post_multipart", new=AsyncMock(side_effect=refusal)), pytest.raises(Exception) as raised:  # noqa: PT011
+        with patch.object(client, "_post_multipart", new=AsyncMock(side_effect=refusal)), pytest.raises(Exception) as raised:
             await client._parse_once(b"d", "a.csv", "text/csv", "csv", None, None, **kwargs)
         assert (dependency_unavailable_wait(raised.value) is None) is earlier, type(refusal).__name__
