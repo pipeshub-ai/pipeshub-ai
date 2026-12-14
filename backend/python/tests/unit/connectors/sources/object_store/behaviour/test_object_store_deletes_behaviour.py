@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 import pytest
 from object_store_behaviour_fakes import (
     BUCKET,
-    CONNECTOR_ID,
     FakeCheckpointStore,
     FakeConfigService,
     FakeObjectStore,
@@ -409,12 +408,12 @@ class TestBucketDeletedAtTheSource:
     @pytest.mark.parametrize("kind", ["s3", "minio"])
     @pytest.mark.parametrize("other", [None, "refused"])
     async def test_a_deleted_bucket_that_was_the_only_one_still_leaves_after_full_syncs(
-        self, connector, store, db, checkpoints, other,
+        self, connector, store, db, checkpoints, other, monkeypatch,
     ) -> None:
         # A full sync's prep deletes the sync points, the first NoSuchBucket with them. A failure that keeps
         # owing full syncs would clear it on every run, and the second answer in a row would never come.
         # With "refused", no bucket syncs either: the other one is refused every time.
-        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(CONNECTOR_ID)
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
         store.put("a.txt")
         if other:
             connector.bucket_name = None
@@ -493,9 +492,30 @@ class TestBucketDeletedAtTheSource:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["s3", "minio"])
-    async def test_a_full_sync_whose_bucket_removal_fails_unlinks_nothing(self, connector, store, db) -> None:
+    async def test_a_removed_bucket_still_named_in_the_settings_is_missing_not_a_failed_removal(
+        self, connector, store, db,
+    ) -> None:
+        store.put("a.txt")
+        await connector.run_sync()
+        del connector.data_source.stores[BUCKET]
+        await sync_fails(connector.run_sync)  # the first NoSuchBucket
+        await connector.run_sync()  # the second: removed
+        assert BUCKET not in db.record_groups
+        connector.notify = AsyncMock()
+
+        await sync_fails(connector.run_sync)  # still in the settings, nothing left to remove
+
+        messages = [c.kwargs["message"] for c in connector.notify.await_args_list]
+        assert any(f"{BUCKET} (NoSuchBucket)" in m for m in messages)
+        assert not any("RemovalFailed" in m or "records and group are removed" in m for m in messages)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["s3", "minio"])
+    async def test_a_full_sync_whose_bucket_removal_fails_unlinks_nothing(
+        self, connector, store, db, monkeypatch,
+    ) -> None:
         # The other bucket writes records, so only a partial read keeps the runner from stripping what is left.
-        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(CONNECTOR_ID)
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
         connector.bucket_name = None
         connector.data_source.add_bucket("bucket-2").put("b.txt")
         store.put("a.txt")

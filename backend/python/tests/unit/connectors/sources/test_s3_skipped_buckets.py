@@ -309,6 +309,24 @@ class TestRound3:
         assert logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped").bucket == "a"
 
 
+class TestAnObjectGoneBeforeItsRead:
+    @pytest.mark.asyncio
+    async def test_a_bare_404_for_the_sample_object_does_not_call_the_bucket_missing(self, s3_connector) -> None:  # noqa: F811
+        _select(s3_connector, ["a", "b"])
+        s3_connector.data_source = _source()
+        s3_connector.data_source.list_objects_v2 = AsyncMock(
+            return_value=_make_response(True, data={"Contents": [{"Key": "x.txt"}]})
+        )
+        s3_connector.data_source.head_object = AsyncMock(
+            side_effect=lambda Bucket, Key: _make_response(False, error="", status_code=404)
+            if Bucket == "b" else _make_response(True, data={})
+        )
+        s3_connector.notify = AsyncMock()
+        assert await s3_connector.test_connection_and_access() is True
+        message = s3_connector.notify.await_args.kwargs["message"]
+        assert "b (NoSuchKey)" in message and "Check the name" not in message
+
+
 class TestConnectionAdvice:
     """A store client's own advice for a connection it could not open has no HTTP status and no store code."""
 
@@ -326,6 +344,12 @@ class TestConnectionAdvice:
                     SSLError(endpoint_url="https://x.r2.cloudflarestorage.com", error="SSLV3_ALERT_HANDSHAKE_FAILURE")
                 ),
                 "check the Account ID",
+            ),
+            (
+                lambda: r2_ssl_error_text(
+                    SSLError(endpoint_url="https://x.r2.cloudflarestorage.com", error="CERTIFICATE_VERIFY_FAILED")
+                ),
+                "could not open a secure connection",
             ),
         ],
     )
@@ -417,6 +441,38 @@ class TestADeniedFolderNextToAReadableOne:
         assert "a/closed/ (AccessDenied)" in kw["message"] and "arn:aws" not in kw["message"]
         line = logged_line(caplog.records, logging.WARNING, "connector.bucket_skipped")
         assert (line.bucket, line.reason, line.error_code) == ("a/closed/", "access_denied", "AccessDenied")
+
+    @pytest.mark.asyncio
+    async def test_a_refused_folder_names_the_bucket_whatever_the_folder_order(self, s3_connector, caplog) -> None:  # noqa: F811
+        source = self._source({"zeta/"})
+        plain = source.list_objects_v2.side_effect
+
+        async def listing(Bucket, Prefix=None, **kwargs) -> MagicMock:
+            if Prefix == "alpha/":
+                return _make_response(False, error="SlowDown: reduce your request rate", status_code=503)
+            return await plain(Bucket, Prefix=Prefix, **kwargs)
+
+        source.list_objects_v2 = AsyncMock(side_effect=listing)
+        _prepare_run(s3_connector, source, ["a"])
+        _two_folders(s3_connector, folders=("alpha/", "zeta/"))  # the throttled folder comes first
+        with pytest.raises(RuntimeError, match=r"a \(AccessDenied\)"):
+            await self._run(s3_connector, ["a"], caplog)
+        assert s3_connector._unreadable_buckets == {"a": "AccessDenied"}
+
+    @pytest.mark.asyncio
+    async def test_a_bucket_that_failed_later_is_not_said_to_have_synced_its_other_folders(
+        self, s3_connector, caplog,  # noqa: F811
+    ) -> None:
+        _prepare_run(s3_connector, self._source({"closed/"}), ["a"])
+        _two_folders(s3_connector)
+        s3_connector.notify = AsyncMock()
+        s3_connector._folder_problems = {"a/closed/": ("access_denied", "AccessDenied")}
+        s3_connector._failed_buckets = {"a": "KeyError"}
+        with pytest.raises(RuntimeError, match="sync failed"):
+            await s3_connector._report_bucket_problems(["a"], chosen=True)
+        messages = [c.kwargs["message"] for c in s3_connector.notify.await_args_list]
+        assert any("a (KeyError)" in m for m in messages)
+        assert not any("the rest of their bucket synced" in m for m in messages)
 
     @pytest.mark.asyncio
     async def test_every_folder_denied_fails_the_run_as_a_bucket(self, s3_connector, caplog) -> None:  # noqa: F811

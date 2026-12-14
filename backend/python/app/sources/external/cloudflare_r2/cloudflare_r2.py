@@ -27,7 +27,7 @@ def _ssl_error_text(e: SSLError) -> str:
             "TlsHandshakeRefused: Cloudflare refused the secure connection, "
             "as it does for an account ID it does not know; check the Account ID on the R2 overview page"
         )
-    return "Could not open a secure connection to Cloudflare R2"
+    return "TlsConnectionFailed: could not open a secure connection to Cloudflare R2"
 
 
 def _client_error_text(e: ClientError) -> str:

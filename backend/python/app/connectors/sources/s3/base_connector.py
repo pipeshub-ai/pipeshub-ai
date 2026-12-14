@@ -283,18 +283,22 @@ _STATUS_CODES = {403: "AccessDenied", 404: "NoSuchBucket"}
 _NOT_FOUND_CODES = {"NoSuchBucket", "NotFound"}
 
 
-def _response_code(response: object) -> str:
+# A bare 404 to a request for one object means that object, not its bucket.
+_OBJECT_STATUS_CODES = {**_STATUS_CODES, 404: "NoSuchKey"}
+
+
+def _response_code(response: object, statuses: dict[int, str] = _STATUS_CODES) -> str:
     """The error code of a failed response: the code the store named, else the one its HTTP status means."""
     code = _error_code(getattr(response, "error", None))
     if code != "Error":
         return code
-    return _STATUS_CODES.get(getattr(response, "status_code", None), "Error")
+    return statuses.get(getattr(response, "status_code", None), "Error")
 
 
 _CREDENTIAL_CODES = {"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidArgument", "InvalidClientTokenId"}
 # 403s that a bucket policy does not fix: the store's own sentence (scrubbed) says what to fix.
 # A store client's own fixed advice for a connection it could not open (no HTTP status, no store code).
-_CONNECTION_ADVICE_CODES = {"HttpsNotServed", "TlsHandshakeRefused"}
+_CONNECTION_ADVICE_CODES = {"HttpsNotServed", "TlsHandshakeRefused", "TlsConnectionFailed"}
 _SHOWN_TEXT_CODES = _CREDENTIAL_CODES | {"RequestTimeTooSkewed", "ExpiredToken"} | _CONNECTION_ADVICE_CODES
 # The only refusal a policy grant fixes; _response_code gives it to a 403 that names no code.
 _ACCESS_DENIED = "AccessDenied"
@@ -679,8 +683,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 message=f"Could not list {len(self._unlisted_buckets)} bucket(s), skipped: "
                 f"{names(self._unlisted_buckets)}. Their files are kept and the next sync retries them."
                 + (
-                    " A bucket the store still reports as missing (NoSuchBucket) on the next sync is treated as "
-                    "deleted: its records and group are removed."
+                    " A bucket the store keeps reporting as missing (NoSuchBucket) on a following sync is treated "
+                    "as deleted: its records and group are removed."
                     if self._removal_pending & self._unlisted_buckets.keys() else ""
                 ),
             )
@@ -692,13 +696,17 @@ class S3CompatibleBaseConnector(BaseConnector):
                 message=f"{len(self._failed_buckets)} bucket(s) failed to sync and were skipped: "
                 f"{names(self._failed_buckets)}. Their files are kept and the next sync retries them.",
             )
-        if self._folder_problems:
+        # A bucket that failed after its folders were sorted is in the failed notice; "the rest synced" is not true of it.
+        folder_problems = {
+            f: problem for f, problem in self._folder_problems.items() if f.split("/", 1)[0] not in self._failed_buckets
+        }
+        if folder_problems:
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 severity=NotificationSeverity.WARNING,
                 title=self._notification_title("Some folders could not be read"),
                 message="These folders were skipped, the rest of their bucket synced: "
-                f"{names({f: code for f, (_, code) in self._folder_problems.items()})}. "
+                f"{names({f: code for f, (_, code) in folder_problems.items()})}. "
                 "Their files are kept and the next sync retries them.",
             )
         # Records are kept either way. With no bucket synced the run fails; with any bucket synced it ends partial.
@@ -956,6 +964,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                     bucket_name, prefix, scope, recorded, unrecorded
                 )
             except _BucketGone:
+                if not recorded and not await self._unwritten_group_is_stored(bucket_name):
+                    # Already removed: nothing of it is stored. A bucket still named in the settings stays reported as
+                    # missing, without a removal to retry.
+                    self._sort_listing_problems(bucket_name, scope.list_prefixes)
+                    return
                 # Handled: its records and group are removed, so it is not a bucket this run skipped.
                 self._unlisted_buckets.pop(bucket_name, None)
                 for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
@@ -997,7 +1010,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         if not failed:
             return
         if len(failed) == len(prefixes):
-            reason, code = next(iter(failed.values()))
+            # A refusal is named first whatever the folder order: it is the cause a grant fixes.
+            reason, code = min(failed.values(), key=lambda problem: problem[0] != "access_denied")
             target = self._unreadable_buckets if reason == "access_denied" else self._unlisted_buckets
             target.setdefault(bucket_name, code)
             return
@@ -1785,7 +1799,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         async with self._paced():
             head = await self.data_source.head_object(Bucket=bucket_name, Key=contents[0].get("Key"))
         if not head.success:
-            code = _response_code(head)
+            code = _response_code(head, _OBJECT_STATUS_CODES)
             hint = ""
             if code == _ACCESS_DENIED:
                 hint = " The key needs s3:GetObject on the objects."
