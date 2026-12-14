@@ -371,6 +371,16 @@ networkPolicy:
   extraEgress: []
   # Extra egress for every store pod (e.g. Neo4j downloading a plugin at start).
   storeExtraEgress: []
+  # More peers that may open a store's client ports, keyed by store (mongodb,
+  # redis, etcd, kafka, zookeeper, qdrant, neo4j, arango), for a workload of
+  # your own such as a metrics exporter. Strings are rendered as templates, so
+  # a peer can name the release:
+  #   mongodb:
+  #     - podSelector:
+  #         matchLabels:
+  #           app.kubernetes.io/name: mongodb-exporter
+  #           app.kubernetes.io/instance: '{{ .Release.Name }}'
+  storeExtraIngress: {}
   # The sandbox broker pod: the privileged DinD sidecar pulls images through it
   # and legacy open-egress sandboxes leave through it.
   sandboxBroker:

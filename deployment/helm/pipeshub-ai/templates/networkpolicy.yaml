@@ -128,6 +128,15 @@ spec:
         - protocol: TCP
           port: {{ . }}
         {{- end }}
+    {{- with get (default dict $root.Values.networkPolicy.storeExtraIngress) $name }}
+    - from:
+        {{- tpl (toYaml .) $root | nindent 8 }}
+      ports:
+        {{- range $store.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
   egress:
     {{- include "pipeshub-ai.np.dnsEgress" $root | nindent 4 }}
     - to:
