@@ -2744,7 +2744,7 @@ mongo_user_count() {
 # none running it answers unchecked: ensure_mongo_root_user checks at launch. Writes nothing.
 mongo_root_user_state() {
   local volume="${PROJECT_NAME}_mongodb_data" user id image count=""
-  user="$(get_existing_val MONGO_USERNAME admin)"
+  user="$(env_unquoted MONGO_USERNAME admin)"
   if [[ -n "$(get_existing_val MONGO_PASSWORD "")" || -n "${MONGO_URI:-}" ]] || ! volume_exists "$volume"; then
     echo none; return 0
   fi
@@ -3274,13 +3274,9 @@ apply_requested_tag() {
   info "Image tag: ${IMAGE_TAG:-latest} -> ${requested}"
   IMAGE_TAG="$requested"
 
-  # Persist it so a later plain --upgrade, or a direct `docker compose up`,
-  # agrees with what is actually running.
-  if grep -qE '^IMAGE_TAG=' "$ENV_FILE"; then
-    sed -i.bak -E "s|^IMAGE_TAG=.*|IMAGE_TAG=${IMAGE_TAG}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
-  else
-    printf 'IMAGE_TAG=%s\n' "$IMAGE_TAG" >>"$ENV_FILE"
-  fi
+  # Saved with the image source (persist_requested_image_source), once the run can no longer be refused, so a later
+  # plain --upgrade, or a direct `docker compose up`, agrees with what is actually running.
+  _REQUESTED_SOURCE_VARS+=("IMAGE_TAG=$IMAGE_TAG")
 
   # Move the sandbox image to the new tag only when it is the default
   # pipeshubai image tracking IMAGE_TAG. A value pointing anywhere else — an
@@ -3290,9 +3286,10 @@ apply_requested_tag() {
   if [[ "${SANDBOX_DOCKER_IMAGE:-}" == pipeshubai/pipeshub-sandbox:* ]]; then
     SANDBOX_DOCKER_IMAGE="pipeshubai/pipeshub-sandbox:${IMAGE_TAG}"
     if grep -qE '^SANDBOX_DOCKER_IMAGE=' "$ENV_FILE"; then
-      sed -i.bak -E "s|^SANDBOX_DOCKER_IMAGE=.*|SANDBOX_DOCKER_IMAGE=${SANDBOX_DOCKER_IMAGE}|" "$ENV_FILE" && rm -f "${ENV_FILE}.bak"
+      _REQUESTED_SOURCE_VARS+=("SANDBOX_DOCKER_IMAGE=$SANDBOX_DOCKER_IMAGE")
     fi
   fi
+  export_requested_image_source
 }
 
 # --build and PIPESHUB_IMAGE_SOURCE are likewise read only inside the wizard. Without this, `--upgrade --build` sources
@@ -4345,7 +4342,7 @@ if ${SKIP_WIZARD:-false}; then
   if [[ "$_profile" == true ]]; then
     case "$(mongo_root_user_state)" in
       user)
-        mongo_auth_enforced true && die "MongoDB already has a user '$(get_existing_val MONGO_USERNAME admin)' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
+        mongo_auth_enforced true && die "MongoDB already has a user '$(env_unquoted MONGO_USERNAME admin)' but MONGO_PASSWORD in ${ENV_FILE} is empty, and the hardened profile needs it. Nothing was changed. Set that user's password as MONGO_PASSWORD (or PIPESHUB_HARDENED=false) and run ./install.sh --upgrade again."
         warn "MongoDB already has a user but MONGO_PASSWORD in ${ENV_FILE} is empty: STORE_AUTH_CHECK=warn starts it without"
         warn "authentication. Set that user's password as MONGO_PASSWORD to require a login." ;;
       unreadable)

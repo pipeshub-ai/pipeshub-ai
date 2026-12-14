@@ -1885,6 +1885,8 @@ esac
 if [[ "$1" == exec && "$*" == *mongosh* ]]; then
   [[ "$*" == *ping* ]] && exit 0
   [[ -n "${COUNT+set}" ]] || exit 1
+  # Compose strips .env's quotes, so a quoted name (MONGO_USERNAME="admin") is a user no volume holds.
+  [[ "$*" == *'PXH_MONGO_USER="'* ]] && { echo 0; exit 0; }
   echo "$COUNT"; exit 0
 fi
 exit 0
@@ -1892,7 +1894,7 @@ STUB
   chmod +x "$mongobin/docker"
   cp "$work/env.compat" "$work/.env"; sed -i 's/^MONGO_PASSWORD=.*/MONGO_PASSWORD=/' "$work/.env"; cp "$work/.env" "$work/env.nomongo"
   export DOCKER_LOG="$work/docker.log"
-  switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?; }
+  switch() { : >"$DOCKER_LOG"; rc=0; out="$(cd "$work" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade "$@" --print-env-only </dev/null 2>&1)" || rc=$?; }
   launched() { grep -E '(^| )(stop|down|rm|run|up|start)( |$)' "$DOCKER_LOG" | tr '\n' ';'; }
 
   export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=1; switch
@@ -1901,6 +1903,20 @@ STUB
   diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
   check_exact "and no container was stopped or started" "$(launched)" ""
   [[ "$rc" -ne 0 ]] && pass "and it exits non-zero" || fail "and it exits non-zero"
+
+  # A new --version is saved only once the switch goes ahead: refused here, a later plain --upgrade must not pull it.
+  switch --version 9.9.9
+  check "--upgrade --version: a MongoDB user without MONGO_PASSWORD stops the switch" "$rc:$out" "MongoDB already has a user 'admin'"
+  cmp -s "$work/env.nomongo" "$work/.env" && pass "and .env is byte-identical, the new tag unsaved" \
+    || fail "and .env is byte-identical, the new tag unsaved ($(diff "$work/env.nomongo" "$work/.env" | tr '\n' ' '))"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+
+  # A quoted MONGO_USERNAME is the user Compose starts MongoDB with, unquoted: the preflight asks for that user.
+  sed -i 's/^MONGO_USERNAME=.*/MONGO_USERNAME="admin"/' "$work/.env"; cp "$work/.env" "$work/env.quoted"; switch
+  check "a quoted MONGO_USERNAME whose user exists stops the switch" "$rc:$out" "MongoDB already has a user 'admin' but"
+  cmp -s "$work/env.quoted" "$work/.env" && pass "and .env is as it was" || fail "and .env is as it was"
+  check_exact "and no container was stopped or started" "$(launched)" ""
+  cp "$work/env.nomongo" "$work/.env"
 
   # A read that fails is not "a user exists": no password advice (it would keep the root user from ever being added).
   unset COUNT; switch
