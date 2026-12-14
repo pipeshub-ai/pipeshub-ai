@@ -259,6 +259,10 @@ def get_mimetype_for_s3(key: str, *, is_folder: bool = False) -> str:
     if is_folder:
         return MimeTypes.FOLDER.value
 
+    # Python's mimetypes table has no .mdx.
+    if key.lower().endswith(".mdx"):
+        return MimeTypes.MDX.value
+
     mime_type_str, _ = mimetypes.guess_type(key)
     if mime_type_str:
         try:
@@ -1192,6 +1196,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             parent_record_type = RecordType.FILE if parent_external_id else None
             record_name = segment.split("/")[-1] if segment else segment
             web_url = self._generate_web_url(bucket_name, segment + "/")
+            # S3 has no folder dates: the ones the folder was first stored with stay.
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id
+            )
             folder_record = FileRecord(
                 id=str(uuid.uuid4()),
                 record_name=record_name,
@@ -1204,8 +1212,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                 origin=OriginTypes.CONNECTOR.value,
                 connector_name=self.connector_name,
                 connector_id=self.connector_id,
-                source_created_at=timestamp_ms,
-                source_updated_at=timestamp_ms,
+                source_created_at=(stored and stored.source_created_at) or timestamp_ms,
+                source_updated_at=(stored and stored.source_updated_at) or timestamp_ms,
                 weburl=web_url,
                 signed_url=None,
                 hide_weburl=True,
@@ -1314,6 +1322,16 @@ class S3CompatibleBaseConnector(BaseConnector):
 
             extension = get_file_extension(normalized_key) if is_file else None
             mime_type = get_mimetype_for_s3(normalized_key, is_folder=is_folder)
+            # The processor re-indexes on any mime change, so an unchanged .mdx stored as octet-stream stays so.
+            # shortcut: it gets text/mdx when its content changes; fixing it sooner needs a processor rule.
+            if (
+                mime_type == MimeTypes.MDX.value
+                and existing_record
+                and existing_record.mime_type == MimeTypes.BIN.value
+                and existing_record.external_revision_id == composite_revision
+                and existing_record.record_name.lower().endswith(".mdx")
+            ):
+                mime_type = MimeTypes.BIN.value
 
             parent_path = get_parent_path_from_key(normalized_key)
             parent_external_id = (f"{bucket_name}/{parent_path}" if parent_path else None)
