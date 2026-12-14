@@ -154,10 +154,10 @@ describe('GET /api/v1/health/ready', () => {
     });
 
     it('treats only loopback addresses as this host', () => {
-      for (const base of ['http://localhost:1', 'http://127.0.0.1:1', 'http://127.1.2.3:1', 'http://[::1]:1', 'http://LOCALHOST:1']) {
+      for (const base of ['http://localhost:1', 'http://127.0.0.1:1', 'http://127.1.2.3:1', 'http://[::1]:1', 'http://LOCALHOST:1', 'http://localhost.:8000']) {
         expect(onThisHost(base), base).to.equal(true);
       }
-      for (const base of ['http://localhost.example.com:1', 'http://10.0.0.1:1', 'http://pipeshub:8000', 'not a url', '']) {
+      for (const base of ['http://localhost.example.com:1', 'http://localhost..:1', 'http://10.0.0.1:1', 'http://pipeshub:8000', 'not a url', '']) {
         expect(onThisHost(base), base).to.equal(false);
       }
     });

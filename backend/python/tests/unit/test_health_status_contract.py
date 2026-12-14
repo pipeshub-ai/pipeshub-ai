@@ -144,6 +144,8 @@ def _responses(source: str, filename: str, first_line: int) -> list[_Response]:
             key = parent.slice
             if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
                 refuse(parent, f"`{ast.unparse(parent)}` has a key that is not a string literal")
+            if isinstance(parent.ctx, ast.Del) and key.value == "status":
+                refuse(parent, f"`{ast.unparse(parent)}` deletes the status")
             if isinstance(parent.ctx, ast.Store) and key.value == "status":
                 assign = parents[parent]
                 if not isinstance(assign, ast.Assign):
@@ -230,6 +232,11 @@ _WARMING = "    if request.app.state.warming:\n"
             '    content = {"status": "healthy"}\n' + _WARMING + "        tweak(content)\n"
             "    return JSONResponse(status_code=200, content=content)\n",
             id="passed-to-a-call",
+        ),
+        pytest.param(
+            '    content = {"status": "healthy"}\n' + _WARMING + '        del content["status"]\n'
+            "    return JSONResponse(status_code=200, content=content)\n",
+            id="deleted-status",
         ),
         pytest.param(_WARMING + '        return {"status": "warming"}\n', id="bare-dict-return"),
         pytest.param(_WARMING + '        return JSONResponse({"status": "warming"}, 200)\n', id="positional"),
