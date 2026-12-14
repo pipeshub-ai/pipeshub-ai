@@ -22,6 +22,7 @@ EMBEDDING_PID=""
 DOCLING_PID=""
 INDEXING_PID=""
 CONNECTOR_PID=""
+KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
@@ -54,6 +55,32 @@ while IFS= read -r capacity_line; do
     esac
 done <<< "$capacity_facts"
 unset capacity_facts capacity_line capacity_value
+
+# A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
+# the model volume) and a missing one fails with the command that fetches it (app/ai_mode/prefetch.py).
+# Cloud mode keeps download on first use.
+# Only the ends are trimmed, as the app reads it: a value with a space inside names no mode and stays offline.
+ai_mode=${PIPESHUB_AI_MODE:-}
+ai_mode=${ai_mode#"${ai_mode%%[![:space:]]*}"}
+ai_mode=${ai_mode%"${ai_mode##*[![:space:]]}"}
+if [ -n "$ai_mode" ] && [ "$ai_mode" != cloud ]; then
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 OPENVINO_TELEMETRY_OPTOUT=1
+fi
+unset ai_mode
+
+# Knowledge Hub read workers (KH_READ_WORKERS, app/capacity/kh_read.py): blank picks by the container's size, 0 runs none.
+# Decided before Node starts, so Node is pointed at the read service only when there is one; until it answers, Node
+# reads from the connector service. Anything but a plain count runs none.
+KH_READ_PORT=8089
+KH_READ_COUNT=$(cd /app/python 2>/dev/null && timeout 30 python -m app.capacity kh-read-workers 2>/dev/null) || KH_READ_COUNT=0
+case $KH_READ_COUNT in
+    ''|*[!0-9]*) KH_READ_COUNT=0 ;;
+esac
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    export KH_READ_BACKEND="http://localhost:${KH_READ_PORT}"
+else
+    unset KH_READ_BACKEND
+fi
 
 # Startup limits. A service is waited on while it is alive and using CPU, because on a slow machine
 # importing the Python services takes minutes and a fixed window kills them half way through. It is
@@ -230,7 +257,7 @@ start_docling() {
 # The per-service logins stay in this shell but are not inherited: a child gets only its own, as PG_CORE_URL.
 # All processes here share one user, so this limits what a bug in one service can reach; isolating a compromised
 # process from another's login needs separate containers, where each one is given only its own URL.
-export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL
+export -n PG_CORE_QUERY_URL PG_CORE_INDEXING_URL PG_CORE_CONNECTORS_URL PG_CORE_KV_URL PG_CORE_KH_READ_URL
 # A process whose own login is set (PG_CORE_<SERVICE>_URL, e.g. PG_CORE_QUERY_URL) connects with it, as its own role,
 # with PG_<SERVICE>_POOL_MAX as its pool size when set. Chosen by the process, not the role: a process without its own
 # login keeps the shared PG_CORE_URL and role exactly as before. Call it in the subshell that execs the service.
@@ -267,6 +294,23 @@ spawn_connector() {
 start_connector() {
     spawn_connector
     wait_ready "Connector" "$CONNECTOR_PID" "http://localhost:8088/health"
+}
+
+# Started only once the connector is healthy, so it never races the connector's migrations, and never waited on:
+# Node reads from the connector service until it answers. Same login and role as the connector; PG_CORE_KH_READ_URL,
+# when set, is that login through a PgBouncer pool of its own (the pipeshub_kh alias), so syncs and reads cannot
+# starve each other.
+spawn_kh_read() {
+    log "Starting Knowledge Hub read service (${KH_READ_COUNT} workers, port ${KH_READ_PORT})..."
+    cd /app/python
+    (
+        use_own_pg_login connectors
+        if [ -n "${PG_CORE_KH_READ_URL:-}" ]; then export PG_CORE_URL="$PG_CORE_KH_READ_URL" PGVECTOR_DSN="$PG_CORE_KH_READ_URL"; fi
+        PIPESHUB_SERVICE=kh_read KH_READ_WORKERS=$KH_READ_COUNT PG_POOL_MAX=${PG_KH_READ_POOL_MAX:-6} \
+            exec python -m app.kh_read_main
+    ) &
+    KH_READ_PID=$!
+    log "Knowledge Hub read service started with PID: $KH_READ_PID"
 }
 
 start_query() {
@@ -323,6 +367,15 @@ start_model_gateway() {
 spawn_parsing() {
     log "Starting Parsing service (port ${PARSING_PORT})..."
     cd /app/python
+    # The stop delay (not ready first, serve on, then stop) is for the parsing role, where Docling stays up until the
+    # parsing process has exited. In the full application one stop signal stops every service together, so a delay would
+    # only keep parsing up while Docling and the rest are gone: it is held at 0 there.
+    local drain_delay="${PARSING_DRAIN_DELAY_SECONDS:-0}"
+    if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ "$drain_delay" != "0" ]; then
+        log "PARSING_DRAIN_DELAY_SECONDS=${drain_delay} is ignored outside PIPESHUB_ROLE=parsing (every service stops together)"
+        drain_delay=0
+    fi
+    export PARSING_DRAIN_DELAY_SECONDS="$drain_delay"
     (use_own_pg_login kv; PIPESHUB_SERVICE=parsing PARSING_SERVICE_PORT=${PARSING_PORT} exec python -m app.parsing_main) &
     PARSING_PID=$!
     log "Parsing service started with PID: $PARSING_PID"
@@ -409,7 +462,7 @@ cleanup() {
     DRAIN_DEADLINE=$((SECONDS + $(drain_wait_s)))
     # Indexing writes through Node and reads record content from the connector
     # while it drains, so it stops before both.
-    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID" "$INDEXING_PID"
+    stop_and_wait "$AGENT_HARNESS_WORKER_PID" "$QUERY_PID" "$INDEXING_PID" "$KH_READ_PID"
     stop_and_wait "$CONNECTOR_PID"
 
     [ -n "$NODEJS_PID" ] && kill "$NODEJS_PID" 2>/dev/null || true
@@ -571,6 +624,9 @@ if [ "${USE_PARSING_SERVICE:-false}" = "true" ] && [ "$RUN_LOCAL_PARSING" != "tr
 fi
 
 start_indexing
+if [ "$KH_READ_COUNT" -gt 0 ]; then
+    spawn_kh_read
+fi
 
 
 log "All services started. Beginning monitoring cycle (checking every ${CHECK_INTERVAL}s)..."
@@ -609,6 +665,10 @@ while true; do
     
     if ! check_process "$QUERY_PID" "Query"; then
         start_query
+    fi
+
+    if [ "$KH_READ_COUNT" -gt 0 ] && ! check_process "$KH_READ_PID" "Knowledge Hub read service"; then
+        spawn_kh_read
     fi
 
     if harness_worker_enabled && ! check_process "$AGENT_HARNESS_WORKER_PID" "Agent harness worker"; then

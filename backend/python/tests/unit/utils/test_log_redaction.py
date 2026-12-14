@@ -7,6 +7,7 @@ import json
 import logging
 import logging.config
 import os
+import re
 import subprocess
 import sys
 import time
@@ -835,8 +836,9 @@ def test_every_service_installs_redaction_at_startup() -> None:
     """uvicorn replaces its handlers after app.utils.logger is imported, so
     each service's lifespan must install redaction again."""
     app_dir = Path(__file__).resolve().parents[3] / "app"
-    mains = sorted(p for p in app_dir.glob("*_main.py") if "uvicorn.run" in p.read_text())
-    assert len(mains) >= 7
+    # A service that serves through app.utils.uvicorn_launcher calls run_uvicorn rather than uvicorn.run itself.
+    mains = sorted(p for p in app_dir.glob("*_main.py") if re.search(r"uvicorn\.run\(|run_uvicorn\(", p.read_text()))
+    assert len(mains) >= 8
     for path in mains:
         tree = ast.parse(path.read_text())
         lifespans = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "lifespan"]

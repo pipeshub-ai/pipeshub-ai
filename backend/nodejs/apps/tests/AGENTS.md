@@ -49,7 +49,7 @@ flowchart LR
 
 **No real connections in a unit test.** ioredis and kafkajs are replaced globally, and `helpers/no-network-global.ts` refuses any dial past loopback and fails the test (unless its title says `@network`). Use the fakes in `helpers/` (and `envGuard()` for `process.env`) before writing a new one, and put a new shared fake there.
 
-**A real-store test is a `*.itest.ts` file, and something must run it.** `npm test` never loads one. It skips itself, or fails, when its environment variables are missing (each file's header lists them). `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml` and both jobs in `storage-backends.yml` fail on any skip (`scripts/assert_no_skips.py`; `docstore-migrate.yml` allows only its opt-in `timing` suite, which runs with `MIGRATE_SCALE=1`, and the file-storage job only its Azure-only case on S3). `test:pg-stores` runs `tests/stores/pg-*.itest.ts` by glob, and `storage-backends.yml` runs `tests/stores/mongo*.itest.ts` by glob (except `mongo-fence`, which needs `enableTestCommands` and runs in `docstore-migrate.yml`), so the MongoDB half of each contract runs in CI too. `test:pg-import` runs in `pg-stores.yml`.
+**A real-store test is a `*.itest.ts` file, and something must run it.** `npm test` never loads one. It skips itself, or fails, when its environment variables are missing (each file's header lists them). `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml`, `ai-mode-stores.yml` and both jobs in `storage-backends.yml` fail on any skip (`scripts/assert_no_skips.py`; `docstore-migrate.yml` allows only its opt-in `timing` suite, which runs with `MIGRATE_SCALE=1`, and the file-storage job only its Azure-only case on S3). `test:pg-stores` runs `tests/stores/pg-*.itest.ts` by glob, and `storage-backends.yml` runs `tests/stores/mongo*.itest.ts` by glob (except `mongo-fence`, which needs `enableTestCommands` and runs in `docstore-migrate.yml`), so the MongoDB half of each contract runs in CI too. `test:pg-import` runs in `pg-stores.yml`.
 
 **A repository change is tested through its shared contract.** A method on a repository with a `mongo.ts` and a `pg.ts` gets its cases in `stores/contract/<name>.contract.ts`, which both stores' itest files call, not in one store's file (root [AGENTS.md](../../../../AGENTS.md), "Storage is pluggable").
 
@@ -61,7 +61,7 @@ flowchart LR
 - **The logger-isolation hook reports at the end, not in `afterEach`** (#4796). A failing `afterEach` makes Mocha skip the rest of the suite and its cleanup.
 - **A serial run guards against root `sinon.restore` hooks** (#3552). The bug only shows without `--parallel`, so the guard test is written to fail there.
 - **Workers wait to write coverage on SIGTERM** (#3520). Mocha's pool killed workers mid-write under c8 and their coverage was silently lost.
-- **A real-store workflow fails on a skip** (`scripts/assert_no_skips.py`, #4706): `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml` and both jobs in `storage-backends.yml`. `scripts/test_node_itest_runners.py` fails a step that runs a `tests/stores`, `tests/libs` or `tests/scripts` itest unless an `assert_no_skips.py` call in its job reads that step's report. Apart from an opt-in suite such as that `MIGRATE_SCALE=1` timing run (allowed with `--allow`), a suite skips only when its service is missing, which in CI means the workflow is broken; a green run with skips tested nothing.
+- **A real-store workflow fails on a skip** (`scripts/assert_no_skips.py`, #4706): `pg-stores.yml`, `pg-runtime.yml`, `node-pg-runtime.yml`, `docstore-migrate.yml`, `ai-mode-stores.yml` and both jobs in `storage-backends.yml`. `scripts/test_node_itest_runners.py` fails a step that runs a `tests/stores`, `tests/libs` or `tests/scripts` itest unless an `assert_no_skips.py` call in its job reads that step's report. Apart from an opt-in suite such as that `MIGRATE_SCALE=1` timing run (allowed with `--allow`), a suite skips only when its service is missing, which in CI means the workflow is broken; a green run with skips tested nothing.
 
 ## Changing this code
 
@@ -120,6 +120,7 @@ npm run test:pg-stores        # PG_TEST_BINS, PG_TEST_PGBOUNCER, PG_TEST_MIGRATE
 npm run test:pg               # node-pg-runtime.yml
 npm run test:pg-services      # pg-runtime.yml
 npm run test:pg-import        # pg-stores.yml (PG_TEST_BINS)
+npm run test:ai-mode-stores   # ai-mode-stores.yml: REDIS_IT_URL, PG_RUNTIME_TEST_URL, ETCD_IT_URL
 ```
 
 ## Keeping this file true

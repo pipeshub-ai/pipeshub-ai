@@ -2299,11 +2299,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/codegraph@c.5b06f25d51fa",
+      "ref": "toolset:pipeshub/codegraph@c.62a735200ddc",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "codegraph",
-      "version": "c.5b06f25d51fa",
+      "version": "c.62a735200ddc",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -2536,7 +2536,7 @@
                 {
                   "name": "include_tests",
                   "type": "boolean",
-                  "description": "Include test files and test symbols in results. False by default.",
+                  "description": "Not needed here: a file you name is read even if it is a test file.",
                   "required": false,
                   "default": false
                 },
@@ -2551,7 +2551,7 @@
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:26d457b34d8e953329781be93bd17e89ac9d9bed2c980060c398954eaebe9aa6"
+            "digest": "sha256:1dd3dc10c19cea8c778560619a5b3c82e77a59fc357f1269659a26676ef7a71d"
           },
           {
             "name": "find_symbol_path",
@@ -2979,7 +2979,7 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:187267af526c573a43eec6fb543ddd815157ed4efc7a594e6a0efd020e53276b",
+      "descriptorSetDigest": "sha256:81019781035e5551810d10d54561ff7dbd238662c685ac3578fa432b8de78640",
       "deprecated": false,
       "createdAt": 0
     },
@@ -7641,11 +7641,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/jira@c.339fa226186e",
+      "ref": "toolset:pipeshub/jira@c.88d6f28c6835",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "jira",
-      "version": "c.339fa226186e",
+      "version": "c.88d6f28c6835",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -8227,7 +8227,7 @@
                 {
                   "name": "days",
                   "type": "integer",
-                  "description": "Days to look back (default 30)",
+                  "description": "Only issues updated in the last N days (default: no date limit)",
                   "required": false
                 },
                 {
@@ -8241,7 +8241,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:36dadaf4e6d8b04889ec055dde1965efa1dd1d2ace288f67dd6a5eda863e25e9"
+            "digest": "sha256:b1847af1e59ba68001e45f91a8ebf6f1e49e82487f6819a465175feb82c07d2d"
           },
           {
             "name": "get_issue",
@@ -8269,7 +8269,7 @@
                 {
                   "name": "jql",
                   "type": "string",
-                  "description": "JQL query string with time filter",
+                  "description": "JQL query string",
                   "required": true
                 },
                 {
@@ -8283,7 +8283,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:2db4aeda8dab23140791c124aa36d6d0cc6194dd1cd21c64a5788a7d1ada3169"
+            "digest": "sha256:4cb8fc244c8d36e19150aef122f6e36800c57803f49751d792c519ba1dc4a832"
           },
           {
             "name": "add_comment",
@@ -8427,17 +8427,17 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:f67f21f3971525e4b178a9aa62fd2847e2e6ccff9623b70603bd6fab065b302a",
+      "descriptorSetDigest": "sha256:ad3f0783549a83ce11fad99532bb5661fd34cadd705672cdffaa0ec315b7d416",
       "deprecated": false,
       "createdAt": 0
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/jiradatacenter@c.b69c15bdcd72",
+      "ref": "toolset:pipeshub/jiradatacenter@c.2f13835ace0c",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "jiradatacenter",
-      "version": "c.b69c15bdcd72",
+      "version": "c.2f13835ace0c",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -8935,7 +8935,7 @@
                 {
                   "name": "jql",
                   "type": "string",
-                  "description": "JQL query string with time filter",
+                  "description": "JQL query string",
                   "required": true
                 },
                 {
@@ -8949,7 +8949,7 @@
             "effect": "read",
             "sink": null,
             "provider": "connector",
-            "digest": "sha256:53673654f4285c9aa0ee49ee1d44480d3698d1262ee48a87867ebdda571897b2"
+            "digest": "sha256:5cbec40b431fe55d1f70ba3e0e11024a391364695f5b5622443d4ebb30041036"
           },
           {
             "name": "add_comment",
@@ -9056,17 +9056,17 @@
           }
         ]
       },
-      "descriptorSetDigest": "sha256:0a586aabc3ca0084d37e26a6054b0988cf3da811f089de8d1dfa3a65c2426708",
+      "descriptorSetDigest": "sha256:28e5f658616fc05b67847d40ce3021c817709393a24328059e14bfee9f75c914",
       "deprecated": false,
       "createdAt": 0
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/knowledgegraph@c.ebfbf6d03101",
+      "ref": "toolset:pipeshub/knowledgegraph@c.16d0917bd7db",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "knowledgegraph",
-      "version": "c.ebfbf6d03101",
+      "version": "c.16d0917bd7db",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -9186,13 +9186,56 @@
                   "type": "string",
                   "description": "Only show children last modified at the source on or before this date (inclusive). ISO 8601 format: 'YYYY-MM-DD' or full datetime with timezone. Pair with modified_after for a modification date window.",
                   "required": false
+                },
+                {
+                  "name": "people",
+                  "type": "array",
+                  "description": "Optional: only children written by one person (roles: author; for other roles use knowledgegraph__search) linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "required": false,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "person": {
+                        "type": "string",
+                        "description": "A full name, an email, or \"me\"."
+                      },
+                      "roles": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "assignee",
+                            "reporter",
+                            "creator",
+                            "author",
+                            "owner",
+                            "editor",
+                            "shared_with",
+                            "reviewer",
+                            "recipient",
+                            "lead",
+                            "mentioned",
+                            "involved"
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "One or more roles; any of them matches."
+                      }
+                    },
+                    "required": [
+                      "person",
+                      "roles"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 3
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:87429e1e6f48c663fb815e1844161601c013cc6709821bccc66f69c76b588bf3"
+            "digest": "sha256:bf84ec42eb4aa2f7a05e72cf6fe44eeddf2eb4d5d3dce7f6d21371f857ac04ee"
           },
           {
             "name": "lookup_record",
@@ -9283,13 +9326,56 @@
                     "concise",
                     "detailed"
                   ]
+                },
+                {
+                  "name": "people",
+                  "type": "array",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "required": false,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "person": {
+                        "type": "string",
+                        "description": "A full name, an email, or \"me\"."
+                      },
+                      "roles": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "assignee",
+                            "reporter",
+                            "creator",
+                            "author",
+                            "owner",
+                            "editor",
+                            "shared_with",
+                            "reviewer",
+                            "recipient",
+                            "lead",
+                            "mentioned",
+                            "involved"
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "One or more roles; any of them matches."
+                      }
+                    },
+                    "required": [
+                      "person",
+                      "roles"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 3
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:23668a2aa872f3f3126a6dc266e841f0d41d240dbe0051c272d95edcc7cc2678"
+            "digest": "sha256:090d7bbbf1b8050aff978dc360f4c5c1cae5621b87fbdd96df91849c62fbcdee"
           },
           {
             "name": "summarize",
@@ -9328,13 +9414,56 @@
                   "type": "string",
                   "description": "Only records modified at the source on or before this date (ISO 8601, 'YYYY-MM-DD').",
                   "required": false
+                },
+                {
+                  "name": "people",
+                  "type": "array",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "required": false,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "person": {
+                        "type": "string",
+                        "description": "A full name, an email, or \"me\"."
+                      },
+                      "roles": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "assignee",
+                            "reporter",
+                            "creator",
+                            "author",
+                            "owner",
+                            "editor",
+                            "shared_with",
+                            "reviewer",
+                            "recipient",
+                            "lead",
+                            "mentioned",
+                            "involved"
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "One or more roles; any of them matches."
+                      }
+                    },
+                    "required": [
+                      "person",
+                      "roles"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 3
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:5eb6943b846ce99d095192fced172563b53e63beac35f6d7404c13d045f88f31"
+            "digest": "sha256:cd59834dfe53cdcc35fd9e658a0b8b70a27e1c2beee7340f648e82a5e592f2a6"
           },
           {
             "name": "search_entities",
@@ -9922,17 +10051,60 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                {
+                  "name": "people",
+                  "type": "array",
+                  "description": "Optional: only records linked to these people, at most 3. Each entry is {person, roles}: person is a full name, an email, or \"me\" for the user asking; roles are the ways the person is linked to a record, and any of them matches. A record must match every entry. If a name matches several people, the result lists them: call again with the email of the one meant. Roles: assignee: is assigned the work; reporter: reported the item; creator: created the record; author: wrote the content (a mail's sender, a comment's writer); owner: owns the record; editor: last changed a file or page; shared_with: a file's sharee; reviewer: reviews the record; recipient: to or cc of a mail; lead: leads the project; mentioned: is mentioned in the record; involved: is involved in the record. Example: \"files Priya wrote\" is [{\"person\": \"Priya\", \"roles\": [\"author\"]}]; \"tickets assigned to me\" is [{\"person\": \"me\", \"roles\": [\"assignee\"]}]. To list a person's records without a query, use knowledgegraph__find_records_by_person.",
+                  "required": false,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "person": {
+                        "type": "string",
+                        "description": "A full name, an email, or \"me\"."
+                      },
+                      "roles": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "assignee",
+                            "reporter",
+                            "creator",
+                            "author",
+                            "owner",
+                            "editor",
+                            "shared_with",
+                            "reviewer",
+                            "recipient",
+                            "lead",
+                            "mentioned",
+                            "involved"
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "One or more roles; any of them matches."
+                      }
+                    },
+                    "required": [
+                      "person",
+                      "roles"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "maxItems": 3
                 }
               ]
             },
             "effect": "read",
             "sink": null,
             "provider": "platform",
-            "digest": "sha256:050097ada5d3285bfbfe3b98c9e463bb3356cb486e4e7010db07c0b9b3087ef5"
+            "digest": "sha256:fd1747c83d276cbd2e084ef38cad219fd7f1df514a63037f09628121836447e9"
           }
         ]
       },
-      "descriptorSetDigest": "sha256:235af988e5a08ea23bcf8dafc539523bb9f181add7bbe3d6fcd7db0dd72f12ad",
+      "descriptorSetDigest": "sha256:977a9051434e9bb037f510c6a2fd49f2dfd26dfda2574ad6cd41ea1e97d3aa55",
       "deprecated": false,
       "createdAt": 0
     },
@@ -10082,11 +10254,11 @@
     },
     {
       "schemaVersion": 1,
-      "ref": "toolset:pipeshub/lumos@c.d567297531d8",
+      "ref": "toolset:pipeshub/lumos@c.813becae3434",
       "kind": "toolset",
       "publisher": "pipeshub",
       "name": "lumos",
-      "version": "c.d567297531d8",
+      "version": "c.813becae3434",
       "orgId": null,
       "provenance": "release",
       "source": {
@@ -10119,7 +10291,7 @@
             "API_TOKEN": {
               "fields": [
                 {
-                  "name": "apiKey",
+                  "name": "apiToken",
                   "displayName": "Lumos API Key",
                   "placeholder": "lumos_your_api_key_here",
                   "description": "The Lumos API Key from your application settings",

@@ -62,6 +62,8 @@ export interface DocumentTreeRow {
   versionHistory?: DocumentVersion[];
   isDeleted?: boolean;
   customMetadata?: { key: string; value?: unknown }[];
+  /** Local storage: where the file is on disk (a file URL). */
+  local?: Document['local'];
 }
 
 /** What the abandoned-upload sweep reads of a row. */
@@ -358,8 +360,9 @@ export interface DocumentRepository {
    * the store's clock, never the pod's.
    *
    * Registers a writer (a random `token`, alive for `windowMs`) and bumps the sequence, in one atomic write. Expired tokens of
-   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight and
-   * `ServerClockUnavailable` when the clock cannot be read.
+   * others are pruned; live ones are kept. Null when the row is gone; throws `DocumentBusy` when 64 writers are in flight,
+   * `ServerClockUnavailable` when the clock cannot be read, and a 504 `GatewayTimeoutError` when the store times out (this and
+   * the other write-state calls; on MongoDB the token may then have been added anyway, and lives until it expires).
    */
   beginWrite(
     orgId: string,

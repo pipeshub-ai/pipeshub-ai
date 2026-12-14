@@ -77,9 +77,11 @@ def processor(store: _Store, captured: list[BlocksContainer], docling_inputs: li
     p._create_transform_context = lambda record, *_a: record
     sink = MagicMock()
     def sink_apply(ctx: object) -> None:
-        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED.
-        captured.append(ctx.block_containers)  # type: ignore[attr-defined]
-        store.record["indexingStatus"] = "COMPLETED"
+        # What the real sink does at the end of a successful index: blocks stored, record COMPLETED, or
+        # EMPTY when the parse found no block and no group (IndexingPipeline.apply).
+        container = ctx.block_containers  # type: ignore[attr-defined]
+        captured.append(container)
+        store.record["indexingStatus"] = "COMPLETED" if container.blocks or container.block_groups else "EMPTY"
 
     sink.apply = AsyncMock(side_effect=sink_apply)
     p._pipeline = lambda: sink

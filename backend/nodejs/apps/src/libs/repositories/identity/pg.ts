@@ -51,6 +51,9 @@ function credential(r: CredentialRow, orgId: string): CredentialDto {
   return c as unknown as CredentialDto;
 }
 
+/** Removed organisations per read of `identity.deleted_orgs` (its cap is 10000). */
+const REMOVED_ORGS_PAGE = 1000;
+
 export class PgIdentityPort implements IdentityPort, Importable {
   /** The migration copy: `userCredentials` documents (see ./credentials-import). */
   importBatch(
@@ -92,6 +95,45 @@ export class PgIdentityPort implements IdentityPort, Importable {
         [after ?? '', includeDeleted],
       );
       return rows[0]?.id ?? null;
+    });
+  }
+
+  async orgsForSessionEnds(
+    since: Date,
+  ): Promise<Array<{ orgId: string; removedAt: Date | null }>> {
+    // Organisations that are not removed, then the removed ones not erased yet (an erased organisation's records go with the
+    // erase). All of it in the vetted reads that list identifiers and times only.
+    return inPreOrgUnit({ write: false }, async (k) => {
+      const out: Array<{ orgId: string; removedAt: Date | null }> = [];
+      for (let after = ''; ;) {
+        const { rows } = await k.query<{ id: string | null }>(
+          '/* pipeshub:identity.next_org */ SELECT identity.next_org($1, false) AS id',
+          [after],
+        );
+        const id = rows[0]?.id;
+        if (!id) break;
+        out.push({ orgId: id, removedAt: null });
+        after = id;
+      }
+      const now = new Date();
+      for (let after = ''; ;) {
+        const { rows } = await k.query<{
+          org_id: string;
+          deleted_at: Date | null;
+        }>(
+          '/* pipeshub:identity.deleted_orgs */ SELECT org_id, deleted_at FROM identity.deleted_orgs($1, $2)',
+          [after, REMOVED_ORGS_PAGE],
+        );
+        for (const r of rows) {
+          // a removal time not stored yet is taken as now: its sessions end
+          const removedAt = r.deleted_at ?? now;
+          if (removedAt >= since) out.push({ orgId: r.org_id, removedAt });
+        }
+        const last = rows[rows.length - 1];
+        if (rows.length < REMOVED_ORGS_PAGE || !last) break;
+        after = last.org_id;
+      }
+      return out;
     });
   }
 

@@ -11,6 +11,7 @@ import {
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema';
 import { checkActivity } from '../../../src/libs/repositories/activity/pg';
 import { EDITION_ACTIVITY_TYPES, EDITION_LOGIN_MODES } from '../../../src/edition';
+import { validationErrorOf } from '../../helpers/validation-error';
 
 // R46FIX-1: WP-73 added ACCOUNT DISABLED / ENABLED to the utils but not to the
 // document schema, so every deactivation answered 503 on Mongo. Each store must
@@ -89,8 +90,8 @@ describe('R46FIX-1: user activity types are accepted by every store', () => {
   });
 
   for (const type of Object.values(userActivitiesType)) {
-    it(`the document schema accepts ${type}`, () => {
-      const err = new UserActivities(row(type)).validateSync();
+    it(`the document schema accepts ${type}`, async () => {
+      const err = await validationErrorOf(new UserActivities(row(type)));
       expect(err, String(err)).to.equal(undefined);
     });
 
@@ -100,14 +101,14 @@ describe('R46FIX-1: user activity types are accepted by every store', () => {
   }
 
   for (const mode of USER_LOGIN_MODES) {
-    it(`both stores accept login mode ${mode}`, () => {
-      expect(new UserActivities(row('LOGIN', mode)).validateSync()).to.equal(undefined);
+    it(`both stores accept login mode ${mode}`, async () => {
+      expect(await validationErrorOf(new UserActivities(row('LOGIN', mode)))).to.equal(undefined);
       expect(() => checkActivity(row('LOGIN', mode) as never)).not.to.throw();
     });
   }
 
-  it('both stores still refuse a type nobody defined', () => {
-    expect(new UserActivities(row('NOT A TYPE')).validateSync()).to.not.equal(undefined);
+  it('both stores still refuse a type nobody defined', async () => {
+    expect(await validationErrorOf(new UserActivities(row('NOT A TYPE')))).to.not.equal(undefined);
     expect(() => checkActivity(row('NOT A TYPE') as never)).to.throw(/unknown activity type/);
   });
 
@@ -117,8 +118,8 @@ describe('R46FIX-1: user activity types are accepted by every store', () => {
     expect(new Set(USER_LOGIN_MODES).size).to.equal(USER_LOGIN_MODES.length);
   });
 
-  it('both stores still refuse a login mode nobody defined', () => {
-    expect(new UserActivities(row('LOGIN', 'NOT A MODE')).validateSync()).to.not.equal(undefined);
+  it('both stores still refuse a login mode nobody defined', async () => {
+    expect(await validationErrorOf(new UserActivities(row('LOGIN', 'NOT A MODE')))).to.not.equal(undefined);
     expect(() => checkActivity(row('LOGIN', 'NOT A MODE') as never)).to.throw(/unknown login mode/);
   });
 
@@ -155,24 +156,24 @@ describe('R46FIX-1: user activity types are accepted by every store', () => {
       expect([...builtIn.utils.USER_ACTIVITY_TYPES].sort()).to.deep.equal([...Object.values(userActivitiesType)].sort());
     });
 
-    it('both stores accept the declared type and mode', () => {
-      expect(new loaded.Model(row(EDITION_TYPE, EDITION_MODE)).validateSync()).to.equal(undefined);
+    it('both stores accept the declared type and mode', async () => {
+      expect(await validationErrorOf(new loaded.Model(row(EDITION_TYPE, EDITION_MODE)))).to.equal(undefined);
       expect(() => loaded.check(row(EDITION_TYPE, EDITION_MODE) as never)).not.to.throw();
     });
 
-    it('both stores still refuse a value the edition did not declare', () => {
-      expect(new loaded.Model(row('UNDECLARED ACTIVITY')).validateSync()).to.not.equal(undefined);
+    it('both stores still refuse a value the edition did not declare', async () => {
+      expect(await validationErrorOf(new loaded.Model(row('UNDECLARED ACTIVITY')))).to.not.equal(undefined);
       expect(() => loaded.check(row('UNDECLARED ACTIVITY') as never)).to.throw(/unknown activity type/);
-      expect(new loaded.Model(row('LOGIN', 'UNDECLARED MODE')).validateSync()).to.not.equal(undefined);
+      expect(await validationErrorOf(new loaded.Model(row('LOGIN', 'UNDECLARED MODE')))).to.not.equal(undefined);
       expect(() => loaded.check(row('LOGIN', 'UNDECLARED MODE') as never)).to.throw(/unknown login mode/);
     });
 
-    it('leaves the modules every other test uses as they were', () => {
+    it('leaves the modules every other test uses as they were', async () => {
       expect(mongoose.models[MODEL]).to.equal(UserActivities);
       expect(require(UTILS)).to.have.property('USER_ACTIVITY_TYPES', USER_ACTIVITY_TYPES);
       expect(USER_ACTIVITY_TYPES).to.not.include(EDITION_TYPE);
       expect(() => checkActivity(row(EDITION_TYPE) as never)).to.throw(/unknown activity type/);
-      expect(new UserActivities(row(EDITION_TYPE)).validateSync()).to.not.equal(undefined);
+      expect(await validationErrorOf(new UserActivities(row(EDITION_TYPE)))).to.not.equal(undefined);
     });
   });
 

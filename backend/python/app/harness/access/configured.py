@@ -36,6 +36,7 @@ from app.harness.credentials.sources import MODEL_KIND, configured_llm_entries
 from app.harness.credentials.vault import VAULT_KIND
 from app.harness.placement import deployment_region, model_regions
 from harness_core.access.errors import (
+    AccessPolicyUnavailable,
     AccountNotPermitted,
     AccountRevoked,
     AccountUnavailable,
@@ -188,14 +189,16 @@ async def build_configured_transport(
     provider: str, entry: dict[str, object], model_name: str, model_key: str
 ) -> LLMTransport | None:
     from app.agents.agent_loop.direct_transport import build_direct_transport
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.utils.aimodels import get_generator_model_async
 
     cloud = CLOUD_TRANSPORTS.get(provider)
     if cloud is not None:
         configuration = entry.get("configuration")
-        return _thinking_kept(
-            cloud(cast("dict[str, object]", configuration) if isinstance(configuration, dict) else {}, model_name, model_key)
-        )
+        transport = cloud(cast("dict[str, object]", configuration) if isinstance(configuration, dict) else {}, model_name, model_key)
+        # The route's admission check runs before the provider-slot wait; the request hook checks the mode again on
+        # every send, the SDK's retries included.
+        return _thinking_kept(install_ai_mode_guards(transport, "llm", provider, entry))
     llm = await get_generator_model_async(provider, entry, model_name)  # pyright: ignore[reportArgumentType]
     if type(llm).__name__ not in OPENAI_FAMILY_MODELS:
         return _thinking_kept(build_direct_transport(llm, model_name=model_name, model_key=model_key))
@@ -335,6 +338,27 @@ class ConfiguredModelAccess:
             raise RouteNotConfigured(f"the configured model has no usable key ({exc.reason_code})") from None
         return secret.version, secret.material
 
+    async def _private_mode_allows(self, org_id: str, provider: str, entry: dict[str, object]) -> None:
+        """In a Private AI mode only a local model is served, on every resolve (a cached route included). A mode this
+        release does not know refuses the route; a mode that cannot be read just now answers 503, and both send nothing."""
+        from app.ai_mode.errors import (
+            AI_MODE_NOT_UNDERSTOOD,
+            AI_MODE_UNREADABLE,
+            AiModeNotUnderstoodError,
+        )
+        from app.ai_mode.funnel import require_local_in_private_mode
+        from app.exceptions.indexing_exceptions import AISettingsUnavailableError
+        from app.utils.llm import LLMUnavailableError, ModelNotAllowedError
+
+        try:
+            await require_local_in_private_mode(self._config_service, "llm", provider, entry, org_id=org_id)
+        except ModelNotAllowedError as refused:
+            raise RouteNotConfigured("the organization's Private AI mode allows only models on its network") from refused
+        except AiModeNotUnderstoodError as unknown:
+            raise RouteNotConfigured(AI_MODE_NOT_UNDERSTOOD) from unknown
+        except (LLMUnavailableError, AISettingsUnavailableError) as unreadable:
+            raise AccessPolicyUnavailable(AI_MODE_UNREADABLE) from unreadable
+
     def _cached(self, key: tuple[str, str], digest: str, version: str) -> ResolvedRoute | None:
         cached = self._cache.get(key)
         return cached[2] if cached is not None and cached[:2] == (digest, version) else None
@@ -350,6 +374,7 @@ class ConfiguredModelAccess:
         if entry is None:
             raise RouteNotConfigured("the pinned model is not configured")
         provider = str(entry.get("provider") or "")
+        await self._private_mode_allows(tenant, provider, entry)
         key = str(entry.get("modelKey") or "")
         models = models_of(entry)
         model_name = route.config_model or (models[0] if models else "")
@@ -422,6 +447,7 @@ class ConfiguredModelAccess:
         spec = ACCOUNT_PROVIDERS.get(provider)
         if spec is None:
             raise ProviderUnsupported("the gateway has no transport for this account's provider")
+        await self._private_mode_allows(tenant, provider, {"provider": provider, "configuration": {}})
         pricing_model = model_name
         if spec.anthropic_model is not None:
             named = spec.anthropic_model(model_name)

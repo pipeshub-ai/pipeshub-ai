@@ -29,7 +29,7 @@ from app.connectors.sources.linear.connector import (
 from app.connectors.sources.linear.listing_checkpoint import ListingCheckpoint
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import SourceReconciler
-from app.connectors.sources.linear.team_access import WORKSPACE_MEMBERS_GROUP_ID
+from app.ee.permission_sync.linear_team_access import WORKSPACE_MEMBERS_GROUP_ID
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -70,6 +70,7 @@ def _memory_sync_point() -> MagicMock:
 
 def _make_connector() -> LinearConnector:
     processor = MagicMock()
+    processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     processor.org_id = "org-1"
     for name, value in (
         ("get_all_active_users", [MagicMock(email="alice@test.com")]),
@@ -1097,6 +1098,7 @@ class TestRunSync:
             [(team_group, [alice, guest])], [(_team_rg(), [])]))
         connector._remove_stale_teams = AsyncMock()
         connector._sync_issues_for_teams = AsyncMock(return_value=(set(full_sync_team_ids), list(failed)))
+        connector._sync_cycles_for_teams = AsyncMock()
         connector._sync_attachments = AsyncMock()
         connector._sync_documents = AsyncMock()
         connector._sync_projects_for_teams = AsyncMock()
@@ -1217,8 +1219,8 @@ class TestRunSync:
         self._prepare(connector)
         order = MagicMock()
         for name in (
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ):
             order.attach_mock(getattr(connector, name), name)
@@ -1226,12 +1228,14 @@ class TestRunSync:
         await self._run(connector)
 
         assert [c[0] for c in order.mock_calls] == [
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ]
         connector._remove_stale_teams.assert_called_once_with({"team-1"})
         connector._sync_comment_activity.assert_called_once_with({"team-1"})
+        [(team, _)] = connector._sync_cycles_for_teams.call_args.args[0]
+        assert team.external_group_id == "team-1"
         # Nothing was read from the beginning, so reconciliation is not forced.
         connector._reconcile.assert_called_once_with({"team-1"}, forced=False)
         connector.notify.assert_not_awaited()

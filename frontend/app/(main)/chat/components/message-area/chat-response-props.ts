@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { chatExtension } from '@/config';
 import { useChatStore } from '../../store';
 import type { ChatResponseLayout } from '../../chat-extension';
 import type { ChatArtifact, MessagePart, StatusMessage } from '../../types';
@@ -118,6 +119,7 @@ export function chatResponseProps(
     modelInfo: pair.modelInfo,
     collections: pair.collections,
     appliedFilters: pair.appliedFilters,
+    filterExtras: chatExtension.pairs.filterExtras(pair, 'question'),
     withheldSources: pair.withheldSources,
     attachments: pair.attachments,
     command: pair.command,
@@ -138,6 +140,7 @@ export function chatResponseProps(
     runId: pair.runId,
     persistedAskUserQuestion: pair.persistedAskUserQuestion,
     persistedAskUserQuestionAnswers: pair.persistedAskUserQuestionAnswers,
+    persistedAskUserQuestionAnswerWithheld: pair.persistedAskUserQuestionAnswerWithheld,
     feedbackInfo: pair.feedbackInfo,
     status: pair.status,
     truncatedBy: pair.truncatedBy,

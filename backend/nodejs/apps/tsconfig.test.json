@@ -11,6 +11,6 @@
   "ts-node": {
     "transpileOnly": true
   },
-  "include": ["src/**/*", "tests/**/*"],
+  "include": ["src/**/*", "tests/**/*", "ee/tests/**/*"],
   "exclude": ["node_modules", "dist"]
 }

@@ -62,6 +62,96 @@ jobs:
           path: ${{ runner.temp }}/properties
           retention-days: 14
 
+  duplicate-followers-model:
+    name: Duplicate-copy follower models (every schedule, fresh seed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: backend/python
+        run: |
+          requirements/install.sh dev --project . --editable
+
+      # Pull requests run every 37th exhaustive schedule and three fixed seeds. This lane runs every schedule and one
+      # more seed per night (the run id), so a loss the fixed seeds miss is found within days and the seed is in the log.
+      - name: Run the follower models over every schedule and a fresh seed
+        working-directory: backend/python
+        env:
+          DUP_MODEL_FULL: '1'
+          DUP_MODEL_SEED: ${{ github.run_id }}
+        run: |
+          python -m pytest tests/unit/modules/pipeline/test_followers_model.py -p no:cacheprovider --timeout=0 -q
+
+  duplicate-followers-e2e:
+    name: Duplicate-copy hook on real graph stores (twelve random schedules, a fresh seed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      neo4j:
+        image: neo4j:5.26.0@sha256:5a015e53de1895e7eee1574ae0325cf8c4b89587222778108c594bdd45a474b5
+        env:
+          NEO4J_AUTH: neo4j/ensure-it-pass
+        ports:
+          - 17687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p ensure-it-pass 'RETURN 1'"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 20
+      arango:
+        image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
+        env:
+          ARANGO_ROOT_PASSWORD: ensure-it-pass
+        ports:
+          - 18529:8529
+        options: >-
+          --health-cmd "arangosh --server.password ensure-it-pass --javascript.execute-string 'db._version()'"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 20
+    env:
+      NEO4J_IT_URI: bolt://localhost:17687
+      NEO4J_IT_PASSWORD: ensure-it-pass
+      ARANGO_IT_URL: http://localhost:18529
+      ARANGO_IT_PASSWORD: ensure-it-pass
+      DUP_E2E_FULL: '1'
+      DUP_E2E_SEED: ${{ github.run_id }}
+      DUP_FUZZ_SEEDS: ${{ github.run_id }},${{ github.run_number }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: backend/python
+        run: |
+          requirements/install.sh dev --project . --editable
+
+      # The hook test (tests/integration/test_duplicate_searchable_while_classifying_e2e.py) runs its fixed seeds, ten more and
+      # one fresh one per night, over the real attach, promotion, worker hook, a lossy broker, the follower handler and the sweep.
+      - name: Run the duplicate-copy hook test on Neo4j and ArangoDB
+        working-directory: backend/python
+        run: |
+          python -m pytest tests/integration/test_duplicate_searchable_while_classifying_e2e.py tests/integration/test_duplicate_handoff_window_fuzz_e2e.py -m integration \
+            -p no:cacheprovider --timeout=900 -q --junitxml="$RUNNER_TEMP/hook-junit.xml"
+          python3 "$GITHUB_WORKSPACE/scripts/assert_no_skips.py" "$RUNNER_TEMP/hook-junit.xml"
+
   node:
     name: Node state machines (nightly profile, MongoDB differential)
     runs-on: ubuntu-latest

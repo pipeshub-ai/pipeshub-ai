@@ -1376,6 +1376,7 @@ class TestRunChatStream:
         async def _fake_create(self, context, llm, chat_mode, *, query, model_name="", model_key=None):
             goal = MagicMock(constraints=[])
             captured["context"] = context
+            captured["goal"] = goal
             agent = _stream_agent(MagicMock(success=True, error=None, output="ok"))
             return agent, MagicMock(), goal, []
 
@@ -1406,6 +1407,11 @@ class TestRunChatStream:
         assert events[-1].startswith("event: complete\n")
         assert captured["context"].attachment_image_blocks == collected_images
         assert captured_prefetch_kwargs["image_budget"] is captured["context"].tool_state["image_budget"]
+        # These images ride on the person's request, so the model must be told they were retrieved,
+        # or it answers "the attached image shows ..." when nothing was attached.
+        from app.agents.chat_modes.setup import RETRIEVED_IMAGES_NOTE
+
+        assert RETRIEVED_IMAGES_NOTE in captured["goal"].constraints
 
     async def test_agent_run_failure_emits_error_event(self) -> None:
         async def _fake_create(self, context, llm, chat_mode, *, query, model_name="", model_key=None):

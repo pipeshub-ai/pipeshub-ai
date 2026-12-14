@@ -205,6 +205,73 @@ describe('knowledge base upload cleanup', () => {
       expect(cleanup.purgeUnreferenced.called || cleanup.abandon.called).to.equal(false)
     })
 
+    describe('two files with one path in one upload', () => {
+      const atPath = (key: string, filePath: string): PlaceholderResultWithMetadata => {
+        const p = placeholder(key)
+        p.metadata.filePath = filePath
+        p.metadata.fileName = filePath.split('/').pop() as string
+        return p
+      }
+      const run = async (results: PlaceholderResultWithMetadata[], cleanup: UploadCleanup) => {
+        const publish = sinon.stub()
+        const counts = await processUploadsInBackground(results, 'org-1', 'kb-1', Date.now(), PY, {}, logger, publish, { secret: 'test-scoped-secret', userId: 'user-1' }, cleanup)
+        const events = (name: string) => publish.getCalls().filter((c) => c.args[0] === name).map((c) => c.args[1])
+        return {
+          counts,
+          succeeded: events('file:succeeded').map((e) => e.recordId),
+          failed: events('file:failed').map((e) => [e.recordId, e.reason]),
+        }
+      }
+
+      for (const filePath of ['c.txt', 'F/d.txt']) {
+        it(`${filePath}: the created record keeps its file; only the skipped duplicate is purged`, async () => {
+          indexing().resolves({
+            statusCode: 200,
+            data: {
+              failedFiles: [],
+              failedRecordKeys: [],
+              skippedFiles: [{ filePath, name: 'c', reason: 'DUPLICATE_NAME', recordKey: 'b' }],
+            },
+          } as any)
+          const cleanup = fakeCleanup()
+
+          const out = await run([atPath('a', filePath), atPath('b', filePath)], cleanup)
+
+          expect(out.counts).to.deep.equal({ succeeded: 1, failed: 1 })
+          expect(out.succeeded).to.deep.equal(['a'])
+          expect(out.failed).to.deep.equal([['b', 'DUPLICATE_NAME']])
+          expect(cleanup.purgeUnreferenced.firstCall.args[0]).to.deep.equal(['doc-b'])
+          expect(cleanup.abandon.firstCall.args[0]).to.deep.equal([])
+        })
+      }
+
+      it('a failure is matched by key, not by the shared path', async () => {
+        indexing().resolves({
+          statusCode: 200,
+          data: { failedFiles: ['c.txt'], failedRecordKeys: ['a'], skippedFiles: [] },
+        } as any)
+        const cleanup = fakeCleanup()
+
+        const out = await run([atPath('a', 'c.txt'), atPath('b', 'c.txt')], cleanup)
+
+        expect(out.counts).to.deep.equal({ succeeded: 1, failed: 1 })
+        expect(out.succeeded).to.deep.equal(['b'])
+        expect(cleanup.purgeUnreferenced.firstCall.args[0]).to.deep.equal(['doc-a'])
+      })
+
+      it('a path-only answer that cannot tell the two apart purges neither', async () => {
+        indexing().resolves({
+          statusCode: 200,
+          data: { skippedFiles: [{ filePath: 'c.txt', reason: 'DUPLICATE_NAME' }] },
+        } as any)
+        const cleanup = fakeCleanup()
+
+        await run([atPath('a', 'c.txt'), atPath('b', 'c.txt')], cleanup)
+
+        expect(cleanup.purgeUnreferenced.called).to.equal(false)
+      })
+    })
+
     it('without a cleanup the batch behaves as before', async () => {
       indexing().resolves({ statusCode: 500, data: {} } as any)
 

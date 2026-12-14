@@ -634,7 +634,7 @@ class PostgreSQLConnector(BaseConnector):
                 self.logger.info("Ensured team-app edge for PostgreSQL connector")
             else:
                 if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
                     if creator_user and getattr(creator_user, "email", None):
                         app_users = self.get_app_users([creator_user])
                         await self.data_entities_processor.on_new_app_users(app_users)

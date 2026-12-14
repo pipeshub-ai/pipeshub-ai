@@ -345,6 +345,72 @@ def register_oauth_url_rule(connector_type: str, rule: OAuthUrlRule) -> None:
     _OAUTH_URL_RULES[connector_type.replace(" ", "").lower()] = rule
 
 
+CREDENTIAL_REENTRY_MESSAGE = "Enter the credentials again to use this new endpoint."
+
+# Setting names (any case) that choose which server a saved secret is sent to.
+# A URL-typed field also counts; see ``is_destination_field``.
+DESTINATION_FIELD_NAMES = frozenset({
+    "host", "hostname", "port", "domain", "subdomain", "baseurl", "url", "endpoint",
+    "instanceurl", "instance_url", "tokenurl", "authorizeurl", "apiurl", "serverurl",
+    "server", "account", "accounturl", "siteurl", "workspaceurl", "region", "base_url",
+    "endpointurl", "consoleurl", "sharepointdomain", "accountidentifier", "loginurl",
+    # How the connection to that server is protected: weakening it exposes the secret.
+    "verifyssl", "verify_ssl", "usessl", "use_ssl", "sslca", "ssl_ca",
+})
+
+
+def is_destination_field(name: str, field_type: Any = "") -> bool:  # noqa: ANN401
+    return name.lower() in DESTINATION_FIELD_NAMES or str(field_type or "").upper() == "URL"
+
+
+def destination_changed(incoming: Any, existing: Any) -> bool:  # noqa: ANN401
+    """True when ``incoming`` names a different scheme, user, host, port, path or query than
+    ``existing``, by the same rule as the Node ``normalizeDestination``: scheme and host ignore
+    case, a default port and a trailing dot on the host name the same address, and the user
+    and query count (either can route a request elsewhere).
+    A value that cannot be read as an address counts as changed."""
+
+    def normalize(value: Any) -> str:  # noqa: ANN401
+        text = "" if value is None else str(value).strip()
+        parsed = urlparse(text)
+        if not (parsed.scheme and parsed.netloc):
+            # A bare host name has no scheme, and host names ignore case.
+            return text.rstrip(".").lower()
+        scheme = parsed.scheme.lower()
+        userinfo, _, _ = parsed.netloc.rpartition("@")
+        host = (parsed.hostname or "").rstrip(".")
+        if ":" in host:
+            # An IPv6 literal keeps its brackets, or a port could not be told from its last group.
+            host = f"[{host}]"
+        port = parsed.port  # raises ValueError for a port that is not a number
+        if port is not None and port != {"http": 80, "https": 443}.get(scheme):
+            host = f"{host}:{port}"
+        params = f";{parsed.params}" if parsed.params else ""
+        query = f"?{parsed.query}" if parsed.query else ""
+        return f"{scheme}://{userinfo}@{host}{parsed.path.rstrip('/')}{params}{query}"
+
+    try:
+        return normalize(incoming) != normalize(existing)
+    except ValueError:
+        return True
+
+
+def address_moved(value: Any, stored: Any, default: Any = None) -> bool:  # noqa: ANN401
+    """True when ``value`` is not the address that is in force: the stored one, or the
+    field's own default when none is stored. A blank address, sent or stored, means the default."""
+    blank = (None, "")
+    return destination_changed(default if value in blank else value, default if stored in blank else stored)
+
+
+def schema_field_defaults(fields: list[Any]) -> dict[str, Any]:
+    """Default value of each declared field that has one."""
+    return {
+        f["name"]: f.get("defaultValue", f.get("default_value"))
+        for f in fields
+        if isinstance(f, dict) and f.get("name") and f.get("defaultValue", f.get("default_value")) not in (None, "")
+    }
+
+
 # ---------------------------------------------------------------------------
 # OAuth-app destination-URL validation
 # ---------------------------------------------------------------------------
@@ -485,11 +551,15 @@ def pin_oauth_urls(connector_type: str, flow_config: dict[str, Any]) -> None:
     rule = _rule_for(connector_type)
     if rule:
         rule.pin(flow_config)
-    # Runs before every code exchange, refresh and revoke, so a Salesforce destination saved
-    # before the save-time check (or by a path that skips it) cannot keep receiving the secret.
+    # Runs before every code exchange, refresh and revoke, so a destination saved before the
+    # save-time check (or by a path that skips it) cannot keep receiving the secret: Salesforce's
+    # must be on a Salesforce host, and every one must be https with no user name or password, the
+    # token URL and the instance URL whose scheme ``get_oauth_config`` copies onto it included.
     # The address rule needs no repeat here: the token request's session enforces it on the
-    # address it connects to.
+    # address it connects to (and holds it, and every redirect, to https too).
     _check_salesforce_destinations(connector_type, flow_config)
+    for key in _OAUTH_DESTINATION_URL_KEYS:
+        _oauth_destination_https_host(key, flow_config.get(key), _oauth_destination_error)
 
 
 def carry_oauth_url_settings(connector_type: str, source: dict[str, Any], flow_config: dict[str, Any]) -> None:

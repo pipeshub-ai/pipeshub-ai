@@ -1,11 +1,16 @@
 """Knowledge Hub Unified Browse API Router"""
 
+import contextlib
 import logging
 import re
+import time
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Set, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
+from app import edition_services
 from app.api.connection_limit import (
     connection_apps,
     ids_outside_connection,
@@ -30,6 +35,7 @@ from app.connectors.sources.localKB.api.knowledge_hub_models import (
 )
 from app.connectors.sources.localKB.handlers.kh_bounded import (
     BOUNDED_BATCH,
+    BOUNDED_MAX_BATCHES,
     BoundedCursor,
     BoundedRead,
     Position,
@@ -39,13 +45,23 @@ from app.connectors.sources.localKB.handlers.kh_bounded import (
     is_bounded_cursor,
     read_inside,
 )
+from app.connectors.sources.localKB.handlers.kh_listing_ext import (
+    EXT_CURSOR_MAX_AGE,
+    NO_LISTING,
+    KnowledgeHubListing,
+)
 from app.connectors.sources.localKB.handlers.kh_merge import sort_order
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    BrowseRequestError,
     KnowledgeHubService,
 )
 from app.containers.connector import ConnectorAppContainer
+from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
+from app.exceptions.graph_db_exceptions import KnowledgeHubListingTooLarge
 from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import names_below_apps
+from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS, author_people
+from app.utils import error_class
 from app.utils.request_deadline import deadline_after, knowledge_hub_deadline_seconds
 from app.utils.user_lookup import raise_if_unavailable
 from app.utils.user_messages import action_failed
@@ -67,6 +83,9 @@ HTTP_CLIENT_ERROR_MIN = 400
 HTTP_SERVER_ERROR_MIN = 500
 MIN_SEARCH_QUERY_LENGTH = 2
 MAX_COMMA_SEPARATED_ITEMS = 100
+MAX_AUTHOR_IDS = 20
+# A user or person node id as the graph stores write them. The value is never echoed in an error.
+_AUTHOR_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 
 
 async def get_knowledge_hub_service(request: Request) -> KnowledgeHubService:
@@ -125,6 +144,20 @@ def _parse_comma_separated_str(value: Optional[str]) -> Optional[List[str]]:
             detail=f"Too many items in comma-separated list (max: {MAX_COMMA_SEPARATED_ITEMS}, got: {len(items)})"
         )
     return items if items else None
+
+def _parse_author_ids(value: Optional[str]) -> Optional[list[str]]:
+    """``author_ids`` as distinct ids in the order sent: at most ``MAX_AUTHOR_IDS``, each an id."""
+    if not value:
+        return None
+    items = list(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
+    if len(items) > MAX_AUTHOR_IDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Too many author ids (max: {MAX_AUTHOR_IDS})",
+        )
+    if any(not _AUTHOR_ID.match(item) for item in items):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid author id format")
+    return items or None
 
 def _validate_uuid_format(value: Optional[str], field_name: str) -> None:
     """Validate UUID format for IDs."""
@@ -233,7 +266,7 @@ def _serialized(result: object) -> object:
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_root_nodes(
     request: Request,
@@ -247,6 +280,7 @@ async def get_knowledge_hub_root_nodes(
     record_types: Optional[str] = Query(None, description="Comma-separated record types"),
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
+    author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -277,6 +311,7 @@ async def get_knowledge_hub_root_nodes(
         record_types=record_types,
         origins=origins,
         connector_ids=connector_ids,
+        author_ids=author_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -295,7 +330,7 @@ async def get_knowledge_hub_root_nodes(
         500: {"model": KnowledgeHubErrorResponse},
         503: {"model": KnowledgeHubErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.KB_READ, service_scopes=KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES))],
 )
 async def get_knowledge_hub_children_nodes(
     request: Request,
@@ -311,6 +346,7 @@ async def get_knowledge_hub_children_nodes(
     record_types: Optional[str] = Query(None, description="Comma-separated record types"),
     origins: Optional[str] = Query(None, description="Comma-separated origins: COLLECTION, CONNECTOR"),
     connector_ids: Optional[str] = Query(None, description="Comma-separated connector instance IDs"),
+    author_ids: Optional[str] = Query(None, description=f"Comma-separated user or person ids, at most {MAX_AUTHOR_IDS}: records with an author edge to any of them"),
     indexing_status: Optional[str] = Query(None, description="Comma-separated indexing statuses"),
     created_at: Optional[str] = Query(None, description="Created date range: gte:timestamp,lte:timestamp"),
     updated_at: Optional[str] = Query(None, description="Updated date range: gte:timestamp,lte:timestamp"),
@@ -346,6 +382,7 @@ async def get_knowledge_hub_children_nodes(
         record_types=record_types,
         origins=origins,
         connector_ids=connector_ids,
+        author_ids=author_ids,
         indexing_status=indexing_status,
         created_at=created_at,
         updated_at=updated_at,
@@ -378,6 +415,7 @@ async def _handle_get_nodes(
     flattened: Optional[bool],
     include: Optional[str],
     cursor: Optional[str] = None,
+    author_ids: Optional[str] = None,
 ) -> Union[KnowledgeHubNodesResponse, Dict[str, Any]]:
     """Shared handler for both root and children node retrieval."""
     try:
@@ -400,7 +438,12 @@ async def _handle_get_nodes(
         # A limited root's own cursor decides the listing as the service's
         # cursors do; what it carries is checked below like any request.
         bounded: BoundedCursor | None = None
-        if parent_id is None and is_bounded_cursor(cursor):
+        outer_ext: str | None = None
+        # Below a parent a bounded cursor is read only when a listing hook is installed (without one the
+        # service answers it as it always has).
+        if is_bounded_cursor(cursor) and (parent_id is None or await _hook_installed(
+            request, knowledge_hub_service, user_id, org_id, cursor,
+        )):
             try:
                 bounded = decode_bounded_cursor(cursor)
             except ValueError:
@@ -411,6 +454,11 @@ async def _handle_get_nodes(
             carried = bounded.params
             q, node_types, record_types = carried.get("q"), carried.get("node_types"), carried.get("record_types")
             origins, connector_ids = carried.get("origins"), carried.get("connector_ids")
+            author_ids = carried.get("author_ids")
+            outer_ext = carried.get("listing_ext")
+            if outer_ext is not None and (bounded.issued_at <= 0 or time.time() - bounded.issued_at > EXT_CURSOR_MAX_AGE):
+                # As short-lived as the service's extended cursor: its offset counts rows of a scope read long ago.
+                raise _bad_cursor()
             indexing_status, size = carried.get("indexing_status"), carried.get("size")
             created_at, updated_at = carried.get("created_at"), carried.get("updated_at")
             sort_by, sort_order = carried.get("sort_by", sort_by), carried.get("sort_order", sort_order)
@@ -435,6 +483,7 @@ async def _handle_get_nodes(
         parsed_record_types = _parse_comma_separated_str(record_types)
         parsed_origins = _parse_comma_separated_str(origins)
         parsed_connector_ids = _parse_comma_separated_str(connector_ids)
+        parsed_author_ids = _parse_author_ids(author_ids)
         parsed_indexing_status = _parse_comma_separated_str(indexing_status)
         parsed_include = _parse_comma_separated_str(include)
 
@@ -480,13 +529,20 @@ async def _handle_get_nodes(
         parsed_created_at = _parse_date_range(created_at)
         parsed_updated_at = _parse_date_range(updated_at)
         parsed_size = _parse_size_range(size)
+        listing, url_ext, ext = await _resolve_listing(
+            request, knowledge_hub_service, user_id, org_id, cursor, bounded, outer_ext,
+        )
         listing_params = {
             "q": q, "sort_by": sort_by, "sort_order": sort_order, "node_types": node_types,
             "record_types": record_types, "origins": origins, "connector_ids": connector_ids,
+            "author_ids": ",".join(parsed_author_ids) if parsed_author_ids else None,
             "indexing_status": indexing_status, "created_at": created_at, "updated_at": updated_at,
             "size": size, "only_containers": only_containers, "flattened": flattened,
+            "listing_ext": ext if listing.active else None,
         }
 
+        if listing.active:
+            _refuse_unrefillable(cursor, bounded, page, (parent_id, parent_type))
         query: dict[str, Any] = {
             "user_id": user_id,
             "org_id": org_id,
@@ -502,6 +558,7 @@ async def _handle_get_nodes(
             "record_types": parsed_record_types,
             "origins": parsed_origins,
             "connector_ids": parsed_connector_ids,
+            "author_ids": parsed_author_ids,
             "indexing_status": parsed_indexing_status,
             "created_at": parsed_created_at,
             "updated_at": parsed_updated_at,
@@ -511,66 +568,76 @@ async def _handle_get_nodes(
             "cursor": cursor,
             "is_org_admin": is_request_admin(request),
         }
-        limit_sources = connection_limit(request.state.user)
-        # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
-        with deadline_after(knowledge_hub_deadline_seconds()):
-            if parent_id is None and limit_sources is not None:
-                result = await _root_inside_connection(
-                    request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
+        if listing.active:
+            query.update(listing=listing, ext=url_ext, outer_ext=outer_ext)
+        with _constant_unavailable(listing):
+            limit_sources = connection_limit(request.state.user)
+            # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
+            with deadline_after(_deadline_seconds(listing)):
+                async with _in_listing(listing, ext):
+                    if listing.active:
+                        # The one way an active listing is read: every row is admitted by the listing before it is paged.
+                        result = await _listing_refill(
+                            request, knowledge_hub_service, query, listing,
+                            bounded=bounded, params=listing_params, limited=limit_sources is not None,
+                        )
+                    elif parent_id is None and limit_sources is not None:
+                        result = await _root_inside_connection(
+                            request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
+                        )
+                    else:
+                        result = await knowledge_hub_service.get_nodes(**query)
+            if limit_sources is not None:
+                _offer_whole_apps_only(result, limit_sources.get("apps") or [])
+
+            if not result.success:
+                # The service flags what it wrote for a person with a 4xx code (a node
+                # that is gone, a link that asks for the wrong kind of thing). Anything
+                # else is ours to explain, so its text never reaches the toast — and
+                # the words themselves decide nothing, since an exception's text can
+                # read like anything.
+                said = result.error or ""
+                code = result.errorCode or 0
+                if said and HTTP_CLIENT_ERROR_MIN <= code < HTTP_SERVER_ERROR_MIN:
+                    status_code = code
+                    error_detail = said
+                elif said and code == status.HTTP_503_SERVICE_UNAVAILABLE:
+                    # Busy, not broken: the caller is told when to come back.
+                    raise HTTPException(status_code=code, detail=said, headers={"Retry-After": "5"})
+                else:
+                    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+                    error_detail = action_failed("open this collection")
+
+                raise HTTPException(
+                    status_code=status_code,
+                    detail=error_detail
                 )
-            else:
-                result = await knowledge_hub_service.get_nodes(**query)
-        if limit_sources is not None:
-            _offer_whole_apps_only(result, limit_sources.get("apps") or [])
 
-        if not result.success:
-            # The service flags what it wrote for a person with a 4xx code (a node
-            # that is gone, a link that asks for the wrong kind of thing). Anything
-            # else is ours to explain, so its text never reaches the toast — and
-            # the words themselves decide nothing, since an exception's text can
-            # read like anything.
-            said = result.error or ""
-            code = result.errorCode or 0
-            if said and HTTP_CLIENT_ERROR_MIN <= code < HTTP_SERVER_ERROR_MIN:
-                status_code = code
-                error_detail = said
-            elif said and code == status.HTTP_503_SERVICE_UNAVAILABLE:
-                # Busy, not broken: the caller is told when to come back.
-                raise HTTPException(status_code=code, detail=said, headers={"Retry-After": "5"})
-            else:
-                status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
-                error_detail = action_failed("open this collection")
-
-            raise HTTPException(
-                status_code=status_code,
-                detail=error_detail
+            # Every listing above keeps to the limit before it is paged; this only
+            # guards against a row that should not have reached it. A node inside
+            # the limit can sit in a folder outside it, as a file or folder the
+            # limit names does: that folder is left out of the row's parent, the
+            # browsed node's parent and the breadcrumbs rather than named.
+            named_ids = [i for item in result.items for i in (item.id, item.parentId, item.parent and item.parent.id)]
+            named_ids += [crumb.id for crumb in result.breadcrumbs or []]
+            named_ids.append(result.parentNode.id if result.parentNode else None)
+            outside = await ids_outside_connection(
+                request, request.app.state.graph_provider, org_id, user_id, [i for i in named_ids if i],
             )
+            if outside:
+                result.items = [item for item in result.items if item.id not in outside]
+                for item in result.items:
+                    if item.parentId in outside or (item.parent and item.parent.id in outside):
+                        item.parentId = None
+                        item.parent = None
+                if result.breadcrumbs:
+                    result.breadcrumbs = [crumb for crumb in result.breadcrumbs if crumb.id not in outside]
+                if result.parentNode and result.parentNode.id in outside:
+                    result.parentNode = None
+                if result.typed_records:
+                    result.typed_records = {k: v for k, v in result.typed_records.items() if k not in outside}
 
-        # Every listing above keeps to the limit before it is paged; this only
-        # guards against a row that should not have reached it. A node inside
-        # the limit can sit in a folder outside it, as a file or folder the
-        # limit names does: that folder is left out of the row's parent, the
-        # browsed node's parent and the breadcrumbs rather than named.
-        named_ids = [i for item in result.items for i in (item.id, item.parentId, item.parent and item.parent.id)]
-        named_ids += [crumb.id for crumb in result.breadcrumbs or []]
-        named_ids.append(result.parentNode.id if result.parentNode else None)
-        outside = await ids_outside_connection(
-            request, request.app.state.graph_provider, org_id, user_id, [i for i in named_ids if i],
-        )
-        if outside:
-            result.items = [item for item in result.items if item.id not in outside]
-            for item in result.items:
-                if item.parentId in outside or (item.parent and item.parent.id in outside):
-                    item.parentId = None
-                    item.parent = None
-            if result.breadcrumbs:
-                result.breadcrumbs = [crumb for crumb in result.breadcrumbs if crumb.id not in outside]
-            if result.parentNode and result.parentNode.id in outside:
-                result.parentNode = None
-            if result.typed_records:
-                result.typed_records = {k: v for k, v in result.typed_records.items() if k not in outside}
-
-        return result
+            return result
 
     except HTTPException as he:
         raise he
@@ -585,6 +652,108 @@ async def _handle_get_nodes(
 
 
 
+async def _hook_installed(
+    request: Request, service: KnowledgeHubService, user_id: str, org_id: str, cursor: str | None,
+) -> bool:
+    """Whether a listing hook is installed, asked with the extension a bounded cursor carries. The cursor is only
+    peeked at: nothing of it is trusted or kept, and a token that does not decode asks with no extension."""
+    try:
+        peeked = decode_bounded_cursor(cursor or "").params.get("listing_ext")
+    except Exception:  # whatever makes it unreadable, the decode that follows answers it
+        peeked = None
+    listing = await edition_services.knowledge_hub_listing(
+        request.query_params, user_id, org_id, request.app.state.graph_provider,
+        getattr(service, "config_service", None), cursor_ext=peeked,
+    )
+    return listing is not NO_LISTING
+
+
+def _refuse_unrefillable(
+    cursor: str | None, bounded: BoundedCursor | None, page: int, place: tuple[str | None, str | None],
+) -> None:
+    """An active listing is read only through ``_listing_refill``, which resumes only its own cursor, under the node it
+    was issued for, and reads at most one page's rows per request: any other way in is a 400."""
+    if cursor:
+        if bounded is None or bounded.mode != "search" or bounded.parent != place:
+            raise _bad_cursor()
+    elif page > 1:
+        raise _page_walk_refused(1)
+
+
+def _deadline_seconds(listing: KnowledgeHubListing) -> float | None:
+    """The request deadline: the listing's own while it is active, else the plain listing's."""
+    return (listing.deadline_seconds() if listing.active else None) or knowledge_hub_deadline_seconds()
+
+
+async def _resolve_listing(
+    request: Request, service: KnowledgeHubService, user_id: str, org_id: str, cursor: Optional[str],
+    bounded: BoundedCursor | None, outer_ext: str | None,
+) -> tuple[KnowledgeHubListing, str | None, str | None]:
+    """The request's listing extension, the ``ext`` of its own parameters and the one it runs under (its own, else its
+    cursor's). Without a hook nothing is read from the cursor. Two that differ are a 400."""
+    params = request.query_params
+    config_service = getattr(service, "config_service", None)
+    graph_provider = request.app.state.graph_provider
+    listing = await edition_services.knowledge_hub_listing(
+        params, user_id, org_id, graph_provider, config_service, cursor_ext=outer_ext,
+    )
+    if listing is NO_LISTING:
+        if outer_ext is not None:
+            raise _bad_cursor()                 # with no extension a carried ext was edited in: refused as before it was a carried key
+        return listing, None, None
+    # A hook is installed: a failure resolving the cursor's ext answers the listing's 503 even before it is known active.
+    with _constant_unavailable(listing, hooked=True):
+        url_ext = listing.canonical(params)
+        if bounded is not None and url_ext is not None and outer_ext is None:
+            # A bounded cursor issued without the extension: its offset counts rows of another listing.
+            raise _bad_cursor()
+        cursor_ext = outer_ext
+        if cursor_ext is None and cursor and bounded is None:
+            cursor_ext = await service.cursor_ext(cursor, user_id, org_id)
+            if cursor_ext is not None:
+                listing = await edition_services.knowledge_hub_listing(
+                    params, user_id, org_id, graph_provider, config_service, cursor_ext=cursor_ext,
+                )
+        if url_ext is not None and cursor_ext is not None and url_ext != cursor_ext:
+            raise _bad_cursor()
+    return listing, url_ext, url_ext if url_ext is not None else cursor_ext
+
+
+@contextlib.asynccontextmanager
+async def _in_listing(listing: KnowledgeHubListing, ext: str | None) -> AsyncIterator[None]:
+    """Every read of an active listing runs inside its boundary, over what ``prepare`` built once for the request."""
+    if not listing.active:
+        yield
+        return
+    with listing.boundary():
+        prepared = await listing.prepare(ext) if ext is not None else None
+        async with listing.scope(prepared):
+            yield
+
+
+@contextlib.contextmanager
+def _constant_unavailable(listing: KnowledgeHubListing, *, hooked: bool = False) -> Iterator[None]:
+    """While a listing is active (or, with ``hooked``, while a hook's cursor is resolved), every failure but a deliberate
+    4xx answers the listing's one constant 503, so the answer says nothing of the cause."""
+    if not (listing.active or hooked):
+        yield
+        return
+    try:
+        yield
+    except HTTPException as exc:
+        if exc.status_code < HTTP_SERVER_ERROR_MIN:
+            raise
+        if exc.__cause__ is not None:
+            # A 5xx made from a failure (a permission check the graph could not answer) that nobody logged.
+            error_class.log_failure(_log, "knowledge_hub.listing.failed", exc.__cause__, include_error_text=False)
+        # A 5xx without a cause is the service's refusal, logged there first: replaced, not logged again.
+        raise listing.unavailable() from None
+    except Exception as exc:
+        # Logged here, once, because the constant answer below replaces it (`from None` keeps its text out of the answer).
+        error_class.log_failure(_log, "knowledge_hub.listing.failed", exc, include_error_text=False)
+        raise listing.unavailable() from None
+
+
 # The service refuses a page number past this; a later page is reached by cursor.
 _MAX_PAGE_WALK = 50
 # A search inside a limit below app level reads every page before the one asked
@@ -593,6 +762,9 @@ _MAX_PAGE_WALK = 50
 _MAX_BOUNDED_SEARCH_PAGE = 5
 # The service's largest page.
 _APP_BATCH = 200
+# What an active listing reads per call, and the rows one request scans at most (REFILL_BATCH x BOUNDED_MAX_BATCHES).
+REFILL_BATCH = _APP_BATCH
+REFILL_SCAN_ROWS = REFILL_BATCH * BOUNDED_MAX_BATCHES
 _INVALID_LIMIT_CURSOR = "Invalid cursor: issued for a different listing"
 _COUNT_LABELS = {"app": "apps", "folder": "folders", "recordGroup": "groups", "record": "records"}
 # None is a missing value: `_sorted_like_the_providers` puts it last.
@@ -655,10 +827,11 @@ async def _root_inside_connection(
         if query["page"] > _MAX_PAGE_WALK:
             raise _page_walk_refused()
         flattened = query["flattened"]
-        searching = flattened if flattened is not None else service._has_flattening_filters(
+        # As the service decides it: an Author filter always searches.
+        searching = True if query["author_ids"] or "listing" in query else flattened if flattened is not None else service._has_flattening_filters(
             query["q"], query["node_types"], query["record_types"], query["origins"],
             query["connector_ids"], query["indexing_status"], query["created_at"],
-            query["updated_at"], query["size"],
+            query["updated_at"], query["size"], author_ids=query["author_ids"],
         )
         mode, seen, position = ("search" if searching else "browse"), 0, Position()
     if mode == "search" and not cursor and query["page"] > _MAX_BOUNDED_SEARCH_PAGE:
@@ -687,8 +860,16 @@ def _offer_whole_apps_only(response: KnowledgeHubNodesResponse, whole_apps: list
         available.connectors = [option for option in available.connectors if option.id in whole]
 
 
-def _admits(item: NodeItem, query: dict[str, Any]) -> bool:
-    """Whether ``item`` passes the request's filters, as the listing query applies them."""
+def _admits(
+    item: NodeItem, query: dict[str, Any], authored: frozenset[str] = frozenset(), admitted: frozenset[str] | None = None,
+) -> bool:
+    """Whether ``item`` passes the request's filters, as the listing query applies them. ``authored``: the
+    records among the items with an Author-facet edge to one of ``author_ids`` (:func:`_authored`). ``admitted``: with an
+    active listing, the ids its scope admits; a row outside it is never listed."""
+    if admitted is not None and item.id not in admitted:
+        return False
+    if query.get("author_ids") and not (item.nodeType == "record" and item.id in authored):
+        return False
     q = query["q"]
     if q and q.casefold() not in (item.name or "").casefold():
         return False
@@ -717,6 +898,22 @@ def _admits(item: NodeItem, query: dict[str, Any]) -> bool:
     return True
 
 
+async def _authored(graph_provider: Any, query: dict[str, Any], org_id: str, items: list[NodeItem]) -> frozenset[str]:  # noqa: ANN401
+    """The record items with an Author-facet edge to one of the request's ``author_ids``, read as the listing reads
+    them: of the request's org, to a user or a person node of it."""
+    author_ids = query.get("author_ids")
+    record_ids = [item.id for item in items if item.nodeType == "record"]
+    if not author_ids or not record_ids:
+        return frozenset()
+    people = author_people(author_ids)
+    found: set[str] = set()
+    for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
+        found |= await graph_provider.get_record_ids_matching(
+            record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=people,
+        )
+    return frozenset(found)
+
+
 def _counts(items: list[NodeItem]) -> CountsInfo:
     by_type: dict[str, int] = {}
     for item in items:
@@ -735,9 +932,10 @@ async def _named_root(
     group, folder and file its limit names that the user can read, as one
     listing with exact totals."""
     include = query["include"] or []
+    org_id = query["org_id"]
     bound = bound_key(connection_limit(request.state.user))
     named = await named_inside_connection(
-        request, request.app.state.graph_provider, query["org_id"], query["user_id"],
+        request, request.app.state.graph_provider, org_id, query["user_id"],
     )
     named_apps = {node.id for node in named if node.node_type == "app"}
     # Read over every app the limit touches; an app reached only through some
@@ -762,13 +960,15 @@ async def _named_root(
         if not batch.success:
             return batch
         rows += [item for item in batch.items if item.id in named_apps]
-    rows += [
-        item for item in await service.named_node_items(query["user_id"], query["org_id"], named)
-        if _admits(item, query)
-    ]
+    named_items = await service.named_node_items(query["user_id"], org_id, named)
+    authored = await _authored(request.app.state.graph_provider, query, org_id, named_items)
+    admitted = await query["listing"].admits(named_items) if "listing" in query else None
+    rows += [item for item in named_items if _admits(item, query, authored, admitted)]
     rows = _sorted_like_the_providers(rows, query["sort_by"], query["sort_order"])
     limit = query["limit"]
     page = rows[offset:offset + limit]
+    # The named rows are not from get_nodes: their records get their people here, for this page only.
+    await service.attach_people_for_user(page, query["user_id"], org_id)
     end = offset + len(page)
     return KnowledgeHubNodesResponse(
         success=True,
@@ -867,6 +1067,105 @@ async def _search_inside_connection(
         filters=read.first.filters,
         permissions=read.first.permissions,
         breadcrumbs=[] if "breadcrumbs" in include else None,
+        # Counted only when this one read covered the whole answer.
+        counts=_counts(read.kept) if "counts" in include and seen == 0 and read.exhausted else None,
+    )
+
+
+async def _listing_refill(
+    request: Request, service: KnowledgeHubService, query: dict[str, Any], listing: KnowledgeHubListing,
+    *, bounded: BoundedCursor | None, params: dict[str, Any], limited: bool,
+) -> KnowledgeHubNodesResponse:
+    """A listing the extension narrows, read from the service's own search pages (under the browsed node, or from the
+    root, narrowed to the connection's apps when it has a limit), each page kept to the rows ``listing.admits`` passes.
+
+    The pages are refilled until full or ``BOUNDED_MAX_BATCHES`` reads were made, so a request reads at most
+    ``REFILL_SCAN_ROWS`` rows whatever follows: a short page, or an empty one, still carries ``hasNext`` and a cursor.
+    The total counts the rows found so far and is never exact while a page follows.
+    """
+    graph_provider = request.app.state.graph_provider
+    org_id, user_id, limit = query["org_id"], query["user_id"], query["limit"]
+    include = query["include"] or []
+    extras = [i for i in include if i != "counts"] or None
+    within: frozenset | None = None
+    if limited:
+        whole, partial = await connection_apps(request, graph_provider, org_id, user_id)
+        within = frozenset(whole | partial)
+    rows_by_id: dict[str, NodeItem] = {}
+    scanned = 0
+    preparing = False
+    not_ready: list[str] = []
+
+    async def fetch(at: Position, *, first: bool) -> KnowledgeHubNodesResponse:
+        nonlocal scanned, preparing
+        response = await service.get_nodes(
+            **{**query, "page": 1 if at.cursor else at.page, "limit": REFILL_BATCH, "cursor": at.cursor,
+               "flattened": True, "include": extras if first else None},
+            **({"within_app_ids": within} if within is not None else {}),
+        )
+        if response.success:
+            preparing = preparing or bool(response.preparing)
+            not_ready.extend(name for name in response.notReady or [] if name not in not_ready)
+            scanned += max(len(response.items or []) - at.skip, 0)
+            rows_by_id.update({item.id: item for item in response.items or []})
+        return response
+
+    async def inside(ids: list[str]) -> set[str]:
+        admitted = set(await listing.admits([rows_by_id[i] for i in ids if i in rows_by_id])) & set(ids)
+        if limited and admitted:
+            admitted -= await ids_outside_connection(request, graph_provider, org_id, user_id, sorted(admitted))
+        return admitted
+
+    seen = bounded.seen if bounded is not None else 0
+    read = await read_inside(
+        fetch, inside, start=bounded.position if bounded is not None else Position(), want=limit + 1, anchored=True,
+    )
+    if read.failed:
+        return read.first
+    if bounded is None and not read.kept and read.stop is not None and scanned >= REFILL_SCAN_ROWS:
+        # Page 1 read every row it may and none is the listing's: asked to be narrowed or opened at a folder.
+        raise HTTPException(status_code=422, detail=str(KnowledgeHubListingTooLarge()))
+    items = read.kept[:limit]
+    following = _resume(read, limit)
+    if following is not None and following.cursor:
+        # The service cursor kept on the one handed out is stamped as issued now, so a walk stays alive while each hop is
+        # within the age limit of the last answer; the bounded cursor around it cannot revive an older one.
+        try:
+            following = replace(following, cursor=await service.renewed_cursor(following.cursor, user_id, org_id))
+        except BrowseRequestError:
+            raise _bad_cursor() from None
+    first = read.first
+    return KnowledgeHubNodesResponse(
+        success=True,
+        id=first.id,
+        currentNode=first.currentNode,
+        parentNode=first.parentNode,
+        items=items,
+        pagination=PaginationInfo(
+            limit=limit,
+            totalItems=seen + len(read.kept),
+            totalCapped=following is not None,
+            hasNext=following is not None,
+            hasPrev=seen > 0,
+            startIndex=seen + 1 if items else 0,
+            endIndex=seen + len(items),
+            currentPageItems=len(items),
+            nextCursor=(
+                encode_bounded_cursor(
+                    "search", seen + len(items), following, params,
+                    bound=bound_key(connection_limit(request.state.user)),
+                    parent=(query["parent_id"], query["parent_type"]),
+                )
+                if following is not None else None
+            ),
+            page=None if bounded is not None else query["page"],
+        ),
+        filters=first.filters,
+        permissions=first.permissions,
+        breadcrumbs=first.breadcrumbs,
+        # What the service says of its source, over every batch read: still being prepared, or sources left out.
+        preparing=True if preparing else None,
+        notReady=not_ready or None,
         # Counted only when this one read covered the whole answer.
         counts=_counts(read.kept) if "counts" in include and seen == 0 and read.exhausted else None,
     )

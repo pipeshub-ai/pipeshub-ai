@@ -260,7 +260,8 @@ class CodeEdgeBuildRunner:
             # changes again and needs the names to find the same callers.
             await deleted_files.forget(self._graph_provider, deleted.keys, self._log)
         code_graph_metrics.record_build(
-            "ready", result, "incremental" if touched_record_ids is not None else "full")
+            "ready", result,
+            "incremental" if touched_record_ids is not None and not result.built_whole else "full")
         self._log.info(
             "Automatic code edge build complete: %s",
             result.as_log_fields(),

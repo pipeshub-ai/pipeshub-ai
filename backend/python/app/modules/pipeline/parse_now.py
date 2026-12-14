@@ -19,6 +19,7 @@ from app.config.constants.arangodb import (
     EventTypes,
     ProgressStatus,
 )
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.indexing.connector_off_events import (
     ConnectorState,
     connector_state,
@@ -30,6 +31,7 @@ from app.services.graph_db.common.record_visibility import (
     is_readable_record,
 )
 from app.services.messaging.config import Topic
+from app.utils.not_indexed import READABLE_ON_REQUEST
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -43,13 +45,8 @@ if TYPE_CHECKING:
 # Only a record whose content nobody has parsed, or whose parse is stuck or
 # failed, is worth asking for. The rest are final answers (password, file type,
 # empty, needs a model) or a deliberate skip.
-ELIGIBLE_STATUSES = frozenset({
-    ProgressStatus.NOT_STARTED.value,
-    ProgressStatus.QUEUED.value,
-    ProgressStatus.IN_PROGRESS.value,
-    ProgressStatus.AUTO_INDEX_OFF.value,
-    ProgressStatus.FAILED.value,
-})
+# One set with the not-indexed note, which tells the model such a record can be read.
+ELIGIBLE_STATUSES = READABLE_ON_REQUEST
 
 # The marker's final outcomes, as the status the not-indexed note describes.
 _TERMINAL_MARKERS = {
@@ -88,6 +85,8 @@ def is_folder_record(doc: dict[str, Any], fallback_mime: str | None = None) -> b
 
 
 FOLDER = "FOLDER"
+# A chat attachment or agent artifact: read where it was made and never indexed, so no wait makes it readable.
+CHAT_CONTENT = "CHAT_CONTENT"
 READY = "ready"
 
 
@@ -171,6 +170,10 @@ class ParseNow:
         status = doc.get("indexingStatus") or "unknown"
         if is_folder_record(doc):
             return False, FOLDER
+        # Read where it was made and never indexed: its per-org connector id names no app the
+        # indexer could stream it through, so a parse could only fail it.
+        if is_chat_content(doc):
+            return False, CHAT_CONTENT
         if status not in ELIGIBLE_STATUSES or not is_live_record(doc):
             return False, status
         if (ended := terminal_marker_status(doc)) is not None:

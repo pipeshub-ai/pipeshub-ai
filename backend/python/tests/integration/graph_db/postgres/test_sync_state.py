@@ -237,8 +237,8 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert await w.p.update_queued_duplicates_status("ref", "COMPLETED", "v1") == 2
     for k in ("d1", "d7"):
         d = await w.p.get_document(k, "records")
-        assert (d["indexingStatus"], d["hasIndexedCopy"], d["virtualRecordId"], d["extractionStatus"], d["isDirty"]) == ("COMPLETED", True, "v1", "COMPLETED", False)
-        assert d["lastIndexTimestamp"] > 0 and "reason" not in d
+        assert (d["indexingStatus"], d["hasIndexedCopy"], d["virtualRecordId"], d["extractionStatus"], d["isDirty"]) == ("COMPLETED", True, "v1", "NOT_STARTED", False), "owes its enrichment; the follower settles it"
+        assert d["classifyOwed"] is True and d["lastIndexTimestamp"] > 0 and "reason" not in d
     assert [await field(w, k, "indexingStatus") for k in ("d2", "d3", "d4", "d5", "d6")] == ["QUEUED", "QUEUED", "QUEUED", "QUEUED", "COMPLETED"]
     ref = await w.p.get_document("ref", "records")
     assert ref["duplicateReconcilePending"] is True and ref["duplicateReconcileAttempts"] == 0 and ref["duplicateReconcileDueAt"] > 0
@@ -252,19 +252,21 @@ async def test_queued_duplicates_of_the_finished_record_are_promoted_within_its_
     assert "duplicateReconcilePending" in await w.p.get_document("ref", "records")
 
 
-async def test_queued_duplicates_wait_or_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
-    await record(w, "pending", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum="m")
+async def test_queued_duplicates_are_skipped_when_the_reference_cannot_promote_them(w: World) -> None:
+    """An indexed twin promotes its copies whatever its classification is doing (they owe the enrichment instead of waiting for it)."""
+    await record(w, "indexing", indexingStatus="IN_PROGRESS", extractionStatus="QUEUED", md5Checksum="m")
     await record(w, "nomd5", indexingStatus="COMPLETED")
     await record(w, "noorg", indexingStatus="COMPLETED", md5Checksum="m", orgId=None)
     await record(w, "dup", indexingStatus="QUEUED", md5Checksum="m")
-    for ref in ("pending", "nomd5", "noorg", "missing"):
+    for ref in ("nomd5", "noorg", "missing"):
         assert await w.p.update_queued_duplicates_status(ref, "COMPLETED", "v") == 0
     assert await field(w, "dup", "indexingStatus") == "QUEUED"
     with other_org():
-        assert await w.p.update_queued_duplicates_status("pending", "FAILED") == 0
-    await w.p.update_node("pending", "records", {"extractionStatus": "COMPLETED"})              # the enrichment ended: now they are promoted
+        assert await w.p.update_queued_duplicates_status("indexing", "FAILED") == 0
+    await record(w, "pending", indexingStatus="COMPLETED", extractionStatus="QUEUED", md5Checksum="m")       # indexed, still classifying
     assert await w.p.update_queued_duplicates_status("pending", "COMPLETED", "v") == 1
     assert await field(w, "dup", "indexingStatus") == "COMPLETED"
+    assert await field(w, "dup", "extractionStatus") == "NOT_STARTED"
 
 
 async def test_a_failed_promotion_answers_minus_one_and_the_next_call_promotes(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,11 +285,14 @@ async def test_a_failed_promotion_answers_minus_one_and_the_next_call_promotes(w
 
 # ---- no org ----------------------------------------------------------------------------------------------------------------------------------
 
-NAMES = sorted(n for n, f in vars(SyncStateMixin).items() if not n.startswith("__") and callable(f) and n != "records_accept_indexed_copy")
+NAMES = sorted(n for n, f in vars(SyncStateMixin).items() if not n.startswith("__") and callable(f) and n not in {"records_accept_indexed_copy", "_owed"})
 CALLS = {
     "get_user_sync_state": ("e", "s"), "update_user_sync_state": ("e", "st", "s"), "get_drive_sync_state": ("d",), "update_drive_sync_state": ("d", "st"),
     "store_page_token": ("c", "r", "e", "t"), "get_page_token_db": ("c",), "backfill_indexed_copy_flags": (), "reset_indexing_status_for_connector": ("c", "s"),
     "update_queued_duplicates_status": ("r", "s"), "_promote_queued_copies": ([], None),
+    "get_extraction_waiting_page": ("o", "queued", "", 1),
+    "owed_copies_due": ("o", "classify", 0, None, 1), "owed_copies_for_revision": ("o", "v", "1", "classify", "", 1),
+    "settle_owed_copy": ("r", "1", "classify", {}), "set_owed_due_time": ("r", "1", "classify", 1), "remove_orphan_owed_markers": ("r", "1"),
 }
 
 

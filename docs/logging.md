@@ -286,7 +286,8 @@ the auth middleware bound.
   parameters with `dependencies=[Depends(path_log_fields(instance_id="toolset_id"))]` (an async dependency: a sync one runs in
   a thread, and the route's own lines would lose the binding). A path value is bound only when it is shaped like an id (letters,
   digits, `._:-`, at most 128), the rule Node applies to an id field it binds from a route's params; an email, a name with a
-  space or a path is not bound, and a single token such as `ada` still is. A route marks the
+  space or a path is not bound, and a single token such as `ada` still is. A request value written into a message goes
+  through `shown_id` (`app/utils/logging_fields.py`), which gives `[not an id]` for anything else. A route marks the
   `HTTPException` it raises, not its cause, then raises it `from` the cause. `add_request_log_fields(request, oauth_error=…)` adds
   a bounded event field to this line only.
 - `cause_type` is the type name of the innermost cause (`__cause__`, else `__context__` unless suppressed; a group counts as its
@@ -588,6 +589,7 @@ Other lines on the path, each once:
 | `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
 | `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
+| `index.dependency_unavailable` | INFO; WARNING once the record has waited 15 minutes | a record was handed back, with no attempt used, because a service it needs (the parsing service, or Docling) is unavailable: `record_id`, `dependency`, `waited_s` (since the outage began), `next_wait_s`, `cause_type` (`waited_s` counts from the start of this outage, carried in the message) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
 | `index.count_failed` | WARNING | Redis: the retry tracker could not count the failed attempt; the entry stays pending (no text) |
@@ -646,7 +648,7 @@ the calls are dispatched, bind their own call's `tool` and `tool_call_id`.
 | Event | Level | Fields |
 | --- | --- | --- |
 | `tool_call.end` | success and skipped INFO; failure at `level_for(error_class)`, WARNING when unclassified; parked for approval DEBUG | `kind` (builtin, mcp, openapi, sub_agent), `outcome`, `deny_reason` (on `reason=denied`: rule, default_rule, unattended, rules_unavailable, approval_busy, approval_not_saved, consecutive_failures, middleware_error), `reason` (exception, tool_error, bad_args, malformed_args, unknown_tool, denied, declined, expired, unavailable, duplicate, awaiting_approval, blocked, server_error, stopped, cancelled_before_execution), `error_class`, `error_type`, `status`, `mcp_reason`, `duration_ms` (the run, without an approval wait) |
-| `tool.blocked` | WARNING, once per streak | `tool_path`, `consecutive_failures` |
+| `tool.blocked` | WARNING, once per streak | `tool_path`, `consecutive_failures`, `kind` (`failures`: the calls kept failing, the tool is blocked; `outage`: its service was unavailable, the tool is paused) |
 | `mcp.connect.end` | success DEBUG, failure INFO | `mcp_server_id`, `transport`, `mode`, `protocol_version`, `outcome`, `error_class`, `mcp_reason`, `status`, `error_type`, `cause_type` (the innermost cause's type), `duration_ms` |
 | `mcp.retry` | WARNING; `reason=renegotiate` INFO | `mcp_server_id`, `op` (connect, list, call), `reason` (token_refresh, resend, relist, renegotiate), `error_type` |
 | `mcp.discover.end` | a failure at its class's level, INFO for a sign-in failure with `source=listing`; skipped (`reason=no_attached_tools`, `listing_deadline`) WARNING | `mcp_server_id`, `outcome`, `error_class`, `mcp_reason`, `error_type`, `source` (turn, listing), `reason` (when skipped), `duration_ms` |
@@ -783,6 +785,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `skill_index.embed_failed` | `log_failure` policy | `step` (`skill`, `bulk`, `query`), `count`, `total`; keyword search is used |
 | `entity_index.upsert_failed` | `log_failure` policy | `batch_start`, `count` |
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
+| `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
 | `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
@@ -862,7 +865,7 @@ which every Postgres graph provider runs through) write one record per call that
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
 
 - **A graph provider that re-raises writes nothing.** A Neo4j, ArangoDB or PostgreSQL provider method whose handler re-raises
-  (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider line) and the handler
+  (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider method) and the handler
   that catches the exception are the record of that failure. A Neo4j knowledge-hub listing that ran out of transaction memory
   still writes `kh.listing.out_of_memory` (WARNING, `connector_id`, `duration_ms`, no error) before it is refused as too large or
   busy.
@@ -916,7 +919,10 @@ which every Postgres graph provider runs through) write one record per call that
   1655; Neo4j constraint, deadlock, entity lost to a delete; Postgres 23xxx, 40001, 40P01) are `conflict`; ArangoDB 18 and 1500,
   Neo4j transaction timeouts and Postgres 57014/55P03 are `timeout`; Postgres 22xxx, 54xxx, 23502 and 23514, and Neo4j data
   exceptions (GQL status 22xxx), are `bad_request` (a value or a size a caller handles), even when our own parameter caused them.
-- **`caller` and `[file:line]`** are the first frame outside the client: the provider line that called it. In a Postgres provider
+- **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
+  app-lock head, the write-conflict retry loops, `execute_query`): a provider method such as `batch_create_edges`, never
+  `_run_under_app_lock`, or the service code that called `execute_query`. The per-statement graph metrics use the same name, so a
+  wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
   unit's own `begin` and `prologue` there have `caller=unknown`.
 
@@ -1237,6 +1243,18 @@ run. Each says why it failed on the request's lines:
   (the IAM user, the bucket, the object path) for the admin's dialog and the middleware would log it. It marks the access
   line `bad_request`. The check's WARNING lines record which operation failed, with the vendor's status and code when the
   failure has them; the admin's 400 carries the full reason (see "Storage (Node)").
+- **The AI mode change** (`PUT /configurationManager/ai-mode`) refuses a request through the error middleware before its
+  stream starts; after that, a failure is the stream's last `error` event, inside a 200. A model the health check refuses is
+  one WARNING `ai_model.health_check.failed` with `model_type` and `provider` (and `error_class` when the check could not
+  run), never the provider's text, and marks the access line `bad_request` (or that class). A 503 the AI service sent before
+  the check ran is the same WARNING with `error_class`, marks the access line with that class, and ends the stream with the
+  relayed 503 (`unavailableBeforeCheck`), not as a refused model. A document another write changed
+  since the preview marks it `conflict`, with no line of its own. A save that failed, and did not land when the document is
+  read again, is one `ai_mode.save.failed` at `levelFor(error_class)` with the error, and marks the access line with that class.
+  A save that landed although the call failed has its audit line written when the job records it again; when that fails
+  too, one ERROR `ai_mode.save.unaudited` with `error_class` (`conflict` when the settings changed again in between).
+  A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
+  `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
   redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
@@ -1339,6 +1357,11 @@ failed, unreadable Slack bot settings (a `JSON.parse` failure reads `response wa
   reason for the admin's dialog and one WARNING `ai_model.health_check.failed` with `status` (the check's), `model_type` and
   `provider` in its metadata; never the provider's text, which can quote part of the key. A bulk save whose check fails with
   a 5xx is a 500 whose cause is `{ status }`, never the check's body.
+- **AI model rate-limit save that lost a race.** A save that changes only an embedding model's `rateLimit` skips the health
+  check; if another save changes the active embedding model (or this model's default mark) before it is written, the route
+  answers 409 itself in the documented `{ status, message }` shape. It marks the access line `conflict` and writes one
+  WARNING `ai_model.rate_limit_save.conflict` with `model_type`, `provider` and `reason=active_embedding_changed`; never a
+  stored value.
 - **S3 storage check.** A storage save the S3 settings check refuses is answered 400 by the route itself, with each failed
   check's reason for the admin's dialog; the check's WARNING lines are the failure's record (see "Storage (Node)").
 - **Embedding model download.** A progress stream that loses the embedding server is one WARNING
@@ -1411,6 +1434,14 @@ carry it.
   so it has no `http.request.error` line; the access line is `bad_request`.
 - A document whose blob moved but whose record did not is ERROR (`moveTree: blob relocated but the record update failed`): it
   needs a human. Ids go in fields (`document_id`, `connector_id`), never in the message.
+- `POST /internal/move-tree` onto its own path (body strings arrive trimmed, so a path ending in a space can equal its
+  stored twin) answers 200 `{moved: 0}` and touches nothing. A local move whose files are at neither path is a 404
+  `not_found` whose metadata holds no path.
+- The indexing writer's relocation of a stored copy (`blob_storage.py`, `_relocate_stored_copy`) writes `blob.relocate.end`
+  (INFO `success`; DEBUG `skipped` with `reason=nothing_at_source` when move-tree finds nothing at the source, a 404
+  included: the document was just written and reads go through its stored URL) or, when the storage service cannot be
+  reached or answers another error, WARNING `blob.relocate.failed` (`log_failure`, no error text) and the copy stays where
+  its row says. Both carry `virtual_record_id`, `record_id` and `document_id`, never a path: paths hold record names.
 
 ## Connector proxy (Node)
 
@@ -1426,7 +1457,7 @@ After a sync toggle or a sync-settings save, the schedule is brought in line in 
 
 | Case | Level | `outcome` | `reason` | Other fields |
 | --- | --- | --- | --- | --- |
-| one read of the connector's settings failed | DEBUG (its call line already warned); ERROR for a 2xx without the settings or our own bug | `failure` | `non_2xx`, `no_envelope`, `no_type`, `request_failed` | `status`, `error` |
+| one read of the connector's settings (by id, with a service token) failed | DEBUG (its call line or the service already logged it); ERROR for a 2xx without the connector, one of another org, or our own bug | `failure` | `non_2xx`, `not_readable`, `no_envelope`, `other_org`, `no_type`, `request_failed` | `status`, `error` |
 | every read failed (3 tries); the hourly repair applies the settings | WARNING | `failure` | `snapshot_failed` | `attempt` |
 | every read failed, and recording the change for the hourly repair failed too | ERROR `Could not record a schedule change for the hourly repair` (with `error`), before the WARNING above | | | |
 

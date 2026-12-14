@@ -6,6 +6,10 @@ import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema'
 import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
+import { asRequestUser } from '../../helpers/request-org-context'
+
+/** Runs `fn` as a request of `orgId` does: the store acts only for the org the call runs as. */
+const inOrg = <T>(orgId: unknown, fn: () => T): T => asRequestUser({ orgId: String(orgId) }, fn)
 
 /** Rows a regenerate, an edit or a Compare discard drops take the citations only they named. */
 
@@ -70,7 +74,7 @@ describe('Mongo conversation repository: citations of dropped rows', () => {
     sinon.stub(ChatSessionMessage, 'find').returns(lean([]) as never)
     const drop = sinon.stub(Citation, 'deleteMany').resolves({ deletedCount: 1 } as never)
 
-    await new MongoConversationRepository().replaceMessage(message, ORG, { messageType: 'bot_response', content: 'new', ...cites(kept) } as never)
+    await inOrg(ORG, () => new MongoConversationRepository().replaceMessage(message, ORG, { messageType: 'bot_response', content: 'new', ...cites(kept) } as never))
 
     expect((drop.firstCall.args[0] as unknown as { _id: { $in: unknown[] } })._id.$in.map(String)).to.deep.equal([old])
   })

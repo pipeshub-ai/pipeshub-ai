@@ -1,5 +1,6 @@
 /** Drives each streaming chat handler against the in-memory store and fake AI service. */
 import { withOwnerGrant } from '../helpers/conversation-grant'
+import { asRequestUser } from '../../../helpers/request-org-context'
 import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
@@ -130,6 +131,12 @@ export interface Run {
   answer: () => Record<string, unknown> | undefined
 }
 
+/**
+ * Runs `fn` as the auth middleware runs the owner's request: in the owner's org. A fake timer fires in the context of
+ * whoever ticks it, where a real one carries the request's: a test that ticks a run's timers ticks them through this.
+ */
+export const asOwnerRequest = <T>(fn: () => T): T => asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, fn)
+
 export const requestFor = (prepared: Prepared): Record<string, unknown> =>
   withOwnerGrant({
     headers: { authorization: 'Bearer token' },
@@ -146,7 +153,7 @@ export const requestFor = (prepared: Prepared): Record<string, unknown> =>
  */
 export function sendAgain(flow: Flow, run: Run, c: Controller = controllerModule): { res: FakeSSEResponse; done: Promise<unknown> } {
   const res = new FakeSSEResponse()
-  const done = flow.handler(c)(requestFor(run.prepared) as never, res as never)
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(run.prepared) as never, res as never))
   return { res, done }
 }
 
@@ -165,7 +172,7 @@ export async function startStream(
   before?.(ai)
   const prepared = flow.prepare(store)
   const res = new FakeSSEResponse()
-  const done = flow.handler(c)(requestFor(prepared) as never, res as never)
+  const done = asOwnerRequest(() => flow.handler(c)(requestFor(prepared) as never, res as never))
   if (options.wait !== false) await done
   await settle()
   const conversation = (): SessionDoc => {

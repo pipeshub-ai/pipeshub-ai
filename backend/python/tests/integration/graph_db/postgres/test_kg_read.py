@@ -6,6 +6,7 @@ time (the switch, the connector's state, a stamp, a literal, the database) and r
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -30,6 +31,7 @@ from tests.permissions.runner import ConformanceRunner, targets
 from tests.permissions.scenario import load_all
 from tests.support import plan_gate
 
+from .pg_support import statements
 from .test_conformance import CHUNK, PgLayer, _describe
 
 if TYPE_CHECKING:
@@ -39,7 +41,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
 
 def _hex(name: str) -> str:
-    return hashlib.sha1(name.encode()).hexdigest()[:24]
+    return hashlib.sha256(name.encode()).hexdigest()[:24]
 
 
 def _bound(org: str):  # noqa: ANN202
@@ -204,6 +206,20 @@ async def test_generated_worlds_answered_from_kg_equal_the_walk_and_the_oracle(l
             chunk = worlds[start:start + CHUNK]
             await _gate(layer, pg_provider, chunk, f"{kind}{seed}x{start}x", decided, need_kg=kind == "proptest")
             await layer.release(chunk)
+
+
+@pytest.mark.parametrize("kind", ["scenarios", *sorted(gen.GENERATORS)])
+async def test_linked_source_accounts_answered_from_kg_equal_the_walk_and_the_oracle(layer, pg_provider, decided, kind) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node: kg (its stamps take the account's grants as
+    literals) answers as the walk and the oracle do."""
+    layer.variant = "accounts"
+    worlds = ([s.final_world() for s in load_all() if s.final_world().links] if kind == "scenarios"
+              else [w for name, w in gen.linked_cover(proptest=25) if name.startswith(f"{kind}-")])
+    assert worlds
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await _gate(layer, pg_provider, chunk, f"acct-{kind}x{start}x", decided, need_kg=kind != "adversarial")
+        await layer.release(chunk)
 
 
 # ---- targeted cases -----------------------------------------------------------------------------------------------------------------------
@@ -372,6 +388,30 @@ async def test_a_literal_kg_cannot_vouch_for_never_admits_and_the_node_takes_the
     assert c.x in (await _decide(pg_db, c.org, c.ids, c.access)).admit
 
 
+async def test_a_decision_reads_its_nodes_grants_with_its_literals_and_no_sort_setting_of_its_own(layer, pg_provider, pg_db) -> None:
+    """A viewer whose grants the check reads per node (the gate, ``access.Grants``), admitted to ``x`` by a class with a literal: the grants of the asked nodes are read in
+    the statement that reads the literals' (one, not one each), and the decision sets no sort setting of its own, as its unit's PROFILE has sorts off already. It
+    decides as before, and as the walk."""
+    c = await _case(layer, pg_provider, pg_db, literal_kind=3)
+    with _bound(c.org):
+        gate = await pg_provider._q(lambda tx: pg_provider._check_gate(tx, c.org, c.uid), None)
+    kg_read.LITERALS_KEPT.by_org.clear()
+    seen: Counter = Counter()
+    real = kg_read.access_sql.Grants.see
+
+    async def see(self, tx, org, ids) -> None:
+        seen["see"] += 1
+        await real(self, tx, org, ids)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(kg_read.access_sql.Grants, "see", see)
+        with statements(m) as sent:
+            d = await _decide(pg_db, c.org, c.ids, gate)
+    assert c.x in d.admit
+    assert seen["see"] == 1 and sent["graph.access_grants_of"] == 1, (seen, sent)
+    assert sent["kg.read_sorts_off"] == sent["kg.read_sorts_back"] == 0, sent
+    assert await _ask(pg_provider, c.org, c.uid, c.ids, gate, None) == await _ask(pg_provider, c.org, c.uid, c.ids, gate, "0")
+
+
 async def _epoch(db, org: str) -> int:
     with _bound(org):
         return await db.run(lambda tx: tx.fetchval(kg_read.EPOCH, org))
@@ -534,6 +574,10 @@ async def test_a_read_never_returns_another_orgs_rows(layer, pg_provider, pg_db)
 
 
 N = 12_000
+TABLES = ("kg.records", "kg.node_keys", "kg.scope_classes", "kg.links")
+UNJUDGED = "fetched from the heap"     # the seek check's words for a measurement taken on pages not all-visible
+UNJUDGED_TRIES = 3                    # measurements of a statement, each after a VACUUM, before heap fetches fail the gate
+VACUUM_WAIT_S = 120      # how long the plan gate waits for an older snapshot (an autovacuum's ANALYZE of a large table) to end
 # The key column of each index a statement of the reader may use: a probe of one is bounded by the org and that key.
 KEY_OF = {"records_id": "id", "records_pkey": "sk", "records_parent": "parent_sk", "links_pkey": "parent_sk", "node_keys_org_id_sk_key": "sk", "scope_classes_pkey": "id"}
 
@@ -564,10 +608,43 @@ def _not_seeks(plan: dict[str, Any], indexes: set[str], levels: dict[str, int]) 
         elif loops and (node["Actual Rows"] > 1 or removed > 1):
             found.append(f"{bounds[0][0]}: {seen}")
         elif loops and node["Node Type"] == "Index Only Scan" and fetches:
-            found.append(f"{bounds[0][0]}: fetched from the heap, so its pages were not all-visible when measured (vacuum first): {seen}")
+            found.append(f"{bounds[0][0]}: {UNJUDGED}, so its pages were not all-visible when measured (vacuum first): {seen}")
         elif loops and pages > levels[bounds[0][0]] + 3:
             found.append(f"{bounds[0][0]}: more pages than a descent of its {levels[bounds[0][0]] + 1} levels, the next leaf and one heap or visibility map page: {seen}")
     return found + [f"{i} is not used" for i in sorted(indexes - used)]
+
+
+async def _vacuum_all_visible(tables: tuple[str, ...]) -> None:
+    """VACUUM ``tables`` until every page of them is all-visible, so that a probe counts only its own pages: the rows earlier tests deleted (this file stores the same
+    worlds, so the same keys) would leave dead index entries in the probes' ranges and heap fetches on their pages. INDEX_CLEANUP ON: with dead rows on under 2 % of
+    a table's pages a VACUUM leaves the indexes alone (PostgreSQL 14+), and those pages and entries with it. A snapshot older than the deletes keeps VACUUM from
+    removing them until it ends, so the VACUUM is repeated until none is left."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        deadline = time.monotonic() + VACUUM_WAIT_S
+        while True:
+            await con.execute(f"VACUUM (INDEX_CLEANUP ON) {', '.join(tables)}")
+            short = await con.fetch("SELECT oid::regclass::text AS rel, relpages, relallvisible FROM pg_class WHERE oid = ANY($1::regclass[]) AND relallvisible < relpages",
+                                    list(tables))
+            if not short:
+                return
+            if time.monotonic() > deadline:
+                held = await con.fetch("SELECT pid, backend_type, state, backend_xmin::text, left(query, 120) AS query FROM pg_stat_activity "
+                                       "WHERE backend_xmin IS NOT NULL AND pid <> pg_backend_pid()")
+                pytest.fail(f"pages still not all-visible after {VACUUM_WAIT_S} s of VACUUM: {[dict(r) for r in short]}; snapshots held: {[dict(r) for r in held]}")
+            await asyncio.sleep(0.5)
+    finally:
+        await con.close()
+
+
+async def _writers() -> list[dict[str, Any]]:
+    """The other sessions with a write transaction open: what can take a page's all-visible bit away after a VACUUM."""
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
+    try:
+        return [dict(r) for r in await con.fetch("SELECT pid, application_name, backend_type, state, left(query, 160) AS query FROM pg_stat_activity "
+                                                 "WHERE backend_xid IS NOT NULL AND pid <> pg_backend_pid()")]
+    finally:
+        await con.close()
 
 
 async def _btree_levels(indexes: set[str]) -> dict[str, int]:
@@ -611,8 +688,7 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
     c = await _case(layer, pg_provider, pg_db, literal_kind=3)
     await _admin("INSERT INTO kg.records (org_id, sk, coll, id, kind, app_sk, leaf) SELECT $1, 50000000 + g, 3, 'plans-r' || g, 3, $2, true FROM generate_series(1, $3) g", c.org, c.app_sk, N)
     await _admin("INSERT INTO kg.links (org_id, parent_sk, kind, child_sk) SELECT $1, 50000000 + g, 1, 60000000 + g FROM generate_series(1, $2) g", c.org, N)
-    # pages are counted per probe: dead index entries (the rows earlier tests and runs deleted, before autovacuum reaches them) would be counted too
-    await _admin("VACUUM kg.records, kg.node_keys, kg.scope_classes, kg.links")
+    await _vacuum_all_visible(TABLES)
     ids = [*c.ids, *(f"plans-r{j}" for j in range(1, N, 240))]
     sks = [c.lit, c.x_sk, *(50000000 + j for j in range(1, N, 240))]
     wants = {
@@ -632,12 +708,19 @@ async def test_every_statement_of_the_reader_is_answered_by_index_searches(layer
                 text = "\n".join(r[0] for r in await tx.fetch("EXPLAIN (COSTS OFF) " + sql, c.org, *args))
                 ran = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, c.org, *args)
                 return text, (json.loads(ran) if isinstance(ran, str) else ran)[0]
-            with _bound(c.org):
-                plan, ran = await pg_db.run(go, custom_plan=True)
-            if "Seq Scan" in plan or any(t not in plan for t in must):
-                pytest.fail(f"{state} {name}: a scan the ids do not bound, or an index condition missing ({must})\n{plan}")
-            if bad := _not_seeks(ran, indexes, levels):
-                pytest.fail(f"{state} {name}: not a seek per key: {bad}\n{plan}")
+            for attempt in range(1, UNJUDGED_TRIES + 1):
+                with _bound(c.org):
+                    plan, ran = await pg_db.run(go, custom_plan=True)
+                if "Seq Scan" in plan or any(t not in plan for t in must):
+                    pytest.fail(f"{state} {name}: a scan the ids do not bound, or an index condition missing ({must})\n{plan}")
+                bad = _not_seeks(ran, indexes, levels)
+                # Heap fetches say a page the probe read lost its all-visible bit after the VACUUM (a write to the table, of any org, may land in the
+                # free space the VACUUM left beside the case's rows): only the bound on pages is unjudged, so the tables are vacuumed and the statement measured again.
+                if not bad or attempt == UNJUDGED_TRIES or not all(UNJUDGED in b for b in bad):
+                    break
+                await _vacuum_all_visible(TABLES)
+            if bad:
+                pytest.fail(f"{state} {name}: not a seek per key: {bad}\nwriting sessions: {await _writers()}\n{plan}")
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
@@ -703,7 +786,7 @@ async def test_the_read_profile_ends_with_the_read_on_its_pooled_connection(pg_r
                     assert await db.run(settings) == before
 
                     async def longer(tx) -> dict[str, Any]:
-                        await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn), org, ["no-such-node"], [], access, walk)
+                        await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn, profiled=True), org, ["no-such-node"], [], access, walk)
                         return await settings(tx)
                     assert await db.run(longer) == before
                     assert await db.run(settings) == before

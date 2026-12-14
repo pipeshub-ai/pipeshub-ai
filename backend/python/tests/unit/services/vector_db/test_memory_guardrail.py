@@ -22,12 +22,14 @@ LOGGER = logging.getLogger("tests.memory_guardrail")
 
 
 def _report(status: str, *, index_gib: float = 9.0, available_gib: float | None = 6.0,
-            source: str | None = "configured") -> VectorDBMemoryReport:
+            source: str | None = "configured", write_status: str | None = None,
+            recommendation: str | None = None) -> VectorDBMemoryReport:
     index = int(index_gib * GIB)
     return VectorDBMemoryReport(
         status=status, needed_bytes=index + 2 * GIB, index_bytes=index, base_bytes=2 * GIB,
         available_bytes=None if available_gib is None else int(available_gib * GIB),
         available_source=source, points=5_000_000, nodes=1,
+        write_needed_bytes=index + 3 * GIB, write_status=write_status, recommendation=recommendation,
     )
 
 
@@ -227,3 +229,30 @@ async def test_a_hung_observer_is_cut_off_and_the_next_still_runs(guard, caplog,
     assert len(seen) == 1
     (line,) = _events(caplog, "vector_db.memory_report.observer")
     assert line.levelno == logging.WARNING
+
+
+def test_short_for_writes_warns_once_and_names_the_cap(guard, caplog) -> None:
+    for _ in range(3):
+        guard.observe(_report(STATUS_OK, index_gib=1.5, available_gib=4, write_status=STATUS_INSUFFICIENT,
+                              recommendation="cap_segments"))
+    (warning,) = _events(caplog, "vector_db.memory_insufficient_for_writes")
+    assert warning.levelno == logging.WARNING
+    fields = log_record_fields(warning)
+    assert fields["cap_env"] == "QDRANT_MAX_SEGMENT_SIZE_KB" and fields["recommendation"] == "cap_segments"
+    assert fields["write_needed_gib"] == 4.5 and fields["available_gib"] == 4.0
+    # Search fits, so its own warning stays quiet.
+    assert not _events(caplog, "vector_db.memory_insufficient")
+
+
+def test_short_for_writes_without_a_fix_names_no_cap(guard, caplog) -> None:
+    guard.observe(_report(STATUS_OK, index_gib=1.5, available_gib=4, write_status=STATUS_INSUFFICIENT))
+    (warning,) = _events(caplog, "vector_db.memory_insufficient_for_writes")
+    assert "cap_env" not in log_record_fields(warning)
+
+
+def test_fitting_writes_again_says_so_once(guard, caplog) -> None:
+    guard.observe(_report(STATUS_OK, write_status=STATUS_INSUFFICIENT))
+    guard.observe(_report(STATUS_OK, write_status=STATUS_OK))
+    guard.observe(_report(STATUS_OK, write_status=STATUS_OK))
+    (recovered,) = _events(caplog, "vector_db.memory_recovered_for_writes")
+    assert recovered.levelno == logging.INFO

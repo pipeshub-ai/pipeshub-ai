@@ -238,6 +238,19 @@ async def test_depth_bounds_a_flatten_from_the_root_one_hop_below_it(service, pr
     assert calls and {c.kwargs["max_depth"] for c in calls} == {2}
 
 
+@pytest.mark.parametrize("filters", [{"author_ids": ["u-priya"]}, {"q": "report"}])
+@pytest.mark.asyncio
+async def test_a_search_from_the_root_at_depth_one_reads_no_connector(service, provider, filters) -> None:
+    """Depth 1 from the root reaches the Apps alone, and a search lists what lies below them: nothing is in reach, so
+    no connector is read with a walk of zero hops (which a graph store refuses as a malformed query)."""
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of([row("r1", "Record")])
+    result = await service.get_nodes(user_id="u1", org_id="o1", flattened=True, depth=1, **filters)
+
+    assert result.success is True, result.error
+    assert result.items == [] and result.pagination.totalItems == 0
+    provider.get_knowledge_hub_connector_page_v3.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_the_user_override_point_still_decides_the_user(
     logger, provider, config_service
@@ -1235,3 +1248,60 @@ async def test_a_browse_reads_the_rows_before_a_numbered_page_by_its_own_read_si
     assert result.success is True
     assert [i.id for i in result.items] == [rows[3]["id"]]
     assert [c.kwargs["limit"] for c in provider.get_knowledge_hub_connector_page_v3.call_args_list] == reads
+
+
+# --------------------------------------------------------------- people on record rows
+
+def _browse_with_people(provider: AsyncMock, summary: object) -> None:
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of(
+        [row("r1", "Record one"), row("f1", "Folder", node_type="folder"), row("r2", "Record two")],
+        scope=admitted_scope(),
+    )
+    provider.get_records_people_summary = AsyncMock(return_value=summary)
+
+
+@pytest.mark.asyncio
+async def test_record_rows_get_people_folders_do_not(service, provider) -> None:
+    """TS-KH-05 (unit part): a record row carries its Author and Last modified by; a folder carries neither, and the
+    viewer's own user is marked as the viewer."""
+    _browse_with_people(provider, {
+        "r1": {"author": {"id": "uk1", "collection": "users", "name": "Me"},
+               "lastModifiedBy": {"id": "p-9", "collection": "people", "name": "Priya"}},
+        "f1": {"author": {"id": "p-9", "collection": "people", "name": "Priya"}, "lastModifiedBy": None},
+    })
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+
+    by_id = {item.id: item for item in result.items}
+    assert by_id["r1"].author.model_dump() == {"id": "uk1", "name": "Me", "isCurrentUser": True}
+    assert by_id["r1"].lastModifiedBy.model_dump() == {"id": "p-9", "name": "Priya", "isCurrentUser": False}
+    assert by_id["r2"].author is None and by_id["r2"].lastModifiedBy is None
+    assert by_id["f1"].author is None and by_id["f1"].lastModifiedBy is None
+    asked = provider.get_records_people_summary.await_args
+    assert asked.args[0] == ["r1", "r2"] and asked.args[1] == "o1"
+
+
+@pytest.mark.asyncio
+async def test_one_people_call_per_page(service, provider) -> None:
+    """One people read for the whole page, whatever the number of record rows; a page of folders reads none."""
+    _browse_with_people(provider, {})
+    await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+    assert provider.get_records_people_summary.await_count == 1
+
+    provider.get_records_people_summary.reset_mock()
+    provider.get_knowledge_hub_connector_page_v3.return_value = page_of(
+        [row("f1", "Folder", node_type="folder")], scope=admitted_scope(),
+    )
+    await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+    provider.get_records_people_summary.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_people_read_leaves_the_listing_whole(service, provider) -> None:
+    """People are display data: a failed read lists the same rows without them, never an error."""
+    _browse_with_people(provider, {})
+    provider.get_records_people_summary.side_effect = RuntimeError("store down")
+    result = await service.get_nodes(user_id="u1", org_id="o1", parent_id="p1", parent_type="recordGroup")
+
+    assert result.success is True
+    assert [item.id for item in result.items] == ["r1", "f1", "r2"]
+    assert all(item.author is None and item.lastModifiedBy is None for item in result.items)

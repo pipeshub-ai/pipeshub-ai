@@ -9,6 +9,7 @@ from harness_core.gateway.disclosure import (
     CALL_TOOL,
     SEARCH_TOOLS,
     LazyDisclosure,
+    shown_arguments,
     shown_tool,
 )
 from harness_core.testing.contracts.tool_endpoint import (
@@ -74,6 +75,21 @@ async def test_lz1_a_write_through_call_tool_is_decided_under_the_real_tools_nam
     assert result.disposition == "denied" and world.runs == []
 
 
+async def test_lz1_a_call_tool_wrapped_in_a_call_tool_runs_the_inner_tool() -> None:
+    world = _lazy()
+    wrapped = {"name": CALL_TOOL, "arguments": {"name": "search", "arguments": {"q": "x"}}}
+    result = await world.endpoint.call_tool(claims_for(BINDING), CALL_TOOL, wrapped)
+    assert result.disposition == "executed" and not result.is_error
+    assert world.runs == ["search"]
+
+
+async def test_lz1_a_write_wrapped_twice_is_still_decided_under_the_real_tools_name() -> None:
+    world = _lazy(approvals={"create": "deny"})
+    wrapped = {"name": CALL_TOOL, "arguments": {"name": "create", "arguments": {"q": "x"}}}
+    result = await world.endpoint.call_tool(claims_for(BINDING), CALL_TOOL, wrapped)
+    assert result.disposition == "denied" and world.runs == []
+
+
 async def test_lz1_a_malformed_call_tool_is_refused_before_any_effect() -> None:
     world = _lazy()
     for arguments in ({}, {"name": CALL_TOOL}, {"name": "search", "arguments": "q=x"}):
@@ -93,3 +109,8 @@ def test_lz1_activity_names_the_tool_call_tool_called() -> None:
     assert shown_tool("call_tool", {"name": "jira_create"}) == "jira_create"
     assert shown_tool("tools_search", {"name": "x"}, prefix="tools_") == "tools_search"
     assert shown_tool("call_tool", {}) == "call_tool"
+    wrapped = {"name": "call_tool", "arguments": {"name": "jira_create", "arguments": {"summary": "s"}}}
+    assert shown_tool("call_tool", wrapped) == "jira_create", "a call_tool wrapped in a call_tool: the inner tool"
+    assert shown_tool("mcp__tools__call_tool", wrapped, prefix="mcp__tools__") == "jira_create"
+    assert shown_arguments("jira_create", wrapped) == {"summary": "s"}
+    assert shown_arguments("jira_create", {"name": "jira_create", "arguments": {"summary": "s"}}) == {"summary": "s"}
