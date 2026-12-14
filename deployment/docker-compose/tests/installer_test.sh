@@ -1953,6 +1953,22 @@ STUB
   check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
   cp "$work/env.nomongo" "$work/.env"
 
+  # A running MongoDB without a user answers none, and the switch goes ahead: its root user is still to be added, which
+  # only install.sh does, so that is what print-only tells the operator to run.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' COUNT=0; switch
+  check "print-only, a running MongoDB with no user: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and starts it with install.sh, which adds the root user" "$out" "&& ./install.sh --upgrade"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
+  # The printed directory is quoted for the shell, so a path with a space can be pasted as it is.
+  cp "$work/env.nomongo" "$work/.env"; spaced="$TMP_ROOT/pipeshub dir"; ln -s "$work" "$spaced"
+  export RUNNING=""; : >"$DOCKER_LOG"; rc=0
+  out="$(cd "$spaced" && PIPESHUB_HARDENED=true PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
+  check "a directory with a space is printed quoted for the shell" "$rc:$out" "0:"
+  check "as cd $(printf '%q' "$spaced")" "$out" "cd $(printf '%q' "$spaced") && ./install.sh --upgrade"
+  rm -f "$spaced"
+  cp "$work/env.nomongo" "$work/.env"
+
   # STORE_AUTH_CHECK=warn starts the hardened MongoDB without authentication (the compose entrypoint), so the switch warns
   # and goes on, as the app and the container do.
   printf 'STORE_AUTH_CHECK=warn\n' >>"$work/.env"; cp "$work/.env" "$work/env.warn"
