@@ -425,8 +425,7 @@
     "inboxUnread": "收件箱，{{count}} 条未读",
     "inboxTooltip": "收件箱：发生了什么，以及需要你处理的事",
     "home": "首页",
-    "needsYou": "待你处理",
-    "jobs": "任务",
+    "tasks": "任务",
     "jobsWorkingAria_other": "{{count}} 项任务进行中"
   },
   "artifacts": {
@@ -5750,6 +5749,7 @@
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
         "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "bodySourceMode": "以 Markdown 源码显示：此文本包含编辑器会更改的格式（如表格、图片、任务列表或 HTML）。将按原样保存。",
         "uploading": "正在上传 {{percent}}%",
         "creating": "正在创建…",
         "closeWhileSaving": "正在保存技能，完成后即可关闭。",
@@ -9069,8 +9069,8 @@
       "label": "费用",
       "spent": "已花费 {{spent}}",
       "spentOf": "已花费 {{spent}}，上限 {{cap}}",
-      "tokens": "{{tokens}} 个令牌",
-      "tokensOf": "{{tokens}} / {{cap}} 个令牌",
+      "tokens": "{{tokens}} 个令牌（缓存的输入按较低比例计）",
+      "tokensOf": "{{tokens}} / {{cap}} 个令牌（缓存的输入按较低比例计）",
       "exhausted": "预算已用完"
     },
     "child": {

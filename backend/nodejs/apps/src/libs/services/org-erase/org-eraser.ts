@@ -101,6 +101,17 @@ const sharedRedisPatterns = (orgId: string): string[] => [
   `*pc:refreshdone:{${orgId}:*`,
 ];
 
+/** A Redis glob with `*` as its only wildcard, as a whole-key regular expression. */
+const globMatcher = (pattern: string): RegExp =>
+  new RegExp(
+    `^${pattern
+      .split('*')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*')}$`,
+    // Redis' `*` matches any byte, newlines included.
+    's',
+  );
+
 export class OrgEraser {
   /** Erased organisations whose session-end records could not be swept yet: swept again until they are. */
   private readonly unswept = new Set<string>();
@@ -235,7 +246,15 @@ export class OrgEraser {
     if (redis) {
       const patterns = hooks.redisPatterns(orgId);
       for (const key of patterns.exact) await redis.del(key);
-      for (const pattern of [...sharedRedisPatterns(orgId), ...patterns.scan]) {
+      // A SCAN reads the whole keyspace whatever its pattern, so the patterns that name the organisation share one pass
+      // over the keys that do; any other is scanned on its own.
+      const all = [...sharedRedisPatterns(orgId), ...patterns.scan];
+      const named = all.filter((p) => p.includes(orgId) && !/[?[\\]/.test(p));
+      const matchers = named.map(globMatcher);
+      for await (const key of redis.scan(`*${orgId}*`)) {
+        if (matchers.some((m) => m.test(key))) await redis.del(key);
+      }
+      for (const pattern of all.filter((p) => !named.includes(p))) {
         for await (const key of redis.scan(pattern)) await redis.del(key);
       }
     }

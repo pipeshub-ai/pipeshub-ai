@@ -434,8 +434,7 @@
     "inboxUnread": "Posta in arrivo, {{count}} non letti",
     "inboxTooltip": "Posta in arrivo: cosa è successo e cosa richiede la tua attenzione",
     "home": "Home",
-    "needsYou": "Richiede te",
-    "jobs": "Job",
+    "tasks": "Attività",
     "jobsWorkingAria_one": "{{count}} job in corso",
     "jobsWorkingAria_other": "{{count}} job in corso",
     "jobsWorkingAria_many": "{{count}} job in corso"
@@ -5877,6 +5876,7 @@
         "createTitle": "Nuova skill",
         "reviewTitle": "Esamina e modifica candidata",
         "bodyHint": "Scrivi le istruzioni che l'agente seguirà quando usa questa skill. Usa titoli, elenchi e blocchi di codice markdown.",
+        "bodySourceMode": "Mostrato come sorgente markdown: questo testo ha una formattazione che l'editor avanzato cambierebbe (ad esempio una tabella, un'immagine, un elenco di attività o HTML). Viene salvato esattamente come scritto.",
         "uploading": "Caricamento {{percent}}%",
         "creating": "Creazione…",
         "closeWhileSaving": "La skill è in fase di salvataggio. Potrai chiudere al termine.",

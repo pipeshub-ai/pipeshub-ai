@@ -117,7 +117,7 @@ class KindSetupWaits(unittest.TestCase):
         self.assert_waits_for_stores(render())
 
     def test_parsing_pool_is_left_to_the_app_step(self) -> None:
-        self.assert_waits_for_stores(render("--set", "parsing.enabled=true"))
+        self.assert_waits_for_stores(render("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"))
 
     def test_a_listing_failure_stops_the_install(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
