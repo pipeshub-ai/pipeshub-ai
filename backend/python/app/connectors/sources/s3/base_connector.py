@@ -965,6 +965,8 @@ class S3CompatibleBaseConnector(BaseConnector):
                     f"now that {bucket_name} no longer exists", self.logger,
                 ):
                     # Still reported until it is gone; the next sync, told NoSuchBucket again, retries the removal.
+                    # What is left of it was not seen, so a full sync must not unlink it.
+                    self._skipped_part_of_a_bucket = True
                     self._failed_buckets[bucket_name] = "RemovalFailed"
                     self._removal_pending.add(bucket_name)
                 return

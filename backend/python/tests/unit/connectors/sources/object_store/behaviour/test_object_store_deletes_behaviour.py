@@ -493,6 +493,25 @@ class TestBucketDeletedAtTheSource:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["s3", "minio"])
+    async def test_a_full_sync_whose_bucket_removal_fails_unlinks_nothing(self, connector, store, db) -> None:
+        # The other bucket writes records, so only a partial read keeps the runner from stripping what is left.
+        sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(CONNECTOR_ID)
+        connector.bucket_name = None
+        connector.data_source.add_bucket("bucket-2").put("b.txt")
+        store.put("a.txt")
+        await run_full_sync_task(connector, runner_graph())
+        del connector.data_source.stores[BUCKET]
+        await run_full_sync_task(connector, runner_graph())  # the first NoSuchBucket
+        db.refused_group_deletes.add(BUCKET)
+
+        graph = runner_graph()
+        await run_full_sync_task(connector, graph)
+
+        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+        assert BUCKET in db.record_groups
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["s3", "minio"])
     @pytest.mark.parametrize("failure", ["no_such_bucket", "listing_error"])
     async def test_a_full_sync_past_a_failed_listing_unlinks_nothing(self, connector, store, db, failure) -> None:
         # The runner strips the edges of every record a full sync did not write, unless it reports a partial read.
