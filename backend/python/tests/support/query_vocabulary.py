@@ -523,6 +523,8 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
             passed = call.args[positional.index(name) - offset]
         else:
             passed = next((k.value for k in call.keywords if k.arg == name), None)
+        if _hands_on_unchanged(call, caller, fn, name, passed):
+            continue  # an override passing this parameter on to the method it overrides: its callers are among these calls
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
         if passed is not None:
             if not _closed(passed, scope, seen, depth + 1):
@@ -530,6 +532,28 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
     return True
+
+
+def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
+                        passed: ast.AST | None) -> bool:
+    """Whether ``call`` is ``super().f(...)`` in an override of the same name that passes its own ``name`` parameter, unwritten, for the
+    same parameter in the same place. The override is reached only by calls of that name, which are the calls being checked, and they
+    bind the same argument to it. Only ``super()`` counts: a function that merely shares the name (a route handler calling a provider
+    method) is called by its framework, not by these calls. A parameter taken in another place is not skipped either."""
+    via_super = (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call)
+                 and isinstance(call.func.value.func, ast.Name) and call.func.value.func.id == "super")
+    if not via_super or not isinstance(passed, ast.Name) or passed.id != name or not isinstance(caller, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    if caller.name != fn.name or caller is fn or _writes_loops(caller, name):
+        return False
+
+    def place(f: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, int]:
+        positional = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
+        if name in positional:
+            return ("positional", positional.index(name))
+        return ("keyword", 0) if name in (a.arg for a in f.args.kwonlyargs) else ("absent", 0)
+
+    return place(caller) == place(fn) != ("absent", 0)
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:
