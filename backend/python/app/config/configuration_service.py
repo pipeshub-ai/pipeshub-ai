@@ -84,6 +84,10 @@ def _refusal_reason(raw: str) -> str | None:
         if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9A-Fa-f]*", labels[-1]):
             return "its host is a non-canonical IP address form"
         return None
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id:
+        # A zone makes the address compare unequal to its unscoped form, so the metadata check below would miss it; the
+        # chart refuses a zone too.
+        return "its IPv6 host carries a zone"
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         address = address.ipv4_mapped
     if address.is_link_local or address.is_unspecified or address.is_multicast or address in _METADATA_ADDRESSES:

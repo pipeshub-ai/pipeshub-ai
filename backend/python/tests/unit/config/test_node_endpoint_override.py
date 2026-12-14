@@ -66,6 +66,8 @@ async def test_the_stored_document_is_not_mutated(monkeypatch: pytest.MonkeyPatc
     "http://2852039166:3001", "http://0x7f.0.0.1:3001", "http://0xa9fea9fe", "http://0251.0376.0251.0376:3001",
     "http://169.254.169.254.:3001", "http://127.1:3001", "http://a b:3001", "http://host:", "http://-bad.example:3001",
     "http://under_score:3001", "http://a..b:3001",
+    # An IPv6 zone: a scoped address compares unequal to the unscoped one, so the metadata check would miss it.
+    "http://[fd00:ec2::254%25eth0]:80", "http://[fd00:ec2::254%eth0]:80", "http://[fd00::5%eth0]:3001",
     # urlsplit drops tabs and newlines inside the value, so the parsed origin is not the string that would be used.
     "http://app\n.internal:3001", "http://app.internal\t:3001", "http://app.internal:30\r01", "http://app\x7f.internal:3001",
 ])
