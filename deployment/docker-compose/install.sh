@@ -4349,7 +4349,8 @@ if ${SKIP_WIZARD:-false}; then
         mongo_auth_enforced true && die "Could not read the MongoDB volume ${PROJECT_NAME}_mongodb_data to check for its root user, which the hardened profile needs before it adds one. Nothing was changed. Check that Docker can start the MongoDB image (docker compose logs mongodb), then run ./install.sh --upgrade again."
         warn "Could not read the MongoDB volume ${PROJECT_NAME}_mongodb_data to check for its root user; STORE_AUTH_CHECK=warn"
         warn "lets MongoDB start without authentication. Run ./install.sh --upgrade again to add the user." ;;
-      unchecked) info "MongoDB's root user is checked when PipesHub is launched (--print-env-only starts no container)." ;;
+      unchecked) _MONGO_ROOT_UNCHECKED=true
+        info "MongoDB's root user is checked when PipesHub is launched (--print-env-only starts no container)." ;;
     esac
   fi
 fi
@@ -4744,9 +4745,15 @@ if $FLAG_PRINT_ENV_ONLY; then
     info "AI mode ${_pf_mode} loads its models only from the model volume. First fetch them (needs a route to huggingface.co; about 3 to 5 GB, once):"
     printf "\n  ${BOLD}%s${RESET}\n\n" "$(manual_prefetch_command)"
   fi
-  info "Run the following to start PipesHub:"
-  printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
-    "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"
+  if ${_MONGO_ROOT_UNCHECKED:-false}; then
+    # A plain `docker compose up` skips ensure_mongo_root_user, and the hardened MongoDB would refuse to start.
+    info "Run the following to start PipesHub. It checks MongoDB's root user first, which docker compose up does not:"
+    printf "\n  ${BOLD}cd %s && ./install.sh --upgrade${RESET}\n\n" "$SCRIPT_DIR"
+  else
+    info "Run the following to start PipesHub:"
+    printf "\n  ${BOLD}COMPOSE_PROFILES=%s \\\\\n    docker compose %s -p %s up -d%s${RESET}\n\n" \
+      "${COMPOSE_PROFILES:-}" "$COMPOSE_FILES_SHOWN" "$PROJECT_NAME" "$_build_flag"
+  fi
   success "Done (--print-env-only mode; not launching)."
   engines_pending_hint
   if $FLAG_ROTATE_SIGNING_SECRETS; then

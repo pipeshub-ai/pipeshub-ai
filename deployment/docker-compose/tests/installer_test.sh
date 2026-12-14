@@ -1946,6 +1946,10 @@ STUB
   check "print-only, nothing running: it switches (exit 0)" "$rc" "0"
   check_exact "and starts no container" "$(launched)" ""
   check "and says the check runs at launch" "$out" "checked when PipesHub is launched"
+  # A plain `docker compose up` would skip that check, and the hardened MongoDB would refuse to start.
+  check "and starts it with install.sh, which runs the check" "$out" "&& ./install.sh --upgrade"
+  check "saying why" "$out" "which docker compose up does not"
+  [[ "$out" != *" up -d"* ]] && pass "not with a plain docker compose up" || fail "not with a plain docker compose up"
   check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
   cp "$work/env.nomongo" "$work/.env"
 
