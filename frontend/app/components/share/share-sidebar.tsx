@@ -396,7 +396,7 @@ export function ShareSidebar({
       if (!adapter.updateRole) return;
       const member = existingMembers.find((m) => m.id === memberId);
       // Users cannot change their own permission
-      if (member?.isCurrentUser) return;
+      if (member?.isCurrentUser || member?.isLocked) return;
       try {
         await adapter.updateRole(memberId, memberType, newRole);
         setExistingMembers((prev) =>
@@ -426,7 +426,7 @@ export function ShareSidebar({
     async (memberId: string, memberType: 'user' | 'team') => {
       const member = existingMembers.find((m) => m.id === memberId);
       // Users cannot remove themselves (use the leave/revoke own access flow instead)
-      if (member?.isCurrentUser) return;
+      if (member?.isCurrentUser || member?.isLocked) return;
       const name = member?.name ?? t('shareSidebar.member');
       try {
         const result = await adapter.removeMember(memberId, memberType);
@@ -455,7 +455,7 @@ export function ShareSidebar({
   const handleRemoveMember = useCallback(
     (memberId: string, memberType: 'user' | 'team') => {
       const member = existingMembers.find((m) => m.id === memberId && m.type === memberType);
-      if (member && !member.isCurrentUser) setPendingRemoval(member);
+      if (member && !member.isCurrentUser && !member.isLocked) setPendingRemoval(member);
     },
     [existingMembers]
   );
@@ -898,7 +898,7 @@ export function ShareSidebar({
                           isCurrentUser={member.isCurrentUser}
                           isOwner={member.isOwner}
                           role={member.role}
-                          showRoleDropdown={!member.isCurrentUser}
+                          showRoleDropdown={!member.isCurrentUser && !member.isLocked}
                           roleOptions={adapter.roleOptions}
                           teamHasRoles={adapter.teamsHaveRoles}
                           noRolesInfo={
