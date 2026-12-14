@@ -9,6 +9,7 @@ hangs never keeps the ledger from charging the call, the answer from returning o
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
@@ -29,6 +30,7 @@ from harness_core.testing.model_gateway import (
     reply_events,
 )
 from harness_core.testing.telemetry import recording
+from tests.support.log_capture import logged_line
 from tests.support.settle import settle
 
 CHAT = {"model": ENGINE_MODEL_ID, "messages": [{"role": "user", "content": "ping"}]}
@@ -150,6 +152,7 @@ async def test_the_stop_gives_up_a_record_that_never_finishes_after_its_deadline
 
 async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation_within_a_short_grace(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr(gateway_module, "_USAGE_RECORD_TIMEOUT_S", 30.0)
     monkeypatch.setattr(gateway_module, "_RECORD_CANCEL_GRACE_S", 0.05)
@@ -170,25 +173,22 @@ async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation
     rig = GatewayRig(usage=_StuckStore())
     _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
     waits: list[float | None] = []
-    drops: list[dict[str, object]] = []
     wait = asyncio.wait
 
     async def _timed_wait(tasks: set[asyncio.Task[None]], timeout: float | None = None) -> object:
         waits.append(timeout)
         return await wait(tasks, timeout=timeout)
 
-    class _Log:
-        def warning(self, event: str, **fields: object) -> None:
-            drops.append({"event": event, **fields})
-
     monkeypatch.setattr(asyncio, "wait", _timed_wait)
-    monkeypatch.setattr(rig.gateway, "_log", _Log())
     try:
         # Cutoff, cancel, a short grace for the cleanup, then abandoned: the stop goes on to the hook.
-        await settle(rig.gateway.recorded(timeout_s=0.01))
+        with caplog.at_level(logging.WARNING):
+            await settle(rig.gateway.recorded(timeout_s=0.01))
         assert cancelled.is_set()
         assert waits == [0.01, 0.05], "the cutoff, then the configured grace"
-        assert drops == [{"event": "model_gateway.usage_records_dropped", "count": 1, "abandoned": 1}]
+        _ = logged_line(
+            caplog.records, logging.WARNING, "model_gateway.usage_records_dropped", "count=1", "abandoned=1"
+        )
     finally:
         released.set()
         await asyncio.wait_for(rig.gateway.reconciled(), 2)
