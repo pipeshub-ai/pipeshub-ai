@@ -189,7 +189,7 @@ async def build_skill_manager(
     `api/routes/agent.py`), the returned manager is additionally wrapped in
     `ScopedSkillManager` (Phase 4 of the plan) so the prompt overview and
     all 5 skill tools only ever see/load that allowlist. An agent with NO
-    explicit assignment (empty/None) sees the running user's own skills and
+    explicit assignment (None) sees the running user's own skills and
     the builtins (`manager_factory.runtime_visibility`), never a co-worker's.
 
     The outermost layer is `LedgerSkillManager`: every skill the run is
@@ -215,7 +215,7 @@ async def build_skill_manager(
     # A file storage cannot hand out is a tool error the model reads, not a failed tool call.
     manager = ReadableFilesSkillManager(built)
     agent_skill_names = getattr(context, "agent_skills", None)
-    if agent_skill_names:
+    if agent_skill_names is not None:
         from app.agents.agent_loop.skills.scoped_manager import ScopedSkillManager
 
         manager = ScopedSkillManager(manager, set(agent_skill_names))

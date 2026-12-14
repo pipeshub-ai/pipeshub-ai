@@ -444,6 +444,8 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::list_versions": "only its editors see past versions",
+    "api/routes/skills.py::get_version": "only its editors see past versions",
     "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
