@@ -116,6 +116,20 @@ async def test_pa1_by_key_and_name() -> None:
     assert builds.calls == [("openAI", "gpt-4o-mini", "key-openai")]
 
 
+async def test_a_resolved_route_tells_a_usage_hook_its_configured_entry_without_the_key() -> None:
+    """What the gateway's usage hook reads of a route (``GatewayCall.metering``): the provider and model as configured,
+    and the entry's other fields (an edition's marks on it), never the key."""
+    document = copy.deepcopy(AI_MODELS)
+    document["llm"][0]["_mark"] = "kept"
+    access = ConfiguredModelAccess(FakeConfig(document), transports=Builds())  # type: ignore[arg-type]
+    resolved = await access.resolve("org-1", PinnedRoute("openai", "gpt-4o", config_key="key-openai", config_model="gpt-4o"))
+    metering = resolved.metering
+    assert (metering["provider"], metering["model"]) == ("openAI", "gpt-4o")
+    entry = metering["entry"]
+    assert isinstance(entry, dict) and entry["_mark"] == "kept" and entry["modelKey"] == "key-openai"
+    assert "test-key-not-real" not in repr(metering)
+
+
 async def test_pa1_the_org_default_is_the_entry_marked_default() -> None:
     builds = Builds()
     access = ConfiguredModelAccess(FakeConfig(copy.deepcopy(AI_MODELS)), transports=builds)  # type: ignore[arg-type]

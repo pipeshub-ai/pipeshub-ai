@@ -54,6 +54,7 @@ from harness_core.gateway.refusal_reports import (
     RefusalReporter,
     SecretHidden,
 )
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayCall, GatewayUsage
 from harness_core.gateway.wire import WireCall, WireRequest
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.responses import TokenUsage
@@ -314,6 +315,8 @@ class _Call[R: WireRequest]:
     # What the provider's encrypted reasoning is sealed to on its way back (``reasoning_state``); empty: not sent.
     state_tag: str = ""
     progress: _Progress = field(default_factory=_Progress, repr=False)
+    # What the call is recorded and checked as beyond the run's ledger account (``GatewayUsage``).
+    metered: GatewayCall | None = field(default=None, repr=False)
 
     @property
     def named(self) -> WireCall:
@@ -345,6 +348,7 @@ class ModelGateway:
         gate: ProviderAdmission | None = None,
         cut_calls: CutCalls | None = None,
         fallback: bool = False,
+        usage: GatewayUsage | None = None,
     ) -> None:
         """``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
         next route the run's pin names for that failure (G-48, WP-100), by the kernel's own ``ModelPolicy``; the run's
@@ -358,7 +362,9 @@ class ModelGateway:
         ``gate``: each provider's calls in flight, served by the run's priority class (G-45), the same admission a
         loop run's own calls take; unset, no limit.
         ``cut_calls``: how long a cut call's bound stays held and the output rate a model is estimated at before
-        one of its calls finished here (WP-66, ``cut_calls``)."""
+        one of its calls finished here (WP-66, ``cut_calls``).
+        ``usage``: where each call is also recorded and checked beyond the run's ledger account (an edition's
+        usage record and balances); unset, nowhere."""
         self._verifier = verifier
         self._grants = grants
         self._resolver = resolver
@@ -383,6 +389,7 @@ class ModelGateway:
         self._rates = OutputRates(self._cut.default_tps)
         self._reconciling: set[asyncio.Task[None]] = set()
         self._fallback = fallback
+        self._usage = usage or NO_GATEWAY_USAGE
         # Per run: the index of the grant's route its calls were moved to.
         self._moved: dict[tuple[str, str], int] = {}
 
@@ -542,12 +549,21 @@ class ModelGateway:
         completion_id = self._ids.new_id(wire.id_prefix)
         token = trace.token
         assert token is not None
-        slot = await self._slot(resolved.admission_key or provider_key(resolved.access.provider), grant, subject.tenant, log)
+        metered = _metered(subject, grant, granted, resolved, completion_id, estimate, trace)
+        await self._admit_usage(metered, log)
+        try:
+            slot = await self._slot(
+                resolved.admission_key or provider_key(resolved.access.provider), grant, subject.tenant, log
+            )
+        except BaseException:
+            await self._usage_released(metered, log)
+            raise
         try:
             reservation = await self._reserve(account, completion_id, requested, minimum, token, log)
         except BaseException:
             if slot is not None:
                 slot.release()
+            await self._usage_released(metered, log)
             raise
         return _Call(
             log=log,
@@ -568,7 +584,34 @@ class ModelGateway:
             slot=slot,
             options=options,
             state_tag=tag if carries_state else "",
+            metered=metered,
         )
+
+    async def _admit_usage(self, metered: GatewayCall, log: HarnessLog) -> None:
+        """The usage hook's check before anything is reserved or sent: its refusal stops the call; its own failure
+        does not (the hook decides what an outage of what it checks means)."""
+        try:
+            await self._usage.admit(metered)
+        except HarnessRefusal:
+            raise
+        except Exception as exc:
+            log.warning("model_gateway.usage_check_failed", errorType=type(exc).__name__)
+
+    async def _usage_released(self, metered: GatewayCall | None, log: HarnessLog) -> None:
+        if metered is None:
+            return
+        try:
+            await self._usage.release(metered)
+        except Exception as exc:
+            log.warning("model_gateway.usage_release_failed", errorType=type(exc).__name__)
+
+    async def _usage_recorded[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        if call.metered is None:
+            return
+        try:
+            await self._usage.record(call.metered, usage, estimated=estimated)
+        except Exception as exc:
+            call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
     def _routed(self, subject: _Subject, grant: RunModelGrant, granted: GrantedModel) -> GrantedModel:
         """``granted``, or the alternate this run's calls were moved to when it names the run's first route."""
@@ -993,6 +1036,9 @@ class ModelGateway:
                 model_role=call.granted.role,
             ),
         )
+        # shortcut: a cut call is recorded at the estimate it is charged; the later reconcile corrects only the
+        # ledger. Record the reconciled usage too if cut calls turn out to be common.
+        await self._usage_recorded(call, usage, estimated=estimated)
         if settled is None:
             return
         if hold is not None:
@@ -1146,6 +1192,7 @@ class ModelGateway:
                 )
         finally:
             call.span.end(error_type=status)
+            await self._usage_released(call.metered, call.log)
 
     def _hidden(self, trace: _Trace, kinds: tuple[str, ...]) -> None:
         trace.log.warning("model_gateway.secret_hidden", kinds=kinds)
@@ -1207,6 +1254,30 @@ class _StreamEnd:
 
     started: bool = False
     ended: bool = False
+
+
+def _metered(
+    subject: _Subject,
+    grant: RunModelGrant,
+    granted: GrantedModel,
+    resolved: ResolvedRoute,
+    completion_id: str,
+    prompt_tokens: int,
+    trace: _Trace,
+) -> GatewayCall:
+    metering = resolved.metering
+    return GatewayCall(
+        org_id=subject.tenant,
+        run_id=subject.run_key,
+        session_id=trace.run.scope if trace.run is not None else "",
+        actor_id=grant.actor,
+        completion_id=completion_id,
+        model=str(metering.get("model") or granted.route.model),
+        provider=str(metering.get("provider") or resolved.access.provider),
+        prompt_tokens=prompt_tokens,
+        carried=grant.carried,
+        metering=metering,
+    )
 
 
 def _give_back[R: WireRequest](call: _Call[R]) -> None:
