@@ -168,3 +168,5 @@ async def test_r50jfix4_3_a_stop_after_the_last_check_ends_cancelled_keeping_the
     # The first ending rode the Complete that Node refused, so nothing of it was journaled; the stopped one is kept.
     assert [e.outcome for e in presenter.endings] == ["answered", "stopped"]
     assert "The Q3 plan" in "".join(presenter.endings[-1].texts)
+    # Saved as the stopped reply's final answer, as a mid-call stop saves its streamed text, never an empty one.
+    assert presenter.endings[-1].answer == "The Q3 plan"

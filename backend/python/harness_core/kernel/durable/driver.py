@@ -837,6 +837,8 @@ class _ClaimedRun:
         self._model_attempt = 0
         # The answer text streamed by the model call in flight: what a Stop keeps (UX3).
         self._streamed: list[str] = []
+        # The answer of a Complete Node refused: a stop that landed after the last check keeps it (SL-05).
+        self._refused_answer: str | None = None
         # The per-result cap the last compiled request was cut to (P4.9: what a too-large refusal halves).
         self._result_cap: int | None = None
         # The answer-only turn past maxTurns this attempt is taking (J-15), if any.
@@ -945,7 +947,8 @@ class _ClaimedRun:
                 # A stop that landed after the last cancel check made Node refuse the Complete: it ends cancelled, not failed.
                 await self._sync()
                 if self.run.cancel_requested:
-                    return await self._terminate(Cancelled(), "cancelled", "stopped")
+                    # The answer the refused Complete carried is the stopped reply's, as a mid-call stop keeps its text.
+                    return await self._terminate(Cancelled(), "cancelled", "stopped", answer=self._refused_answer)
             except Exception as exc:
                 # The re-sync or the cancel failed: fall back to the Fail(commit_rejected) below.
                 self.log.warning("run.late_stop_check_failed", errorType=type(exc).__name__)
@@ -3181,7 +3184,9 @@ class _ClaimedRun:
                     return False
             await self._after_committed(landed=False)
             raise
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, CommitRejected):
+                self._refused_answer = answer
             await self._after_committed(landed=False)
             raise
         await self._after_committed(landed=True)
