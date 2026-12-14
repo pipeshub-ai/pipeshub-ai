@@ -36,13 +36,16 @@ describe('authorIds in the URL and the listing request', () => {
     expect(params.authorIds).toBe('u-priya,u-arjun');
   });
 
-  it('authorIds round-trips URL and buildFilterParams (Collections)', () => {
+  it('Collections keep no author filter: not written to the URL, not read from a link, not sent', () => {
     const url = new URLSearchParams(
-      serializeCollectionsParams({ authorIds: ['u-priya'] }, { field: 'name', order: 'asc' }, PAGE, ''),
+      serializeCollectionsParams({ authorIds: ['u-priya'], recordTypes: ['FILE'] }, { field: 'name', order: 'asc' }, PAGE, ''),
     );
-    const { filter } = parseCollectionsParams(url);
-    expect(filter.authorIds).toEqual(['u-priya']);
-    expect(buildFilterParams(filter, { field: 'name', order: 'asc' }, PAGE).authorIds).toBe('u-priya');
+    expect(url.has('authorIds')).toBe(false);
+    expect(url.get('recordTypes')).toBe('FILE');
+    const { filter } = parseCollectionsParams(new URLSearchParams('authorIds=u-priya&recordTypes=FILE'));
+    expect(filter.authorIds).toBeUndefined();
+    expect(filter.recordTypes).toEqual(['FILE']);
+    expect(buildFilterParams({ authorIds: ['u-priya'] }, { field: 'name', order: 'asc' }, PAGE).authorIds).toBeUndefined();
   });
 
   it('sends no authorIds when none is chosen', () => {
@@ -72,7 +75,7 @@ describe('authorIds from a pasted link (fix round 1)', () => {
     expect(parseAllRecordsParams(new URLSearchParams('authorIds=%3Cx%3E')).filter.authorIds).toBeUndefined();
     expect(parseAllRecordsParams(new URLSearchParams('authorIds=<x>')).filter.authorIds).toBeUndefined();
     expect(
-      parseCollectionsParams(new URLSearchParams('authorIds=a%20b,%25%25,-lead,u-priya,people/7,p:12.a_b')).filter.authorIds,
+      parseAllRecordsParams(new URLSearchParams('authorIds=a%20b,%25%25,-lead,u-priya,people/7,p:12.a_b')).filter.authorIds,
     ).toEqual(['u-priya', 'p:12.a_b']);
     expect(parseAllRecordsParams(new URLSearchParams(`authorIds=${'a'.repeat(257)}`)).filter.authorIds).toBeUndefined();
     expect(parseAllRecordsParams(new URLSearchParams(`authorIds=${'a'.repeat(256)}`)).filter.authorIds).toEqual(['a'.repeat(256)]);

@@ -190,7 +190,7 @@ export function serializeCollectionsParams(
   searchQuery: string
 ): Record<string, string> {
   const params: Record<string, string> = {};
-  serializeCommonFilterParams(filter, params);
+  serializeCommonFilterParams({ ...filter, authorIds: undefined }, params);
   serializeSortParams(sort.field, sort.order, params);
   serializePaginationParams(pagination.cursor, pagination.limit, params);
   if (searchQuery) params[PARAM.SEARCH] = searchQuery;
@@ -275,7 +275,8 @@ export function parseCollectionsParams(searchParams: URLSearchParams): {
   limit: number;
   searchQuery: string;
 } {
-  const filter = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
+  // Collections have no Author filter: an uploaded file has no author edge, so an authorIds link would list nothing.
+  const { authorIds: _authorIds, ...filter } = parseCommonFilter(searchParams) as KnowledgeBaseFilter;
 
   const sfParam = searchParams.get(PARAM.SORT_FIELD);
   const sfRaw = sfParam && (LEGACY_SORT_FIELDS.get(sfParam) ?? sfParam);

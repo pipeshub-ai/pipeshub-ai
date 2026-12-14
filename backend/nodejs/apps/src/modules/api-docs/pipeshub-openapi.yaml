@@ -7971,7 +7971,7 @@ components:
           description: |
             Whether the app can securely store secrets.
             - `true`: Server-side app (secret required for token requests)
-            - `false`: Browser/mobile app (must use PKCE)
+            - `false`: Browser/mobile app (must use PKCE). A public app cannot be created with `client_credentials`, and an update cannot add the grant to one; a public app that already had it before this rule keeps it.
           default: true
         accessTokenLifetime:
           type: integer
@@ -22761,19 +22761,22 @@ components:
       description: |
         Body of `POST /chat/speak`. No gateway validator reads it; the speech
         service does. Fields it does not know are ignored rather than refused.
-      required:
-        - text
+        `text` is required by the route, not by this schema: a missing, null,
+        empty or whitespace-only `text` is answered `400` ("text is required"),
+        never `422`.
       properties:
         text:
           type: string
+          nullable: true
           minLength: 1
           maxLength: 4096
           pattern: '\S'
           description: |
-            UTF-8 text to synthesize. Capped at 4096 characters to match the
-            underlying provider limit (OpenAI TTS) and avoid unbounded cost
-            (longer text is answered `413`). Empty or whitespace-only text is
-            answered `400`; a missing or non-string `text` is answered `422`.
+            UTF-8 text to synthesize; required by the route. Capped at 4096
+            characters to match the underlying provider limit (OpenAI TTS) and
+            avoid unbounded cost (longer text is answered `413`). A missing,
+            null, empty or whitespace-only `text` is answered `400` ("text is
+            required"); a `text` that is not a string is answered `422`.
           example: "Hello, this is a PipesHub voice test."
         voice:
           type: string
@@ -24036,6 +24039,13 @@ components:
       type: string
       enum: [llm, embedding, ocr, slm, reasoning, multiModal, imageGeneration, tts, stt, decision]
       description: Type of AI model
+    SavableModelType:
+      type: string
+      enum: [llm, embedding, imageGeneration, tts, stt, decision]
+      description: |
+        Type a model can be added or edited as: the types the AI service can health-check.
+        Stored models of the other model types can still be read and deleted. Making a non-default
+        one the default answers 400 and leaves the default unchanged, because that runs the health check.
     AIModelProviderConfig:
       type: object
       additionalProperties: false
@@ -25731,7 +25741,7 @@ components:
         - configuration
       properties:
         modelType:
-          $ref: '#/components/schemas/ModelType'
+          $ref: '#/components/schemas/SavableModelType'
         provider:
           type: string
           minLength: 1
@@ -30802,6 +30812,7 @@ components:
             - graphDbType
             - vectorDbType
             - redisMode
+            - securityProfile
           properties:
             kvStoreType:
               type: string
@@ -30823,6 +30834,15 @@ components:
               type: string
               description: Cache mode of the Node.js process, lower-cased. The `REDIS_MODE` environment variable when set; otherwise `postgres` when `KV_STORE_TYPE` and `MESSAGE_BROKER` are both `postgres`, else `standalone`
               example: standalone
+            securityProfile:
+              type: string
+              enum: [compatibility, hardened]
+              description: |
+                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is `true`, `1`, `yes`
+                or `on` (any case, surrounding spaces ignored), else `compatibility` (the defaults of a release before
+                the profile; any other value reads so too, with a warning). Docker Compose installs switch with
+                `PIPESHUB_HARDENED=true ./install.sh --upgrade`.
+              example: hardened
         warnings:
           type: array
           items:
@@ -36847,6 +36867,10 @@ paths:
             its tokens act as. ...`), or names a disabled service account (`That service account is
             disabled. Enable it before pointing an application at it.`).
 
+            `allowedGrantTypes` holds `client_credentials` and `isConfidential` is `false`
+            (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`):
+            RFC 6749 §4.4 allows that grant for confidential clients only.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -37066,6 +37090,10 @@ paths:
           description: |
             Validation error, including a `knowledgeLimit` with a key other than `apps`, `recordGroups` and `records`, an id that
             is not a UUID, or no id at all or more than 50 once duplicates are dropped. `null` is accepted and lifts the limit.
+
+            An administrator's update adds `client_credentials` to a public application (`isConfidential`
+            false) (`HTTP_BAD_REQUEST`, `client_credentials is only allowed for confidential clients: ...`).
+            A non-administrator's update that adds the grant gets `403` first, as described above.
 
             The update adds `client_credentials` and the application is not bound to a service account
             (`HTTP_BAD_REQUEST`, `Point this application at a service account before allowing
@@ -39360,11 +39388,13 @@ paths:
         `acsUrl` and `spEntityId` that `GET /configurationManager/authConfig/sso` returns.
 
         The assertion must be signed with the saved certificate, at most 5 minutes old, and is
-        accepted once. A response whose signed assertion (or signed Response) names a request
-        (`InResponseTo`) must answer one this server sent and not yet answered. One that names
-        none that way is an IdP-initiated sign-in, accepted only when the whole Response is
-        signed (`saml_error=response_unsigned` otherwise). The email is the attribute the admin
-        configured, and nothing else.
+        accepted once. Only a sign-in started here signs in: the signed assertion (or signed
+        Response) must name the request it answers (`InResponseTo`), one this server sent and
+        not yet answered, and the sign-in is held to that request's session, client and PKCE
+        challenge. A response that names no request that way, such as one started from the
+        identity provider's app list (IdP-initiated), is refused with
+        `saml_error=idp_initiated_unavailable`, even when the whole Response is signed. The email
+        is the attribute the admin configured, and nothing else.
 
         Always answers with a redirect. On success in a browser it is to
         `/auth/sign-in/samlSso/success`, with no code in the address: the one-time code is set
@@ -39376,8 +39406,8 @@ paths:
         nothing is issued. Otherwise it is to `/login?saml_error=<code>` (or the success page
         with `state` and `saml_error` for a desktop sign-in), the code one of `jit_disabled`,
         `saml_sso_disabled`, `auth_failed`, `sign_in_restart`, `sign_in_next_step`,
-        `missing_org_context`, `account_changed`, `logout_unsupported`, `response_unsigned` or
-        `unknown`.
+        `missing_org_context`, `account_changed`, `logout_unsupported`,
+        `idp_initiated_unavailable` or `unknown`.
       operationId: samlSignInCallback
       security: []
       requestBody:
@@ -39412,12 +39442,10 @@ paths:
         Redeems the one-time code a SAML sign-in left in this browser's
         `pipeshub_saml_handoff` cookie for its access and refresh tokens, and clears the cookie.
         A code lasts 120 seconds and is redeemed once, in one step: of two concurrent redeems
-        only one gets the tokens. A sign-in started from the web app also needs
-        `codeVerifier`, the PKCE verifier of its `code_challenge`; only an IdP-initiated code
-        redeems with the cookie alone. A failed redeem of the cookie spends the code.
-
-        Without the cookie, a `code` in the body is accepted only with the `codeVerifier` its
-        sign-in was started with; a body code without one is refused and spends nothing.
+        only one gets the tokens. Every redeem needs `codeVerifier`, the PKCE verifier of the
+        `code_challenge` its sign-in was started with, whether the code comes from the cookie or,
+        without the cookie, as `code` in the body. A request without a verifier is refused and
+        spends nothing; a wrong verifier spends the code.
       operationId: samlExchange
       security: []
       parameters:
@@ -39427,7 +39455,9 @@ paths:
           description: The one-time code the sign-in callback set in this browser
           schema: { type: string, pattern: '^[0-9a-f]{64}$' }
       requestBody:
-        description: The PKCE verifier of a sign-in started from the web app
+        description: |
+          The PKCE verifier of the sign-in (refused without it), and the code when the cookie is
+          not sent
         required: false
         content:
           application/json:
@@ -46230,7 +46260,11 @@ paths:
 
         - Maximum file size: 2MB
         - Must be an organization admin
-        - SVG files are validated — script tags, event handlers, javascript: protocols, and embedded iframes are rejected
+        - SVG files are read as XML, in UTF-8 only, and rejected when they contain a script element (in any namespace),
+          an event handler, a javascript: link (also when spelled with character or entity references or with whitespace
+          inside the scheme), a data: URL in a URL attribute or in CSS other than a PNG, JPEG, GIF or WebP image, an
+          iframe, object, embed or foreignObject element, a processing instruction other than the XML declaration (such
+          as xml-stylesheet), or a DTD that could change them
 
       operationId: uploadOrganizationLogo
       security:
@@ -46279,7 +46313,20 @@ paths:
             - The file is sent under a field other than `file`
             - File type not allowed (must be PNG, JPEG, WebP, GIF, or SVG)
             - File bytes are not a PNG, JPEG, WebP, GIF, or SVG image (`Organisation logo must be a PNG, JPEG, WebP, GIF or SVG image`)
-            - SVG contains dangerous content (script tags, event handlers, javascript: protocols, iframe/object/embed tags)
+            - SVG contains dangerous content. The file is read as XML: comments and CDATA as a browser reads them, and
+              only real tags. It is refused for a script element in any namespace (svg:script, xhtml:script), an event
+              handler attribute, an iframe, object, embed or foreignObject element, or a processing instruction other
+              than the XML declaration (such as xml-stylesheet).
+              It is also refused for a javascript: link or a data: URL other than a PNG, JPEG, GIF or WebP image. These
+              are found however they are encoded, in any attribute except text ones (id, class, title, alt, lang, role,
+              aria-*), and in CSS strings and url() of style elements and attributes, with comments, escapes and line
+              continuations resolved. Entity declarations are refused when they are parameter or external entities,
+              have a name outside ASCII letters, digits, `_`, `.`, `:` and `-`, build on other entities, or hold
+              markup, and so is an ATTLIST declaration. Also refused: entities that expand past 2,000,000 characters,
+              a file that is not UTF-8, a file over 1,000,000 UTF-16 code units (a character outside the Basic
+              Multilingual Plane, such as most emoji, counts as two), and a file that is not well-formed (an unclosed
+              comment, CDATA section, tag or element, an end tag that does not match, more than one root element, or
+              an unquoted attribute value).
 
             The upload is checked before the admin check, so a non-admin also gets this 400 for a bad upload.
 
@@ -62591,7 +62638,10 @@ paths:
         - oauth2: [conversation:chat]
       requestBody:
         required: true
-        description: Text to synthesize and optional voice, format, and speed parameters.
+        description: |
+          Text to synthesize (required: a missing, null, empty or whitespace-only
+          `text` is answered `400`, "text is required") and optional voice,
+          format, and speed parameters.
         content:
           application/json:
             schema:
@@ -62642,7 +62692,7 @@ paths:
                 format: binary
         '400':
           description: |
-            The `text` field is empty or only whitespace.
+            The `text` field is missing, null, empty or only whitespace ("text is required").
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -62679,8 +62729,8 @@ paths:
                 $ref: '#/components/schemas/SpeechProxyError'
         '422':
           description: |
-            The JSON body fails the speech service's validation - `text` is missing, or a
-            field has the wrong type. `detail` carries the one-line summary of what to fix.
+            The JSON body fails the speech service's validation - a field has the wrong
+            type. `detail` carries the one-line summary of what to fix.
           content:
             application/json:
               schema:
@@ -85146,9 +85196,11 @@ paths:
       description: |
         Delete an OAuth configuration.
 
-        **Admin Only:**
+        **Who may delete:**
 
-        Only admins can delete OAuth configurations.
+        Admins delete the organization's OAuth configurations. A person's own OAuth app, made
+        when they entered their own client ID and secret on a personal connector, is deleted
+        by that person only; to everyone else it answers like a missing one.
 
         **Warning:**
 
@@ -85200,7 +85252,7 @@ paths:
           description: |
             Forbidden — one of:
             - the OAuth token lacks the `connector:delete` scope
-            - the token lacks `connector:delete`, or the caller is not an admin
+            - the token lacks `connector:delete`, or the caller is not an admin and the configuration is not their own app
 
             The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
           content:
@@ -85402,6 +85454,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85514,6 +85576,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85540,6 +85612,10 @@ paths:
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
             files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
             or Azure Blob storage, or run a single replica.`).
+
+            A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
+            `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
+            starting with a space and not ending with a space or a dot.`).
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
@@ -87009,7 +87085,7 @@ paths:
               required: [modelType, provider, configuration, models]
               properties:
                 modelType:
-                  type: string
+                  $ref: '#/components/schemas/SavableModelType'
                 provider:
                   type: string
                 configuration:
@@ -87545,7 +87621,7 @@ paths:
           in: path
           required: true
           schema:
-            $ref: '#/components/schemas/ModelType'
+            $ref: '#/components/schemas/SavableModelType'
         - name: modelKey
           in: path
           required: true

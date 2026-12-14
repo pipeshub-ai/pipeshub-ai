@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { ConnectorOverviewExtras } from '@/config';
+import { ConnectorOverviewExtras, useAccessCheckKeys } from '@/config';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
@@ -78,6 +78,7 @@ export function OverviewTab({
   const [isRetryEntitiesBusy, setIsRetryEntitiesBusy] = useState(false);
   const [isStopBusy, setIsStopBusy] = useState(false);
   const isAdmin = useUserStore(selectIsAdmin);
+  const accessCheckKeys = useAccessCheckKeys(instance);
 
   // The panel outlives the run, so a stop the backend could not complete
   // synchronously would otherwise leave this stuck and block the next stop.
@@ -367,7 +368,7 @@ export function OverviewTab({
       ) : null}
       {isAdmin === true && instance._key ? (
         <Flex>
-          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} />
+          <AccessCheckDialog connectorId={instance._key} container={nestedModalHost} keys={accessCheckKeys} />
         </Flex>
       ) : null}
       <ConnectorOverviewExtras connectorId={instance._key ?? null} refreshKey={panelRefreshKey} />

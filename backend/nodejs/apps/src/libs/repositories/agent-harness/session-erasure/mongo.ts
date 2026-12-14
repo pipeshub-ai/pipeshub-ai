@@ -150,7 +150,11 @@ export class MongoErasureJobStore implements ErasureJobStore<Tx> {
         $inc: { attempt: 1 },
         $set: { holder, leaseExpiresAt: now + leaseMs },
       },
-      { sort: { nextAttemptAt: 1 }, new: true, ...MAJORITY_WRITE },
+      {
+        sort: { nextAttemptAt: 1 },
+        returnDocument: 'after',
+        ...MAJORITY_WRITE,
+      },
     ).lean();
     return document === null ? null : toJob(document);
   }

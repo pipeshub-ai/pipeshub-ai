@@ -347,8 +347,8 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
 
   // A link that names more authors than the filter keeps: say that only the first ones apply.
   useEffect(() => {
-    if (authorIdsOverCap(rawAuthorIds)) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
-  }, [rawAuthorIds, t]);
+    if (!isCollectionsMode && authorIdsOverCap(rawAuthorIds)) toast.info(t('filter.authorsLimit', { max: MAX_AUTHOR_IDS }));
+  }, [isCollectionsMode, rawAuthorIds, t]);
 
   // Common size options (hardcoded - not from API)
   const SIZE_OPTIONS = [
@@ -528,23 +528,26 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         />
       )}
 
-      {/* Author: All records after Connector, Collections after Status */}
-      <FilterDropdown
-        label={t('filter.author')}
-        icon="person"
-        options={authorOptions}
-        selectedValues={draft.authorIds || []}
-        onSelectionChange={handleAuthorChange}
-        searchable
-        onSearch={searchAuthors}
-        onPopoverOpenChange={(open) => {
-          if (open) searchAuthors('');
-        }}
-        isLoadingOptions={authorsLoading}
-        emptyMessage={authorsMessage}
-        listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
-        pluralLabel={t('filter.authors')}
-      />
+      {/* Author: All records only. An uploaded file carries no author edge (only its uploader as creator), so in
+          Collections the filter could only ever list nothing. */}
+      {!isCollectionsMode && (
+        <FilterDropdown
+          label={t('filter.author')}
+          icon="person"
+          options={authorOptions}
+          selectedValues={draft.authorIds || []}
+          onSelectionChange={handleAuthorChange}
+          searchable
+          onSearch={searchAuthors}
+          onPopoverOpenChange={(open) => {
+            if (open) searchAuthors('');
+          }}
+          isLoadingOptions={authorsLoading}
+          emptyMessage={authorsMessage}
+          listNote={authorPeople.length >= PEOPLE_LOOKUP_LIMIT ? t('filter.authorsMore', { count: PEOPLE_LOOKUP_LIMIT }) : undefined}
+          pluralLabel={t('filter.authors')}
+        />
+      )}
 
       {/* Size Filter */}
       <FilterDropdown
