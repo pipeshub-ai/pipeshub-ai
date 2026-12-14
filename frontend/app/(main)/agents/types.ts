@@ -178,7 +178,7 @@ export interface AgentMcpServer {
   tools: AgentMcpTool[];
   /** `false` when the person viewing may not use this server: chat leaves it out, the builder still shows it. */
   usableByViewer?: false;
-  /** Why it can't be used here, when the edition says (a code such as `not_given_to_service_agent`). */
+  /** Why it can't be used here, when the edition says: a short code the edition sets. */
   unusableReason?: string;
 }
 
