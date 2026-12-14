@@ -59,7 +59,8 @@ export function JobsList() {
 
   if (jobs.loading) return <JobsMessage text={t('jobsPage.loading')} busy />;
   if (jobs.failed) return <JobsMessage text={[t('jobsPage.loadFailed'), jobs.failedReason].filter(Boolean).join(' ')} action={{ label: t('jobsPage.retry'), onClick: jobs.retry }} />;
-  if (rows.length === 0) return <JobsMessage text={t('jobsPage.empty')} />;
+  // A page can be empty and still have more after it (it read past deleted chats' jobs), so only the end is empty.
+  if (rows.length === 0 && !jobs.hasMore) return <JobsMessage text={t('jobsPage.empty')} />;
 
   const finished = rows.filter((r) => !isLive(r.status) && !cleared.includes(r.runId)).map((r) => r.runId);
   const clearFinished = () => {
@@ -68,7 +69,7 @@ export function JobsList() {
       action: { label: t('jobsPage.undo'), onClick: () => useJobsStore.getState().unclear(finished) },
     });
   };
-  const nothingRunning = !rows.some((r) => isLive(r.status));
+  const nothingRunning = rows.length > 0 && !rows.some((r) => isLive(r.status));
 
   return (
     <Flex direction="column" gap="5">
@@ -91,7 +92,7 @@ export function JobsList() {
           }
         />
       ))}
-      {sections.length === 0 && <JobsMessage text={t('jobsPage.allCleared')} />}
+      {sections.length === 0 && rows.length > 0 && <JobsMessage text={t('jobsPage.allCleared')} />}
       {jobs.hasMore && (
         <Flex justify="center">
           <Button size="2" variant="soft" color="gray" onClick={jobs.loadMore} loading={jobs.loadingMore}>

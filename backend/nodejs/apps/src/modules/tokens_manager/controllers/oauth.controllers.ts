@@ -297,8 +297,11 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
 export const deleteOAuthConfig = (appConfig: AppConfig) =>
   createOAuthApiHandler(
     appConfig,
+    // The connector service decides what force means; only an exact request is passed on.
     (req) =>
-      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}`,
+      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}${
+        req.query.force === 'true' ? '?force=true' : ''
+      }`,
     (req) => {
       if (!req.params.connectorType) {
         throw new BadRequestError('Connector type is required');

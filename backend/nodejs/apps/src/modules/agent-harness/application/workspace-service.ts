@@ -359,7 +359,11 @@ export class WorkspaceService {
     },
   ): Promise<WorkspaceManifestView> {
     const bound = await this.bind(attempt, 'write', workspaceId);
-    this.assertWritable(bound, workspaceId);
+    this.assertWritable(
+      bound,
+      workspaceId,
+      request.reason === 'seed' && request.baseRevision === 0,
+    );
     const changes = this.validated(bound, workspaceId, request.changes);
     const head = await this.headView(bound, workspaceId);
     if (head.revision !== request.baseRevision) {
@@ -1297,8 +1301,12 @@ export class WorkspaceService {
   }
 
   /** A child writes only its own fork (P6.4): never its session's workspace or a sibling's fork. */
-  private assertWritable(bound: AttemptBound, workspaceId: string): void {
-    if (workspaceWritableBy(bound.run, workspaceId)) return;
+  private assertWritable(
+    bound: AttemptBound,
+    workspaceId: string,
+    seed = false,
+  ): void {
+    if (workspaceWritableBy(bound.run, workspaceId, seed)) return;
     this.refused(bound, 'not_writable', { workspaceId });
     throw new WorkspaceError(
       'WORKSPACE_FORBIDDEN',

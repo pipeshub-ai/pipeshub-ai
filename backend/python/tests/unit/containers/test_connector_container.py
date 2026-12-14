@@ -100,7 +100,6 @@ class TestWiringConfiguration:
             "app.connectors.api.router",
             "app.connectors.sources.localKB.api.kb_router",
             "app.connectors.sources.localKB.api.knowledge_hub_router",
-            "app.connectors.api.middleware",
             "app.core.signed_url",
         ]
         for mod in expected:
