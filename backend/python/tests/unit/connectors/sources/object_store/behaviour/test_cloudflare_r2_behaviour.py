@@ -299,8 +299,28 @@ class TestTokens:
             await connector.run_sync()
 
         message = connector.notify.await_args.kwargs["message"]
-        assert f"Failed to list buckets ({code})" in message
+        assert "Failed to list buckets" in message and code in message
         assert "Admin Read only" not in message
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_account_id_is_named_in_the_sync_notice_and_the_bucket_filter(
+        self, connector, source,
+    ) -> None:
+        advice = (
+            "TlsHandshakeRefused: Cloudflare refused the secure connection, "
+            "as it does for an account ID it does not know; check the Account ID on the R2 overview page"
+        )
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.list_buckets = AsyncMock(return_value=Response(False, error=advice))
+
+        with pytest.raises(ConnectionError):
+            await connector.run_sync()
+        options = await connector.get_filter_options("buckets", limit=20)
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "check the Account ID" in message and "Check the credentials" not in message
+        assert not options.success and "check the Account ID" in str(options.message)
 
     @pytest.mark.asyncio
     async def test_an_unknown_account_id_is_named_at_setup(self, connector) -> None:

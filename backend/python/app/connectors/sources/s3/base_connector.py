@@ -469,6 +469,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._creator: User | None = None
         # Set when a bucket of this full sync was not listed to the end; asyncio runs the buckets on one thread.
         self._skipped_part_of_a_bucket = False
+        # Set when every bucket of the run was refused, so no bucket was read at all.
+        self._read_no_bucket = False
         # Per run, for one notification at its end: buckets the key may not list, buckets
         # whose listing failed at the source, and buckets whose sync failed here, with why.
         self._unreadable_buckets: dict[str, str] = {}
@@ -620,6 +622,7 @@ class S3CompatibleBaseConnector(BaseConnector):
         self._ensured_folders.clear()
         self._creator = None
         self._skipped_part_of_a_bucket = False
+        self._read_no_bucket = False
         self._unreadable_buckets = {}
         self._unlisted_buckets = {}
         self._failed_buckets = {}
@@ -712,6 +715,12 @@ class S3CompatibleBaseConnector(BaseConnector):
         # Records are kept either way. With no bucket synced the run fails; with any bucket synced it ends partial.
         # A skipped folder next to a readable one is not a bucket problem, so it never fails the run.
         problems = {**self._unreadable_buckets, **self._unlisted_buckets, **self._failed_buckets}
+        if attempted and problems.keys() <= self._unreadable_buckets.keys() and all(b in problems for b in attempted):
+            # Every bucket refused: each is skipped and named with its grant, as one refused bucket is. The run ends
+            # with no bucket read; nothing is unlinked, and no full sync is owed, as one would read no more. The next
+            # run retries them.
+            self._read_no_bucket = True
+            return
         if attempted and all(b in problems for b in attempted):
             # Nothing was synced, so the run must not show as a success or a partial one.
             error = f"{self.connector_name.value} sync failed for bucket(s): {names(problems)}"
@@ -894,8 +903,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Failed to list buckets"),
-                # A grant fixes only a refusal; a wrong key, a skewed clock or a throttle is not one.
-                message=f"Failed to list buckets ({code}). Check the credentials."
+                # A grant fixes only a refusal; a wrong key, a skewed clock or a throttle is not one. A store client's
+                # fixed advice for a connection it could not open says what to fix instead of the credentials.
+                message=f"Failed to list buckets {_reason(response)}."
+                + ("" if code in _CONNECTION_ADVICE_CODES else " Check the credentials.")
                 + (f" {self.list_grant_hint}" if code == _ACCESS_DENIED else ""),
                 severity=NotificationSeverity.ERROR,
             )
@@ -964,7 +975,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     bucket_name, prefix, scope, recorded, unrecorded
                 )
             except _BucketGone:
-                if not recorded and not await self._unwritten_group_is_stored(bucket_name):
+                if not recorded and not await self._group_is_stored(bucket_name):
                     # Already removed: nothing of it is stored. A bucket still named in the settings stays reported as
                     # missing, without a removal to retry. NoSuchBucket is the whole bucket, not the first folder.
                     for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
@@ -1019,6 +1030,23 @@ class S3CompatibleBaseConnector(BaseConnector):
             return
         for prefix, problem in failed.items():
             self._folder_problems[f"{bucket_name}/{prefix}"] = problem
+
+    async def _group_is_stored(self, bucket_name: str) -> bool:
+        """Whether the bucket's group is stored, written by this run or before it. A failed read counts as yes."""
+        try:
+            groups = await self.data_entities_processor.get_nodes_by_filters(
+                collection=CollectionNames.RECORD_GROUPS.value,
+                filters={
+                    "connectorId": self.connector_id,
+                    "groupType": RecordGroupType.BUCKET.value,
+                    "externalGroupId": bucket_name,
+                },
+                raise_on_error=True,
+            )
+        except Exception as e:
+            self.logger.warning(f"Could not check for a stored group of bucket {bucket_name}: {e}")
+            return True
+        return bool(groups)
 
     async def _unwritten_group_is_stored(self, bucket_name: str) -> bool:
         """Whether the bucket has a stored group this full sync has not written. Unsure counts as yes."""
@@ -1173,7 +1201,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                             listing_started_at = get_epoch_timestamp_in_ms()
                             continue
                         # Only this code proves the bucket is gone; access and network errors prove nothing.
-                        bucket_gone = error_msg.startswith("NoSuchBucket")
+                        bucket_gone = _error_code(error_msg) == "NoSuchBucket"
                         code = _response_code(response)
                         # Only AccessDenied is a refusal a grant fixes; a skewed clock or an expired token is a 403 too.
                         if code == _ACCESS_DENIED:
@@ -1633,6 +1661,8 @@ class S3CompatibleBaseConnector(BaseConnector):
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A bucket not listed to the end was not seen in full, so nothing is unlinked after this sync."""
+        if self._read_no_bucket:
+            return FullSyncCoverage(complete=False, lists_everything=False)
         return FullSyncCoverage(complete=not self._skipped_part_of_a_bucket)
 
     async def _creator_or_raise(self) -> User:
@@ -1782,7 +1812,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         found = {p: await self._bucket_access_problem(bucket_name, p) for p in prefixes}
         problems = {p: v for p, v in found.items() if v}
         if len(problems) == len(prefixes):
-            first = next(iter(problems.values()))
+            # A refusal is named first whatever the folder order, as the sync names it: it is the cause a grant fixes.
+            first = min(problems.values(), key=lambda problem: getattr(problem, "code", "Error") != _ACCESS_DENIED)
             return _AccessProblem(" ".join(problems.values()), getattr(first, "code", "Error")), {}
         return None, {f"{bucket_name}/{p}" if p else bucket_name: getattr(v, "code", "Error") for p, v in problems.items()}
 
@@ -1937,7 +1968,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     MaxBuckets=limit, ContinuationToken=cursor or None, Prefix=search or None
                 )
             if not response.success:
-                return failure(f"Failed to list buckets ({_response_code(response)})")
+                return failure(f"Failed to list buckets {_reason(response)}")
             data = response.data
             # An account without buckets answers {"Buckets": []}; no "Buckets" key is a broken answer.
             if not isinstance(data, dict) or "Buckets" not in data:

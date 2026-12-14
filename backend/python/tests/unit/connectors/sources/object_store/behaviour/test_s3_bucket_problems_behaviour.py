@@ -16,8 +16,12 @@ from object_store_behaviour_fakes import (
     FakeObjectStore,
     FakeRecordsDb,
     Response,
+    idle_write,
     make_connector,
+    run_full_sync_task,
+    runner_graph,
     sync_fails,
+    sync_refused,
 )
 
 from app.connectors.core.base.connector.connector_service import BaseConnector
@@ -93,17 +97,39 @@ class TestUnreadableBuckets:
         await connector.run_sync()
         connector.data_source.denied.add(BUCKET)
 
-        await sync_fails(connector.run_sync)
+        await sync_refused(connector.run_sync)
 
         assert f"{BUCKET}/a.txt" in db.paths()
         assert db.deleted == []
         assert not connector.full_sync_coverage().complete
 
     @pytest.mark.asyncio
+    async def test_a_full_resync_with_every_bucket_refused_ends_and_owes_no_full_sync(
+        self, connector, store, db, monkeypatch,
+    ) -> None:
+        from app.connectors.core.constants import ConnectorStateKeys
+        from app.connectors.core.sync import sync_runner
+
+        monkeypatch.setattr(sync_runner, "_INCOMPLETE_FULL_SYNC_RETRYING", set())
+        store.put("a.txt")
+        await connector.run_sync()
+        connector.data_source.denied.add(BUCKET)
+        connector.notify = AsyncMock()
+        graph = runner_graph()
+
+        await run_full_sync_task(connector, graph)  # the refusal is a skipped bucket, not a failed run
+
+        assert not idle_write(graph).get(ConnectorStateKeys.PENDING_FULL_SYNC)
+        graph.unlink_nodes_missed_by_full_sync.assert_not_awaited()
+        assert f"{BUCKET}/a.txt" in db.paths()
+        message = connector.notify.await_args.kwargs["message"]
+        assert f"{BUCKET} (AccessDenied)" in message and connector.access_grant_hint in message
+
+    @pytest.mark.asyncio
     async def test_a_chosen_bucket_it_cannot_read_is_an_error(self, connector, config) -> None:
         config.set_selection("buckets", [DENIED[0]])
 
-        await sync_fails(connector.run_sync)
+        await sync_refused(connector.run_sync)
 
         sent = notices(connector)
         assert len(sent) == 1, sent

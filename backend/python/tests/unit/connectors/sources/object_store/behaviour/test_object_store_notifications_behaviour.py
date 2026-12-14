@@ -10,7 +10,7 @@ from object_store_behaviour_fakes import (
     FakeRecordsDb,
     Response,
     make_connector,
-    sync_fails,
+    sync_refused,
 )
 
 
@@ -43,6 +43,6 @@ async def test_access_denied_listing_is_titled_with_the_instance_name(kind: str)
     connector.data_source.list_objects_v2 = AsyncMock(return_value=Response(False, error="AccessDenied: Access Denied"))
     connector.notify = AsyncMock()
 
-    await sync_fails(connector.run_sync)
+    await sync_refused(connector.run_sync)
 
     assert connector.notify.await_args.kwargs["title"].startswith("Finance Storage")

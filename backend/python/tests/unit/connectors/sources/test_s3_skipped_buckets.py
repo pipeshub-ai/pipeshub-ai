@@ -191,11 +191,12 @@ class TestRunSkipsBuckets:
         assert s3_connector._unlisted_buckets == {"b": "ConnectionError"}
 
     @pytest.mark.asyncio
-    async def test_all_buckets_denied_fails_the_run_with_an_error_notification(self, s3_connector) -> None:  # noqa: F811
+    async def test_all_buckets_denied_ends_the_run_with_none_read_and_an_error_notification(self, s3_connector) -> None:  # noqa: F811
         names = ["a", "b"]
         _prepare_run(s3_connector, _source(denied={"a", "b"}), names)
-        with pytest.raises(RuntimeError, match=r"sync failed for bucket\(s\): a \(AccessDenied\), b \(AccessDenied\)"):
-            await _run_buckets(s3_connector, names)  # nothing synced: the run fails; records are kept
+        await _run_buckets(s3_connector, names)  # each refused bucket is skipped and named; records are kept
+        coverage = s3_connector.full_sync_coverage()
+        assert not coverage.complete and not coverage.lists_everything  # nothing unlinked, no full sync owed
         kw = s3_connector.notify.await_args.kwargs
         assert kw["severity"] == NotificationSeverity.ERROR
         assert "a (AccessDenied), b (AccessDenied)" in kw["message"]
@@ -346,11 +347,71 @@ class TestABucketRemovedEarlier:
         _prepare_run(s3_connector, _source(missing={"a"}), ["a"])
         _two_folders(s3_connector, folders=("legal/", "reports/"))
         s3_connector.record_sync_point.read_sync_point = AsyncMock(return_value={"no_such_bucket": True})
-        s3_connector._unwritten_group_is_stored = AsyncMock(return_value=False)
+        s3_connector._group_is_stored = AsyncMock(return_value=False)
         with pytest.raises(RuntimeError, match=r"a \(NoSuchBucket\)"):
             await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
         messages = [c.kwargs["message"] for c in s3_connector.notify.await_args_list]
         assert not any("the rest of their bucket synced" in m for m in messages)
+
+
+class TestRemovalChecks:
+    @pytest.mark.asyncio
+    async def test_a_group_written_by_this_run_counts_as_stored(self, s3_connector) -> None:  # noqa: F811
+        s3_connector._bucket_groups_written = {"a"}
+        s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[{"externalGroupId": "a"}])
+        assert await s3_connector._group_is_stored("a") is True
+
+    @pytest.mark.asyncio
+    async def test_a_failed_group_lookup_counts_as_stored_and_asks_for_errors(self, s3_connector) -> None:  # noqa: F811
+        s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(side_effect=RuntimeError("db down"))
+        assert await s3_connector._group_is_stored("a") is True
+        s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[])
+        assert await s3_connector._group_is_stored("a") is False
+        assert s3_connector.data_entities_processor.get_nodes_by_filters.await_args.kwargs["raise_on_error"] is True
+
+    @pytest.mark.asyncio
+    async def test_only_the_exact_no_such_bucket_code_removes_a_bucket(self, s3_connector) -> None:  # noqa: F811
+        source = _source()
+        source.list_objects_v2 = AsyncMock(
+            return_value=_make_response(False, error="NoSuchBucketPolicy: The bucket policy does not exist", status_code=404)
+        )
+        _prepare_run(s3_connector, source, ["a", "b"])
+        s3_connector.record_sync_point.read_sync_point = AsyncMock(return_value={"no_such_bucket": True})
+        removed = AsyncMock(return_value=True)
+        with patch("app.connectors.sources.s3.base_connector.recorded_ids", new=AsyncMock(return_value={"r1"})), \
+             patch("app.connectors.sources.s3.base_connector.clean_up_scope", new=AsyncMock()), \
+             patch("app.connectors.sources.s3.base_connector.remove_container", new=removed), \
+             pytest.raises(RuntimeError, match="NoSuchBucketPolicy"):
+            await s3_connector._sync_buckets(["a"])
+            await s3_connector._report_bucket_problems(["a"], chosen=True)
+        removed.assert_not_awaited()
+        assert "a" not in s3_connector._removal_pending
+        writes = [c.args[1] for c in s3_connector.record_sync_point.update_sync_point.await_args_list]
+        assert not any(w.get("no_such_bucket") for w in writes)
+
+    @pytest.mark.asyncio
+    async def test_setup_names_a_refused_folder_first_and_gives_the_grant(self, s3_connector) -> None:  # noqa: F811
+        s3_connector.sync_filters = FilterCollection(
+            filters=[
+                Filter(key="buckets", value=["a", "b"], type=FilterType.MULTISELECT, operator="in"),
+                Filter(key="folder_paths", value=["alpha/", "zeta/"], type=FilterType.LIST, operator=ListOperator.IN),
+            ]
+        )
+        source = _source()
+
+        async def listing(Bucket, Prefix=None, **_kwargs) -> MagicMock:
+            if Bucket == "b" and Prefix == "alpha/":
+                return _make_response(False, error="SlowDown: reduce your request rate", status_code=503)
+            if Bucket == "b" and Prefix == "zeta/":
+                return _make_response(False, error=DENIED, status_code=403)
+            return _make_response(True, data={})
+
+        source.list_objects_v2 = AsyncMock(side_effect=listing)
+        s3_connector.data_source = source
+        s3_connector.notify = AsyncMock()
+        assert await s3_connector.test_connection_and_access() is True
+        message = s3_connector.notify.await_args.kwargs["message"]
+        assert "b (AccessDenied)" in message and s3_connector.access_grant_hint in message
 
 
 class TestConnectionAdvice:
@@ -481,8 +542,7 @@ class TestADeniedFolderNextToAReadableOne:
         source.list_objects_v2 = AsyncMock(side_effect=listing)
         _prepare_run(s3_connector, source, ["a"])
         _two_folders(s3_connector, folders=("alpha/", "zeta/"))  # the throttled folder comes first
-        with pytest.raises(RuntimeError, match=r"a \(AccessDenied\)"):
-            await self._run(s3_connector, ["a"], caplog)
+        await self._run(s3_connector, ["a"], caplog)  # refused: skipped and named, the run is not failed
         assert s3_connector._unreadable_buckets == {"a": "AccessDenied"}
 
     @pytest.mark.asyncio
@@ -501,12 +561,13 @@ class TestADeniedFolderNextToAReadableOne:
         assert not any("the rest of their bucket synced" in m for m in messages)
 
     @pytest.mark.asyncio
-    async def test_every_folder_denied_fails_the_run_as_a_bucket(self, s3_connector, caplog) -> None:  # noqa: F811
+    async def test_every_folder_denied_skips_the_bucket_as_refused(self, s3_connector, caplog) -> None:  # noqa: F811
         _prepare_run(s3_connector, self._source({"open/", "closed/"}), ["a"])
         _two_folders(s3_connector)
-        with pytest.raises(RuntimeError, match=r"sync failed for bucket\(s\): a \(AccessDenied\)"):
-            await self._run(s3_connector, ["a"], caplog)
+        await self._run(s3_connector, ["a"], caplog)
+        assert s3_connector._unreadable_buckets == {"a": "AccessDenied"}
         assert s3_connector._folder_problems == {}
+        assert "a (AccessDenied)" in s3_connector.notify.await_args.kwargs["message"]
 
     @pytest.mark.asyncio
     async def test_the_incremental_sync_ends_partial_too(self, s3_connector, caplog) -> None:  # noqa: F811
@@ -736,7 +797,7 @@ class TestThePartialInitWarningFollowsTheCause:
 
 class TestATruncatedPageWithoutAToken:
     @pytest.mark.asyncio
-    async def test_it_counts_as_a_failed_folder_so_every_folder_failing_fails_the_run(self, s3_connector, caplog) -> None:  # noqa: F811
+    async def test_it_counts_as_a_failed_folder_so_every_folder_failing_skips_the_bucket(self, s3_connector, caplog) -> None:  # noqa: F811
         source = _source()
 
         async def listing(Bucket, Prefix=None, **_kwargs) -> MagicMock:
@@ -747,5 +808,5 @@ class TestATruncatedPageWithoutAToken:
         source.list_objects_v2 = AsyncMock(side_effect=listing)
         _prepare_run(s3_connector, source, ["a"])
         _two_folders(s3_connector)
-        with pytest.raises(RuntimeError, match=r"sync failed for bucket\(s\): a"):
-            await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
+        await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
+        assert "a" in s3_connector._unreadable_buckets and s3_connector._folder_problems == {}

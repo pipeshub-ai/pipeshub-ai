@@ -386,6 +386,7 @@ class FakeRecordsDb:
 
     async def get_nodes_by_filters(
         self, collection: str, filters: dict[str, Any], return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         """Stored documents, camelCase keys as the graph providers return them; record groups only."""
         self._check("get_nodes_by_filters")
@@ -567,6 +568,20 @@ async def sync_fails(sync: Callable[[], Awaitable[None]]) -> None:
             await sync()
     else:
         await sync()
+
+
+async def sync_refused(sync: Callable[[], Awaitable[None]]) -> None:
+    """A run in which every bucket it tried was refused (AccessDenied), its records kept.
+
+    The S3-compatible connectors (S3, MinIO, R2) skip and name every refused bucket and end the run with none read;
+    Azure Blob and GCS fail it.
+    """
+    from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
+
+    if isinstance(sync.__self__, S3CompatibleBaseConnector):
+        await sync()
+    else:
+        await sync_fails(sync)
 
 
 async def sync_with_failed_listing(connector: BaseConnector) -> None:
