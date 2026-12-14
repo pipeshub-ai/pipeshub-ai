@@ -79,11 +79,34 @@ export function memoryPolicyUses(input: PolicyAnalysisInput): PolicyUse[] {
     const at = (node: ts.Node, what: string): void => {
       uses.push({ file: path, line: file.getLineAndCharacterOfPosition(node.getStart()).line + 1, what });
     };
+    const record = (node: ts.Node, found: ts.Symbol | undefined): void => {
+      const symbol = found !== undefined && found.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(found) : found;
+      if (symbol !== undefined && policy.has(symbol)) at(node, symbol.name);
+    };
+    /** Whether a module (`specifier` of an `export *`) exports a policy function, under any name. */
+    const exportsPolicy = (specifier: ts.Expression): boolean => {
+      const target = checker.getSymbolAtLocation(specifier);
+      return (
+        target !== undefined &&
+        checker
+          .getExportsOfModule(target)
+          .some((symbol) => policy.has(symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol))
+      );
+    };
     const visit = (node: ts.Node): void => {
       if (ts.isIdentifier(node)) {
-        let symbol = checker.getSymbolAtLocation(node);
-        if (symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-        if (symbol !== undefined && policy.has(symbol)) at(node, symbol.name);
+        record(node, checker.getSymbolAtLocation(node));
+      } else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) {
+        // `m['memoryPin']` on a namespace: the literal names the module's export.
+        record(node, checker.getTypeAtLocation(node.expression).getProperty(node.argumentExpression.text));
+      } else if (
+        ts.isExportDeclaration(node) &&
+        !node.isTypeOnly &&
+        (node.exportClause === undefined || ts.isNamespaceExport(node.exportClause)) &&
+        node.moduleSpecifier !== undefined &&
+        exportsPolicy(node.moduleSpecifier)
+      ) {
+        at(node, 'wildcard re-export of memory policy');
       } else if (
         ts.isCallExpression(node) &&
         (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
