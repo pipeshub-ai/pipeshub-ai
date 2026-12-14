@@ -206,6 +206,18 @@ class AutoscalerLossIsCalledOut(unittest.TestCase):
             self.assertIn(phrase, text)
         self.assertNotIn("values are set, and ignored", text)
 
+    def test_a_release_that_drops_the_hpa_and_sets_a_range_is_told_the_count_it_keeps(self) -> None:
+        """The upgrade the README gives: the chart HPA goes and replicaRange is set in the same upgrade, so the Deployment
+        keeps its live pod count; replicaCount is unused and the notes must not say the app runs it."""
+        with probe_chart() as chart:
+            text = notes(*self.HPA, "--set-string", "replicaRange.min=1", "--set-string", "replicaRange.max=1",
+                         chart=chart, upgrade=True)
+        self.assertTrue(self.warned(text), text)
+        self.assertIn("deletes the HorizontalPodAutoscaler", text)
+        self.assertNotIn("runs replicaCount pods", text)
+        self.assertNotIn("set\nreplicaRange.min and replicaRange.max", text)
+        self.assertIn("replicaRange is set, so replicaCount is unused", text)
+
     def test_values_the_chart_ignores_are_called_out(self) -> None:
         with probe_chart() as chart:
             text = notes(*self.ON, chart=chart)
