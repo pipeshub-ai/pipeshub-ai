@@ -2091,10 +2091,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: /data/pipeshub/local-repos
             # Files kept with Local storage (uploads, record copies, skills) must
             # outlive the pod; under HOME they went with it.
-            {{- /* extraEnv is rendered earlier and a repeated name keeps the last value, so a name extraEnv sets is left out here. */}}
+            {{- /* extraEnv is rendered earlier (through tpl) and a repeated name keeps the last value, so a name extraEnv sets is left out here; its name is rendered the same way first. */}}
             {{- $extraNames := list }}
             {{- range .Values.extraEnv }}
-            {{- $extraNames = append $extraNames (.name | default "") }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
             {{- end }}
             {{- if not (has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames) }}
             - name: PIPESHUB_LOCAL_STORAGE_DIR

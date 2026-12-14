@@ -15,7 +15,7 @@ leaves at least one of them up, to keep it available.
 {{- end }}
 {{- $extraNames := list }}
 {{- range .Values.extraEnv }}
-{{- $extraNames = append $extraNames (.name | default "") }}
+{{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
 {{- end }}
 {{- $ownStorageDir := has "PIPESHUB_LOCAL_STORAGE_DIR" $extraNames }}
 {{- if not .Values.persistence.enabled }}

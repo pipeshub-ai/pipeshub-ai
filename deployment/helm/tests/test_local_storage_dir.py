@@ -8,8 +8,10 @@ say so. Renders the chart with helm (skipped when helm is not on PATH).
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from typing import Any
 
@@ -81,6 +83,25 @@ class LocalStorageDir(unittest.TestCase):
         names = [e["name"] for e in container(pod)["env"]]
         self.assertEqual(names.count(NAME), 1)
         self.assertEqual(storage_dir(pod), "/mnt/custom")
+
+    def test_a_templated_extra_env_name_is_read_as_rendered(self) -> None:
+        # extraEnv goes through tpl, so a templated name is the same variable as a plain one.
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as values:
+            yaml.safe_dump({"extraEnv": [
+                {"name": '{{ printf "PIPESHUB_LOCAL_STORAGE_DIR" }}', "value": "/mnt/custom"},
+                {"name": '{{ printf "PIPESHUB_LOCAL_STORAGE_SHARED" }}', "value": "false"},
+            ]}, values)
+        try:
+            args = ["--set", "persistence.enabled=true", "--set", "persistence.accessModes={ReadWriteMany}", "-f", values.name]
+            pod = app_pod(*args)
+            names = [e["name"] for e in container(pod)["env"]]
+            self.assertEqual(names.count(NAME), 1)
+            self.assertEqual(storage_dir(pod), "/mnt/custom")
+            self.assertEqual(names.count("PIPESHUB_LOCAL_STORAGE_SHARED"), 1)
+            own = notes(*DIND, *args, "--set", "replicaCount=2", "--set", "autoscaling.enabled=false")
+            self.assertNotIn("are now kept in /data/pipeshub/local-storage", own)
+        finally:
+            os.unlink(values.name)
 
     def test_extra_env_dir_off_the_volume_does_not_set_shared(self) -> None:
         # The data volume's access mode says nothing about the folder the operator chose.
