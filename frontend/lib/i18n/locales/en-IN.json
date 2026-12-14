@@ -408,8 +408,7 @@
     "inboxUnread": "Inbox, {{count}} unread",
     "inboxTooltip": "Inbox: what happened, and what needs you",
     "home": "Home",
-    "needsYou": "Needs you",
-    "jobs": "Jobs",
+    "tasks": "Tasks",
     "jobsWorkingAria_one": "{{count}} job working",
     "jobsWorkingAria_other": "{{count}} jobs working"
   },
@@ -9125,8 +9124,8 @@
       "label": "Cost",
       "spent": "Spent {{spent}}",
       "spentOf": "Spent {{spent}} of {{cap}}",
-      "tokens": "{{tokens}} tokens",
-      "tokensOf": "{{tokens}} of {{cap}} tokens",
+      "tokens": "{{tokens}} tokens (cached input counts less)",
+      "tokensOf": "{{tokens}} of {{cap}} tokens (cached input counts less)",
       "exhausted": "Budget used up"
     },
     "child": {
