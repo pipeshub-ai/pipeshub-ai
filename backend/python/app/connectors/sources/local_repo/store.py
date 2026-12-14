@@ -1360,7 +1360,15 @@ class Repo:
                     ManifestDB.set_meta(conn, "commit_state", "queued")
                     ManifestDB.set_meta(conn, "commit_reason", "")
         self._attach(epoch, on_published)
-        out = self.commit_status()
+        queued = {"state": "queued", "epoch": epoch, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
+        try:
+            out = self.commit_status()
+        except FileNotFoundError:
+            out = queued
+        if out["epoch"] < epoch:
+            # The repository was removed after this commit was queued, while the build it started was already running (a removed repository reads
+            # as one that was never written). The commit was accepted: whoever waits for the epoch is told the repository is gone (``wait_commit``).
+            out = queued
         out["requestedEpoch"] = epoch  # the one this call asked for: another commit may have queued a later one by now, and this call waits for its own
         return out
 
@@ -1373,8 +1381,11 @@ class Repo:
             end = None if timeout is None else _monotonic() + timeout
             with run.cond:
                 while not run.done.is_set():
-                    if self.commit_status()["committedEpoch"] >= epoch:
-                        break
+                    try:
+                        if self.commit_status()["committedEpoch"] >= epoch:
+                            break
+                    except FileNotFoundError:
+                        pass  # removed while it builds: the worker ends with its own failure, which is raised below once it is done (not while the removal is half made)
                     remaining = None if end is None else end - _monotonic()
                     if remaining is not None and remaining <= 0:
                         break
@@ -1386,6 +1397,10 @@ class Repo:
             raise run.error
         if timeout is None and status["state"] == "failed":
             raise StoreError(status["reason"] or "commit_failed")
+        if (run is None or run.done.is_set()) and not self.exists():
+            # the repository was removed and its build has ended and been forgotten (so there is no error to raise); a removed repository has no
+            # state to read, which must not look like a commit that is still to come
+            raise FileNotFoundError(str(self.dir))
         return False
 
     @staticmethod

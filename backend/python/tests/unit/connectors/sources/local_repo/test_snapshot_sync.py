@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -766,6 +767,71 @@ def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_
     status = world.request_commit()
     with pytest.raises(FileNotFoundError):
         world.wait_commit(status["epoch"], 60)
+    assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
+
+
+def _remove_after_the_build(monkeypatch):
+    real = store.Repo._changes_code
+
+    def remove_then_report_a_change(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        self.destroy()
+        return True
+
+    monkeypatch.setattr(store.Repo, "_changes_code", remove_then_report_a_change)
+
+
+def test_a_commit_whose_build_ended_with_the_repository_removed_before_the_request_returned_still_reports_its_epoch(world, monkeypatch):
+    """The interleaving that was a race: the build the request started has removed the repository, and ended, before the request reads its status."""
+    push(world, **{"a.py": "abc\n"})
+    _remove_after_the_build(monkeypatch)
+    real_attach = store.Repo._attach
+
+    def attach_then_let_the_build_end(self, epoch, on_published):
+        real_attach(self, epoch, on_published)
+        with store._builds_guard:
+            run = store._builds.get(str(self.dir))
+        if run is not None:
+            assert run.done.wait(60)
+
+    monkeypatch.setattr(store.Repo, "_attach", attach_then_let_the_build_end)
+    status = world.request_commit()  # raised FileNotFoundError, or reported epoch 0 (nothing to wait for)
+    assert status["requestedEpoch"] >= 1 and status["epoch"] >= status["requestedEpoch"]
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["epoch"], 60)
+    assert not world.dir.exists()
+
+
+def test_a_wait_for_a_commit_of_a_repository_being_removed_ends_with_the_build_and_not_in_the_middle_of_the_removal(world, monkeypatch):
+    """The interleaving that was a race: the waiter reads the status while the removal is half made (the database is gone, the folder is not yet)."""
+    push(world, **{"a.py": "abc\n"})
+    real = store.Repo._changes_code
+    half_made = threading.Event()
+    waiter_looked = threading.Event()
+
+    def remove_in_two_steps(self, *args, **kwargs):
+        real(self, *args, **kwargs)
+        (self.dir / "repo.json").unlink()
+        (self.dir / "manifest.db").unlink()
+        half_made.set()
+        assert waiter_looked.wait(60)
+        self.destroy()
+        return True
+
+    monkeypatch.setattr(store.Repo, "_changes_code", remove_in_two_steps)
+    real_status = store.Repo.commit_status
+
+    def status_that_tells_when_it_looked_at_the_half_removed_repository(self):
+        try:
+            return real_status(self)
+        finally:
+            if half_made.is_set():
+                waiter_looked.set()
+
+    status = world.request_commit()
+    monkeypatch.setattr(store.Repo, "commit_status", status_that_tells_when_it_looked_at_the_half_removed_repository)
+    with pytest.raises(FileNotFoundError):
+        world.wait_commit(status["requestedEpoch"], 60)
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
