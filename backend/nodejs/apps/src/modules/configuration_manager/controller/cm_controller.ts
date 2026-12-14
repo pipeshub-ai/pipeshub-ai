@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { clearNewInstallMarker } from '../../enterprise_search/utils/default-chat-model';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -4753,6 +4754,10 @@ export const deleteAIModelProvider =
           return;
         }
         throw error;
+      }
+
+      if (targetModelType === 'embedding') {
+        await clearNewInstallMarker(keyValueStoreService);
       }
 
       const event: Event =

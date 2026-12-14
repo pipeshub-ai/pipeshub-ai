@@ -50,9 +50,16 @@ const SAVES: ReadonlyArray<[string, readonly SetupKind[]]> = [
 ];
 
 /** Takes a card down once its setting is saved. Call it for every write that succeeded. */
-export function noteSettingsSaved(url: string | undefined): void {
+export function noteSettingsSaved(url: string | undefined, body?: unknown): void {
   const saved = SAVES.find(([path]) => url?.includes(path));
-  if (saved) useSetupRequiredStore.getState().resolve(saved[1]);
+  if (!saved) return;
+  let kinds = saved[1];
+  // Both model types are saved at one path: only the one actually sent is set up.
+  if (kinds.includes('llm')) {
+    const sent = typeof body === 'string' ? body : JSON.stringify(body ?? {});
+    kinds = kinds.filter((k) => url?.includes(`/providers/${k}/`) || sent.includes(`"modelType":"${k}"`));
+  }
+  useSetupRequiredStore.getState().resolve(kinds);
 }
 
 /** Opens the card for a `fetch` response that was refused for missing setup; the API clients do this themselves. */
@@ -76,7 +83,8 @@ export function watchSetupRequired(client: AxiosInstance): void {
   if (!client?.interceptors || watched.has(client)) return;
   watched.add(client);
   client.interceptors.response.use((response) => {
-    if (response.config?.method && response.config.method !== 'get') noteSettingsSaved(response.config.url);
+    const method = response.config?.method;
+    if (method && method !== 'get' && method !== 'delete') noteSettingsSaved(response.config.url, response.config.data);
     return response;
   }, (error: unknown) => {
     const missing = missingSetupOf(error);

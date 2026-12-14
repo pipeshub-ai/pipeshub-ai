@@ -2164,7 +2164,7 @@ export async function streamMessageForSlot(
         const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
         if (missing) {
           // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
-          const queued = !isNewConversation ? queuedItemOf(request) : null;
+          const queued = queuedItemOf(request);
           const attachments = request.attachments;
           useSetupRequiredStore.getState().show(
             missing,
@@ -2187,10 +2187,9 @@ export async function streamMessageForSlot(
             routePending: false,
             messages: messagesWithPreviousCard,
           });
-          if (queued) {
-            requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
-            holdQueue(slotId);
-          }
+          if (queued) requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
+          // What waits behind would only be refused too, and would take the held question's place.
+          holdQueue(slotId);
           if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
           debugLog.flush('stream-setup-required', { slotId });
           return;
