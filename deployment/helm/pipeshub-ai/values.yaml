@@ -1358,8 +1358,8 @@ kafka:
   # for metaspace, direct buffers and the page cache; the image's own default is a fixed 1 GB heap, the whole default limit.
   heapOpts: ""
   replicaCount: 2  # 2 brokers: one can die without data loss (RF=2, minISR=1)
-  # How long a broker's init container waits for a majority of the ZooKeeper pods (n/2 + 1, every name resolving) to
-  # accept connections before the pod restarts. One pod down for an upgrade or a drain does not hold a broker back.
+  # How long a broker's init container waits for a majority of the ZooKeeper pods (n/2 + 1) to accept connections
+  # before the pod restarts. One pod down for an upgrade or a drain does not hold a broker back.
   zookeeperWaitSeconds: 600
   # The SCRAM-SHA-512 login the brokers and the app use (SEC-D-06). Empty password: generated once and kept in
   # <release>-kafka-auth. A password you set: 16+ characters of A-Z a-z 0-9 . _ ~ -.
