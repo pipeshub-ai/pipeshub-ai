@@ -156,6 +156,14 @@ jobs:
         with:
           version: ${{ env.HELM_VERSION }}
 
+      # The rollout leg loads the app image onto two kind workers, so it needs the runner's spare disk. Only this leg pays.
+      - name: Free runner disk
+        if: matrix.variant == 'arangodb-redis'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
       - name: Install kind
         run: |
           set -euo pipefail

@@ -9,6 +9,8 @@
 is not Terminating and its Ready condition is True. Sampling stops once the stop file exists and no app pod is
 Terminating (or after SETTLE more seconds, so a stuck pod cannot hang the run).
 
+When the settle cap is hit a `{"settle_cap": true}` row is written and `check` says so.
+
 `check` exits 0 when the app always had a Ready pod and no app container restarted, 1 for a real finding (a sample with
 no Ready pod, or a restart, of any pod seen, old ones included), and 2 when the run cannot be trusted: malformed
 input, an errored poll, too few polls, or no Ready pod in the first poll.
@@ -42,6 +44,9 @@ def observe(namespace: str, selector: str) -> dict:
     ready = terminating = 0
     restarts = {}
     for pod in items:
+        statuses = pod.get("status", {}).get("containerStatuses", [])
+        if statuses and not pod["metadata"].get("deletionTimestamp") and not any(c.get("name") == APP_CONTAINER for c in statuses):
+            return {"t": now, "err": f"no container named {APP_CONTAINER} in pod {pod['metadata'].get('name')}"}
         meta, status = pod["metadata"], pod.get("status", {})
         if meta.get("deletionTimestamp"):
             terminating += 1
@@ -55,20 +60,32 @@ def observe(namespace: str, selector: str) -> dict:
 
 def sample(namespace: str, selector: str, out: str, stop_file: str, interval: float, settle: float) -> int:
     stopped_at = None
-    with open(out, "a", encoding="utf-8") as handle:
+    with open(out, "w", encoding="utf-8") as handle:  # a fresh file: rows of an earlier run must not be judged
         while True:
             row = observe(namespace, selector)
             handle.write(json.dumps(row) + "\n")
             handle.flush()
             if os.path.exists(stop_file):
                 stopped_at = stopped_at or time.time()
-                if row.get("terminating") == 0 or time.time() - stopped_at >= settle:
+                if row.get("terminating") == 0:
+                    return 0
+                if time.time() - stopped_at >= settle:
+                    handle.write(json.dumps({"t": int(time.time()), "settle_cap": True}) + "\n")
                     return 0
             time.sleep(interval)
 
 
 def judge(rows: list, min_samples: int = DEFAULT_MIN_SAMPLES) -> tuple:
     """(exit code, message)."""
+    capped = any(isinstance(r, dict) and r.get("settle_cap") for r in rows)
+    rows = [r for r in rows if not (isinstance(r, dict) and r.get("settle_cap"))]
+    code, message = _judge(rows, min_samples)
+    if capped:
+        message += "; a pod was still Terminating when sampling gave up (settle cap)"
+    return code, message
+
+
+def _judge(rows: list, min_samples: int) -> tuple:
     if len(rows) < min_samples:
         return 2, f"only {len(rows)} polls (need {min_samples}); the upgrade was not observed"
     for row in rows:

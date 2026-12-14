@@ -99,6 +99,8 @@ esac
 ROLLOUT_SCALE_ARGS=(
   --set replicaCount=2 --set autoscaling.enabled=false --set persistence.enabled=false
   --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
+  # At most two app pods: the runner has 16 GB, and this is the path the spread helps (a vacated node) and rev 30 proved.
+  --set rollingUpdate.maxSurge=0 --set rollingUpdate.maxUnavailable=1
 )
 if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
 
@@ -486,15 +488,24 @@ if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
 rollout_keeps_ready() {
   local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main"
   local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" tool
-  tool="$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py"
+  tool="${ROLLOUT_GAP_TOOL:-$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py}"
+  local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}"
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     "${ROLLOUT_SCALE_ARGS[@]}" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
   kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null \
     || die "rollout_keeps_ready: the 2-replica app did not settle"
   rm -f "$samples" "$stop"
-  python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" &
+  python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" --interval "$interval" &
   local sampler=$! rc=0
+  # Disk and memory at the rollout's peak: a runner that is short of either shows up here, not as a mystery timeout.
+  (
+    while [[ ! -e "$stop" ]]; do
+      echo "${LOG_PREFIX}: rollout peak $(date +%T): $(df -h / | awk 'NR==2 {print "disk used " $3 " of " $2 ", free " $4}'), $(free -m | awk '/^Mem:/ {print "mem used " $3 " MB, available " $7 " MB"}')"
+      for _ in $(seq 20); do [[ -e "$stop" ]] || sleep 1; done
+    done
+  ) &
+  local monitor=$!
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     --set-string "podAnnotations.rollout-check=$(date +%s)" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
@@ -502,9 +513,16 @@ rollout_keeps_ready() {
     kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
   fi
   : >"$stop"
+  kill "$monitor" 2>/dev/null || true
+  wait "$monitor" 2>/dev/null || true
   wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
   [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
-  python3 "$tool" check "$samples" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
+  python3 "$tool" check "$samples" --min-samples "$min_polls" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
+  [[ -z "$(kubectl get events -n "$NAMESPACE" --field-selector reason=Evicted -o name 2>/dev/null)" ]] \
+    || die "rollout_keeps_ready: a pod was evicted during the rollout"
+  if kubectl get pods -n "$NAMESPACE" -o jsonpath='{range .items[*].status.containerStatuses[*]}{.lastState.terminated.reason}{"\n"}{end}' 2>/dev/null | grep -qx OOMKilled; then
+    die "rollout_keeps_ready: a container was OOMKilled during the rollout"
+  fi
   echo "${LOG_PREFIX}: rollout_keeps_ready ok"
 }
 if [[ "$VARIANT" == "eks" || "${SMOKE_ROLLOUT:-}" == "1" ]]; then rollout_keeps_ready; fi

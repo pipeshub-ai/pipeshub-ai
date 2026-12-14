@@ -786,7 +786,7 @@ chart keeps the app available through that:
 
 | Value | Default | Meaning |
 | --- | --- | --- |
-| `spreadAcrossNodes` | `true` | prefer one app pod per node: a soft anti-affinity plus a soft topology spread (`ScheduleAnyway`, never leaves a pod Pending). Ignored with `affinity`, so an `affinity` that sets only `nodeAffinity` also drops the spread; copy the spread in if you need it |
+| `spreadAcrossNodes` | `true` | prefer one app pod per node: a soft anti-affinity plus a soft topology spread (`ScheduleAnyway`, never leaves a pod Pending). Setting `affinity` replaces both rules, so an `affinity` with only a `nodeAffinity` also drops the spread; to keep it, leave `affinity` empty and use `nodeSelector` or `tolerations` |
 | `healthCheck.livenessProbe.timeoutSeconds`, `.failureThreshold` | `10`, `10` | a starved answer is not a restart: ~145 s of failure at a 15 s period before a restart (was 5 s x 3). A hung pod stays in the Service until readiness fails (~120 s) |
 | `rollingUpdate` | `maxSurge: 1`, `maxUnavailable: 0` | add a pod before removing one. `values-eks.yaml` keeps 0 / 1 (one app pod per node) |
 

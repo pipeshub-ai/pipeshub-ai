@@ -7,6 +7,8 @@ container fails here, not only in a kind cluster.
 
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,6 +17,7 @@ import unittest
 from pathlib import Path
 
 import rollout_gap
+import yaml
 from test_node_logging import CHART
 
 HERE = Path(__file__).resolve().parent
@@ -59,6 +62,17 @@ class Judge(unittest.TestCase):
         for n in (3, 10, 100):
             with self.subTest(n=n):
                 self.assertEqual(rollout_gap.judge(series(*([0] * n)), 3)[0], 2)
+
+    def test_the_default_floor_is_ten_polls(self) -> None:
+        self.assertEqual(rollout_gap.DEFAULT_MIN_SAMPLES, 10)
+        self.assertEqual(rollout_gap.judge(series(*([2] * 9)))[0], 2)
+        self.assertEqual(rollout_gap.judge(series(*([2] * 10)))[0], 0)
+
+    def test_a_settle_cap_row_is_reported_and_not_judged_as_a_poll(self) -> None:
+        rows = series(*([2] * 10)) + [{"t": 99, "settle_cap": True}]
+        code, message = rollout_gap.judge(rows)
+        self.assertEqual(code, 0)
+        self.assertIn("settle cap", message)
 
     def test_too_few_polls_error_and_malformed_input_are_not_a_pass_and_not_a_gap(self) -> None:
         self.assertEqual(rollout_gap.judge(series(2, 2), 3)[0], 2)
@@ -135,6 +149,47 @@ class Sampler(unittest.TestCase):
         self.assertEqual((first["ready"], first["terminating"]), (2, 1))
         self.assertEqual(first["restarts"], {"a": 0, "b": 0, "c": 0, "d": 2})  # d's dind restarts (7) are not the app's
 
+    def test_a_pod_without_the_app_container_is_an_error_not_an_empty_restart_map(self) -> None:
+        odd = pod("a")
+        odd["status"]["containerStatuses"] = [{"name": "dind", "restartCount": 0}]
+        self.pods(0, odd)
+        row = self.sample("--settle", "0")[0]
+        self.assertIn("pipeshub-ai", row["err"])
+
+    def test_a_pod_still_starting_with_no_container_statuses_yet_is_not_an_error(self) -> None:
+        young = pod("a", ready=False)
+        young["status"]["containerStatuses"] = []
+        self.pods(0, pod("b"), young)
+        self.assertNotIn("err", self.sample("--settle", "0")[0])
+
+    def test_a_pod_recreated_under_the_same_name_that_then_restarts_is_caught(self) -> None:
+        old = pod("old-uid", app=3)
+        old["metadata"]["name"] = "app-0"
+        new = pod("new-uid", app=1)
+        new["metadata"]["name"] = "app-0"
+        peer = pod("peer")
+        self.pods(0, old, peer)
+        self.pods(1, old, peer)
+        self.pods(2, new, peer)
+        env = {"PATH": os.environ["PATH"], "FAKE_DIR": os.environ.get("FAKE_DIR")}
+        os.environ["PATH"], os.environ["FAKE_DIR"] = f"{self.dir}:{os.environ['PATH']}", str(self.dir)
+        try:
+            rows = [rollout_gap.observe("ns", "x") for _ in range(3)]
+        finally:
+            os.environ["PATH"] = env["PATH"]
+            if env["FAKE_DIR"] is None:
+                del os.environ["FAKE_DIR"]
+            else:
+                os.environ["FAKE_DIR"] = env["FAKE_DIR"]
+        self.assertEqual([r["restarts"]["old-uid"] if "old-uid" in r["restarts"] else r["restarts"]["new-uid"] for r in rows], [3, 3, 1])
+        code, message = rollout_gap.judge(rows + rows[-1:] * 10)
+        self.assertEqual(code, 1, message)
+
+    def test_a_stuck_terminating_pod_writes_the_settle_cap_row(self) -> None:
+        self.pods(0, pod("a"), pod("b", terminating=True))
+        rows = self.sample("--settle", "0.05")
+        self.assertTrue(rows[-1].get("settle_cap"))
+
     def test_selector_and_namespace_are_passed_to_kubectl(self) -> None:
         self.pods(0, pod("a"))
         self.sample()
@@ -149,7 +204,10 @@ class Sampler(unittest.TestCase):
         (self.dir / "fail").unlink()
         (self.dir / "args").unlink()
         self.pods(0)
-        self.assertIn("err", self.sample("--settle", "0")[0])
+        rows = [r for r in self.sample("--settle", "0") if "settle_cap" not in r]
+        self.assertEqual(len(rows), 1)  # only this run's rows: the earlier run's file was replaced
+        self.assertIn("err", rows[0])
+        self.assertIn("no pods", rows[0]["err"])
 
     def test_keeps_sampling_until_no_pod_is_terminating(self) -> None:
         self.pods(0, pod("a"), pod("b", terminating=True))
@@ -165,7 +223,7 @@ class Sampler(unittest.TestCase):
 
     def test_default_interval_is_short_enough_to_see_a_window(self) -> None:
         self.assertLessEqual(rollout_gap.DEFAULT_INTERVAL, 5)
-        self.assertNotIn("--interval", (HERE / "kind_smoke.sh").read_text())
+        self.assertIn('ROLLOUT_POLL_INTERVAL:-2}', (HERE / "kind_smoke.sh").read_text())
 
 
 class SmokeStep(unittest.TestCase):
@@ -174,20 +232,11 @@ class SmokeStep(unittest.TestCase):
     script = (HERE / "kind_smoke.sh").read_text()
     step = script.split("rollout_keeps_ready() {", 1)[1].split("\n}\n", 1)[0]
 
-    def test_sampling_stops_only_after_rollout_status_and_the_stop_file(self) -> None:
-        self.assertLess(self.step.index("kubectl rollout status", self.step.index("--set-string")), self.step.index(': >"$stop"'))
-        self.assertLess(self.step.index(': >"$stop"'), self.step.index('wait "$sampler"'))
-        self.assertLess(self.step.index('wait "$sampler"'), self.step.index('check "$samples"'))
-
-    def test_the_verdict_is_fatal_and_never_swallowed(self) -> None:
-        line = next(l for l in self.step.splitlines() if 'check "$samples"' in l)
-        self.assertIn("|| die", line)
-        self.assertNotIn("|| true", self.step)
-
     def test_the_step_runs_on_two_nodes_with_scaled_down_requests(self) -> None:
         self.assertIn('"$KIND_NODES" -lt 2 ]]; then KIND_NODES=2', self.script)
-        scale = self.script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split(")", 1)[0]
-        for part in ("replicaCount=2", "persistence.enabled=false", "autoscaling.enabled=false", "requests.cpu=200m"):
+        scale = self.script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0]
+        for part in ("replicaCount=2", "persistence.enabled=false", "autoscaling.enabled=false", "requests.cpu=200m",
+                     "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1"):
             self.assertIn(part, scale)
 
     def test_the_workflow_asks_one_variant_for_it(self) -> None:
@@ -198,22 +247,135 @@ class SmokeStep(unittest.TestCase):
 class ScaledRenders(unittest.TestCase):
     """The smoke's 2-replica upgrade must render on the variant that runs it (it was refused: RWO volume)."""
 
-    def test_arangodb_redis_renders_two_replicas_with_the_smoke_overrides(self) -> None:
-        if subprocess.run(["which", "helm"], capture_output=True).returncode:
+    def test_arangodb_redis_renders_two_replicas_with_the_variants_own_args(self) -> None:
+        if not shutil.which("helm"):
             self.skipTest("helm is not on PATH")
         script = (HERE / "kind_smoke.sh").read_text()
-        scale = script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0].split()
+        variant = script.split("arangodb-redis)", 1)[1].split(";;", 1)[0]
+        pairs = re.findall(r'--set "?([\w.\[\]-]+)=([^"\s]*)', variant)
+        variant_args = [x for k, v in pairs for x in ("--set", f"{k}={'x' if v.startswith('$(') else v}")]
+        scale = script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0]
+        scale_args = [t for line in scale.splitlines() if not line.strip().startswith("#") for t in line.split()]
         out = subprocess.run(
             ["helm", "template", "ci", str(CHART), "-f", str(CHART / "values-local.yaml"),
-             "--set", "neo4j.enabled=false", "--set", "arango.enabled=true", "--set", "arango.auth.rootPassword=x",
-             "--set", "messageBroker.type=redis", "--set", "secretKey=x", "--set", "mongodb.auth.rootPassword=x",
-             "--set", "mongodb.auth.usernames[0]=p", "--set", "mongodb.auth.passwords[0]=p",
-             "--set", "mongodb.auth.databases[0]=p", "--set", "redis.auth.password=x", "--set", "neo4j.auth.password=x",
-             "--set", "qdrant.apiKey=x", *scale],
+             "--set", "secretKey=x", "--set", "mongodb.auth.rootPassword=x", "--set", "mongodb.auth.usernames[0]=p",
+             "--set", "mongodb.auth.passwords[0]=p", "--set", "mongodb.auth.databases[0]=p",
+             "--set", "redis.auth.password=x", "--set", "neo4j.auth.password=x", "--set", "qdrant.apiKey=x",
+             *variant_args, *scale_args],
             capture_output=True, text=True,
         )
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn("replicas: 2", out.stdout)
+        app = next(d for d in yaml.safe_load_all(out.stdout)
+                   if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai")
+        self.assertEqual(app["spec"]["replicas"], 2)
+        self.assertEqual(app["spec"]["strategy"]["rollingUpdate"], {"maxSurge": 0, "maxUnavailable": 1})
+
+
+FAKE_HELM = """#!/usr/bin/env bash
+echo "helm $*" >> "$FAKE_DIR/calls"
+n=$(grep -c '^helm upgrade' "$FAKE_DIR/calls")
+[[ "$n" == "$HELM_FAIL_ON" ]] && exit 1
+[[ "$n" == 2 ]] && sleep 0.5
+exit 0
+"""
+
+FAKE_KUBECTL_SMOKE = """#!/usr/bin/env bash
+echo "kubectl $*" >> "$FAKE_DIR/calls"
+case "$*" in
+  "rollout status"*) [[ -n "$STATUS_FAIL" ]] && [[ "$(grep -c '^kubectl rollout status' "$FAKE_DIR/calls")" == "$STATUS_FAIL" ]] && exit 1; exit 0 ;;
+  *"--field-selector reason=Evicted"*) echo "$EVENTS"; exit 0 ;;
+  *"-o jsonpath"*) echo "$REASONS"; exit 0 ;;
+esac
+exec "$FAKE_DIR/pods" "$@"
+"""
+
+# A tool that stands in for rollout_gap.py: `sample` waits for the stop file, `check` answers CHECK_RC.
+FAKE_TOOL = """#!/usr/bin/env python3
+import os, sys, time
+open(os.path.join(os.environ["FAKE_DIR"], "calls"), "a").write("tool " + sys.argv[1] + "\\n")
+if sys.argv[1] == "sample":
+    while not os.path.exists(sys.argv[5]):
+        time.sleep(0.05)
+    sys.exit(int(os.environ.get("SAMPLE_RC", "0")))
+sys.exit(int(os.environ.get("CHECK_RC", "0")))
+"""
+
+
+class SmokeBehaviour(unittest.TestCase):
+    """Runs the real rollout_keeps_ready function against fake helm, kubectl and tool."""
+
+    script = (HERE / "kind_smoke.sh").read_text()
+    body = "rollout_keeps_ready() {" + script.split("rollout_keeps_ready() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    scale = "ROLLOUT_SCALE_ARGS=(" + script.split("ROLLOUT_SCALE_ARGS=(", 1)[1].split("\n)", 1)[0] + "\n)\n"
+
+    def run_step(self, tool: str | None = None, **env: str) -> tuple:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for name, text in (("helm", FAKE_HELM), ("kubectl", FAKE_KUBECTL_SMOKE), ("faketool", FAKE_TOOL)):
+                (d / name).write_text(text)
+                (d / name).chmod(0o755)
+            (d / "calls").write_text("")
+            ready = json.dumps({"items": [pod("a"), pod("b")]})
+            (d / "pods").write_text(f"#!/usr/bin/env bash\ncat <<'EOF'\n{ready}\nEOF\n")
+            (d / "pods").chmod(0o755)
+            (d / "work").mkdir()
+            program = (
+                "set -uo pipefail\n"
+                'die() { echo "DIE: $*" >&2; exit 1; }\nLOG_PREFIX=t\nRELEASE=app\nNAMESPACE=ns\nCHART=chart\n'
+                'HELM_TIMEOUT=1m\nWORK="$FAKE_DIR/work"\n' + self.scale + self.body + "rollout_keeps_ready\n"
+            )
+            run_env = {
+                **os.environ, "PATH": f"{d}:{os.environ['PATH']}", "FAKE_DIR": str(d), "EVENTS": "", "REASONS": "",
+                "ROLLOUT_POLL_INTERVAL": "0.02", "ROLLOUT_MIN_POLLS": "3",
+                "ROLLOUT_GAP_TOOL": str(d / "faketool") if tool == "fake" else TOOL, **env,
+            }
+            proc = subprocess.run(["bash", "-c", program], env=run_env, capture_output=True, text=True, timeout=120)
+            return proc, (d / "calls").read_text().splitlines()
+
+    def test_a_clean_rollout_with_the_real_tool_passes_and_waits_for_the_rollout_twice(self) -> None:
+        proc, calls = self.run_step()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("rollout_keeps_ready ok", proc.stdout)
+        statuses = [i for i, c in enumerate(calls) if c.startswith("kubectl rollout status")]
+        upgrades = [i for i, c in enumerate(calls) if c.startswith("helm upgrade")]
+        self.assertEqual(len(upgrades), 2)
+        self.assertEqual(len(statuses), 2)
+        self.assertGreater(statuses[1], upgrades[1])  # the window is not cut at `helm --wait`
+        self.assertIn("rollingUpdate.maxSurge=0", calls[upgrades[0]])
+        self.assertNotIn("replicaCount", calls[upgrades[1]])
+
+    def test_a_second_rollout_status_that_fails_fails_the_step(self) -> None:
+        proc, _ = self.run_step("fake", STATUS_FAIL="2")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("did not complete", proc.stderr)
+
+    def test_a_failed_upgrade_fails_the_step_even_when_the_samples_look_fine(self) -> None:
+        proc, calls = self.run_step("fake", HELM_FAIL_ON="2")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("did not complete", proc.stderr)
+
+    def test_a_crashed_sampler_fails_the_step(self) -> None:
+        proc, _ = self.run_step("fake", SAMPLE_RC="3")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("sampler failed", proc.stderr)
+
+    def test_the_verdict_exit_code_decides(self) -> None:
+        for rc in ("1", "2"):
+            with self.subTest(rc=rc):
+                proc, _ = self.run_step("fake", CHECK_RC=rc)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(f"exit {rc}", proc.stderr)
+        self.assertEqual(self.run_step("fake")[0].returncode, 0)
+
+    def test_an_eviction_or_an_oomkill_fails_the_step(self) -> None:
+        proc, _ = self.run_step("fake", EVENTS="event/pipeshub-ai.x")
+        self.assertIn("evicted", proc.stderr)
+        proc, _ = self.run_step("fake", REASONS="Completed\nOOMKilled")
+        self.assertIn("OOMKilled", proc.stderr)
+
+    def test_the_step_prints_disk_and_memory(self) -> None:
+        proc, _ = self.run_step("fake")
+        self.assertIn("rollout peak", proc.stdout)
 
 
 if __name__ == "__main__":
