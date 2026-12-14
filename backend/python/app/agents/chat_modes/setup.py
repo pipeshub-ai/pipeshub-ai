@@ -890,6 +890,26 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
     return False
 
 
+def _joined_whole(request: str, target: set[str], other: set[str]) -> bool:
+    """`_joined` on two titles' whole words, shared ones included: a word of the target, then a joiner, then a word of
+    the other title ("Q3 Results and Third Quarter Results Board Pack"); the other way round only on words each title
+    has alone, so a shared word before the joiner does not make the target's own words after it a second document
+    ("the Q3 Results Board Pack and the board decisions")."""
+    words = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
+    other_only, target_only = other - target, target - other
+    seen_target = seen_other_only = target_then_joiner = other_only_then_joiner = False
+    for word in words:
+        if word in _JOINERS or _JOINER_MARK_RE.fullmatch(word):
+            target_then_joiner |= seen_target
+            other_only_then_joiner |= seen_other_only
+            continue
+        if (word in other and target_then_joiner) or (word in target_only and other_only_then_joiner):
+            return True
+        seen_target |= word in target
+        seen_other_only |= word in other_only
+    return False
+
+
 def _naming_strength(words: set[str]) -> int:
     """How strongly title words name a record, in half words: two for each word, three for a quarter. A quarter pins
     one period, so it outweighs any one word ("Q3" over "report"), but not two ("Q3" under "board pack")."""
@@ -928,13 +948,11 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
             # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
             return None
-        if target != top:
-            # Off the ranking only for a request about one record. A title whose words all sit in another's
-            # ("Employee Handbook" in "Employee Handbook 2024 Benefits Addendum") is never named, so the join is
-            # judged on every retrieved title's whole words, shared ones included.
-            whole = {record: _title_tokens(title) for record, title in (titles or {}).items()}
-            if any(_joined(request, whole[target], words) for other, words in whole.items() if other != target):
-                return None
+        # A title whose words all sit in another's ("Employee Handbook" in "Employee Handbook 2024 Benefits
+        # Addendum") is never named, so a join to it is also judged on every retrieved title's whole words.
+        whole = {record: _title_tokens(title) for record, title in (titles or {}).items()}
+        if any(_joined_whole(request, whole[target], words) for other, words in whole.items() if other != target):
+            return None
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None

@@ -434,10 +434,12 @@ def test_a_quarter_outweighs_one_title_word_but_not_two(
     ("Summarize the Employee Handbook and the Employee Handbook 2024 Benefits Addendum.",
      {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"}),
 ])
+@pytest.mark.parametrize("order", ["9A1B", "1B1A8B"])
 def test_two_documents_asked_for_together_never_move_the_read_off_the_first(
-    request_text: str, titles: dict[str, str],
+    request_text: str, titles: dict[str, str], order: str,
 ) -> None:
-    assert _whole_read_target(request_text, _order("9A1B"), titles) is None
+    # Whichever title the ranking leads with: the longer one holds every word of the request, so it often does.
+    assert _whole_read_target(request_text, _order(order), titles) is None
 
 
 @pytest.mark.parametrize("request_text", [
@@ -446,6 +448,8 @@ def test_two_documents_asked_for_together_never_move_the_read_off_the_first(
     "Please also summarize the Q3 Results Board Pack.",
     "Summarize the Q3 Results Board Pack, please.",
     "Summarize the Q3 Results Board Pack and note the dates.",
+    # A shared word before the joiner does not make the target's own words after it a second document.
+    "Summarize the Q3 Results Board Pack and the board decisions.",
 ])
 def test_one_document_named_alone_moves_the_read_off_the_first(request_text: str) -> None:
     titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
@@ -458,6 +462,9 @@ def test_a_joiner_word_inside_a_request_about_one_document_moves_nothing() -> No
     assert _whole_read_target("Please also summarize Asana Q3 report", ["b", "a"] + ["b"] * 7, live) == "a"
     titles = {"a": "Harbourline Services Overview", "b": "Well-being Policy"}
     assert _whole_read_target("Summarize the well-being policy", _order("9A1B"), titles) == "b"
+    handbook = {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"}
+    request = "Summarize the Employee Handbook 2024 Benefits Addendum and its 2024 updates."
+    assert _whole_read_target(request, _order("9A1B"), handbook) == "b"
 
 
 @pytest.mark.parametrize("request_text", ["Summarize Q3", "Summarize the third quarter", "Summarize the 3rd quarter"])
