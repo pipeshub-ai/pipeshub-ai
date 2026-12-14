@@ -407,14 +407,21 @@ class TestBucketDeletedAtTheSource:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("kind", ["s3", "minio"])
+    @pytest.mark.parametrize("other", [None, "refused"])
     async def test_a_deleted_bucket_that_was_the_only_one_still_leaves_after_full_syncs(
-        self, connector, store, db, checkpoints,
+        self, connector, store, db, checkpoints, other,
     ) -> None:
         # A full sync's prep deletes the sync points, the first NoSuchBucket with them. A failure that keeps
         # owing full syncs would clear it on every run, and the second answer in a row would never come.
+        # With "refused", no bucket syncs either: the other one is refused every time.
         sync_runner._INCOMPLETE_FULL_SYNC_RETRYING.discard(CONNECTOR_ID)
         store.put("a.txt")
+        if other:
+            connector.bucket_name = None
+            connector.data_source.add_bucket("bucket-2").put("b.txt")
         await connector.run_sync()
+        if other:
+            connector.data_source.denied.add("bucket-2")
         del connector.data_source.stores[BUCKET]
 
         full_syncs = 0
@@ -429,7 +436,7 @@ class TestBucketDeletedAtTheSource:
         assert not owed
         await connector.run_incremental_sync()
 
-        assert db.paths() == set()
+        assert not any(p.startswith(f"{BUCKET}/") for p in db.paths())
         assert BUCKET not in db.record_groups
 
     @pytest.mark.asyncio

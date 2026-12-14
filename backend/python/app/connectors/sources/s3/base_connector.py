@@ -707,10 +707,11 @@ class S3CompatibleBaseConnector(BaseConnector):
         if attempted and all(b in problems for b in attempted):
             # Nothing was synced, so the run must not show as a success or a partial one.
             error = f"{self.connector_name.value} sync failed for bucket(s): {names(problems)}"
-            if problems.keys() <= self._removal_pending:
-                # Only buckets the next run removes. A failure that cuts a full sync short owes a full sync, whose
-                # prep clears the sync points and with them the first NoSuchBucket, so the bucket would never be
-                # removed. This failure owes none, and nothing of these buckets is unlinked: they are kept as stored.
+            if problems.keys() & self._removal_pending:
+                # A bucket the next run removes is among them. A failure that cuts a full sync short owes a full sync,
+                # whose prep clears the sync points and with them the first NoSuchBucket, so the bucket would never be
+                # removed. This failure owes none; the skipped buckets are kept as stored, so nothing of them is
+                # unlinked (the full sync's coverage is incomplete, with its one-retry cap).
                 raise IncompleteSyncError(error)
             raise RuntimeError(error)
 
