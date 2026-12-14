@@ -4,6 +4,7 @@
  * nobody visible, and loading it anyway made the list bounce through every page.
  */
 import React from 'react';
+import { Theme } from '@radix-ui/themes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
@@ -141,7 +142,7 @@ describe('share panel: loading more people', () => {
     fireEvent.click(await screen.findByText('Person 17'));
 
     expect(await screen.findByText('Person 22')).toBeTruthy();
-    await settle();
+    // Past the search box's debounce, so a search started by the pick would have been sent.
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(getSharingUsersPaginated).toHaveBeenCalledTimes(1);
     expect(screen.getByText('Person 18')).toBeTruthy();
@@ -160,3 +161,92 @@ describe('share panel: loading more people', () => {
     expect(getSharingUsersPaginated.mock.calls[2][0]).toMatchObject({ page: 1, search: undefined });
   });
 });
+
+describe('share panel: picks, removals, shares and reopening', () => {
+  const pages = (page: number) => people(page * 100, 25);
+
+  it('keeps the loaded people after sharing, without loading them again', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 25, haveAccess(1, 15));
+    a.getSharedMembers = vi.fn().mockResolvedValueOnce(haveAccess(1, 15)).mockResolvedValue(haveAccess(1, 16));
+    a.share = vi.fn().mockResolvedValue(undefined);
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    fireEvent.click(await screen.findByText('Person 16'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+
+    await waitFor(() => expect(a.share).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Member u16')).toBeTruthy();
+    // Past the search box's debounce, so a search started by the share would have been sent.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(getSharingUsersPaginated).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Person 17')).toBeTruthy();
+    expect(screen.queryByText('Person 16')).toBeNull();
+  });
+
+  it('brings a removed pick back into the suggestions without loading', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 25, haveAccess(1, 15));
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    fireEvent.click(await screen.findByText('Person 16'));
+    await screen.findByText('Person 21');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove person16@example.com' }));
+
+    expect(await screen.findByText('Person 16')).toBeTruthy();
+    await settle();
+    expect(getSharingUsersPaginated).toHaveBeenCalledTimes(1);
+  });
+
+  it('searches page 1 again when typed text is deleted by hand', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200);
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await screen.findByText('Person 1');
+    const box = screen.getByRole('textbox');
+
+    fireEvent.change(box, { target: { value: 'Per' } });
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
+    fireEvent.change(box, { target: { value: '' } });
+
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(3));
+    expect(getSharingUsersPaginated.mock.calls[1][0]).toMatchObject({ page: 1, search: 'Per' });
+    expect(getSharingUsersPaginated.mock.calls[2][0]).toMatchObject({ page: 1, search: undefined });
+  });
+
+  it('ends with five suggestions and no extra pages when someone is picked while a page is loading', async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200, haveAccess(1, 22), async (page) => {
+      await held;
+      return pages(page);
+    });
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await screen.findByText('Person 23');
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByText('Person 23'));
+    release();
+
+    expect(await screen.findByText('Person 202')).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(getSharingUsersPaginated.mock.calls.map(([q]) => q.page)).toEqual([1, 2]);
+    for (const n of [24, 25, 200, 201, 202]) expect(screen.getByText(`Person ${n}`)).toBeTruthy();
+    expect(screen.queryByText('Person 203')).toBeNull();
+  });
+
+  it('starts from page 1 and fills the suggestions again after closing and reopening', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200, haveAccess(1, 25), async (page) => pages(page));
+    const sidebar = (open: boolean) => <ShareSidebar open={open} onOpenChange={() => undefined} adapter={a} />;
+    const view = renderInTheme(sidebar(true));
+    await screen.findByText('Person 200');
+
+    view.rerender(<Theme>{sidebar(false)}</Theme>);
+    view.rerender(<Theme>{sidebar(true)}</Theme>);
+
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(4));
+    expect(await screen.findByText('Person 200')).toBeTruthy();
+    await settle();
+    expect(getSharingUsersPaginated.mock.calls.map(([q]) => q.page)).toEqual([1, 2, 1, 2]);
+  });
+});
+
