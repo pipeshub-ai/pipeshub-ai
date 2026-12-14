@@ -9715,7 +9715,7 @@
       "credentialMissingMcp": "{{item}} ist für Ihr Konto nicht verbunden, daher konnte diese Antwort es nicht nutzen. Verbinden Sie es unter MCP-Server und fragen Sie dann erneut.",
       "connectItem": "{{item}} verbinden",
       "signinUnavailable": "Ihr Claude-Konto kann auf diesem Server noch nicht genutzt werden, daher lief diese Aufgabe mit dem Konto Ihrer Organisation.",
-      "memoryUnavailable": "Ihr Gedächtnis konnte nicht geprüft werden, daher hat diese Antwort keine Erinnerungen verwendet oder gespeichert.",
+      "memoryUnavailable": "Ihr Gedächtnis konnte zu Beginn dieser Antwort nicht geprüft werden, daher fehlt ihr möglicherweise, was Sie zuvor gesagt haben.",
       "resumed": "Diese Aufgabe wurde unterbrochen (ein Server wurde neu gestartet) und dort fortgesetzt, wo sie stehen geblieben war.",
       "dryRun": "Dies war ein Testlauf: Nichts in dieser Antwort wurde tatsächlich geändert, gesendet oder gelöscht.",
       "verified": "Geprüft: Diese Antwort hat ihre Prüfungen bestanden.",

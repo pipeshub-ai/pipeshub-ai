@@ -389,6 +389,14 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       expect(ticks).to.be.at.most(2);
     });
 
+    it('an org with many ended runs gets the rest of the batch once the other orgs have nothing more to give', async () => {
+      // 60 orgs with one run still going each (they take an attempt and give nothing more), then one org with 100 ended.
+      for (let o = 0; o < 60; o += 1) await stuck(`other${String(o)}`, 'runner', 1);
+      await stuck('busy', 'ann', 100);
+      now += MIN;
+      expect(await sweeper({ running: new Set(['runner']) }).settleDue(100)).to.equal(40);
+    });
+
     it('orgs are served in turn, and a batch fills with every org that fits', async () => {
       await stuck('org-a', 'ann', 50);
       await stuck('org-b', 'ben', 50);

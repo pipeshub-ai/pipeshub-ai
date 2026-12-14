@@ -19,7 +19,10 @@ from harness_core.memories import (
     UNAVAILABLE_NOTE,
     InMemoryMemorySource,
     MemoryContextShaper,
+    MemoryProposal,
     MemoryRecallStep,
+    MemoryUnavailable,
+    ProposedMemory,
     RecalledMemory,
     RememberTool,
     UnavailableMemorySource,
@@ -310,3 +313,32 @@ def test_the_memory_package_imports_with_pipeshub_blocked() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "isolated"
+
+
+async def test_b3_a_batch_cut_short_by_an_outage_lists_what_was_proposed_and_what_was_not_confirmed() -> None:
+    class _FailsOnSecond(InMemoryMemorySource):
+        calls = 0
+
+        async def propose(self, proposal: MemoryProposal) -> ProposedMemory:
+            type(self).calls += 1
+            if type(self).calls == 2:
+                raise MemoryUnavailable("down")
+            return await super().propose(proposal)
+
+    source = _FailsOnSecond([], write_scopes=("session",))
+    tool = RememberTool(source, ["session"])
+    out = await tool.execute(
+        memories=[
+            {"content": "Meets on Mondays.", "kind": "fact", "scope": "session"},
+            {"content": "Prefers tea.", "kind": "preference", "scope": "session"},
+            {"content": "Lives in Pune.", "kind": "fact", "scope": "session"},
+        ]
+    )
+    assert out.data["outcome"] == "incomplete" and out.data["reasons"] == ["check_unavailable"]
+    items = out.data["items"]
+    assert [("memoryId" in i, i.get("content")) for i in items] == [
+        (True, None),
+        (False, "Prefers tea."),
+        (False, "Lives in Pune."),
+    ]
+    assert "nothing was kept" not in out.data["note"]

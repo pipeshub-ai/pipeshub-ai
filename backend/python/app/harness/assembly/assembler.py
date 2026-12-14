@@ -145,6 +145,7 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
+from app.harness.memories import MEMORY_UNAVAILABLE_NOTICE
 from app.harness.memory_asks import memory_asks
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
@@ -1507,6 +1508,7 @@ def _shape(
         max_turns=claim.spec.budgets.max_turns,
         model=run.model.model_name,
         history_pinned=run.history_pinned,
+        memory_notice=claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE),
     )
     lazy = lazy_servers(tools.sources)
     disclosure = Disclosure(

@@ -9650,7 +9650,7 @@
       "credentialMissingMcp": "您的账户尚未连接 {{item}}，因此此回答无法使用它。请在 MCP 服务器中连接后再提问。",
       "connectItem": "连接 {{item}}",
       "signinUnavailable": "此服务器尚无法使用您的 Claude 账号，因此该任务使用了组织的账号。",
-      "memoryUnavailable": "无法检查您的记忆，因此此回答未使用或保存任何记忆。",
+      "memoryUnavailable": "此回答开始时无法检查您的记忆，因此可能遗漏了您之前告诉过它的内容。",
       "resumed": "此任务曾被中断（服务器重启），已从中断处继续。",
       "dryRun": "这是一次试运行：此回答中的任何内容都没有真正被更改、发送或删除。",
       "verified": "已检查：此回答通过了检查。",

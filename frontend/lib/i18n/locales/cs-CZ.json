@@ -9941,7 +9941,7 @@
       "credentialMissingMcp": "{{item}} není pro váš účet připojen, takže ho tato odpověď nemohla použít. Připojte ho v části MCP servery a zeptejte se znovu.",
       "connectItem": "Připojit {{item}}",
       "signinUnavailable": "Váš účet Claude zatím na tomto serveru nelze použít, proto tato úloha běžela na účtu vaší organizace.",
-      "memoryUnavailable": "Vaši paměť se nepodařilo ověřit, proto tato odpověď nepoužila ani neuložila žádné vzpomínky.",
+      "memoryUnavailable": "Na začátku této odpovědi se nepodařilo ověřit vaši paměť, takže mohla vynechat, co jste jí dříve řekli.",
       "resumed": "Tato úloha byla přerušena (restartoval se server) a pokračovala tam, kde skončila.",
       "dryRun": "Šlo o zkušební běh: nic v této odpovědi nebylo skutečně změněno, odesláno ani smazáno.",
       "verified": "Zkontrolováno: tato odpověď prošla kontrolami.",

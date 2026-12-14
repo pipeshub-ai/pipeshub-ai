@@ -105,6 +105,7 @@ from app.harness.labels import (
     spec_pins_history,
 )
 from app.harness.memories import (
+    MEMORY_UNAVAILABLE_NOTICE,
     memory_unavailable_notice,
     recalled_event_for,
     source_free,
@@ -1079,7 +1080,7 @@ class PipesHubEngineAssembler:
             log=log,
             label=lambda: sessions.answer_label(claim.run_id),
             recalled=recalled_event_for(memory.shown, memory.chars, truncated=memory.truncated),
-            memory_notice=memory_unavailable_notice() if memory_unchecked_after_admission(run, memory) else None,
+            memory_notice=engine_memory_notice(run, claim, memory),
             mounted=mounted.labels,
             answer=EngineAnswer(env.context, lambda: cited.read, fetched_repositories),
             commands=commands,
@@ -1286,6 +1287,14 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         truncated=rendered.truncated,
     )
     return rendered
+
+
+def engine_memory_notice(run: RunContext, claim: NodeClaim, rendered: RenderedMemories) -> NewEvent | None:
+    """The engine run's ``memory_unavailable`` notice, when its memory could not be checked after admission and the
+    claim's Node accepts the notice (an older Node refuses the code: the model still gets the note)."""
+    if not memory_unchecked_after_admission(run, rendered) or not claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE):
+        return None
+    return memory_unavailable_notice()
 
 
 def memory_unchecked_after_admission(run: RunContext, rendered: RenderedMemories) -> bool:

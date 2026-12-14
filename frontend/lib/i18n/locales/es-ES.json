@@ -9828,7 +9828,7 @@
       "credentialMissingMcp": "{{item}} no está conectado a tu cuenta, así que esta respuesta no pudo usarlo. Conéctalo en Servidores MCP y vuelve a preguntar.",
       "connectItem": "Conectar {{item}}",
       "signinUnavailable": "Tu cuenta de Claude aún no se puede usar en este servidor, así que esta tarea se ejecutó con la cuenta de tu organización.",
-      "memoryUnavailable": "No se pudo comprobar tu memoria, así que esta respuesta no usó ni guardó ningún recuerdo.",
+      "memoryUnavailable": "No se pudo comprobar tu memoria al empezar esta respuesta, así que puede que no tenga en cuenta lo que le dijiste antes.",
       "resumed": "Esta tarea se interrumpió (se reinició un servidor) y continuó desde donde se había detenido.",
       "dryRun": "Esto fue una simulación: nada de esta respuesta se cambió, envió ni eliminó realmente.",
       "verified": "Comprobado: esta respuesta pasó sus comprobaciones.",

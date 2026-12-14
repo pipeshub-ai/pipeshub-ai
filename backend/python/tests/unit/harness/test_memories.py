@@ -304,13 +304,15 @@ def test_b3_the_person_is_told_when_memory_fails_after_admission_and_not_twice_w
     from app.harness.presentation import PipesHubPresenter
     from harness_core.tools.registry import ToolRegistry
 
-    def notices(slot: dict[str, Any]) -> list[Any]:
+    def notices(slot: dict[str, Any], *, accepted: bool = True) -> list[Any]:
         context = SimpleNamespace(tool_state={}, root_agent_spec=None, conversation_id=None)
-        presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context))
+        presenter = PipesHubPresenter(context, ToolRegistry(), citations=CitationJournal(context), memory_notice=accepted)
         return [e.data for e in presenter.pre_run({MEMORY_SLOT: slot}) if e.type == NOTICE]
 
     after = {"text": UNAVAILABLE_NOTE, "entries": [], "chars": 0, "truncated": False, "unavailable": True}
     assert notices(after) == [{"code": "memory_unavailable"}]
+    # A Node that predates the notice refuses its code: the worker leaves it out (the model still gets the note).
+    assert notices(after, accepted=False) == []
     assert notices({**after, "atAdmission": True}) == []
     assert notices({"text": "", "entries": [], "chars": 0, "truncated": False}) == []
 
@@ -332,6 +334,13 @@ async def test_b3_an_engine_run_whose_recall_fails_after_admission_tells_the_per
     assert not memory_unchecked_after_admission(
         at_admission, await engine_memory(at_admission, cast("Any", SimpleNamespace(memories=None)), LOG)
     )
+    from app.harness.engines.durable import engine_memory_notice
+
+    accepting = cast("Any", SimpleNamespace(journal_accepts=lambda feature: feature == "memory_unavailable_notice"))
+    older = cast("Any", SimpleNamespace(journal_accepts=lambda _feature: False))
+    assert engine_memory_notice(checked, accepting, failed) is not None
+    assert engine_memory_notice(checked, older, failed) is None
+    assert engine_memory_notice(checked, accepting, read) is None
     notice = memory_unavailable_notice()
     assert notice.type == "x.pipeshub.run.notice" and notice.data == {"code": "memory_unavailable"}
     counter = iter(range(100))

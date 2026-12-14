@@ -306,7 +306,7 @@ export interface MemoryPin {
 }
 
 /** What a worker must support to take a run whose memory could not be checked (it tells the model, and its tools). */
-export const MEMORY_UNAVAILABLE_FEATURE = 'memory_unavailable';
+export const MEMORY_UNAVAILABLE_FEATURE = 'memory_unavailable' as const;
 
 /** Both pins of a run admitted while memory could not be checked: nothing recalled, nothing written, and it says so. */
 export const unavailableMemoryPins = (): MemoryPins => ({

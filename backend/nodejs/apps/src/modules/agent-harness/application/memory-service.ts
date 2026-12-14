@@ -990,16 +990,16 @@ export class MemoryService {
     const deferred = new Map<string, number>();
     const tried: PendingRun[] = [];
     const looked = new Set<string>();
-    const orgsSeen = new Set<string>();
+    // Orgs that may have more runs due: those whose share the last pass filled.
+    let withWork = 0;
     let settled = 0;
     let budget = limit;
     for (let pass = 0; pass < SETTLE_PASSES && budget > 0; pass += 1) {
+      // One run of each org first; then what is left of the batch, shared by the orgs that may have more.
+      const share =
+        pass === 0 ? 1 : Math.max(1, Math.ceil(budget / Math.max(1, withWork)));
       const due = await this.store.pendingRuns(now - SETTLE_GRACE_MS, limit, {
-        // One run of each org first; then a fair share of what is left by how many orgs have runs due.
-        perOrg:
-          pass === 0
-            ? 1
-            : Math.max(1, Math.ceil(limit / Math.max(1, orgsSeen.size))),
+        perOrg: share,
         skipOrgs: [
           ...waitingOrgs,
           ...[...deferred.keys()].filter((key) => !key.includes('\u0000')),
@@ -1019,7 +1019,6 @@ export class MemoryService {
       );
       if (fresh.length === 0) break;
       for (const pending of inTurnByOrg(fresh)) {
-        orgsSeen.add(pending.orgId);
         if (budget === 0) break;
         if (deferred.has(pending.orgId)) continue;
         tried.push(pending);
@@ -1036,6 +1035,12 @@ export class MemoryService {
         budget -= 1;
         if (outcome.settled) settled += 1;
       }
+      const fetched = new Map<string, number>();
+      for (const run of due)
+        fetched.set(run.orgId, (fetched.get(run.orgId) ?? 0) + 1);
+      withWork = [...fetched].filter(
+        ([orgId, count]) => count >= share && !deferred.has(orgId),
+      ).length;
     }
     for (const [key, runs] of deferred) this.deferSettling(key, runs, now);
     return settled;

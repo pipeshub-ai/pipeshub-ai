@@ -36,6 +36,10 @@ if TYPE_CHECKING:
     from harness_core.memories.ports import MemorySource
 
 REMEMBER_TOOL = "remember"
+PARTLY_KEPT_UNAVAILABLE = (
+    "Memory could not be checked part way through: the memories listed with an id were proposed for review, the "
+    "ones marked not confirmed were not kept. Tell the user only what was proposed."
+)
 NOT_KEPT_UNAVAILABLE = (
     "Memory could not be checked right now, so nothing was kept. Do not tell the user it was remembered; if it matters, "
     "say it could not be saved and they can ask again later."
@@ -169,8 +173,13 @@ class RememberTool(Tool):
                 results.append(_not_kept(item, f"Not kept ({exc.detail})."))
                 continue
             except MemoryUnavailable:
-                # Nothing was kept; the answer says memory could not be checked, never that it was kept.
-                return ToolOutput(success=True, data=check_unavailable(NOT_KEPT_UNAVAILABLE))
+                # The ones proposed before the outage stay proposed: they are listed as such, the rest as not kept.
+                if not any("memoryId" in r for r in results):
+                    return ToolOutput(success=True, data=check_unavailable(NOT_KEPT_UNAVAILABLE))
+                return ToolOutput(
+                    success=True,
+                    data={**check_unavailable(PARTLY_KEPT_UNAVAILABLE), "items": results + _rest_unconfirmed(items, item)},
+                )
             results.append({"memoryId": proposed.memory_id, "status": "proposed for review"})
         if not any("memoryId" in r for r in results):
             return ToolOutput(success=False, error=" ".join(str(r["reason"]) for r in results))
@@ -190,6 +199,15 @@ def _invalid(items: object) -> str | None:
         if item.get(REPLACES_FIELD) is not None and not isinstance(item[REPLACES_FIELD], str):
             return f"memories[{index}].{REPLACES_FIELD} must be a memory id."
     return None
+
+
+def _rest_unconfirmed(items: object, failed: dict[str, Any]) -> list[dict[str, Any]]:
+    """The item whose proposal met the outage and every item after it: none of them was kept."""
+    listed = cast("list[dict[str, Any]]", items)
+    return [
+        _not_kept(item, "Not confirmed: memory could not be checked.")
+        for item in listed[next(i for i, x in enumerate(listed) if x is failed) :]
+    ]
 
 
 def _not_kept(item: dict[str, Any], reason: str) -> dict[str, Any]:

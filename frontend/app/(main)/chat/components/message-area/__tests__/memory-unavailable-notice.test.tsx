@@ -16,11 +16,11 @@ afterEach(() => cleanup());
 const UNCHECKED: MessagePart = { type: 'notice', code: 'memory_unavailable', runId: 'run-1' };
 
 describe('the memory-unavailable notice on an answer', () => {
-  it('says once that memory could not be checked, so none was used or kept', async () => {
+  it('says once that memory could not be checked when the answer started', async () => {
     await i18n.changeLanguage('en-US');
     render(<Theme><RunNotices parts={[UNCHECKED, { ...UNCHECKED }, { type: 'text', content: 'Done.', isFinal: true }]} /></Theme>);
     expect(screen.getAllByRole('note').map((note) => note.textContent)).toEqual([
-      "Your memory couldn't be checked, so this answer didn't use or keep any memories.",
+      "Your memory couldn't be checked when this answer started, so it may have missed things you told it before.",
     ]);
   });
 });
