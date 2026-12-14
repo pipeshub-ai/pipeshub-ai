@@ -255,6 +255,20 @@ class Rendered(unittest.TestCase):
         self.assertEqual(policies(render(*DIND)),
                          policies(render(*DIND, "--set", "networkPolicy.storeExtraIngress=null")))
 
+    def test_store_extra_ingress_refuses_a_key_that_names_no_store(self) -> None:
+        done = subprocess.run(["helm", "template", "ci", str(CHART), *SECRETS, *DIND,
+                               "--set-json", 'networkPolicy.storeExtraIngress={"mongo":[{"podSelector":{}}]}'],
+                              capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("networkPolicy.storeExtraIngress.mongo: no such store", done.stderr)
+
+    def test_store_extra_ingress_skips_a_store_the_release_does_not_run(self) -> None:
+        peer = '{"kafka":[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"exporter"}}}]}'
+        docs = render(*DIND, "--set", "messageBroker.type=redis", "--set-json", f"networkPolicy.storeExtraIngress={peer}")
+        names = [d["metadata"]["name"] for d in docs if d["kind"] == "NetworkPolicy"]
+        self.assertFalse([n for n in names if "kafka" in n])
+        self.assertNotIn("exporter", yaml.safe_dump([d for d in docs if d["kind"] == "NetworkPolicy"]))
+
     def test_the_package_mirror_ranges_reach_the_broker_policy(self) -> None:
         docs = render(*DIND, "--set", "config.sandboxEgressAllowCidrs=10.20.0.0/24\\, 10.30.0.5/32")
         cidrs = {p["ipBlock"]["cidr"] for r in policy(docs, "ci-pipeshub-ai-sandbox-broker")["spec"]["egress"]

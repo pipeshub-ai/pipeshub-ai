@@ -373,8 +373,11 @@ networkPolicy:
   storeExtraEgress: []
   # More peers that may open a store's client ports, keyed by store (mongodb,
   # redis, etcd, kafka, zookeeper, qdrant, neo4j, arango), for a workload of
-  # your own such as a metrics exporter. Strings are rendered as templates, so
-  # a peer can name the release:
+  # your own such as a metrics exporter. Another key fails the render; a store
+  # this release does not run is skipped. This opens the store's side only: the
+  # workload is still default-denied, so it also needs a NetworkPolicy of its
+  # own allowing egress to DNS and the store's port. Strings are rendered as
+  # templates, so a peer can name the release:
   #   mongodb:
   #     - podSelector:
   #         matchLabels:

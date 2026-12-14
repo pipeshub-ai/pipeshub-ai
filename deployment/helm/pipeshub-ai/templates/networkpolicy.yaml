@@ -3,6 +3,14 @@
 {{- $fullname := include "pipeshub-ai.fullname" . }}
 {{- $cluster := .Values.networkPolicy.clusterCidrs }}
 {{- $stores := include "pipeshub-ai.np.stores" . | fromYaml }}
+{{- /* A key that names no store is a typo (mongo for mongodb): fail rather than drop the peers. A store this release does not
+       run (kafka on the Redis broker) has no policy to add them to, so its peers are skipped. */}}
+{{- $storeNames := list "mongodb" "redis" "etcd" "kafka" "zookeeper" "qdrant" "neo4j" "arango" }}
+{{- range $key, $_ := (default dict .Values.networkPolicy.storeExtraIngress) }}
+{{- if not (has $key $storeNames) }}
+{{- fail (printf "networkPolicy.storeExtraIngress.%s: no such store. Use one of: %s." $key (join ", " $storeNames)) }}
+{{- end }}
+{{- end }}
 # ADR-OPS-04 (SEC-D-09): nothing moves unless a policy below names both ends.
 # Policies add up, so every allow is written for one component pair and none
 # selects "any pod" or "any namespace".
