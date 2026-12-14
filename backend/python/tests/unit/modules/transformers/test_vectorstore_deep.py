@@ -32,6 +32,7 @@ from tests.support.eventually import until
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
@@ -50,7 +51,7 @@ def _make_vectorstore(supports_sparse=False):
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,
@@ -253,6 +254,55 @@ class TestEmbedDocumentsWithRetry:
                 await vs._embed_documents_with_retry(["hello"], "rec-1")
 
             assert coordinator.paused_services == frozenset({"openAI"})
+        finally:
+            set_default_backpressure_coordinator(None)
+
+    @pytest.mark.asyncio
+    async def test_a_throttle_under_a_batch_timeout_signals_backpressure(self) -> None:
+        """A batch that times out after one of its sends was answered with a 429 still pauses the consumer."""
+        from botocore.exceptions import ClientError
+
+        from app.services.messaging.backpressure import (
+            BackpressureCoordinator,
+            set_default_backpressure_coordinator,
+        )
+
+        # Bedrock's throttle as botocore raises it from a Cohere send.
+        throttle = ClientError(
+            {
+                "Error": {"Code": "ThrottlingException", "Message": "slow down"},
+                "ResponseMetadata": {"HTTPStatusCode": 429, "HTTPHeaders": {"retry-after": "7"}},
+            },
+            "InvokeModel",
+        )
+
+        calls: list[list[str]] = []
+
+        async def hang_after_a_throttle_then_answer(texts: list[str]) -> list[list[float]]:
+            calls.append(texts)
+            if len(calls) > 1:
+                return [[0.1] * 3]
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError as cancelled:
+                cancelled.__cause__ = throttle
+                raise
+
+        coordinator = BackpressureCoordinator()
+        set_default_backpressure_coordinator(coordinator)
+        try:
+            vs = _make_vectorstore()
+            vs.embedding_provider = "bedrock"
+            vs.dense_embeddings = MagicMock()
+            vs.dense_embeddings.aembed_documents = hang_after_a_throttle_then_answer
+
+            with patch("app.modules.transformers.vectorstore._REMOTE_EMBEDDING_BATCH_TIMEOUT_S", 0.05), patch(
+                "app.modules.transformers.vectorstore.asyncio.sleep", AsyncMock()
+            ):
+                result = await vs._embed_documents_with_retry(["hello"], "rec-1")
+
+            assert result == [[0.1] * 3]
+            assert coordinator.paused_services == frozenset({"bedrock"})
         finally:
             set_default_backpressure_coordinator(None)
 
@@ -1468,7 +1518,7 @@ def _make_vectorstore_p1(supports_sparse=False):
     """Full-featured VectorStore with all async DB calls mocked."""
     from app.modules.transformers.vectorstore import VectorStore
 
-    vdb = AsyncMock()
+    vdb = with_write_path_defaults(AsyncMock())
     caps = VectorDBCapabilities(
         supports_sparse_vectors=supports_sparse,
         supports_server_side_text_search=False,

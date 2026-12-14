@@ -13,6 +13,7 @@ from app.agents.actions.code_graph.neighbours import (
 )
 from app.agents.actions.code_graph.ops import (
     CODE_RELATIONS,
+    _attach_repos,
     _readable_block_rows,
     _readable_blocks,
     _unwrap,
@@ -42,11 +43,13 @@ def edge_id(src: str, dst: str, kind: str, line: int | None) -> str:
 
 
 def _node(block: dict[str, Any]) -> GraphNode:
+    repo = block.get("repo")
     return GraphNode(
         id=node_id(BLOCK, block.get("_key") or block.get("id")), kind=block.get("kind"),
         label=block.get("name") or block.get("qualifiedName"), recordId=block.get("recordId"),
         file=block.get("filePath"), line=block.get("startLine"),
         qualifiedName=block.get("qualifiedName"), endLine=block.get("endLine"),
+        properties={"repo": repo} if isinstance(repo, str) and repo else None,
     )
 
 
@@ -85,6 +88,7 @@ class CodeSource:
         loaded = await _readable_blocks(self._graph, self._org_id, access, keys)
         # In the order asked: a store returns a batch in no order we may depend on.
         anchors = {k: loaded[k] for k in dict.fromkeys(keys) if k in loaded}
+        await _attach_repos(self._graph, self._org_id, anchors.values())
         by_connector: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for block in anchors.values():
             by_connector[block.get("connectorId")].append(block)
@@ -101,6 +105,7 @@ class CodeSource:
             )
             out.truncated = out.truncated or walk.fanout_capped
             out.incomplete = out.incomplete or walk.incomplete
+            await _attach_repos(self._graph, self._org_id, walk.blocks.values())
             for edge, far, block in _edges(walk).values():
                 edges.setdefault(edge.id, edge)
                 nodes.setdefault(far, _node(block))

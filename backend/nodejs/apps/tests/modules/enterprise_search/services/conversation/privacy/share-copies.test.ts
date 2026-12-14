@@ -1,6 +1,8 @@
 import { expect } from 'chai'
 import {
   includableRows,
+  isAbsent,
+  readerView,
   resetVisibility,
   visibleRows,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
@@ -96,11 +98,11 @@ describe('a shared copy that later answers were given', () => {
         expect(await verdictOf(way, w, CAROL, fork, forked)).to.equal('visible')
       })
 
-      it('taken out, it is the answer it was made from: who can open that keeps what was built on it, its askers too', async () => {
+      it('taken out, it is the answer it was made from: who can open that keeps what was built on it, and its asker always', async () => {
         const { copy, later, w } = told()
         takeOut(copy)
-        for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
-        for (const who of [CAROL, DANA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
+        expect(await verdictOf(way, w, PRIYA, room, later)).to.equal('hidden')
+        for (const who of [BOB, CAROL, DANA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
       })
 
       it("of an agent's thread, it is for who reads that thread, also when it used nothing: the room's people who can use the agent", async () => {
@@ -123,12 +125,13 @@ describe('a shared copy that later answers were given', () => {
           const inFork = { ...fork, sharedWith: [{ userId: DANA, accessLevel: 'read', addedAt: new Date('2026-10-05T10:00:00Z') }] }
           const forked = { ...later, sessionId: FORK }
           w.store.set(String(forked._id), forked)
-          for (const who of [CAROL, BOB]) expect(await verdictOf(way, w, who, inFork, forked), `${who} in the fork`).to.equal('hidden')
-          expect(await verdictOf(way, w, DANA, inFork, forked)).to.equal('visible')
+          expect(await verdictOf(way, w, CAROL, inFork, forked), 'Carol in the fork').to.equal('hidden')
+          // Bob asked it: his own answer is never hidden from him.
+          for (const who of [DANA, BOB]) expect(await verdictOf(way, w, who, inFork, forked), `${who} in the fork`).to.equal('visible')
           w.store.set(String(later._id), later)
           takeOut(copy)
-          for (const who of [CAROL, BOB, PRIYA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
-          expect(await verdictOf(way, w, DANA, room, later)).to.equal('visible')
+          for (const who of [CAROL, PRIYA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+          for (const who of [DANA, BOB]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
         }
       })
 
@@ -154,7 +157,8 @@ describe('a shared copy that later answers were given', () => {
       it('taken out by an older build, which kept nothing of its answer, it passes for nobody', async () => {
         const { copy, later, w } = told()
         takeOut(copy, { kept: false })
-        for (const who of [BOB, CAROL, DANA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+        for (const who of [CAROL, DANA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+        expect(await verdictOf(way, w, BOB, room, later), 'its asker').to.equal('visible')
       })
 
       it('shared again, the new copy stands for it: what it hid comes back for everyone, and goes again with the new one', async () => {
@@ -164,8 +168,8 @@ describe('a shared copy that later answers were given', () => {
         takeOut(copy, { again: second })
         for (const who of [BOB, PRIYA, CAROL]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
         takeOut(second)
-        for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
-        expect(await verdictOf(way, w, CAROL, room, later)).to.equal('visible')
+        expect(await verdictOf(way, w, PRIYA, room, later)).to.equal('hidden')
+        for (const who of [BOB, CAROL]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
         const third = copyOf(original)
         w.store.set(String(third._id), third)
         second.again = third._id
@@ -184,8 +188,8 @@ describe('a shared copy that later answers were given', () => {
         expect(await verdictOf(way, w, PRIYA, room, later)).to.equal('visible')
         takeOut(second)
         // The newer version used nothing, but what Bob's model was given is the first one's text: R2, which only Dana opens.
-        for (const who of [PRIYA, BOB, CAROL]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
-        expect(await verdictOf(way, w, DANA, room, later)).to.equal('visible')
+        for (const who of [PRIYA, CAROL]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+        for (const who of [DANA, BOB]) expect(await verdictOf(way, w, who, room, later), who).to.equal('visible')
       })
 
       it('a newer version stopped and shared again brings back what was built on its message, not on the one it replaced', async () => {
@@ -204,10 +208,9 @@ describe('a shared copy that later answers were given', () => {
         const third = copyOf(original)
         w.store.set(String(third._id), third)
         second.again = third._id
-        for (const who of [BOB, PRIYA]) {
-          expect(await verdictOf(way, w, who, room, onSecond), who).to.equal('visible')
-          expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
-        }
+        for (const who of [BOB, PRIYA]) expect(await verdictOf(way, w, who, room, onSecond), who).to.equal('visible')
+        expect(await verdictOf(way, w, PRIYA, room, later)).to.equal('hidden')
+        expect(await verdictOf(way, w, BOB, room, later), 'its asker').to.equal('visible')
       })
 
       it('copies that name each other, or a copy that is none of this answer or chat, stand for nothing', async () => {
@@ -324,7 +327,8 @@ describe('a shared copy that later answers were given', () => {
       takeOut(copy2)
       // The first copy is still in the room: the second's answer, in a thread Bob reads, is built on what every member reads.
       expect(await verdictOf(way, w, BOB, room, last), way).to.equal('visible')
-      expect(await verdictOf(way, w, PRIYA, room, last), way).to.equal('hidden')
+      // Priya asked it: her own answer is never hidden from her.
+      expect(await verdictOf(way, w, PRIYA, room, last), way).to.equal('visible')
       takeOut(copy)
       expect(await verdictOf(way, w, BOB, room, last), way).to.equal('hidden')
       expect(await verdictOf(way, w, CAROL, room, last), way).to.equal('visible')
@@ -402,7 +406,8 @@ describe('a shared copy that later answers were given', () => {
     w.store.set(String(own._id), own)
     for (const way of WAYS) expect(await verdictOf(way, w, BOB, bobsThread, own), way).to.equal('visible')
     takeOut(copy)
-    for (const way of WAYS) expect(await verdictOf(way, w, BOB, bobsThread, own), way).to.equal('hidden')
+    // Taken out, it stays his: an answer is never hidden from its own asker.
+    for (const way of WAYS) expect(await verdictOf(way, w, BOB, bobsThread, own), way).to.equal('visible')
   })
 
   it("in the thread it was made in, the thread's own answers built on it are judged by the answer itself", async () => {
@@ -417,5 +422,103 @@ describe('a shared copy that later answers were given', () => {
       for (const who of [DANA, CAROL, BOB]) expect(await verdictOf(way, w, who, agentThread, again), `${way} ${who}`).to.equal('visible')
       expect(await verdictOf(way, privately.w, DANA, privateThread, own), way).to.equal('visible')
     }
+  })
+})
+
+describe('a shared copy stopped for a reader is not there for them at all', () => {
+  afterEach(() => {
+    resetVisibility()
+  })
+
+  const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+  const read = async (w: Told['w'], who: string, rows: Row[]) => {
+    resetVisibility()
+    return readerView({ userId: who, orgId: ORG, member: true }, room, rows, { deps: w.deps, member: true, perRecordView })
+  }
+  const stopFor = (copy: Row, ...people: string[]): void => {
+    ;(copy.sharedFrom as Record<string, unknown>).notTo = people
+  }
+
+  it('Dana stops sharing with Priya: Priya gets no row of the copy, not even a locked one; Bob and Dana still read it', async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, PRIYA)
+    const priya = await read(w, PRIYA, [copy])
+    expect(isAbsent(priya.rows[0] as object)).to.equal(true)
+    expect(priya.verdicts.get(String(copy._id))).to.include({ verdict: 'hidden', absent: true })
+    expect(JSON.stringify(priya.rows[0])).to.not.match(new RegExp(`CANARY|${DANA}|sharedFrom`))
+    for (const who of [BOB, DANA]) {
+      const { rows } = await read(w, who, [copy])
+      expect(isAbsent(rows[0] as object), who).to.equal(false)
+      expect(rows[0], who).to.include({ content: 'Dana, privately: CANARY.' })
+    }
+  })
+
+  it('a copy brought back with a "from now on" member left out (Undo) is not there for them; let in again, it shows', async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, CAROL)
+    expect(isAbsent((await read(w, CAROL, [copy])).rows[0] as object)).to.equal(true)
+    stopFor(copy)
+    const { rows } = await read(w, CAROL, [copy])
+    expect(isAbsent(rows[0] as object)).to.equal(false)
+    expect(rows[0]).to.include({ content: 'Dana, privately: CANARY.' })
+  })
+
+  it("the copy reaches Priya's model in no form, and still reaches Bob's", async () => {
+    const { copy, w } = toldPrivately()
+    stopFor(copy, PRIYA)
+    resetVisibility()
+    expect(await includableRows({ userId: PRIYA, orgId: ORG, member: true }, room, [copy], { deps: w.deps })).to.deep.equal([])
+    resetVisibility()
+    const [bobs] = (await includableRows({ userId: BOB, orgId: ORG, member: true }, room, [copy], { deps: w.deps })) as Array<Record<string, unknown>>
+    expect(bobs).to.include({ content: 'Dana, privately: CANARY.' })
+  })
+})
+
+describe("an asker's own answer built on a copy that was taken out", () => {
+  afterEach(() => {
+    resetVisibility()
+  })
+
+  const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+  const as = (who: string) => ({ userId: who, orgId: ORG, member: true })
+
+  for (const way of WAYS) {
+    it(`still shows to its asker whole, and stays hidden from everyone else it hid from (${way})`, async () => {
+      // Dana shared a private answer; Bob asked about it; Dana stopped sharing.
+      const { copy, later, w } = toldPrivately()
+      takeOut(copy)
+      expect(await verdictOf(way, w, BOB, room, later)).to.equal('visible')
+      for (const who of [CAROL, PRIYA]) expect(await verdictOf(way, w, who, room, later), who).to.equal('hidden')
+    })
+  }
+
+  it('reads as its text on screen, never "no longer accessible", to its asker; others read it as before', async () => {
+    const { copy, later, w } = toldPrivately()
+    takeOut(copy)
+    resetVisibility()
+    const bob = (await readerView(as(BOB), room, [later], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
+    expect(bob).to.include({ content: 'Bob: CANARY.' }).and.not.have.property('answerHidden')
+    resetVisibility()
+    const carol = (await readerView(as(CAROL), room, [later], { deps: w.deps, member: true, perRecordView })).rows[0] as Record<string, unknown>
+    expect(carol.answerHidden).to.deep.include({ reason: 'no_access' })
+    expect(JSON.stringify(carol)).to.not.include('CANARY')
+  })
+
+  // What it was built on no longer reaches its asker, so their model is given it only when they reply to it, as an
+  // answer someone else can't see.
+  it("goes into its asker's own model history only when they reply to it, and into nobody else's", async () => {
+    const { copy, later, w } = toldPrivately()
+    takeOut(copy)
+    resetVisibility()
+    const [bobs] = (await includableRows(as(BOB), room, [later], { deps: w.deps })) as Array<Record<string, unknown>>
+    expect(JSON.stringify(bobs ?? {})).to.not.include('CANARY')
+    resetVisibility()
+    const [replied] = (await includableRows(as(BOB), room, [later], { deps: w.deps, replyTargetId: String((later as { _id: unknown })._id) })) as Array<
+      Record<string, unknown>
+    >
+    expect(replied).to.include({ content: 'Bob: CANARY.' })
+    resetVisibility()
+    const [carols] = (await includableRows(as(CAROL), room, [later], { deps: w.deps })) as Array<Record<string, unknown>>
+    expect(JSON.stringify(carols ?? {})).to.not.include('CANARY')
   })
 })

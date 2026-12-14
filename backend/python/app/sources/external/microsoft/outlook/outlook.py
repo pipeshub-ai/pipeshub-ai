@@ -39,6 +39,10 @@ from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.item_body import ItemBody  # type: ignore
 from msgraph.generated.models.location import Location  # type: ignore
 from msgraph.generated.models.mail_folder import MailFolder  # type: ignore
+from msgraph.generated.models.exchange_id_format import ExchangeIdFormat  # type: ignore
+from msgraph.generated.users.item.translate_exchange_ids.translate_exchange_ids_post_request_body import (  # type: ignore
+    TranslateExchangeIdsPostRequestBody,
+)
 from msgraph.generated.models.message import Message  # type: ignore
 from msgraph.generated.models.patterned_recurrence import PatternedRecurrence
 from msgraph.generated.models.post import Post  # type: ignore
@@ -9860,6 +9864,19 @@ class OutlookCalendarContactsDataSource:
                 success=False,
                 error=f"Outlook API call failed: {str(e)}",
             )
+
+    async def users_translate_exchange_ids(self, user_id: str, input_ids: list[str]) -> OutlookCalendarContactsResponse:
+        """The MAPI entry ids of up to 1000 Graph (REST) item or folder ids of one mailbox.
+        Outlook operation: POST /users/{user-id}/translateExchangeIds
+        """
+        try:
+            body = TranslateExchangeIdsPostRequestBody(
+                input_ids=input_ids, source_id_type=ExchangeIdFormat.RestId, target_id_type=ExchangeIdFormat.EntryId,
+            )
+            response = await self.client.users.by_user_id(user_id).translate_exchange_ids.post(body)
+            return self._handle_outlook_response(response)
+        except Exception as e:
+            return OutlookCalendarContactsResponse(success=False, error=f"Outlook API call failed: {str(e)}")
 
     async def users_update_mail_folders(
         self,

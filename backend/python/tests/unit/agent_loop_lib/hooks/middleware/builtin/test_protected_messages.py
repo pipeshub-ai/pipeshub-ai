@@ -113,6 +113,22 @@ async def test_pinned_plan_is_sent_verbatim(layer) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layer", LAYERS)
+async def test_a_pinned_earlier_turn_is_sent_verbatim(layer) -> None:
+    messages = _chat()
+    messages[0] = UserMessage(content=messages[0].content, pinned=True)
+    messages[1] = AssistantMessage(content=messages[1].content, pinned=True)
+    sent = await _run(layer, messages, budget_tokens=4_000)
+    assert sent[:2] == messages[:2]
+    assert count_tokens(sent) < count_tokens(messages), f"{layer} must act for this test to mean anything"
+
+
+@pytest.mark.asyncio
+async def test_an_unset_pin_leaves_an_answer_serialized_as_before() -> None:
+    assert "pinned" not in AssistantMessage(content=[TextPart(text="x")]).model_dump()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layer", LAYERS)
 async def test_stored_messages_are_not_modified(layer) -> None:
     messages = _chat(plan=True)
     before = [m.model_dump() for m in messages]

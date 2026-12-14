@@ -13,19 +13,23 @@ from langchain_core.embeddings import Embeddings
 from langchain_openai.embeddings import OpenAIEmbeddings
 
 from app.config.constants.ai_models import (
-    DEFAULT_EMBEDDING_MODEL,
     DEFAULT_EMBEDDING_SERVER_URL,
     EMBEDDING_PRIORITY_HEADER,
     EMBEDDING_PRIORITY_QUERY,
     EMBEDDING_SERVER_MAX_RETRIES,
     EMBEDDING_SERVER_REQUEST_TIMEOUT_SECONDS,
     PARSE_CLASS_HEADER,
+    fallback_embedding_model,
 )
 from app.exceptions.indexing_exceptions import EmbeddingPrecisionUnknownError
 from app.modules.parse_engine.pools import current_class
 from app.services.messaging.backpressure import get_default_backpressure_coordinator
 from app.utils.embedding_gate import BulkGate, get_bulk_gate
 from app.utils.embedding_retry import await_with_retry, call_with_retry
+from app.utils.encryption.secret_key_ring import (
+    SecretKeyRingError,
+    deployment_embedding_server_key,
+)
 from app.utils.logger import create_logger
 from app.utils.precision_witness import get_precision_witness
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
@@ -35,7 +39,20 @@ if TYPE_CHECKING:
 
 logger = create_logger("embedding_server_client")
 
-_EMBEDDING_SERVER_API_KEY = "not-needed"
+
+def embedding_server_auth_headers() -> dict[str, str]:
+    """The header a raw HTTP client sends to the built-in embedding server (the OpenAI SDK sends it from ``api_key``)."""
+    return {"Authorization": f"Bearer {_embedding_server_api_key()}"}
+
+
+def _embedding_server_api_key() -> str:
+    # Never a placeholder: the server refuses every call without the key derived from SECRET_KEY.
+    key = deployment_embedding_server_key()
+    if key is None:
+        raise SecretKeyRingError("SECRET_KEY is not set: the embedding server takes only the key derived from it")
+    return key
+
+
 _EMBEDDING_SERVER_SERVICE_NAME = "EmbeddingServer"
 
 
@@ -122,7 +139,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         trust_remote_code: bool = False,
         backpressure_coordinator: "BackpressureCoordinator | None" = None,
     ) -> None:
-        self.model = model or DEFAULT_EMBEDDING_MODEL
+        self.model = model or fallback_embedding_model()
         self.max_retries = max_retries if max_retries is not None else _embedding_server_max_retries()
         self.timeout = timeout if timeout is not None else _embedding_server_timeout()
         self.trust_remote_code = trust_remote_code
@@ -147,7 +164,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         extra_body = {"trust_remote_code": True} if trust_remote_code else None
         self._inner = OpenAIEmbeddings(
             model=self.model,
-            api_key=_EMBEDDING_SERVER_API_KEY,
+            api_key=_embedding_server_api_key(),
             base_url=_embedding_server_base_url(),
             check_embedding_ctx_length=False,
             max_retries=0,
@@ -163,7 +180,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         self._class_inners: dict[str, OpenAIEmbeddings] = {}
         self._query_inner = OpenAIEmbeddings(
             model=self.model,
-            api_key=_EMBEDDING_SERVER_API_KEY,
+            api_key=_embedding_server_api_key(),
             base_url=_embedding_server_base_url(),
             check_embedding_ctx_length=False,
             max_retries=0,
@@ -184,7 +201,7 @@ class EmbeddingServerEmbeddings(Embeddings):
         if inner is None:
             inner = self._class_inners[cls.value] = OpenAIEmbeddings(
                 model=self.model,
-                api_key=_EMBEDDING_SERVER_API_KEY,
+                api_key=_embedding_server_api_key(),
                 base_url=_embedding_server_base_url(),
                 check_embedding_ctx_length=False,
                 max_retries=0,
@@ -201,7 +218,7 @@ class EmbeddingServerEmbeddings(Embeddings):
 
     async def _listed_model(self) -> object | None:
         client = openai.AsyncOpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         try:
@@ -259,7 +276,7 @@ class EmbeddingServerEmbeddings(Embeddings):
 
     def _listed_model_sync(self) -> object | None:
         client = openai.OpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         try:
@@ -351,7 +368,7 @@ class EmbeddingServerEmbeddings(Embeddings):
     def count_tokens(self, texts: list[str]) -> list[int]:
         """Tokens the server's model reads for each text. Raises when the server cannot say."""
         client = openai.OpenAI(
-            base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY,
+            base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(),
             max_retries=0, timeout=self.timeout,
         )
         _guard_server_clients(client._client)
@@ -426,12 +443,40 @@ class EmbeddingServerEmbeddings(Embeddings):
 async def list_embedding_server_models() -> list[object]:
     """The in-cluster embedding server's ``/v1/models`` entries (what it serves and at which weight precision). A listing,
     not a model call: no org content goes out, so it is not behind an org's region pin (MG-15)."""
-    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_EMBEDDING_SERVER_API_KEY, max_retries=0, timeout=5.0)
+    client = openai.AsyncOpenAI(base_url=_embedding_server_base_url(), api_key=_embedding_server_api_key(), max_retries=0, timeout=5.0)
     try:
         page = await client.models.list()
     finally:
         await client.close()
     return list(page.data)
+
+
+# How long a start-up warm-up waits for the bundled embedding server, which listens only once its model is loaded.
+SERVER_START_WAIT_SECONDS = 600.0
+SERVER_START_POLL_SECONDS = 2.0
+
+
+async def wait_until_serving(logger_: object, *, timeout_s: float = SERVER_START_WAIT_SECONDS) -> bool:
+    """Wait, quietly, until the bundled embedding server answers; False when it did not within ``timeout_s``. Says so
+    once at INFO when it had to wait, so a warm-up started with the stack does not log each refused connection."""
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    waited = False
+    while True:
+        try:
+            await list_embedding_server_models()
+            if waited:
+                logger_.info("embedding_server.ready: the warm-up goes on")  # type: ignore[attr-defined]
+            return True
+        except Exception:
+            if not waited:
+                logger_.info("embedding_server.starting: the warm-up waits for it")  # type: ignore[attr-defined]
+                waited = True
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(SERVER_START_POLL_SECONDS)
 
 
 def get_embedding_server_embeddings(

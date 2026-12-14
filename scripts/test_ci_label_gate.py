@@ -51,7 +51,7 @@ HEAVY = {
 # every event, an unrelated label included, so each run reports a real result rather than a skip (LABEL_EVENTS).
 UNGATED = {
     "Integration Tests": {"changes", "setup", "it-fork"},
-    "Helm chart": {"check"},
+    "Helm chart": {"check", "helm-3-18"},
 }
 # The heavy-event predicate a cheap ungated job must not carry: skipping it on a label event would record a skip
 # that replaces its last real result on the commit.

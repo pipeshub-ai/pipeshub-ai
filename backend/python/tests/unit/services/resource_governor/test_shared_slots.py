@@ -464,3 +464,23 @@ def test_a_folder_that_really_is_gone_still_fails_after_the_tries(tmp_path, monk
     monkeypatch.setattr(ss.os, "open", gone)
     with __import__("pytest").raises(FileNotFoundError):
         ss.open_private_file(tmp_path / "x")
+
+
+def test_a_short_note_write_takes_no_slot(tmp_path, monkeypatch) -> None:
+    """A note written short (a file-size limit) is a failure: no slot is taken with a partial note, and its lock is
+    let go, so another handle on the same store takes the one slot."""
+    from app.services.resource_governor import shared_slots
+
+    slots = shared_slots.SharedSlots(tmp_path / "noted", 1)
+    other = shared_slots.SharedSlots(tmp_path / "noted", 1)
+    try:
+        with monkeypatch.context() as patcher:
+            patcher.setattr(shared_slots.os, "pwrite", lambda fd, data, offset: len(data) - 1)
+            with pytest.raises(OSError):
+                slots.try_acquire_noted(1, lambda _notes: b"1.0 100 0 1")
+        hold = other.try_acquire_noted(1, lambda _notes: b"2.0 100 0 1")
+        assert hold is not None
+        hold.release()
+    finally:
+        slots.close()
+        other.close()

@@ -396,6 +396,49 @@ async def test_every_chunk_is_gated_again_just_before_its_persist(rig: Rig) -> N
     assert not rig.rest.await_count
 
 
+SLICE = 400  # batch_size (100 in the rig) * 4: what the REST full sync and the no-content path persist per call
+
+
+async def test_a_content_step_is_saved_in_gated_slices_not_in_one_call(rig: Rig) -> None:
+    """Item 12: one content step can hold the whole repository (here a 2,000-blob chunk). Its records are built and saved
+    a slice at a time, each slice behind the stop gate, so the heap never holds a Record per file of the step."""
+    repos, _ = rig.repos()
+    events: list[str | int] = []
+    real_gate, real_save = repos.git._gate, rig.proc.on_new_records
+
+    async def gate(*args: Any) -> None:  # noqa: ANN401
+        events.append("gate")
+        await real_gate(*args)
+
+    async def save(items: list[tuple[Any, Any]]) -> None:
+        events.append(sum(1 for record, _ in items if record.external_record_id.startswith("/42/blob/")))
+        await real_save(items)
+
+    repos.git._gate = gate  # type: ignore[method-assign]
+    rig.proc.on_new_records = save  # type: ignore[method-assign]
+    assert await repos._full_sync(rig.repo(), rig.head()) is True
+    assert len(blobs(rig.proc)) == N_FILES
+    saves = [(i, n) for i, n in enumerate(events) if isinstance(n, int) and n]
+    assert max(n for _, n in saves) <= SLICE, f"one persist call took {max(n for _, n in saves)} file records"
+    assert all(events[i - 1] == "gate" for i, _ in saves), "a slice of file records was saved without the gate before it"
+
+
+async def test_a_delete_between_slices_keeps_the_slices_before_it_and_writes_nothing_after(rig: Rig) -> None:
+    """The connector is deleted while the first slice of a step is being saved: that slice completes, the gate before the
+    next slice stops the sync, and not one record is written after the delete."""
+    repos, _ = rig.repos()
+    state = {"status": "ACTIVE"}
+    rig.proc.data_store_provider = _graph_with_status(state)
+
+    async def delete_now(_record: object) -> None:
+        state["status"] = "DELETING"
+
+    rig.proc.before_persist = delete_now
+    repos.git._chunk_limits = lambda _plan: None  # type: ignore[method-assign]  # the gate is under test, not the stall limit
+    assert await repos._full_sync(rig.repo(), rig.head()) is False
+    assert len(blobs(rig.proc)) == SLICE, "records were written after the delete, or the first slice was cut short"
+
+
 async def test_an_empty_listing_never_prunes_what_is_stored(rig: Rig) -> None:
     """A listing that came back with no kept path (a failed or truncated read that looked complete) must not delete
     the repository's records: the prune is refused and the stored records stay."""

@@ -1630,6 +1630,8 @@ def test_the_address_and_site_lookups_read_their_keys_where_the_plain_statements
 ONLINE = ("nodes_record_ticket_url", "nodes_record_pending_vrid", "nodes_record_weburl", "nodes_record_ticket_site", "nodes_block_record_seek",
           "nodes_block_name_seek", "nodes_codefile_path_seek", "nodes_record_refresh_intent", "nodes_record_name_trgm",
           "nodes_record_waiting", "nodes_record_waiting_due", "nodes_record_waiting_deferral", "nodes_record_waiting_upload",
+          "nodes_record_classify_owed_due", "nodes_record_entities_owed_due", "nodes_stage_followers_due",
+          "nodes_record_extraction_queued", "nodes_record_extraction_deferred",
           "nodes_source_account_email", "nodes_source_account_connector", "nodes_record_change")
 ONLINE_EDGES = ("edges_external_by_holder", "edges_external_by_app", "edges_app_by_grantee")      # graph_0026, graph_0033, on graph.edges, which holds no rows here
 RETIRED_EDGES = ("edges_app_by_holder",)      # graph_0032 builds it, graph_0033 retires it

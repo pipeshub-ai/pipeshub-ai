@@ -16,6 +16,7 @@ from app.agents.agent_loop.context import AgentContext
 from app.agents.agent_loop.sub_agent_prompt import build_user_context_block
 from app.modules.agents.context.user_context import _format_user_context
 from app.modules.agents.qna.chat_state import build_initial_state
+from tests.support.ai_mode_config import cloud_mode
 
 OFF = ["false", "FALSE", "False", " false ", "0", "no", "NO", "off", "Off"]
 ON = ["true", "TRUE", "1", "yes", "on", "", "maybe", "2"]
@@ -162,6 +163,8 @@ class TestChatRoute:
                 new=AsyncMock(return_value=user_context_enabled),
             ),
             patch("app.api.routes.chatbot.run_chat_stream", side_effect=_fake_run_chat_stream) as run,
+            # The config mock holds no AI mode: the chat reads the org as cloud.
+            cloud_mode(),
         ):
             [
                 chunk

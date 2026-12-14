@@ -232,6 +232,10 @@ def test_the_default_cap_is_128_slots(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fresh_copy(embed_window).MAX_INFLIGHT == 128
     monkeypatch.setenv("EMBEDDING_INFLIGHT_PER_PROCESS", "16")
     assert fresh_copy(embed_window).MAX_INFLIGHT == 16
+    monkeypatch.setenv("EMBEDDING_INFLIGHT_PER_PROCESS", "abc")  # a typo keeps the default instead of failing the import
+    assert fresh_copy(embed_window).MAX_INFLIGHT == 128
+    monkeypatch.setenv("EMBEDDING_INFLIGHT_PER_PROCESS", "0")
+    assert fresh_copy(embed_window).MAX_INFLIGHT == 1
 
 
 async def test_a_loaded_window_follows_the_last_seconds_rate_not_only_the_30_second_average() -> None:
@@ -470,6 +474,38 @@ async def test_an_idle_hour_after_the_last_batch_is_not_counted_as_busy_time(mon
     w.tick()
     assert w._busy_s < 5.0, w._busy_s  # the hour is not busy time
     assert not w.supply_bound and w.supply_bound_total == before
+
+
+async def test_a_quiet_stretch_before_the_first_batch_is_not_counted_as_busy_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Thirty seconds pass with no tick, then one batch is admitted outside a window slot (a record without a gate, an image chunk).
+    Only the time since it was admitted is busy. Mutation: the whole interval before it counts, which reaches the warm-up with no
+    sustained work behind it."""
+    from app.services.llm_gateway import embed_window
+    from app.services.llm_gateway.rate_bucket import Cost
+
+    monkeypatch.setattr(embed_window, "_WINDOWS", {})
+    monkeypatch.setattr(embed_window, "GAUGES", {})
+    clock = _Clock()
+    w = _limited_window(clock)
+    w.note_live(1)
+    clock.now += 30.0  # nothing to do, and nothing ticks the window
+    w.note_admitted(0.01, Cost(1, 10))
+    clock.now += 0.5
+    w.tick()
+    assert w._busy_s <= 0.5, w._busy_s
+
+
+def test_a_lower_byte_cap_applies_to_the_next_slot_grant() -> None:
+    """A batch reserves enough to lower the byte cap from eight slots to one: no further slot is granted on the old size until the
+    next recompute. Mutation: the reported cap drops while the semaphore keeps the old limit."""
+    clock = _Clock()
+    w = EmbedWindow(clock=clock, capacity=lambda: 1000, max_inflight=128)
+    with w._lock:
+        w._w = 8  # the window had grown to eight slots
+        w._apply_locked()
+    w.note_reserved(1000)  # three quarters of the capacity hold less than one such batch: the cap is one slot
+    assert w._w == 1
+    assert w._sem.limit == 1
 
 
 async def test_the_supply_count_survives_a_limit_being_removed_from_a_key(monkeypatch: pytest.MonkeyPatch) -> None:

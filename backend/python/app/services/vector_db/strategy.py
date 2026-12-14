@@ -113,6 +113,8 @@ class QueryContext:
     collection_type: CollectionType = CollectionType.RECORDS
     accessible_connector_ids: list[str] | None = None
     accessible_connector_names: list[str] | None = None  # enum values
+    # The model the query is embedded with; a collection of another model's vectors refuses the search.
+    embedding_model: str | None = None
 
 
 @dataclass(frozen=True)

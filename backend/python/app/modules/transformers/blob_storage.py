@@ -558,6 +558,10 @@ class DocumentRetiredError(StorageDocumentNotFoundError):
     in-place writes. Reads of it still work. A writer stores its content in a new document."""
 
 
+class StoredObjectTooLarge(Exception):
+    """The stored object is over the caller's ``max_bytes``; refused before more than that was read."""
+
+
 class SignedUrlReadError(Exception):
     """A read from a signed URL failed in a way that a retired document explains.
 
@@ -585,6 +589,18 @@ _REJECTED_STORAGE_STATUSES = frozenset({400, 413, 415, 422})
 #: How long a process stops calling a storage service's retire route after it answered "no such route".
 _RETIRE_ROUTE_RETRY_SECONDS = 600.0
 _RETIRE_ROUTE: dict[str, float] = {"down_until": 0.0}
+
+
+async def _read_at_most(response: aiohttp.ClientResponse, max_bytes: int, document_id: str) -> bytes:
+    too_large = StoredObjectTooLarge(f"Stored object {document_id} is over {max_bytes} bytes")
+    if (response.content_length or 0) > max_bytes:
+        raise too_large
+    raw = bytearray()
+    async for chunk in response.content.iter_chunked(1 << 20):
+        raw += chunk
+        if len(raw) > max_bytes:
+            raise too_large
+    return bytes(raw)
 
 
 def _storage_status_error(
@@ -2814,14 +2830,19 @@ class BlobStorage(Transformer):
         extension: str,
         content_type: str,
         binary_data: bytes,
+        *,
+        document_path: str | None = None,
     ) -> tuple[str | None, int | None]:
-        """Upload a raw binary file (e.g. PDF) to storage for later retrieval via the buffer endpoint."""
+        """Upload a raw binary file (e.g. PDF) to storage for later retrieval via the buffer endpoint.
+
+        ``document_path`` files it somewhere other than ``attachments/<record_id>``."""
         import os
 
         try:
             headers, nodejs_endpoint, storage_type = await self._get_auth_and_config(org_id)
             file_size_bytes = len(binary_data)
             doc_name_no_ext = os.path.splitext(file_name)[0]
+            document_path = document_path or f"attachments/{record_id}"
 
             # Single session for all HTTP steps in this upload (local: one POST; cloud: placeholder + signed URL + PUT).
             async with _borrowed_session() as session:
@@ -2835,7 +2856,7 @@ class BlobStorage(Transformer):
                             "file", binary_data, filename=file_name, content_type=content_type
                         )
                         form_data.add_field("documentName", doc_name_no_ext)
-                        form_data.add_field("documentPath", f"attachments/{record_id}")
+                        form_data.add_field("documentPath", document_path)
                         form_data.add_field("isVersionedFile", "false")
                         form_data.add_field("extension", extension)
                         form_data.add_field("recordId", record_id)
@@ -2862,7 +2883,7 @@ class BlobStorage(Transformer):
                     # S3/cloud: placeholder → signed URL → raw upload
                     placeholder_data = {
                         "documentName": doc_name_no_ext,
-                        "documentPath": f"attachments/{record_id}",
+                        "documentPath": document_path,
                         "extension": extension,
                         "isVersionedFile": False,
                         "recordId": record_id,
@@ -4318,6 +4339,7 @@ class BlobStorage(Transformer):
         document_id: str,
         *,
         version: int | None = None,
+        max_bytes: int | None = None,
     ) -> bytes:
         """Read raw bytes through the tenant-scoped internal storage API.
 
@@ -4326,6 +4348,9 @@ class BlobStorage(Transformer):
         raw bytes (main #4398); a Node from before that sent a JSON-serialized
         Buffer, still accepted while a rollout mixes versions. Callers must
         still verify the returned bytes against their immutable content ref.
+
+        With ``max_bytes``, a body over it raises ``StoredObjectTooLarge``: by its
+        Content-Length before any of it is read, else as soon as the read passes it.
         """
         headers, nodejs_endpoint, _storage_type = await self._get_auth_and_config(org_id)
         version_query = f"?version={version}" if version is not None else ""
@@ -4342,7 +4367,10 @@ class BlobStorage(Transformer):
                         response.status,
                         f"Failed to read binary object {document_id} (status: {response.status})",
                     )
-                raw = await response.read()
+                if max_bytes is None:
+                    raw = await response.read()
+                else:
+                    raw = await _read_at_most(response, max_bytes, document_id)
                 content_type = response.headers.get("Content-Type", "").lower()
 
         if "application/json" not in content_type:

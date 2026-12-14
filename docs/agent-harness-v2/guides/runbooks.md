@@ -231,6 +231,8 @@ them too); dependencies are in the hashed locks ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.
 4. **Roll out** in the upgrade order of the [operator guide](operator-guide.md#upgrades). A fixed release lists
    the new version with `resumes` naming the vulnerable one, so tasks paused by a retire continue on it; then
    **Resume** the version's control if it is still shipped.
+   A fix that rebuilds the same engine version from a new dependency lock has no `resumes`: its waiting tasks
+   end with `engine_image_changed` and are re-sent ([operator guide](operator-guide.md#upgrades)).
 
 ## Credential rotation
 
@@ -394,7 +396,13 @@ without having run.
 **What happens if nobody answers.** A run waits for a person for `HARNESS_WAIT_FOR_PERSON_DAYS` (7 days by
 default, at most 365; an org's policy can only shorten it). While it waits, its deadline moves to the end of that
 window and its remaining working time is kept. When the window ends the sweeper fails it `deadline_exceeded`,
-and nothing it asked about was done.
+and nothing it asked about was done. A wait whose open asks are all tool approvals waits less:
+`HARNESS_APPROVAL_WAIT_HOURS` (8 hours by default, never longer than the person wait); a connect or an unknown-outcome
+verdict among them keeps the person wait. When it passes the sweeper expires the approvals (`run.approval_expired`)
+and the run resumes with its working time: a coding engine that already answered completes with that answer, settled
+as a normal end is, and a loop run reads the call as refused and takes another turn. The call was never made. A
+decision sent after the deadline is refused: `DEADLINE_EXCEEDED` before the sweeper's next pass, `INTERACTION_NOT_OPEN`
+after it.
 
 **Act.**
 

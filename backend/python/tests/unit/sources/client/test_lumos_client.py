@@ -343,6 +343,15 @@ class TestBuildFromToolset:
         assert wrapper.get_client().get_token() == "t-camel"
 
     @pytest.mark.asyncio
+    async def test_api_token_from_saved_auth_record(self, logger) -> None:
+        wrapper = await LumosClient.build_from_toolset(
+            {"authType": "API_TOKEN", "auth": {"apiToken": "t-saved"}, "credentials": {}},
+            logger,
+        )
+        assert isinstance(wrapper.get_client(), LumosRESTClientViaToken)
+        assert wrapper.get_client().get_token() == "t-saved"
+
+    @pytest.mark.asyncio
     async def test_api_token_missing_raises(self, logger):
         with pytest.raises(ValueError, match="API token required"):
             await LumosClient.build_from_toolset({"authType": "API_TOKEN"}, logger)

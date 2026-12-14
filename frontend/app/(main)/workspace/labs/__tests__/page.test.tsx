@@ -19,7 +19,7 @@ const FLAGS: AvailableFlag[] = [
   { key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: 'mcp', defaultEnabled: true },
   { key: 'ENABLE_ACTIONS', label: 'Enable Actions', description: 'actions', defaultEnabled: true },
   { key: 'ENABLE_PROJECTS', label: 'Enable Projects', description: 'projects', defaultEnabled: false },
-  { key: 'ENABLE_SKILLS', label: 'Enable Skills (Beta)', description: 'skills', defaultEnabled: true },
+  { key: 'ENABLE_SKILLS', label: 'Enable Skills', description: 'skills', defaultEnabled: true, beta: true },
   {
     key: 'ENABLE_VECTOR_STORE_REBUILD',
     label: 'Enable Vector Store Rebuild',
@@ -150,7 +150,7 @@ const REGULAR_LABELS = [
   'Enable MCP Servers',
   'Enable Actions',
   'Enable Projects',
-  'Enable Skills (Beta)',
+  'Enable Skills',
 ];
 
 beforeEach(() => {

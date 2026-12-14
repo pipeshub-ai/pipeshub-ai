@@ -19,6 +19,8 @@ from app.core.org_context import OrgContext, bind
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.record_access import InMemoryRecordAccess
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 ORG_A = "org-A"
 ORG_B = "org-B"
 RECORD_ID = "rec-1"

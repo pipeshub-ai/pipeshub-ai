@@ -108,7 +108,7 @@ async function boundedEnd(
 
 /**
  * Runs `write` (the byte writes and the save of the row) inside a writer window of `document`. Throws NotFoundError before any
- * byte when the row is gone, and the store's own 503 (busy, clock unavailable) before any byte.
+ * byte when the row is gone, and the store's own 503 (busy, clock unavailable) or 504 (store timeout) before any byte.
  */
 export async function withWriteWindow<T>(
   document: { _id: string; orgId: string },

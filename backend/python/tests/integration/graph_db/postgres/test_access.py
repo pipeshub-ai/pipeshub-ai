@@ -399,6 +399,34 @@ async def test_a_withdrawn_source_account_gives_the_linked_user_nothing(w: World
     assert await w.allowed("u", "viaAccount") == set()
 
 
+async def _linked_account_world(w: World, *, state: str, account_connector: str = APP) -> None:
+    """A user linked through authenticatedAs to a source account that holds a USER grant on a record group of ``APP``; the user reaches ``APP`` and ``other-app`` as apps."""
+    await w.nodes("users", {"_key": "lu", "userId": "uid-lu"})
+    await w.nodes("apps", {"_key": "other-app", "type": "CONNECTOR", "isActive": True})
+    for app in (APP, "other-app"):
+        await w.edge("userAppRelation", ("users", "lu"), ("apps", app))
+    await w.nodes("recordGroups", {"_key": "rgHere", "connectorId": APP}, {"_key": "rgElsewhere", "connectorId": "other-app"})
+    await w.nodes("sourceAccounts", {"_key": "acct", "connectorId": account_connector, "sourceUserId": "s1", "state": state,
+                                      "createdAtTimestamp": 1, "updatedAtTimestamp": 1})
+    await w.edge("authenticatedAs", ("users", "lu"), ("sourceAccounts", "acct"), connectorId=account_connector, via="authenticator")
+    await w.edge("permission", ("sourceAccounts", "acct"), ("recordGroups", "rgHere"), type="USER", role="READER")
+    await w.edge("permission", ("sourceAccounts", "acct"), ("recordGroups", "rgElsewhere"), type="USER", role="READER")
+
+
+async def test_the_entity_access_context_gives_a_user_the_record_groups_a_linked_source_account_holds_in_its_connector(w: World) -> None:
+    """A listed source account the user is linked to adds its grants, inside the link's connector only: a record group of another connector it holds stays out."""
+    await _linked_account_world(w, state="listed")
+    context = await w.p.get_entity_access_context("uid-lu", w.org)
+    assert {"rgHere", "rgElsewhere"} & set(context["record_group_ids"]) == {"rgHere"}
+
+
+async def test_the_entity_access_context_gives_a_user_nothing_through_a_withdrawn_source_account(w: World) -> None:
+    """A withdrawn account keeps its grants and its link, but links nobody."""
+    await _linked_account_world(w, state="withdrawn")
+    context = await w.p.get_entity_access_context("uid-lu", w.org)
+    assert {"rgHere", "rgElsewhere"} & set(context["record_group_ids"]) == set()
+
+
 async def test_only_principals_can_be_grantees_of_the_gate(w: World) -> None:
     """An edge out of a node of another collection that shares a grantee's id is not the grantee's."""
     await w.nodes("apps", {"_key": "gated2", "type": "CONNECTOR"})

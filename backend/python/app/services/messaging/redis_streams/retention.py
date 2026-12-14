@@ -2,7 +2,7 @@
 
 Producers do not cap a stream on write (``XADD MAXLEN`` ignores consumer
 progress and silently drops events nobody has read). Instead one replica,
-under a Redis leader lease, periodically runs ``XTRIM MINID ~ <safe id>``,
+under a Redis leader lease (or, while Redis is full and the lease cannot be created, without it), periodically runs ``XTRIM MINID ~ <safe id>``,
 where the safe id is the lowest point any consumer group still needs:
 
 * its oldest pending (delivered, un-acked) entry, or
@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Protocol
 from redis.exceptions import ResponseError
 
 from app.services.messaging.config import MessageBrokerType, Topic
+from app.services.redis.lease_outcome import LeaseOutcome
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -99,6 +100,9 @@ class ExternalStreamAges:
 class _Lease(Protocol):
     async def try_acquire(self) -> bool: ...
 
+    # Optional: ``async def acquire(self) -> LeaseOutcome``, for a lease that can say it is unavailable only
+    # because Redis is full (see ``trim_once``). Any other answer from it means "do not trim".
+
 
 def _text(value: object) -> str:
     return value.decode() if isinstance(value, bytes) else str(value)
@@ -142,7 +146,22 @@ class StreamRetention:
     def report_failure(self, error: Exception) -> None:
         self._warn("pass-failed", "Stream retention pass failed: %s: %s", type(error).__name__, error, level=logging.ERROR)
 
+    async def _outcome(self) -> LeaseOutcome:
+        acquire = getattr(self._lease, "acquire", None)
+        if acquire is None:
+            return LeaseOutcome.HELD if await self._lease.try_acquire() else LeaseOutcome.NOT_HELD
+        outcome = await acquire()
+        if outcome is LeaseOutcome.MEMORY_CAPPED:
+            self._warn(
+                "memory-capped",
+                "Redis is at its memory limit and the retention lease cannot be taken; "
+                "trimming streams without it until memory is freed",
+            )
+        return outcome
+
     async def _group_floors(self, stream: str, groups: list[dict]) -> dict[str, str]:
+        # Order matters: ``groups`` (last-delivered-id) was read before the pending summary read here. An entry
+        # delivered between the two reads is above the floor; reading pending first would put it below it.
         floors: dict[str, str] = {}
         for group in groups:
             name = _text(_field(group, "name"))
@@ -187,10 +206,15 @@ class StreamRetention:
             return 0
 
     async def trim_once(self, streams: "Iterable[str]", max_age_ms: "Mapping[str, int] | None" = None) -> dict[str, int]:
-        """One pass; returns entries trimmed per stream. A no-op unless this replica leads.
+        """One pass; returns entries trimmed per stream. A no-op unless this replica leads or Redis is full.
 
-        ``max_age_ms``: per stream, the longest an entry stays while no group reads the stream."""
-        if not await self._lease.try_acquire():
+        ``max_age_ms``: per stream, the longest an entry stays while no group reads the stream.
+
+        When Redis is full and never evicts, the lease cannot be created (``SET`` is refused) just when
+        trimming is needed most. Trimming is safe from any replica, so that case trims without the lease: the
+        trim point only moves forward, ``XTRIM`` removes only entries below it and is idempotent, and every
+        command the pass uses is still allowed at the cap. The lease is taken again once memory is freed."""
+        if await self._outcome() not in (LeaseOutcome.HELD, LeaseOutcome.MEMORY_CAPPED):
             return {}
         trimmed: dict[str, int] = {}
         for stream in streams:

@@ -778,6 +778,16 @@ REFUSED=(
   "neo4j starting heap with a lowercase exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3e9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3e9"
   "neo4j starting heap with a plus-signed exponent|neo4j.env.NEO4J_server_memory_heap_initial__size \"3E+9\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=3E+9"
   "neo4j starting heap above Long.MAX_VALUE bytes|neo4j.env.NEO4J_server_memory_heap_initial__size \"1E19\" is not a size Neo4j accepts|${LOCAL[*]} --set-string neo4j.resources.limits.memory=8Gi --set-string neo4j.env.NEO4J_server_memory_heap_initial__size=1E19"
+  "app budget that blocks every drain at one replica|would allow no voluntary disruption|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget refusal names the reuse-values fix|--set podDisruptionBudget.minAvailable=null|--set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.minAvailable=1"
+  "app budget at the autoscaling floor|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set podDisruptionBudget.minAvailable=2"
+  "app budget of zero unavailable|would allow no voluntary disruption|--set podDisruptionBudget.maxUnavailable=0"
+  "app budget of zero percent unavailable|would allow no voluntary disruption|--set-string podDisruptionBudget.maxUnavailable=0%"
+  "app budget percentage that rounds up to every pod|would allow no voluntary disruption|--set autoscaling.minReplicas=2 --set-string podDisruptionBudget.minAvailable=51%"
+  "app budget that is a string number|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=1"
+  "app budget over a hundred percent|is not an integer or N%|--set-string podDisruptionBudget.maxUnavailable=101%"
+  "parsing budget of zero unavailable|parsing.podDisruptionBudget.maxUnavailable=0 would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set parsing.podDisruptionBudget.maxUnavailable=0"
+  "parsing budget of zero percent unavailable|would allow no voluntary disruption|${LOCAL[*]} --set parsing.enabled=true --set-string parsing.podDisruptionBudget.maxUnavailable=0%"
 )
 for entry in "${REFUSED[@]}"; do
   IFS='|' read -r name message rest <<<"$entry"
@@ -846,6 +856,12 @@ check_notes() { # name, "has"|"lacks", text, args...
 DIND=(--set sandbox.dind.enabled=true)
 EVICT="requests differ from its limits"
 check_notes "dind defaults" lacks "$EVICT" "${DIND[@]}"
+# The one-replica note speaks of the replica minimum and of keeping a replica up under the budget.
+check_notes "single replica" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "single replica advice" has "leaves at least one of them up" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1
+check_notes "replica floor of one" has "can run as a single replica (its minimum is one)" "${DIND[@]}" --set autoscaling.enabled=true --set autoscaling.minReplicas=1
+check_notes "two replicas" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=2
+check_notes "budget off" lacks "single replica" "${DIND[@]}" --set autoscaling.enabled=false --set replicaCount=1 --set podDisruptionBudget.enabled=false
 check_notes "dind requests 2000m / limits 2" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=2000m
 check_notes "dind requests 4096Mi / limits 4Gi" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.memory=4096Mi
 check_notes "dind requests 1.5 / limits 1500m" lacks "$EVICT" "${DIND[@]}" --set-string sandbox.dind.resources.requests.cpu=1.5 --set-string sandbox.dind.resources.limits.cpu=1500m
