@@ -116,6 +116,14 @@ class AccessCheckUnavailable extends Error {
   }
 }
 
+/** The query service refused this request (a 4xx): about this reader or request, not the service's health. */
+class AccessCheckRefused extends Error {
+  constructor(status: number) {
+    super(`record access returned ${String(status)}`);
+    this.name = 'AccessCheckRefused';
+  }
+}
+
 const isTimeout = (error: unknown): boolean => {
   const name = (error as { name?: unknown } | null)?.name;
   return (
@@ -385,6 +393,8 @@ const askAccess = async (
     timeoutMs: left,
   }).execute();
   if (response.statusCode === 503) throw new AccessCheckUnavailable();
+  if (response.statusCode >= 400 && response.statusCode < 500)
+    throw new AccessCheckRefused(response.statusCode);
   if (response.statusCode !== 200) {
     throw new Error(`record access returned ${String(response.statusCode)}`);
   }
@@ -685,7 +695,9 @@ const askReadable = async (
       ? timeoutOutcome(leftAtSend, Date.now() - deadline)
       : error instanceof AccessCheckUnavailable
         ? 'unavailable'
-        : 'failed';
+        : error instanceof AccessCheckRefused
+          ? 'refused'
+          : 'failed';
     if (display) {
       logger.info('Viewer provenance read skipped', { outcome });
       return giveUp();

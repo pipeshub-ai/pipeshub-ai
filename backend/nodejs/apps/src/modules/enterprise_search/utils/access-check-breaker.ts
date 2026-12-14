@@ -21,9 +21,11 @@
 
 /**
  * How a check that went out ended. `busy`: it timed out for this process's own reasons. `unavailable`: the service
- * answered that it could not check, which counts like a timeout.
+ * answered that it could not check, which counts like a timeout. `refused`: the service refused this one request
+ * (a 4xx, such as a reader whose account is off), which says nothing of its health.
  */
-export type CheckOutcome = 'ok' | 'failed' | 'timeout' | 'unavailable' | 'busy';
+export type CheckOutcome =
+  'ok' | 'failed' | 'timeout' | 'unavailable' | 'refused' | 'busy';
 
 /** What a request needs left of its read's deadline as it goes out, for its timeout to count. */
 export const MIN_LEFT_AT_SEND_MS = 250;
@@ -96,7 +98,7 @@ export class CircuitBreaker {
     ticket: CheckTicket,
     outcome: CheckOutcome,
   ): 'opened' | 'closed' | undefined {
-    if (outcome === 'busy') {
+    if (outcome === 'busy' || outcome === 'refused') {
       // It says nothing of the service: nothing is counted, and an open breaker probes again.
       if (ticket.probe && ticket.generation === this.generation)
         this.probing = false;

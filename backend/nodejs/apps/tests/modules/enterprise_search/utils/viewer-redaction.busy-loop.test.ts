@@ -160,10 +160,11 @@ describe('the access check breaker, a slow service and a busy process', () => {
     expect(execute.callCount, 'an open breaker asks nothing').to.equal(asked)
   })
 
-  it("stays shut after five refusals of one reader (403): a reader's own state never closes the organization's checks", async () => {
+  it("stays shut after 25 refusals of one reader (403) in a row: a reader's own state never closes the organization's checks", async () => {
     sinon.stub(AIServiceCommand.prototype, 'execute').resolves({ statusCode: 403, data: {}, msg: '' } as any)
     const config = { aiBackend: 'http://127.0.0.1:1', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as any
-    for (let i = 0; i < 5; i++) {
+    // More than the 20 checks the failure ratio needs, all inside its 10 s window.
+    for (let i = 0; i < 25; i++) {
       expect((await readableRecordIds(config, VIEWER, [`f${i}`], [], undefined, DEADLINE_MS)).failed).to.equal(true)
     }
     expect(accessCheckBreakers.for(VIEWER.orgId).isClosed()).to.equal(true)
