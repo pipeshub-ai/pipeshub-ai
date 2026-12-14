@@ -162,3 +162,30 @@ async def test_the_fallback_after_docling_is_unavailable_is_asked_for_with_its_p
     finally:
         pm.unbind_fallback_memory(token)
     assert asked == [fallback_pdf_bytes(42_000)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_a_declined_fallback_logs_one_static_event_without_the_file_name(
+    unavailable: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from app.services.docling.client import DoclingUnavailableError
+    from tests.support.log_capture import log_record_fields
+
+    caplog.set_level(logging.WARNING, logger="app.services.parsing.providers.smart_pdf_parser")
+    pod = _Pod(2560, 1156)
+    error = DoclingUnavailableError("down") if unavailable else _parse_error()
+    parser = SmartPDFParser(_Docling(pod, error), _Ocr(), large_pdf_parser=_Layout())
+    _, held, token = await _bound_guard(pod)
+    try:
+        assert await parser._parse_text(b"x" * 42_000, "secret-name.pdf", None, 30) == "TEXT-LAYER"
+    finally:
+        pm.unbind_fallback_memory(token)
+        held.release()
+    lines = [r for r in caplog.records if r.getMessage() == "parse.fallback_declined"]
+    assert len(lines) == 1 and lines[0].levelno == logging.WARNING
+    assert log_record_fields(lines[0])["after"] == ("docling_unavailable" if unavailable else "docling_failed")
+    declined = [r for r in caplog.records if "headroom" in r.getMessage() or "fallback_declined" in r.getMessage()]
+    assert all("secret-name" not in r.getMessage() for r in declined)

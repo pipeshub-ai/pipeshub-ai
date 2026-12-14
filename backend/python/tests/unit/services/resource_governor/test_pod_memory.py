@@ -1120,6 +1120,44 @@ async def test_a_reclaim_that_does_not_finish_does_not_hold_admission(monkeypatc
         assert view.reads == 1  # nothing was confirmed given back: no second read
 
 
+class _StalledReclaim(FakeReclaimer):
+    """A reclaim still inside the pool's shutdown on another thread: it does not return in the guard's bound."""
+
+    async def reclaim(self) -> None:
+        self.calls += 1
+        await asyncio.sleep(3600)
+
+
+@pytest.mark.asyncio
+async def test_a_fallback_alone_whose_reclaim_did_not_finish_waits_and_is_not_declined(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.resource_governor.pod_memory import FallbackDeclined
+
+    monkeypatch.setattr(pod_memory, "RECLAIM_TIMEOUT_SECONDS", 0.05)
+    view = FakeView(2560 * MIB, 1156 * MIB)
+    reclaimer = _StalledReclaim()
+    pod = PodMemoryGuard(view, TableFootprint(), reclaimer, FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    ticket = await pod.admit("pdf", 42_000, 30)
+    assert isinstance(ticket, Ticket)
+    view.used = 1700 * MIB  # an idle pool worker the stalled reclaim is still shutting down
+    before = ticket.nbytes
+    refused = await asyncio.wait_for(pod.extend(ticket, 940 * MIB), timeout=5)
+    assert reclaimer.calls == 1
+    # Nothing was confirmed given back: the heavier parser must not start beside the worker (429, not "waiting frees nothing").
+    assert isinstance(refused, Full) and not isinstance(refused, FallbackDeclined)
+    assert ticket.nbytes == before and pod.refused["fallback_declined"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_pod_alone_whose_reclaim_did_not_finish_does_not_admit_unpriced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pod_memory, "RECLAIM_TIMEOUT_SECONDS", 0.05)
+    reclaimer = _StalledReclaim()
+    pod = PodMemoryGuard(FakeView(2560 * MIB, 2300 * MIB), TableFootprint(), reclaimer, FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    decision = await asyncio.wait_for(pod.admit("xlsx", 32 * MIB, None), timeout=5)
+    assert reclaimer.calls == 1
+    assert isinstance(decision, Full) and pod.admitted_alone["unpriced"] == 0
+    assert pod.stats()["in_flight_bytes"] == 0
+
+
 @pytest.mark.asyncio
 async def test_with_no_headroom_configured_the_terminal_answer_uses_the_same_idle_headroom_as_admission() -> None:
     clock = Clock()

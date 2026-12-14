@@ -22,7 +22,7 @@ import logging
 import threading
 import time
 from collections.abc import Mapping
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import JSONResponse
@@ -80,6 +80,10 @@ from app.services.parsing.load import (
     parsing_max_concurrent,
     stuck_conversions,
 )
+from app.services.parsing.providers.smart_pdf_parser import (
+    bind_pdf_look,
+    unbind_pdf_look,
+)
 from app.services.parsing.registry import ParserRegistry
 from app.services.parsing.text_fallback import (
     TEXT_FALLBACK_FORMATS,
@@ -125,7 +129,6 @@ from app.services.resource_governor.policy import INDEX_LIGHT_WORKING_SET_GB
 from app.utils.error_class import already_logged, classify_error, level_for, log_failure
 from app.utils.llm import LLMUnavailableError
 from app.utils.logging_fields import log_event
-from app.utils.pdf_utils import get_pdf_page_count
 from app.utils.request_context import current_display_id
 from app.utils.semaphore_logger import SemaphoreLogger
 from app.utils.table_row_memory import (
@@ -136,6 +139,9 @@ from app.utils.table_row_memory import (
     offer_previous_rows,
 )
 from app.utils.user_errors import SCANNED_DOCUMENT_NEEDS_OCR
+
+if TYPE_CHECKING:
+    from contextvars import Token
 
 logger = logging.getLogger(__name__)
 
@@ -329,26 +335,33 @@ def _get_registry(request: Request) -> ParserRegistry:
 # ---------------------------------------------------------------------------
 
 
-async def _pdf_page_count(fmt: str | None, content: bytes, guard: PodMemoryGuard) -> int | None:
-    """The page count the footprint of a PDF depends on (``None`` when it cannot be read, priced as Docling's route)."""
-    if guard.mode is not Mode.ENFORCE or fmt != "pdf":
-        return None  # observe only reads memory: no page count, nothing base does not do
-    try:
-        return await asyncio.to_thread(get_pdf_page_count, content)
-    except Exception:  # an unreadable or encrypted file is priced as a short PDF
-        return None
+async def _pdf_pricing(
+    registry: ParserRegistry, mime_type: str, extension: str, provider: ParserProvider, fmt: str | None, content: bytes,
+    guard: PodMemoryGuard,
+) -> tuple[int | None, str | None, Token | None]:
+    """The page count and route the guard prices a PDF by, and the token that carries them to the parse.
 
-
-def _pdf_route(registry: ParserRegistry, mime_type: str, extension: str, provider: ParserProvider, size_bytes: int,
-               pages: int | None) -> str | None:
-    """The route the resolved PDF parser takes for this file (``SmartPDFParser.pdf_route``): the guard prices that one,
-    not the default provider's. ``None`` when the parser does not say (the footprint's default route applies)."""
+    The resolved parser looks at the file once (``SmartPDFParser.look``: pdfplumber's count); the look is bound for the
+    parse, which routes on that same count, so the guard prices the parser that runs. The parse would take the look
+    anyway: observe mode does nothing base does not. ``(None, None, None)`` when the guard is off, the file is not a PDF,
+    or the parser does not say (the footprint's default route applies); a look that raises (a password) is left to the
+    parse, which answers it.
+    """
+    if guard.mode is Mode.OFF or fmt != "pdf":
+        return None, None, None
     try:
-        route_of = getattr(registry.resolve(mime_type, extension, provider), "pdf_route", None)
+        parser = registry.resolve(mime_type, extension, provider)
     except ParseError:
-        return None  # the parse answers the missing parser itself
-    route = route_of(size_bytes, pages) if callable(route_of) else None
-    return route if isinstance(route, str) else None
+        return None, None, None  # the parse answers the missing parser itself
+    look_at, route_of = getattr(parser, "look", None), getattr(parser, "pdf_route", None)
+    if not callable(look_at) or not callable(route_of):
+        return None, None, None
+    try:
+        look = await look_at(content)
+    except Exception:  # a password: the parse looks again and answers it
+        return None, None, None
+    route = route_of(len(content), look.page_count)
+    return look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look)
 
 
 def _count_pool_rejection(pool: str, reason: str) -> None:
@@ -620,14 +633,15 @@ async def _parse_file(
     fallback_token = None
     unguarded_parse: UnguardedParse | None = None
     worker_priced_token = None
+    look_token = None
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
         if guard is not None:
-            pages = await _pdf_page_count(fmt, content, guard)
+            pages, pdf_route, look_token = await _pdf_pricing(
+                registry, mime_type, extension, provider_enum, fmt, content, guard,
+            )
             admission = await guard.admit(
-                fmt, len(content), pages, request_key=(request_key or "")[:128] or None,
-                pdf_route=_pdf_route(registry, mime_type, extension, provider_enum, len(content), pages)
-                if fmt == "pdf" and guard.mode is Mode.ENFORCE else None,
+                fmt, len(content), pages, request_key=(request_key or "")[:128] or None, pdf_route=pdf_route,
             )
             if isinstance(admission, Ticket):
                 memory_ticket = admission
@@ -935,6 +949,9 @@ async def _parse_file(
             )
     finally:
         reset_permit_covers(covers)
+
+        if look_token is not None:
+            unbind_pdf_look(look_token)
 
         def release_admission() -> None:
             if fallback_token is not None:

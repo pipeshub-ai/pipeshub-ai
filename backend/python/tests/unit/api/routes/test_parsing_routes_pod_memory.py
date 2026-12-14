@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.api.routes import parsing as parsing_route
 from app.services.parsing.interface import ParseError, ParseErrorCode
+from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
 from app.services.parsing.registry import ParserRegistry
 from app.services.resource_governor import ParseTier, gate_pool
 from app.services.resource_governor.pod_memory import Mode, PodMemoryGuard
@@ -159,20 +160,6 @@ def test_a_fallback_the_pod_cannot_hold_is_a_429_and_frees_the_ticket() -> None:
     assert FullRefusal is not None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("mode", "counts"), [("observe", False), ("off", False), ("enforce", True)])
-async def test_only_an_enforcing_guard_counts_a_pdfs_pages(mode: str, counts: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.api.routes import parsing as route
-    from app.services.resource_governor.pod_memory import Mode
-
-    calls: list[int] = []
-    monkeypatch.setattr(route, "get_pdf_page_count", lambda content: calls.append(1) or 7)
-    guard = MagicMock()
-    guard.mode = Mode(mode)
-    pages = await route._pdf_page_count("pdf", b"%PDF-", guard)
-    assert bool(calls) is counts and (pages == 7) is counts
-
-
 def test_the_request_key_reaches_the_guard_and_is_bounded() -> None:
     app, guard, _, _ = _app(4096, 1200)
     seen: list[object] = []
@@ -237,6 +224,76 @@ def test_a_markdown_parse_the_pod_has_no_memory_for_is_a_429_not_plain_text() ->
     assert guard.stats()["unguarded_in_flight"] == 0
 
 
+class _Recorded:
+    """A PDF parser leg that records that it ran."""
+
+    def __init__(self, name: str, ran: list[str]) -> None:
+        self.name, self.ran = name, ran
+
+    async def parse(self, content: bytes, record_name: str, config: object) -> object:
+        self.ran.append(self.name)
+        return _ok_result()
+
+
+def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool,
+                   plumber_pages: int | None, pdfium_pages: object) -> tuple[object, list, list, list]:
+    """The real route and a real SmartPDFParser. pdfplumber's look returns *plumber_pages*; pdfium (a second counter, if
+    the route still used one) returns or raises *pdfium_pages*. Returns the app, what the guard was asked, what ran, and
+    how many looks were taken."""
+    from app.services.parsing.providers import smart_pdf_parser as spp
+    from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
+
+    looks: list[int] = []
+    monkeypatch.setattr(spp, "_detect_needs_ocr", lambda content: looks.append(1) or (False, plumber_pages))
+
+    def pdfium(content: bytes) -> int:
+        if isinstance(pdfium_pages, Exception):
+            raise pdfium_pages
+        return pdfium_pages  # type: ignore[return-value]
+
+    monkeypatch.setattr(parsing_route, "get_pdf_page_count", pdfium, raising=False)
+    ran: list[str] = []
+    docling, pool, ocr = _Recorded("docling", ran), _Recorded("pool", ran), _Recorded("ocr", ran)
+    if provider == "docling":
+        parser = SmartPDFParser(docling, ocr)
+    elif pdfplumber:
+        parser = SmartPDFParser(pool, ocr, primary_route=PDF_ROUTE_POOL)
+    else:
+        parser = SmartPDFParser(docling, ocr, large_pdf_parser=pool)
+    registry = MagicMock(spec=ParserRegistry)
+    registry.resolve = MagicMock(return_value=parser)
+    app = _build_app(registry)
+    guard = PodMemoryGuard(FakeView(8192 * MIB, 1200 * MIB), FixedFootprint({"pdf": PDF_FOOTPRINT}), FakeReclaimer(),
+                           FakeDocling(), mode=mode)
+    asked: list[tuple[object, object]] = []
+    original = guard.admit
+
+    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None) -> object:
+        asked.append((pages, pdf_route))
+        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route)
+
+    guard.admit = spy  # type: ignore[method-assign]
+    app.state.pod_memory = guard
+    return app, asked, ran, looks
+
+
+@pytest.mark.parametrize(
+    ("plumber_pages", "pdfium_pages", "route"),
+    [
+        (None, 49, "docling"),  # pdfplumber cannot open it, pdfium counts 49: the parser sends an unknown count to Docling
+        (49, RuntimeError("pdfium cannot read it"), "pool"),  # pdfplumber counts 49: the parser hands it to PdfPlumber
+    ],
+)
+def test_the_guard_prices_the_parser_that_runs_from_the_one_page_count_the_parse_uses(
+    monkeypatch: pytest.MonkeyPatch, plumber_pages: int | None, pdfium_pages: object, route: str,
+) -> None:
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, plumber_pages, pdfium_pages)
+    with TestClient(app) as client:
+        assert _post(client).status_code == 200
+    assert asked == [(plumber_pages, route)] and ran == [route]
+    assert looks == [1]  # one look, taken before admission and carried to the parse: no second count
+
+
 @pytest.mark.parametrize(
     ("provider", "pdfplumber", "pages", "route"),
     [
@@ -246,18 +303,35 @@ def test_a_markdown_parse_the_pod_has_no_memory_for_is_a_429_not_plain_text() ->
         ("default", True, 10, "pool"),  # ENABLE_PDFPLUMBER_PROCESSOR: every text PDF goes to PdfPlumber
     ],
 )
-def test_the_guard_prices_the_pdf_route_the_resolved_parser_takes(provider: str, pdfplumber: bool, pages: int, route: str) -> None:
-    from app.services.parsing.interface import ParserProvider
-    from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
-    from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
+@pytest.mark.parametrize("mode", [Mode.ENFORCE, Mode.OBSERVE])
+def test_the_guard_prices_the_pdf_route_the_resolved_parser_takes_in_either_mode(
+    monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool, pages: int, route: str,
+) -> None:
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, mode, provider, pdfplumber, pages, pages)
+    with TestClient(app) as client:
+        assert _post(client).status_code == 200
+    assert asked == [(pages, route)] and ran == [route] and looks == [1]
 
-    docling, plumber, ocr = MagicMock(), MagicMock(), MagicMock()
-    if provider == "docling":
-        parser = SmartPDFParser(docling, ocr)
-    elif pdfplumber:
-        parser = SmartPDFParser(plumber, ocr, primary_route=PDF_ROUTE_POOL)
-    else:
-        parser = SmartPDFParser(docling, ocr, large_pdf_parser=plumber)
-    registry = MagicMock(spec=ParserRegistry)
-    registry.resolve = MagicMock(return_value=parser)
-    assert parsing_route._pdf_route(registry, "application/pdf", "pdf", ParserProvider(provider), 157_000, pages) == route
+
+def test_an_off_guard_takes_no_look_before_the_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.OFF, "default", False, 49, 49)
+    with TestClient(app) as client:
+        assert _post(client).status_code == 200
+    assert asked == [(None, None)] and ran == ["pool"] and looks == [1]  # the parse's own look, as before the guard
+
+
+def test_a_pdf_that_needs_a_password_is_answered_by_the_parse(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.exceptions.indexing_exceptions import PasswordProtectedError
+
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10)
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    def locked(content: bytes) -> tuple[bool, int | None]:
+        looks.append(1)
+        raise PasswordProtectedError("needs a password")
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", locked)
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 422 and r.json()["error"]["code"] == ParseErrorCode.PASSWORD_REQUIRED.value
+    assert ran == [] and asked == [(None, None)] and looks == [1, 1]  # the route's look failed; the parse's answers it

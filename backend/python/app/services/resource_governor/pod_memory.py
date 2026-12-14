@@ -483,6 +483,7 @@ class PodMemoryGuard:
         self._busy_docling = dview.busy
         model_term = 0 if loaded else DOCLING_MODEL_BYTES
         occupied = 0
+        reclaimed = False  # a reclaim returned: what the pod only kept warm was given back before the last reading
         for attempt in (0, 1):
             limit, used = reading.limit_bytes, reading.used_bytes
             headroom = self._headroom(limit)
@@ -507,6 +508,7 @@ class PodMemoryGuard:
             if attempt == 0:
                 if not await self._reclaim():
                     break
+                reclaimed = True
                 with self._lock:
                     read_generation = self._generation
                 again = await self._read()
@@ -527,9 +529,10 @@ class PodMemoryGuard:
             self._log_error("parse.refused_memory", reason="never_fits", limit_bytes=limit, min_limit_bytes=need)
             self._waiting_done(key, force=True)  # a final answer: the request is not coming back for its place
             return NeverFits(footprint, limit, need)
-        if quiet and loaded:
+        if quiet and loaded and reclaimed:
             # The pod runs nothing, gave back what it could, and a freshly started pod of this size would hold the file:
-            # waiting frees nothing more. A price that is only an extrapolation is not a reason to refuse a pod that is
+            # waiting frees nothing more. A reclaim that did not finish may still be freeing an idle worker on another
+            # thread: that is a wait that helps, so the answer is Full until a reclaim returns. A price that is only an extrapolation is not a reason to refuse a pod that is
             # alone; a measured one is given five minutes of refusals first (idle workers expire, Docling may restart).
             now = self._clock()
             if measured:
@@ -611,6 +614,7 @@ class PodMemoryGuard:
             if reading is None:
                 return None
             docling_busy = (await self._docling_view()).busy  # read now: the conversion this ticket paid for has just ended
+            reclaimed = False
             for attempt in (0, 1):
                 headroom = self._headroom(reading.limit_bytes)
                 with self._lock:
@@ -633,11 +637,12 @@ class PodMemoryGuard:
                 if attempt == 0:
                     if not await self._reclaim():
                         break
+                    reclaimed = True
                     again = await self._read()
                     if again is None:
                         return None
                     reading = again
-            if alone:
+            if alone and reclaimed:  # a reclaim still running may free the room: Full (wait), not "waiting frees nothing"
                 # The parse runs anyway (waiting frees nothing), so the ledger carries it: a second parse is refused beside it.
                 with self._lock:
                     if ticket._released:

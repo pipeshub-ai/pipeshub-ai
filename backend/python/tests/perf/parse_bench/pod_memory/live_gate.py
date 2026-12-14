@@ -81,6 +81,8 @@ def post_one(client: httpx.Client, url: str, path: Path, token: str | None, max_
             if clock() - start + wait > max_wait:  # the next try would start after the budget
                 return {"file": path.name, "kind": ext, "status": 429, "tries": tries, "seconds": clock() - start, "reasons": reasons}
             sleep(wait)
+            if clock() - start > max_wait:  # the sleep ended after the budget: no retry starts outside it
+                return {"file": path.name, "kind": ext, "status": 429, "tries": tries, "seconds": clock() - start, "reasons": reasons}
             continue
         return {
             "file": path.name, "kind": ext, "status": status, "code": error.get("code"), "tries": tries,

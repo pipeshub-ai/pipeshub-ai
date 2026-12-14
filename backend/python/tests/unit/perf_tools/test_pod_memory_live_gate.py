@@ -58,6 +58,18 @@ def test_a_429_that_outlasts_the_wait_is_reported_as_429(tmp_path: Path) -> None
     assert result["status"] == 429
 
 
+def test_a_sleep_that_ends_after_the_budget_starts_no_retry(tmp_path: Path) -> None:
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"%PDF")
+    now = [0.0]
+
+    def late_sleep(seconds: float) -> None:
+        now[0] += seconds + 8  # Retry-After 3 fits a 10 s budget, but the thread resumes at 11 s
+
+    result = gate.post_one(_client([_full(), _ok()]), "http://x", f, None, 10, sleep=late_sleep, clock=lambda: now[0])
+    assert result["status"] == 429 and result["tries"] == 1
+
+
 def test_a_dropped_connection_is_a_failure_whatever_the_profile() -> None:
     results = [{"file": "a.pdf", "status": None, "error": "ConnectError"}]
     for profile in gate.PROFILES[:-1]:
