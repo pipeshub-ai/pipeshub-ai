@@ -213,17 +213,14 @@ export function documentCsp(
 
 /**
  * The API reference page: a fixed HTML string of our own, with inline scripts and
- * handlers, Google Fonts, and a "try it" console that may call any instance.
+ * handlers, the dashboard's self-hosted fonts, and a "try it" console that may call any instance.
  */
 export function apiDocsCsp(policy: SecurityHeaderPolicy, path: string): string {
   return serialize([
     ['default-src', ["'self'"]],
     ['script-src', ["'self'", "'unsafe-inline'"]],
-    [
-      'style-src',
-      ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
-    ],
-    ['font-src', ["'self'", 'data:', 'https://fonts.gstatic.com']],
+    ['style-src', ["'self'", "'unsafe-inline'"]],
+    ['font-src', ["'self'", 'data:']],
     ['img-src', ["'self'", 'data:']],
     ['connect-src', ["'self'", 'https:', 'http:']],
     ['object-src', ["'none'"]],

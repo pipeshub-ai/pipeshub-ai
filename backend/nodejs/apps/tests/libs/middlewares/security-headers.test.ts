@@ -189,6 +189,21 @@ describe('security headers (SEC-D-07, ADR-WEB-01)', () => {
     expect(connect).to.not.include('https:')
   })
 
+  // Fonts and stylesheets ship with the build, so a server that cannot reach the internet draws the same page.
+  it('allows no external font or stylesheet host on the app or the API docs page', async () => {
+    const policy = securityHeaderPolicy({ PIPESHUB_HARDENED: 'true' }, NONE)
+    const app = documentCsp(policy, '/chat/', [])
+    expect(directive(app, 'font-src')).to.deep.equal(["'self'", 'data:'])
+    // Google's sign-in button brings its own stylesheet; it is fetched only where Google sign-in is configured.
+    expect(directive(app, 'style-src')).to.deep.equal(["'self'", "'unsafe-inline'", 'https://accounts.google.com'])
+    await serve({}, async (base) => {
+      const docs = (await fetch(base + '/api/v1/docs/')).headers.get('content-security-policy')
+      expect(directive(docs, 'font-src')).to.deep.equal(["'self'", 'data:'])
+      expect(directive(docs, 'style-src')).to.deep.equal(["'self'", "'unsafe-inline'"])
+      for (const csp of [app, docs]) expect(csp).to.not.match(/fonts\.googleapis|fonts\.gstatic|jsdelivr|unpkg|cdnjs/)
+    })
+  })
+
   it("holds an edition's decision pages to the same rule (EditionBoot.unframeablePaths)", () => {
     const policy = securityHeaderPolicy({ PIPESHUB_HARDENED: 'true', CSP_FRAME_ANCESTORS: 'https://intranet.example.com' }, NONE, undefined, ['/Decide'])
     expect(directive(documentCsp(policy, '/decide/', []), 'frame-ancestors')).to.deep.equal(["'none'"])

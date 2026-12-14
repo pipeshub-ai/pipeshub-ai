@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { existsSync } from 'fs';
+import path from 'path';
 import vm from 'vm';
 import { createApiDocsRouter } from '../../../src/modules/api-docs/docs.routes';
 
@@ -178,5 +180,52 @@ describe('API docs spec download', () => {
 
   it('answers 404 when no spec is loaded', () => {
     expect(download(null).statusCode).to.equal(404);
+  });
+});
+
+// A server without internet access must draw the same page: nothing the browser fetches may live on another host.
+describe('API docs page assets', () => {
+  const frontendPublic = path.resolve(__dirname, '../../../../../../frontend/public');
+  let html = '';
+
+  before(() => {
+    const router = createApiDocsRouter({ get: () => ({}) } as any);
+    const layer = (router as any).stack.find((l: any) => l.route?.path === '*');
+    layer.route.stack[0].handle({}, { send: (body: string) => { html = body; } });
+  });
+
+  // Absolute URLs that are never requested: the SVG namespace inside a data: URI, and sample values the page prints.
+  const NEVER_FETCHED = new Set([
+    'http://www.w3.org/2000/svg',
+    'https://example.com',
+    'https://your-pipeshub-host',
+  ]);
+
+  it('names no absolute URL other than ones the browser never requests', () => {
+    const urls = [...html.matchAll(/https?:\/\/[^\s"'`)<>\\]+/g)].map((m) => m[0]);
+    expect(urls).to.not.be.empty;
+    expect(urls.filter((u) => !NEVER_FETCHED.has(u))).to.deep.equal([]);
+  });
+
+  it('loads no stylesheet, script, font or image from another origin', () => {
+    const fetched = [
+      ...html.matchAll(/<(?:link|script|img|iframe|source)\b[^>]*\b(?:href|src)\s*=\s*["']?([^"'\s>]+)/gi),
+      ...html.matchAll(/url\(\s*["']?([^"')]+)/gi),
+      ...html.matchAll(/@import\s+["']([^"']+)/gi),
+    ].map((m) => m[1]);
+    expect(fetched.filter((u) => /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(u))).to.deep.equal([]);
+  });
+
+  it('points every font it declares at a file the dashboard build ships', () => {
+    const fonts = [...html.matchAll(/url\('(\/fonts\/[^']+)'\)/g)].map((m) => m[1]);
+    expect(fonts).to.include.members([
+      '/fonts/manrope/manrope-latin-wght-normal.woff2',
+      '/fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2',
+      '/fonts/material-symbols/material-symbols-outlined.woff2',
+    ]);
+    for (const font of fonts) {
+      expect(existsSync(path.join(frontendPublic, font)), font).to.equal(true);
+      expect(existsSync(path.join(frontendPublic, path.dirname(font), 'LICENSE')), font).to.equal(true);
+    }
   });
 });
