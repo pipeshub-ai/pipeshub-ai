@@ -449,8 +449,10 @@ class TestAnAddressGivenToANewAccount:
         c = _connector()
         calls = MagicMock()
         calls.attach_mock(AsyncMock(return_value=3), "remove")
+        calls.attach_mock(AsyncMock(return_value=1), "withdraw")
         calls.attach_mock(AsyncMock(), "link")
         c.data_entities_processor.remove_user_node_access_to_connector = calls.remove
+        c.data_entities_processor.withdraw_user_from_connector = calls.withdraw
         c.data_entities_processor.on_new_app_users = calls.link
         c._stored_app_users = stored
         c._listed_user_keys = c._seen_user_keys = {u.source_user_id for u in listed}
@@ -589,6 +591,7 @@ class TestAnAddressGivenToANewAccount:
         calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B", "N"]), "generation": 5, "base": 0})
         assert c._newly_listed_user_keys == {"B", "N"}
         calls.remove.assert_awaited_once_with("c", "node-x")
+        calls.withdraw.assert_awaited_once_with("c", "node-y")  # B's old address, listed with no account, holds nothing
 
     async def test_a_failed_strip_leaves_the_new_holder_queued(self) -> None:
         a, b_before, b_now = _linked("A", "x@x.com", "node-x"), _linked("B", "y@x.com", "node-y"), _linked("B", "x@x.com")
@@ -631,7 +634,7 @@ class TestAnAddressGivenToANewAccount:
 
         await c._link_users_and_groups()
 
-        assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "link"]
+        assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "withdraw", "link"]
         calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
 
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
@@ -766,7 +769,9 @@ class TestAnAccountWhoseAddressChanged:
         ([("X", "a@x.com")], [("Y", "y@x.com")]),
         # the old address with two stored links
         ([("X", "a@x.com"), ("Z", "a@x.com")], [("X", "b@x.com"), ("Z", "z@x.com")]),
-    ], ids=["old_address_listed_with_another", "account_not_listed", "old_address_two_links"])
+        # the account linked at two addresses, listed at one of them (with emails hidden, the one filled in from a link)
+        ([("X", "a@x.com"), ("X", "c@x.com")], [("X", "c@x.com")]),
+    ], ids=["old_address_listed_with_another", "account_not_listed", "old_address_two_links", "linked_twice"])
     async def test_shapes_left_as_they_were(self, stored: list, listed: list) -> None:
         stored_users = [_linked(k, e, f"node-{k}-{e}") for k, e in stored]
         listed_users = [_linked(k, e) for k, e in listed]

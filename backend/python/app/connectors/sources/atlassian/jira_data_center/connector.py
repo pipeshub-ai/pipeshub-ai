@@ -5,7 +5,7 @@ import asyncio
 import base64
 import json
 import re
-from collections import ChainMap, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import AsyncGenerator
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
@@ -2422,17 +2422,20 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         replaced = [old for old, _new in changes]
         # An account keeps its key when its email changes (https://developer.atlassian.com/server/jira/platform/renamable-users-in-jira-6-0/,
         # https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html): on a complete
-        # read, an address no account is listed with whose one link names an account listed once, at another address,
-        # holds nothing. Its grants and its link go, by node: a stale link would still resolve the account to it.
-        # Guests count as any stored user (the stored view includes them).
+        # read, an address no account is listed with whose one link names an account stored at no other address and
+        # listed once, at another address, holds nothing. Its grants and its link go, by node: a stale link would
+        # still resolve the account to it. Guests count as any stored user (the stored view includes them).
         moved: list[Any] = []
-        if self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut:
-            addresses: dict[str, int] = defaultdict(int)
-            for user in jira_users:
-                if user.email and user.source_user_id:
-                    addresses[user.source_user_id] += 1
-            moved = [held[0] for email, held in stored.items()
-                     if email not in listed and len(held) == 1 and addresses.get(held[0].source_user_id) == 1]
+        if complete:
+            # Stored at one address only: with emails hidden (REST then omits ``emailAddress``) an account is listed at
+            # the address ``_fetch_users`` fills in from one of its links, which says nothing about its other links.
+            stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
+            listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
+            moved = [
+                held[0] for email, held in stored.items()
+                if email not in listed and len(held) == 1
+                and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
+            ]
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
         linked = {link.source_user_id for link in links}
