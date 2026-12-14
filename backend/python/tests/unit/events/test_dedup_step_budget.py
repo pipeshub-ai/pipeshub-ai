@@ -381,7 +381,7 @@ async def test_an_attach_committed_before_the_deadline_but_answered_after_it_sta
 
     ep, gp, doc, settled = _duplicate_world(monkeypatch)
 
-    async def commits_then_answers_late(real, doc: dict, fields: dict, **kwargs: object) -> bool:  # noqa: ANN001
+    async def commits_then_answers_late(real, doc: dict, fields: dict, **kwargs: object) -> bool:
         await asyncio.sleep(0.2)
         gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.COMPLETED.value}
         await asyncio.sleep(1.0)  # the deadline fires while the answer is on its way
@@ -402,7 +402,7 @@ async def test_an_attach_that_never_committed_is_still_cut_and_restored(monkeypa
 
     ep, gp, doc, settled = _duplicate_world(monkeypatch)
 
-    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:
         gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.IN_PROGRESS.value}
         await asyncio.sleep(3600)
         return True  # pragma: no cover
@@ -424,7 +424,7 @@ async def test_a_restore_that_never_answers_is_bounded_after_the_deadline(monkey
     monkeypatch.setattr(events, "ATTACH_RESTORE_BUDGET_SECONDS", 0.5)
     hung = asyncio.Event()
 
-    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:
         async def graph_never_answers(*_a: object, **_k: object) -> dict:
             hung.set()
             await asyncio.sleep(3600)
@@ -451,7 +451,7 @@ async def test_a_shutdown_cancel_after_the_commit_still_propagates(monkeypatch: 
     monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "60")
     committed = asyncio.Event()
 
-    async def commits_then_waits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+    async def commits_then_waits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:
         gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.COMPLETED.value}
         committed.set()
         await asyncio.sleep(3600)
