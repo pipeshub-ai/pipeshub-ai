@@ -29,6 +29,7 @@ from harness_core.testing.model_gateway import (
     reply_events,
 )
 from harness_core.testing.telemetry import recording
+from tests.support.settle import settle
 
 CHAT = {"model": ENGINE_MODEL_ID, "messages": [{"role": "user", "content": "ping"}]}
 
@@ -168,7 +169,7 @@ async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation
     _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
     try:
         # Cutoff, cancel, a short grace for the cleanup, then abandoned: the stop goes on to the hook.
-        await asyncio.wait_for(rig.gateway.recorded(timeout_s=0.05), 1)
+        await settle(rig.gateway.recorded(timeout_s=0.05))
     finally:
         released.set()
         await asyncio.wait_for(rig.gateway.reconciled(), 2)
