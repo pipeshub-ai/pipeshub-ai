@@ -916,3 +916,19 @@ class TestCodeVectorScope:
         assert len(corpus.calls) > 1
         for call in corpus.calls:
             assert {k: v for k, v in call.items() if k == "code_vector_scope"} == expected
+
+
+class TestThePeopleScopeReachesTheContext:
+    @pytest.mark.asyncio
+    async def test_the_builder_gets_a_check_over_the_turns_state(self) -> None:
+        from app.agents.actions.knowledge_graph.ops import timeline
+
+        state = _state(_Corpus(_THREE_MONTHS))
+        with patch("app.modules.retrieval.context.builder.KnowledgeContextBuilder.__init__", return_value=None) as init, \
+                patch("app.modules.transformers.blob_storage.BlobStorage"), \
+                patch.object(timeline, "ids_by_turn_people", new_callable=AsyncMock, return_value={"r1"}) as gate:
+            await timeline._build_contexts(state, [])
+            admit = init.call_args.kwargs["admit_ids"]
+            assert await admit({"r1", "r2"}) == {"r1"}
+
+        gate.assert_awaited_once_with(state, state["graph_provider"], "o1", {"r1", "r2"})

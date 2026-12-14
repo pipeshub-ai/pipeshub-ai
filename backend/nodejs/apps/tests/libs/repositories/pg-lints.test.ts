@@ -230,7 +230,8 @@ describe('unit-of-work source lints', () => {
       // The document repository reads the server clock with the read-only hello (or isMaster) admin
       // command; only those two calls are allowed there, so any other unfenced write in it still fails.
       const clockReads = (f: string, m: string) => f === 'libs/repositories/document/mongo.ts' && /: admin\.command$/.test(m)
-      const clock = files.flatMap(([f, t]) => unfencedMongoWrites(t).filter((m) => clockReads(f, m)))
+      // Only the one file can hold them: parsing every other file a second time is what ran this case past its timeout.
+      const clock = files.filter(([f]) => f === 'libs/repositories/document/mongo.ts').flatMap(([f, t]) => unfencedMongoWrites(t).filter((m) => clockReads(f, m)))
       expect(clock).to.have.length(2)
       expect(files.filter(([f]) => !own.has(f) && !migrator.has(f)).flatMap(([f, t]) => unmarkedMongoWrites(t).filter((m) => !clockReads(f, m)).map((m) => `${f} ${m}`))).to.deep.equal([])
     })

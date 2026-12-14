@@ -10,9 +10,12 @@ import hashlib
 import os
 from typing import TYPE_CHECKING
 
+from app.config import file_types
 from app.modules.parsers.code_parser.file_role import (
     FileRole,
+    has_bundle_header,
     has_generator_header,
+    in_tracked_output_dir,
     is_generated_content,
     is_ignored_path,
     is_sensitive_path,
@@ -49,6 +52,16 @@ def _read(path: Path, limit: int | None) -> bytes | None:
     finally:
         os.close(fd)
 
+# Bump when ``decide`` or the record rules in the connector change what a file becomes: the sync then re-decides every file of an existing
+# repository once, since it keeps a file whose mtime and size match without asking the rule again.
+SELECTION_VERSION = 3
+
+
+def _minifiable(name: str) -> bool:
+    """Whether the name is of a type that is shipped minified into one long line (a script or a stylesheet), by the central file-type registry."""
+    found = file_types.by_extension(name.rpartition(".")[2])
+    return found is not None and found.key in ("js", "css")
+
 
 def read_head(path: Path) -> bytes | None:
     """The first bytes of ``path``, or None when it cannot be read."""
@@ -79,11 +92,13 @@ def rules_digest(linguist: LinguistExclusions) -> str:
     return hashlib.sha256(repr([(regex.pattern, attrs) for regex, attrs in linguist.rules]).encode()).hexdigest()[:16]
 
 
-def _generated(head: Callable[[], bytes | None], *, header_only: bool) -> bool:
+def _generated(head: Callable[[], bytes | None], *, header_only: bool, unreadable: bool | None = None) -> bool:
     data = head()
     if data is None:
-        return not header_only  # an unreadable look-alike stays out; any other file fails visibly later
-    return (has_generator_header if header_only else is_generated_content)(data)
+        # An unreadable look-alike name stays out. A file the path rules admitted is not judged by a read that failed: it keeps its stored state and
+        # fails visibly later, instead of being recorded as generated until it changes.
+        return (not header_only) if unreadable is None else unreadable
+    return has_bundle_header(data) or (has_generator_header if header_only else is_generated_content)(data)
 
 
 def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusions = NO_RULES) -> tuple[bool, FileRole, str | None]:
@@ -96,18 +111,21 @@ def decide(rel: str, head: Callable[[], bytes | None], linguist: LinguistExclusi
     refuses that content whatever the path); a path the store's push-time ignore
     list drops (``node_modules/``, a root ``vendor/``) never reaches this rule."""
     name = rel.rsplit("/", 1)[-1]
-    ok, role = should_index_code_file(rel, name)
+    ok, role = should_index_code_file(rel, name, tracked=True)  # a pushed repository is what git lists
     if is_sensitive_path(rel):
         return False, role, "sensitive"
     if linguist.excludes(rel):
         return False, role, "gitattributes"
     if ok or linguist.forces_in(rel):
-        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`. A path only
-        # the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
-        if _generated(head, header_only=ok):
+        # A generator's header decides for any name: left to the indexer the file would end "not supported", uncounted by `status`. Under dist/,
+        # build/ and the like a minified script is output too (it would end "not supported", uncounted); a long line elsewhere is source. A path
+        # only the unset mark brings in (gen/, third_party/) is also judged by its body, as the name rules judge a look-alike: minified is generated.
+        # A file the path rules admitted is not judged by a read that failed (``unreadable=False``): it keeps its stored state.
+        header_only = ok and not (in_tracked_output_dir(rel) and _minifiable(name))
+        if _generated(head, header_only=header_only, unreadable=False if ok else None):
             return False, role, "generated"
         return True, FileRole.SOURCE if role is FileRole.GENERATED else role, None
-    if is_ignored_path(rel) or role is not FileRole.GENERATED:
+    if is_ignored_path(rel, tracked=True) or role is not FileRole.GENERATED:
         return False, role, "ignored_path"
     if _generated(head, header_only=False):
         return False, role, "generated"

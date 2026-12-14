@@ -32,16 +32,16 @@ class TestAdmissionGateBasics:
         registry = _registry(limit=3)
         gate = AdmissionGate(Pool.HEAVY_PARSE, registry)
 
-        assert await gate.acquire(cost=2) is True
+        assert await gate.acquire(cost=2) is not None
         assert gate.in_use == 2
-        assert await gate.acquire(cost=1) is True
+        assert await gate.acquire(cost=1) is not None
         assert gate.in_use == 3
         # No room left for a 3rd.
-        assert await gate.acquire(cost=1, timeout=0.01) is False
+        assert await gate.acquire(cost=1, timeout=0.01) is None
 
         gate.release(cost=2)
         assert gate.in_use == 1
-        assert await gate.acquire(cost=1) is True
+        assert await gate.acquire(cost=1) is not None
         assert gate.in_use == 2
 
     async def test_timeout_returns_false_not_an_exception(self) -> None:
@@ -50,7 +50,7 @@ class TestAdmissionGateBasics:
         await gate.acquire(cost=1)
 
         result = await gate.acquire(cost=1, timeout=0.05)
-        assert result is False
+        assert result is None
         # A failed acquire must not have consumed a permit.
         assert gate.in_use == 1
 
@@ -60,11 +60,11 @@ class TestAdmissionGateBasics:
 
         # Nothing in flight -> an oversized (cost > limit) request is still
         # admitted alone, preventing a permanent deadlock.
-        assert await gate.acquire(cost=5) is True
+        assert await gate.acquire(cost=5) is not None
         assert gate.in_use == 5
 
         # Now something is in flight; a second oversized request must wait.
-        assert await gate.acquire(cost=5, timeout=0.02) is False
+        assert await gate.acquire(cost=5, timeout=0.02) is None
 
     async def test_shrink_does_not_revoke_in_flight_permits(self) -> None:
         registry = _registry(limit=4)
@@ -75,10 +75,10 @@ class TestAdmissionGateBasics:
         registry.set(Pool.HEAVY_PARSE, 1)  # shrink below in_use
 
         assert gate.in_use == 4  # nothing revoked
-        assert await gate.acquire(cost=1, timeout=0.02) is False  # but no new admission either
+        assert await gate.acquire(cost=1, timeout=0.02) is None  # but no new admission either
 
         gate.release(cost=4)
-        assert await gate.acquire(cost=1) is True  # now within the new, smaller limit
+        assert await gate.acquire(cost=1) is not None  # now within the new, smaller limit
 
     async def test_slot_context_manager_releases_on_exit(self) -> None:
         registry = _registry(limit=1)
@@ -124,7 +124,7 @@ class TestAdmissionGateWaking:
             raised_at = loop.time()
             registry.set(Pool.HEAVY_PARSE, 2)
 
-            assert await task is True
+            assert await task is not None
             assert loop.time() == raised_at
 
         run_on_virtual_time(main)
@@ -140,7 +140,7 @@ class TestAdmissionGateWaking:
             released_at = loop.time()
             gate.release(cost=1)
 
-            assert await task is True
+            assert await task is not None
             assert loop.time() == released_at
 
         run_on_virtual_time(main)
@@ -331,7 +331,7 @@ class TestArrivalOrder:
         assert not first.done()
         late = asyncio.create_task(gate.acquire())
         await asyncio.sleep(0.01)
-        assert first.done() and first.result() is True
+        assert first.done() and first.result() is not None
         assert not late.done()
         gate.release()
         await asyncio.sleep(0.01)
@@ -356,10 +356,10 @@ class TestArrivalOrder:
         await asyncio.sleep(0)
         patient = asyncio.create_task(gate.acquire())
         await asyncio.sleep(0.05)
-        assert impatient.done() and impatient.result() is False
+        assert impatient.done() and impatient.result() is None
         gate.release()
         await asyncio.sleep(0.01)
-        assert patient.done() and patient.result() is True
+        assert patient.done() and patient.result() is not None
 
 
 @pytest.mark.asyncio
@@ -367,8 +367,8 @@ async def test_a_cap_admits_past_a_shrunk_limit_but_not_past_the_cap() -> None:
     gate = AdmissionGate(Pool.HEAVY_PARSE, _registry(limit=1))
     assert await gate.acquire(cost=1)
     # The braked limit is full; work already braked in this memory is bounded by the cap.
-    assert await gate.acquire(cost=1, timeout=0.01) is False
+    assert await gate.acquire(cost=1, timeout=0.01) is None
     assert await gate.acquire(cost=1, timeout=0.01, cap=3)
     assert await gate.acquire(cost=1, timeout=0.01, cap=3)
-    assert await gate.acquire(cost=1, timeout=0.01, cap=3) is False
+    assert await gate.acquire(cost=1, timeout=0.01, cap=3) is None
     assert gate.in_use == 3

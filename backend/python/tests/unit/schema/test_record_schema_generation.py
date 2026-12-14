@@ -53,6 +53,12 @@ PINNED = {
     13: "f6e24a87e021c59d3c1a2ade836c6a311c97f93d6000b1a0cfb35c23a1d2315e",  # a build of this change: 10 and the sweep fields, before main's 11
     14: "3efb6c1e25f962d46a5473d43ec9c20429105c51191db3a6caf2e77204874bdc",  # a build of this change: 11 (sourceAttributes) and the sweep fields
     15: "988730eeda8045bf2d211ba2168a43b5abcaf503fde3a30ac27cc69bf89ea377",  # 12 (main's work fields) and what the stranded-record sweep reads (deferralPending, waitingMarker, strandRepublish)
+    # The stranded-record sweep's fields (15) and the owed-enrichment fields together: the rule that both changes need, landed second.
+    16: "91beec4fb1e71e9e314974733c5106682d9eaa2478ec905dcb7306f4173e8133",  # 15 plus classifyOwed, classifyOwedDueAt, entitiesOwed, entitiesOwedDueAt, duplicateReconcileToken, owedSince
+    # Builds of the OCR text layer's layered copy stamped 16 for their own rule (15 + ocrLayerDocumentId, ocrLayerRev:
+    # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
+    # here only; 17 is above both.
+    17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -130,9 +136,11 @@ def test_the_record_groups_rule_hash_is_pinned_to_its_generation() -> None:
 # Change agent_skills_schema or agent_skill_versions_schema -> bump AGENT_SKILLS_SCHEMA_GENERATION, then pin both hashes.
 AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
+    2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
 }
 AGENT_SKILL_VERSIONS_PINNED = {
     1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
+    2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
 }
 
 
@@ -399,3 +407,15 @@ def test_without_union_the_same_rebase_conflicts(tmp_path: Path) -> None:
 
 def _read_text(path: Path) -> str:
     return path.read_text()
+
+
+def test_a_new_generation_is_the_next_number() -> None:
+    """A process applies its schema only while the live generation is lower, so a skipped number is a schema that installs which ran this
+    build never apply: a change takes the generation after the last pinned one, and whichever change merges later takes the next."""
+    assert sorted(PINNED) == list(range(min(PINNED), RECORD_SCHEMA_GENERATION + 1))
+
+
+def test_a_gap_in_the_pinned_generations_is_seen() -> None:
+    """The negative control: pins that skip a number (a change that took 17 when 16 was next) do not satisfy the rule above."""
+    gapped = {g: h for g, h in PINNED.items() if g != 14}
+    assert sorted(gapped) != list(range(min(gapped), RECORD_SCHEMA_GENERATION + 1))

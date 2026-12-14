@@ -864,6 +864,92 @@ class TestRunAgentLoopStream:
         assert chunk_payload["accumulated"] == "The answer is 42."
         assert captured_streamed_answer["value"] == "The answer is 42."
 
+    async def test_a_failed_run_hands_the_finalizer_its_error_code_and_the_cut_off_text(self) -> None:
+        """A model call that stopped mid-answer is discarded for a retry; when the run then fails, the finalizer gets
+        that text and the run's error code, so it can keep the partial answer (`answer_cut_off`, `model_busy`)."""
+        events_to_yield = [
+            _event(EventType.TEXT_MESSAGE_START, {}),
+            _event(EventType.TEXT_MESSAGE_CONTENT, {"delta": "The deploy failed because "}),
+            _event(EventType.TEXT_MESSAGE_END, {"discarded": True}),
+        ]
+        captured: dict[str, Any] = {}
+
+        async def _fake_create(
+            self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None,
+        ) -> tuple[Any, MagicMock, MagicMock, list[Any]]:
+            failed = MagicMock(success=False, error="LLM call failed: timeout", output=None, error_code="model_busy")
+            failed.error_detail = "LLM call failed: APITimeoutError: Request timed out."
+            return _stream_agent(failed, events=events_to_yield), MagicMock(), MagicMock(), []
+
+        async def _fake_finalizer_run(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - AnswerFinalizer.run's keywords
+            captured.update(kwargs)
+            await kwargs["event_sink"].write({"event": "complete", "data": {"answer": ""}})
+            return {"answer": ""}
+
+        with (
+            patch(
+                "app.modules.agents.qna.chat_state.build_initial_state",
+                return_value={"org_id": "org-1", "user_id": "user-1", "query": "hello"},
+            ),
+            patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.agents.agent_loop.stream_bridge.PipesHubAgentFactory.create", new=_fake_create),
+            patch("app.agents.agent_loop.stream_bridge.AnswerFinalizer.run", new=_fake_finalizer_run),
+        ):
+            _ = [chunk async for chunk in run_agent_loop_stream(**self._base_kwargs())]
+
+        assert captured["agent_success"] is False
+        assert captured["agent_error"] == "LLM call failed: APITimeoutError: Request timed out."
+        assert captured["agent_error_code"] == "model_busy"
+        assert captured["cut_off_answer"] == "The deploy failed because "
+
+    @pytest.mark.parametrize("mode", ["cloud", "gpu_large"])
+    async def test_an_agent_run_carries_the_routes_profile_into_the_turn(self, mode: str) -> None:
+        """A built agent in a Private mode is run as a Private turn (its history and citations), from the profile the
+        route resolved; a cloud run gets no profile, as before."""
+        from app.agents.agent_loop.private_turn import PROFILE_STATE_KEY
+        from app.agents.chat_modes.private_mode import CLOUD_PROFILE, ChatProfile
+        from app.ai_mode.budget import STARTING_BUDGETS
+        from app.ai_mode.contract import load_contract
+        from app.ai_mode.resolver import ResolvedMode
+
+        if mode == "cloud":
+            profile = CLOUD_PROFILE
+        else:
+            contract = load_contract()
+            resolved = ResolvedMode(mode, contract.policy(mode), "stored", False, None, contract.version, {})
+            profile = ChatProfile(resolved, STARTING_BUDGETS[mode])
+        seen: dict[str, Any] = {}
+
+        async def _fake_create(
+            self, context, llm, chat_mode, *, query, model_name="", session_id=None, model_key=None,
+        ) -> tuple[Any, MagicMock, MagicMock, list[Any]]:
+            seen.update(context.tool_state)
+            ok = MagicMock(success=True, error=None, output="done", error_code=None)
+            return _stream_agent(ok, events=[]), MagicMock(), MagicMock(), []
+
+        async def _fake_finalizer_run(self, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401 - AnswerFinalizer.run's keywords
+            await kwargs["event_sink"].write({"event": "complete", "data": {"answer": ""}})
+            return {"answer": ""}
+
+        with (
+            patch(
+                "app.modules.agents.qna.chat_state.build_initial_state",
+                return_value={"org_id": "org-1", "user_id": "user-1", "query": "hello"},
+            ),
+            patch("app.utils.execute_query.has_sql_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.utils.fetch_slack_thread.has_slack_connector_configured", new=AsyncMock(return_value=False)),
+            patch("app.agents.agent_loop.stream_bridge.PipesHubAgentFactory.create", new=_fake_create),
+            patch("app.agents.agent_loop.stream_bridge.AnswerFinalizer.run", new=_fake_finalizer_run),
+        ):
+            _ = [chunk async for chunk in run_agent_loop_stream(**self._base_kwargs(), chat_profile=profile)]
+
+        assert seen.get("org_id") == "org-1", "the run reached the factory"
+        if profile.private:
+            assert seen[PROFILE_STATE_KEY] is profile
+        else:
+            assert PROFILE_STATE_KEY not in seen
+
     async def test_confidence_trailer_hidden_on_the_agent_api_path(self) -> None:
         """The agent API (`run_agent_loop_stream`) and the chat API
         (`stream_bridge.run_chat_stream`) drive the SAME

@@ -72,7 +72,9 @@ export function LicenseBanners() {
   const [dismissed, setDismissed] = useState(readDismissed);
   if (!notice) return null;
 
-  const graceEnd = notice.upgradeGrace?.endsAt;
+  // The upgrade grace's end, or else the end of the key in force when permission sync stops with it.
+  const ending = notice.upgradeGrace ? null : notice.syncEnding;
+  const graceEnd = notice.upgradeGrace?.endsAt ?? ending?.endsAt;
   const graceKey = notice.upgradeGrace?.key ?? 'missing';
   const keyDate = notice.upgradeGrace?.keyDate ?? '';
   const day = (iso: string) => formatDay(iso, i18n.language);
@@ -103,7 +105,15 @@ export function LicenseBanners() {
     banners.push(
       <Banner key="grace" color={daysLeft <= 3 ? 'red' : 'amber'} icon="schedule" onDismiss={dismissGrace}>
         <Text size="2">
-          {graceKey === 'startsLater' ? (
+          {ending ? (
+            <>
+              {t(ending.keyEnded ? 'licenseNotices.syncEndingKeyEnded' : 'licenseNotices.syncEndingKeyEnds', {
+                ended: day(ending.keyDate),
+                date: day(graceEnd),
+              })}{' '}
+              <LicensePageLink>{t('licenseNotices.openLicensePage')}</LicensePageLink>
+            </>
+          ) : graceKey === 'startsLater' ? (
             t(notice.upgradeGrace?.keyIncludesSync ? 'licenseNotices.graceKeyStartsLater' : 'licenseNotices.graceKeyWithoutSync', {
               start: day(keyDate),
               date: day(graceEnd),

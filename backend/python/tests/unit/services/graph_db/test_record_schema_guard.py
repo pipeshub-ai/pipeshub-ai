@@ -86,6 +86,16 @@ class TestGeneration:
         assert await _guard(server).ensure_wide("test") is False
         assert server.puts == []
 
+    @pytest.mark.parametrize("live", [11, 12, 13, 14, 15])
+    async def test_a_database_stamped_below_the_current_generation_takes_the_current_rule(self, live: int) -> None:
+        """11 shipped on main; builds of the sweep and owed-enrichment changes stamped 12 to 15, each with the rule it then had. The current build is
+        above all of them, so each is widened."""
+        assert RECORD_SCHEMA_GENERATION > 15
+        server = FakeServer(live=live)
+
+        assert await _guard(server).ensure_wide("test") is True
+        assert server.puts == [5.0] and server.live == RECORD_SCHEMA_GENERATION
+
     async def test_a_missing_marker_counts_as_zero(self) -> None:
         server = FakeServer(live=None)
 

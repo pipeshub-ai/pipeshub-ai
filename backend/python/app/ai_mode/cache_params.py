@@ -25,7 +25,7 @@ from typing import Any, Final
 
 SALT_HEX_CHARS: Final = 32
 _SALT_LABEL: Final = b"pipeshub/ai-mode/conversation-salt/v1"
-_OUTPUT_FIELDS: Final = ("max_completion_tokens", "max_tokens")
+OUTPUT_FIELDS: Final = ("max_completion_tokens", "max_tokens")
 _SHARED: ContextVar[str | None] = ContextVar("pipeshub_ai_mode_shared_prefix", default=None)
 
 
@@ -148,7 +148,7 @@ def lower_output_limit(body: dict[str, Any], limit: int | None) -> None:
     """Lower every output-limit field ``body`` sets to ``limit``; set ``max_tokens`` when it sets none."""
     if limit is None:
         return
-    present = [name for name in _OUTPUT_FIELDS if isinstance(body.get(name), int)]
+    present = [name for name in OUTPUT_FIELDS if isinstance(body.get(name), int)]
     for name in present:
         body[name] = min(body[name], limit)
     if not present:

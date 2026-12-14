@@ -24,6 +24,7 @@ import { unleasedGate } from '../../../../src/modules/enterprise_search/services
 import { saveCompleteConversation } from '../../../../src/modules/enterprise_search/utils/utils'
 import type { IAIResponse, IChatSessionDocument } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { withOwnerGrant } from '../helpers/conversation-grant'
+import { itAsOrg } from '../../../helpers/request-org-context'
 
 const URI = process.env.FORK_TEST_MONGO_URI
 const useTransactions = process.env.REPLICA_SET_AVAILABLE === 'true'
@@ -56,6 +57,8 @@ const fakeModel = (history: HistoryRow[], question: string): string => {
 describeIfMongo(`history after a fork on a real MongoDB (transactions: ${useTransactions})`, function () {
   this.timeout(60000)
   const orgId = oid()
+  // Each test runs as a request of the org does: the stores act only for the org the call runs as.
+  const it = itAsOrg(String(orgId))
   const owner = oid()
 
   before(async () => {

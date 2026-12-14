@@ -14,10 +14,12 @@ import {
   priorityClassForRunKind,
   priorityClassOf,
   priorityRank,
+  unrankedIsAbove,
   type PriorityClass,
 } from '../../../src/modules/agent-harness/domain/priority-class';
 import { CLAIM_FLOOR_EVERY_ENV, claimFloorEvery } from '../../../src/modules/agent-harness/config';
 import {
+  CAPABILITY_ANNOUNCEMENTS_FEATURE,
   NODE_CAPABILITIES,
   PRIORITY_PREEMPTION_FEATURE,
 } from '../../../src/modules/agent-harness/domain/node-capabilities';
@@ -75,5 +77,13 @@ describe('G-45: priority classes', () => {
 
   it('GA-24: this Node names priority_preemption, so a worker may ask above a class and yield preempted', () => {
     expect(NODE_CAPABILITIES.features).to.include(PRIORITY_PREEMPTION_FEATURE);
+  });
+
+  it('this Node names capability_announcements: a claim above interactive takes no run, an unranked one included', () => {
+    expect(CAPABILITY_ANNOUNCEMENTS_FEATURE).to.equal('capability_announcements');
+    expect(NODE_CAPABILITIES.features).to.include(CAPABILITY_ANNOUNCEMENTS_FEATURE);
+    expect(PRIORITY_CLASSES.filter((cls) => unrankedIsAbove(cls))).to.deep.equal(
+      PRIORITY_CLASSES.filter((cls) => cls !== 'interactive'),
+    );
   });
 });

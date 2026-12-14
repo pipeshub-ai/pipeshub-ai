@@ -25,11 +25,16 @@ READS = frozenset("""
     sample_record_ids_in_group
     check_access check_agent_permission check_api_toolset_in_use check_collection_has_document check_connector_in_use
     check_connector_name_exists check_connector_name_uniqueness check_edge_exists check_mcp_instance_in_use
-    check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope
+    check_record_access_with_details check_toolset_instance_in_use count_active_apps_by_type count_connector_instances_by_scope count_records_by_indexing_status
     count_kb_owners count_legacy_kb_record_groups count_nodes_by_filters filter_accessible_record_ids
+    get_record_ids_matching get_accessible_virtual_record_copies
+    find_named_nodes find_nodes_by_emails
+    record_filter_indexes_ready record_filter_estimate record_filter_page record_filter_access record_filter_readable
+    record_filter_matching get_vrid_copies
     filter_accessible_virtual_record_ids filter_linked_record_ids filter_nodes_with_permission_role find_blocks_by_external_ref_prefix find_duplicate_records
     find_file_by_name_in_parent find_folder_by_name_in_parent find_legacy_taxonomy_nodes find_merged_taxonomy_nodes_with_edges find_named_entities
     find_named_entities_by_alias find_named_entities_by_key_prefix find_next_queued_duplicate find_organizations find_orphan_named_entities find_people
+    find_people_linked_to_records
     find_slack_burst_record_by_ts get_slack_message_records_in_span find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
     get_accessible_containers get_accessible_virtual_record_ids get_account_type get_address_links_batch get_agent
     get_all_agent_templates get_all_agents
@@ -72,9 +77,11 @@ READS = frozenset("""
     has_records_indexed_since is_named_entity_write_retryable is_record_descendant_of is_record_folder is_transaction_timeout is_transient_error
     is_trash_walk_index_ready is_write_conflict list_accessible_artifacts list_kb_permissions code_path_scope_pending
     list_unsupported_page get_records_with_refresh_intent get_waiting_record_page get_waiting_split_page mark_waiting_records get_virtual_record_mappings_page
+    accepts_owed_copy_fields has_owed_copy_schema_gate
+    get_extraction_waiting_page owed_copies_due owed_copies_for_revision stage_states_followers_due
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
-    get_record_group_organization get_record_organizations get_record_people
-    get_person_nodes get_record_query_candidates get_record_query_rows get_role_carriers serves
+    get_record_group_organization get_record_organizations get_record_people get_records_people_summary
+    get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers serves
     list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
@@ -112,6 +119,7 @@ HARMLESS = frozenset("""
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
     upsert_person_by_email upsert_person_by_source_key upsert_sync_point
+    remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 
 STRUCTURAL = frozenset("""

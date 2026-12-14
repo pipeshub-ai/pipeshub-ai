@@ -146,10 +146,11 @@ def uvicorn_worker_healthcheck_timeout() -> int:
     return env_int("UVICORN_WORKER_HEALTHCHECK_TIMEOUT_SECONDS", 60, lo=5) or 60
 
 
-def bind_host() -> str:
-    """Address a service listens on: ``PIPESHUB_BIND_HOST``, else every interface (right inside a container, whose network
-    is its own). A process started outside a container sets loopback here."""
-    return (os.getenv("PIPESHUB_BIND_HOST") or "").strip() or "0.0.0.0"
+def bind_host(default: str = "0.0.0.0") -> str:
+    """Address a service listens on: ``PIPESHUB_BIND_HOST``, else ``default``: every interface (right inside a container,
+    whose network is its own), or loopback for a service only its own container calls. A process started outside a
+    container sets loopback here."""
+    return (os.getenv("PIPESHUB_BIND_HOST") or "").strip() or default
 
 
 def bind_port(default: int, service_var: str | None = None) -> int:

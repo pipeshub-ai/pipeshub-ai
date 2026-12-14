@@ -201,6 +201,31 @@ async def test_parse_surfaces_exhausted_backpressure_as_retryable_error() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_record_queued_after_exhausted_backpressure_shows_it_waits_for_parsing_capacity() -> None:
+    from app.exceptions.indexing_exceptions import DocumentProcessingError
+    from app.utils.user_errors import (
+        RETRY_SCHEDULED,
+        WAITING_FOR_PARSING_CAPACITY,
+        retry_reason,
+    )
+
+    client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1)
+    busy = ServiceBackpressureError("busy", retry_after=5.0, service_name="ParsingService")
+    with patch.object(client, "_post_multipart", new=AsyncMock(side_effect=busy)), \
+         pytest.raises(ParsingClientError) as exc_info:
+        await client.parse(file_content=b"data", record_name="test.pdf")
+    assert retry_reason(exc_info.value) == WAITING_FOR_PARSING_CAPACITY
+    # Also when a caller wraps it, as the indexing side does.
+    try:
+        raise DocumentProcessingError("parse failed") from exc_info.value
+    except DocumentProcessingError as wrapped:
+        assert retry_reason(wrapped) == WAITING_FOR_PARSING_CAPACITY
+    # Any other parse failure keeps the generic text, including a body-coded refusal that is not a capacity wait.
+    assert retry_reason(ParsingClientError(ParseErrorCode.PARSE_BACKPRESSURE, "model")) == RETRY_SCHEDULED
+    assert retry_reason(ParsingClientError(ParseErrorCode.PARSE_FAILED, "bad")) == RETRY_SCHEDULED
+
+
+@pytest.mark.asyncio
 async def test_parse_raises_service_unavailable_on_connection_error() -> None:
     client = ParsingClient(service_url="http://fake-parsing:8092", max_retries=1, retry_delay=0.0)
 

@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from app.services.embeddings.multimodal._concurrent import gather_or_cancel
 from app.services.embeddings.multimodal._response import map_embedding_response
 from app.services.embeddings.multimodal.interface import (
     ImageEmbeddingResult,
@@ -98,6 +99,10 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                         client, endpoint, headers, [uri for _, uri in valid]
                     )
                 except Exception as standard_err:
+                    if _throttled(standard_err):
+                        # The server is pacing this key: a burst of one-image requests would only add to it. The caller's
+                        # admission sees the 429 and waits; the format question is asked again on the retry.
+                        raise
                     # vLLM's `messages` extension never adopted the `input`
                     # schema and takes one image per request, so this arm
                     # cannot batch.
@@ -125,8 +130,9 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)
             ]
-            results = await asyncio.gather(
-                *[process_batch(client, s, imgs) for s, imgs in batches]
+            # A batch raises a 429 (the key's pacing belongs to the record): the other batches must not go on sending.
+            results = await gather_or_cancel(
+                [process_batch(client, s, imgs) for s, imgs in batches]
             )
         flattened: list[ImageEmbeddingResult] = []
         for r in results:
@@ -181,6 +187,11 @@ class OpenAICompatMultimodalProvider(IMultimodalEmbeddingProvider):
             return map_embedding_response(resp.json().get("data", []), [index])[0]
         except Exception as vllm_err:
             return ImageEmbeddingResult(index=index, error=failure_reason(vllm_err))
+
+
+def _throttled(exc: BaseException) -> bool:
+    """Whether the server answered 429: it understood the request and asks for less of them."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
 
 
 def _as_data_uri(original: str, normalized: str) -> str:

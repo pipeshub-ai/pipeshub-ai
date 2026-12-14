@@ -824,8 +824,10 @@ def _classified(w: World) -> None:
 
 
 async def taxonomy_write_record_deleted(ctx: Ctx, w: World) -> None:
-    """A record deleted while its classification is written keeps no taxonomy edge: the write ends by locking the
-    record, so it fails when the record went meanwhile, and nothing it wrote commits."""
+    """A record deleted before its classification is written keeps no taxonomy edge: the write locks the record before any
+    edge to a shared taxonomy node, so it fails when the record is gone and nothing it wrote commits. (Deleted after the lock,
+    a delete waits on it for the commit and then removes the edges with the record, so there is no window in between: the
+    write holds the lock until it commits, and a second connection's delete cannot land mid-write.)"""
     import logging
 
     from app.models.blocks import SemanticMetadata
@@ -835,25 +837,82 @@ async def taxonomy_write_record_deleted(ctx: Ctx, w: World) -> None:
     g = ctx.graph(a)
     rec = w.k("A", "classified")
     writer = GraphDBTransformer(g, logging.getLogger("cleanup-contract-classify"))
-    original = writer._reconcile_edges
-    deleted: list[bool] = []
+
+    await g.delete_nodes_and_edges([rec], W.RECORDS)
+    failed = False
+    try:
+        await writer.write_taxonomy(rec, SemanticMetadata(topics=["linked"]))
+    except Exception as e:
+        failed = "not found" in str(e)
+    assert failed, "the write did not report the deleted record"
+    assert not await exists(g, W.RECORDS, rec)
+    same(await touching(g, W.RECORDS, rec), [])
+
+
+async def taxonomy_write_with_a_racing_delete(ctx: Ctx, w: World) -> None:
+    """A record deleted while its classification is being written leaves nothing behind. The delete is issued from a second
+    connection once the write holds the record (the lock comes before the hub edges). Either the delete lands first and the write
+    fails "not found" with nothing committed, or it waits on the lock, the write commits, and the delete then removes the record
+    with every edge it has, the taxonomy edges the committed write added included. A delete that meets the store's lock timeout
+    or deadlock detection is retried by its caller, as the deletion jobs do.
+
+    Where each backend was observed (throwaway stores): ArangoDB blocks the delete on the writer's lock (two lock timeouts, then it completes after
+    the commit). On Neo4j the two transactions deadlock (``Neo.TransientError.Transaction.DeadlockDetected``): the side Neo4j aborts is the writer's, which
+    the data store rolls back and retries (the warning "Graph write conflict (attempt 1/6)"), while the delete completes on its first attempt. The
+    retried write then fails "not found" (five runs of six; once it completed first and the delete removed it), so what is asserted on Neo4j is that
+    the delete needed no retry and that the end state has no record and no edge."""
+    import asyncio
+    import logging
+    import threading
+
+    from app.models.blocks import SemanticMetadata
+    from app.modules.transformers.graphdb import GraphDBTransformer
+
+    a = w.orgs["A"]
+    g = ctx.graph(a)
+    rec = w.k("A", "classified")
+    writer = GraphDBTransformer(g, logging.getLogger("cleanup-contract-classify"))
+    original = writer._apply_edges      # called once the write holds the record, before its first hub edge
+    racing: list[threading.Thread] = []
+    done: list[bool] = []
+    attempts: list[str] = []
+    delete_dispatched = threading.Event()
 
     async def delete(graph_for: Callable[[str], IGraphDBProvider]) -> None:
-        await graph_for(a).delete_nodes_and_edges([rec], W.RECORDS)
+        for _ in range(8):
+            try:
+                delete_dispatched.set()
+                await graph_for(a).delete_nodes_and_edges([rec], W.RECORDS)
+                done.append(True)
+                return
+            except Exception as exc:  # the store's conflict error: the caller retries
+                attempts.append(type(exc).__name__)
+                await asyncio.sleep(1)
 
-    async def reconcile_after_delete(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
-        if not deleted:
-            deleted.append(True)
-            ctx.aside(delete)
+    async def apply_while_holding(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        if not racing:
+            thread = threading.Thread(target=lambda: ctx.aside(delete), daemon=True)
+            racing.append(thread)
+            thread.start()
+            # Hold the write's transaction open until the delete has its own connection and has issued its statement (an event the delete
+            # sets just before the call, bounded), then a short settle for that statement to reach the lock: a slow start of the second
+            # connection no longer lets the write commit before the delete begins.
+            assert await asyncio.to_thread(delete_dispatched.wait, 60), "the delete never started"
+            await asyncio.sleep(0.5)
         await original(*args, **kwargs)
 
-    failed = False
-    with patch.object(writer, "_reconcile_edges", reconcile_after_delete):
+    write_failed: list[str] = []
+    with patch.object(writer, "_apply_edges", apply_while_holding):
         try:
             await writer.write_taxonomy(rec, SemanticMetadata(topics=["linked"]))
-        except Exception as e:
-            failed = "not found" in str(e)
-    assert deleted and failed, "the write did not report the deleted record"
+        except Exception as exc:
+            write_failed.append(str(exc))
+    assert racing, "the write never reached its hub edges"
+    racing[0].join(timeout=180)
+    assert not racing[0].is_alive() and done, f"the delete did not complete (write: {write_failed}; delete attempts: {attempts})"
+    assert all("not found" in m for m in write_failed), f"the write failed for another reason: {write_failed}"
+    if ctx.backend == "neo4j":
+        assert not attempts, f"the delete is not the side Neo4j's deadlock detection gives way: it retried {attempts}"
     assert not await exists(g, W.RECORDS, rec)
     same(await touching(g, W.RECORDS, rec), [])
 
@@ -961,6 +1020,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     Scenario("knowledge_cleanup", ("agents",), knowledge_cleanup),
     Scenario("late_write_records", ("late_writes",), late_write_records),
     Scenario("taxonomy_write_record_deleted", ("orphans",), taxonomy_write_record_deleted, extra=_classified),
+    Scenario("taxonomy_write_with_a_racing_delete", ("orphans",), taxonomy_write_with_a_racing_delete, extra=_classified),
     Scenario("dangling_edges", ("orphans",), dangling_edges),
 )
 

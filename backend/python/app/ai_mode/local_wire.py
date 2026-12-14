@@ -6,7 +6,8 @@ model built before a mode change still follows the new mode. Per request it reso
 - in ``cloud``, sends the request untouched (the same bytes as before this module existed);
 - in a Private mode, lowers the output limit to the call's budget, ends the call at its ``call_timeout_s``, adds the
   conversation salt (``cache_params``), and on llama.cpp takes a slot lease and sends ``id_slot`` and
-  ``cache_prompt``. It logs the server's ``prompt_n`` and ``cache_n`` for the call (counts only).
+  ``cache_prompt``. Thinking stays off unless the asker chose a reasoning effort; then, on llama.cpp only, it is
+  turned on per request with the budget's thinking cap (``_apply_thinking``). It logs the server's ``prompt_n`` and ``cache_n`` for the call (counts only).
 
 When the mode cannot be read, the salt is still added and nothing else changes: the endpoint is local, so the only
 thing at stake is isolation between conversations.
@@ -32,7 +33,13 @@ from typing import TYPE_CHECKING, Any, Final
 import httpx
 
 from app.ai_mode import cache_params, runtime
-from app.ai_mode.budget import UNCHANGED, EndpointBudget, budget_for
+from app.ai_mode.budget import (
+    THINKING_DECODE_TOKENS_PER_S,
+    UNCHANGED,
+    EndpointBudget,
+    budget_for,
+    thinking_tokens_for,
+)
 from app.ai_mode.caps import CapsStore, EndpointCaps, endpoint_key
 from app.ai_mode.provider_targets import entry_is_local, target_address
 from harness_core.contracts.canonical_json import CanonicalJsonError, canonical_digest
@@ -64,7 +71,16 @@ _TIMINGS_MARK: Final = b'"timings"'
 # deadline the first send set here and share it instead of each starting a new one.
 SDK_RETRY_HEADER: Final = "x-stainless-retry-count"
 _call_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("ai_mode_call_deadline", default=None)
+# Whether the call's time ran out waiting for a slot; its retries then fail the same way, not as a plain timeout.
+_call_found_slots_busy: contextvars.ContextVar[bool] = contextvars.ContextVar("ai_mode_slots_busy", default=False)
 _MAX_BUFFERED_BODY: Final = 2 * 1024 * 1024
+
+
+class ModelSlotsBusy(httpx.PoolTimeout):
+    """Every slot of the local model stayed busy with other calls past this call's time limit. ``code`` is what
+    ``error_class.provider_code`` reads through the SDK's own timeout error, so the chat can say the model was busy."""
+
+    code: Final = "model_busy"
 
 
 class CallTimedOut(httpx.ReadTimeout):
@@ -342,6 +358,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         if request.headers.get(SDK_RETRY_HEADER, "0") == "0":
             _call_deadline.set(None)  # a new call: an earlier call's time limit is not its own
         elif (first := _call_deadline.get()) is not None and first <= time.monotonic():
+            if _call_found_slots_busy.get():
+                raise ModelSlotsBusy("no model slot freed in time")  # nothing was sent: the slots stayed busy
             # A retry of a call whose time ran out, whatever the mode is now: the server may still be working on it.
             raise _timed_out()
         plan = await plan_call(self._endpoint, await self._entry_for(request))
@@ -355,15 +373,6 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         from app.ai_mode.slots import lease_for
 
         started = time.monotonic()
-        timeout = plan.budget.call_timeout_s
-        deadline = None if timeout is None else started + timeout
-        if request.headers.get(SDK_RETRY_HEADER, "0") != "0":
-            first = _call_deadline.get()
-            if first is not None:
-                deadline = first if deadline is None else min(deadline, first)
-            if deadline is not None and deadline <= started:
-                raise _timed_out()
-        _call_deadline.set(deadline)
         body = json.loads(await request.aread())
         if not isinstance(body, dict):
             raise httpx.LocalProtocolError("a chat request body must be a JSON object")
@@ -376,6 +385,22 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
         else:
             cache_params.lower_output_limit(body, plan.budget.max_output_tokens)
         llama = not ollama and plan.caps is not None and plan.caps.server_kind == "llama_cpp"
+        thinking = _apply_thinking(body, plan.budget, llama=llama) if not ollama else None
+        timeout = plan.budget.call_timeout_s
+        if timeout is not None and thinking is not None:
+            timeout += thinking / THINKING_DECODE_TOKENS_PER_S
+        deadline = None if timeout is None else started + timeout
+        if request.headers.get(SDK_RETRY_HEADER, "0") != "0":
+            first = _call_deadline.get()
+            if first is not None:
+                deadline = first if deadline is None else min(deadline, first)
+            if deadline is not None and deadline <= started:
+                if _call_found_slots_busy.get():
+                    raise ModelSlotsBusy("no model slot freed in time")
+                raise _timed_out()
+        else:
+            _call_found_slots_busy.set(False)
+        _call_deadline.set(deadline)
         lease_pool = None
         lease = None
         if llama and salted and plan.caps is not None and plan.caps.total_slots:
@@ -387,7 +412,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
                     timeout_s=None if deadline is None else max(0.0, deadline - time.monotonic()), ttl_s=ttl,
                 )
             except TimeoutError as exc:
-                raise httpx.PoolTimeout("no model slot freed in time") from exc
+                _call_found_slots_busy.set(True)
+                raise ModelSlotsBusy("no model slot freed in time") from exc
             body["id_slot"] = lease.slot
             body["cache_prompt"] = True
         elif llama:
@@ -406,7 +432,8 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             self._observe(plan, lease, timings, started, prefix_digest)
 
         try:
-            if llama and salted and shared:
+            # A thinking call renders a different system turn (the template's thinking switch): never the prefix to warm.
+            if llama and salted and shared and thinking is None:
                 prefix_digest = self._remember_prefix(body, request.headers, shared)
             remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
             response = await asyncio.wait_for(self._inner.handle_async_request(_rebuilt(request, body)), remaining)
@@ -498,6 +525,27 @@ class LocalRuntimeTransport(httpx.AsyncBaseTransport):
             _prefixes[self._key] = _Prefix(digest, template, kept, self)
         _schedule_warm(self._key)
         return digest
+
+
+def _apply_thinking(body: dict[str, Any], budget: EndpointBudget, *, llama: bool) -> int | None:
+    """Turns thinking on for this call when the asker chose a reasoning effort (``reasoning_effort`` other than
+    ``none``), capped on the server: llama.cpp ends the thought at ``thinking_budget_tokens`` and the answer keeps its
+    own ``max_tokens`` on top. Returns the cap; None leaves the request as it came (thinking off).
+
+    Any other server is not known to hold a per-request thinking cap, so thinking stays off there."""
+    cap = thinking_tokens_for(budget, body.get("reasoning_effort"))
+    if cap is None:
+        return None
+    if not llama:
+        body["reasoning_effort"] = "none"
+        return None
+    kwargs = body.get("chat_template_kwargs")
+    body["chat_template_kwargs"] = {**(kwargs if isinstance(kwargs, dict) else {}), "enable_thinking": True}
+    body["thinking_budget_tokens"] = cap
+    for name in cache_params.OUTPUT_FIELDS:
+        if isinstance(body.get(name), int):
+            body[name] += cap
+    return cap
 
 
 class LocalRuntimeSyncTransport(httpx.BaseTransport):

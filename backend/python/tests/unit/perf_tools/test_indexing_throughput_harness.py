@@ -161,7 +161,8 @@ async def test_load_is_counted_at_receipt_not_at_completion() -> None:
 
 
 async def test_query_requests_are_counted_apart_and_share_the_buckets() -> None:
-    client = await _client(rpm=60, burst_s=1.0)
+    # A bucket of one request refilled once a minute: a slow runner cannot refill it between posts.
+    client = await _client(rpm=1, burst_s=60.0)
     try:
         assert await _post(client, model="query-x") == 200
         assert await _post(client, model="query-x") == 429

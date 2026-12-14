@@ -184,7 +184,7 @@ for (const [name, executor] of EXECUTORS) {
     let service: ExecutionService;
     let runs: SessionRunService;
 
-    const admit = async (query: string, sessionId?: string): Promise<HarnessRun> => {
+    const admit = async (query: string, sessionId?: string, pinnedHistory?: Array<Record<string, unknown>>): Promise<HarnessRun> => {
       const input: RunInputSnapshot = { query, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto', modelKey: 'model-1', reasoningEffort: 'low' } };
       const outcome = await new RunAdmissionService({
         store,
@@ -199,6 +199,7 @@ for (const [name, executor] of EXECUTORS) {
         idempotencyKey: `k-${String((now += 1))}`,
         deadlineMs: 60_000,
         ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(pinnedHistory !== undefined ? { pinnedHistory } : {}),
         input,
       });
       if (outcome.route !== 'durable') expect.fail('expected a durable run');
@@ -259,6 +260,22 @@ for (const [name, executor] of EXECUTORS) {
       expect(typedClaim.run.input?.query).to.equal('/compact keep the numbers');
       expect(typedClaim.run.input?.compact).to.equal(undefined);
       expect(typedClaim.run.requires?.features ?? []).to.not.include('compact_request');
+    });
+
+    it("a group chat turn whose history the host pinned leaves the owner's /compact waiting for the owner's next run", async () => {
+      const first = await admit('first question');
+      await finish(first);
+      await runs.requestCompact({ orgId: ORG, actorId: 'user-1', sessionId: first.sessionId, agentKey: 'agent-1' }, 'keep the numbers');
+
+      const pinned = await admit("a member's question", first.sessionId, [{ role: 'user_query', content: 'earlier' }])
+      const pinnedClaim = await claim(pinned);
+      expect(pinnedClaim.run.input?.compact).to.equal(undefined);
+      expect(pinnedClaim.run.requires?.features ?? []).to.not.include('compact_request');
+      await finish(pinned, pinnedClaim);
+
+      const owners = await admit('second question', first.sessionId);
+      const ownersClaim = await claim(owners);
+      expect(ownersClaim.run.input?.compact).to.deep.equal({ focus: 'keep the numbers' });
     });
   });
 }

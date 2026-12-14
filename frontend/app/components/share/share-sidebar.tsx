@@ -980,7 +980,8 @@ export function ShareSidebar({
           </Flex>
         )}
         <AlertDialog.Root open={pendingRemoval !== null} onOpenChange={(next) => !next && setPendingRemoval(null)}>
-          <AlertDialog.Content style={{ maxWidth: '26rem' }}>
+          {/* In the drawer's layer too, or it opens under the drawer's overlay where nothing in it can be clicked. */}
+          <AlertDialog.Content className={layerClassName} style={{ maxWidth: '26rem' }}>
             <AlertDialog.Title size="3">{t('shareSidebar.removeConfirmTitle')}</AlertDialog.Title>
             <AlertDialog.Description size="2">
               {t(

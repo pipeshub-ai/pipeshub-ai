@@ -38,7 +38,7 @@ from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.policy import docling_working_set_gb
 from app.telemetry.setup import setup_telemetry
-from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.utils.env_utils import bind_host, bind_port, hf_hub_offline, uvicorn_worker_healthcheck_timeout
 from app.utils.error_class import log_failure
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
@@ -102,6 +102,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await app.state.docling_service.initialize()
         # Wire the initialized instance into the mounted routes
         set_docling_service(app.state.docling_service)
+        if hf_hub_offline():
+            # Docling loads its models at the first parse; name the fix now, not in a parse failure later.
+            from app.ai_mode.prefetch import DOCLING_REPOS, PREFETCH_COMMAND, missing
+
+            for repo in (r for r in missing() if r in DOCLING_REPOS):
+                logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": PREFETCH_COMMAND})
     except Exception as e:
         if logger is not None:
             log_failure(logger, "docling.start_failed", e)

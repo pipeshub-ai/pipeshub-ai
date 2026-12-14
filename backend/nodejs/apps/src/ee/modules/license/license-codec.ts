@@ -43,7 +43,7 @@ const MESSAGES: Record<LicenseErrorReason, string> = {
   NEVER_IN_FORCE:
     'This license would never take effect: licenses issued after it already cover its entire term.',
   ADDRESS_REQUIRED:
-    'This Pro license does not name the web address it is for. Ask PipesHub for a license issued for the address your users open.',
+    'This license does not name the web address it is for. Ask PipesHub for a license issued for the address your users open.',
   WRONG_ADDRESS:
     "This license is for a different web address than this server's",
   WRONG_INSTALL:

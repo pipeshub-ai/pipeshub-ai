@@ -151,6 +151,62 @@ describe('an answer that finishes in a chat the user is not looking at', () => {
   });
 });
 
+describe('an answer in a thread shown inside another chat (slot.hostOf)', () => {
+  const original = chatExtension.slot.hostOf;
+  afterEach(() => {
+    chatExtension.slot.hostOf = original;
+  });
+
+  /** A group chat (`room-1`) open elsewhere, and its agent thread (`thread-1`, the agent's own) that just answered. */
+  function threadOf(room: Record<string, unknown> = {}) {
+    const store = useChatStore.getState();
+    const roomSlot = store.createSlot('room-1');
+    store.updateSlot(roomSlot, room);
+    const threadSlot = seed('thread-1', { threadAgentId: 'agent-9' });
+    chatExtension.slot.hostOf = (slot) => (slot.convId === 'thread-1' ? roomSlot : undefined);
+    return threadSlot;
+  }
+
+  it('opens the group chat at the answer, never the agent chat, and marks the group chat unread', () => {
+    useChatStore.setState({ conversations: [{ id: 'room-1', title: 'Launch room' } as never] });
+    notifyAnswerFinishedInBackground(threadOf(), false, 'answer-7');
+
+    expect(toasts()[0].action?.href).toBe('/chat/?conversationId=room-1&messageId=answer-7');
+    expect(toasts()[0].description).toBe('Launch room');
+    expect(unread()).toEqual(['room-1']);
+  });
+
+  it("opens a group chat started in an agent's chat inside that agent, the room's own", () => {
+    notifyAnswerFinishedInBackground(threadOf({ threadAgentId: 'agent-1' }), false, 'answer-7');
+
+    expect(toasts()[0].action?.href).toBe('/chat/?agentId=agent-1&conversationId=room-1&messageId=answer-7');
+  });
+
+  it("tells the extension the group chat, so the desktop notice opens it too", () => {
+    const hook = vi.fn();
+    const told = chatExtension.stream.onAnswerReady;
+    chatExtension.stream.onAnswerReady = hook;
+    try {
+      notifyAnswerFinishedInBackground(threadOf(), false, 'answer-7');
+    } finally {
+      chatExtension.stream.onAnswerReady = told;
+    }
+    expect(hook).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'room-1', href: '/chat/?conversationId=room-1&messageId=answer-7' }),
+    );
+  });
+
+  it('stays quiet when the group chat it belongs to was closed', () => {
+    const threadSlot = seed('thread-1', { threadAgentId: 'agent-9' });
+    chatExtension.slot.hostOf = () => 'slot-that-was-evicted';
+
+    notifyAnswerFinishedInBackground(threadSlot, false, 'answer-7');
+
+    expect(toasts()).toHaveLength(0);
+    expect(unread()).toEqual([]);
+  });
+});
+
 describe('an answer that is not announced', () => {
   it('stays quiet when the user is looking at that chat', () => {
     const slotId = seed('conv-1', {}, 'this');

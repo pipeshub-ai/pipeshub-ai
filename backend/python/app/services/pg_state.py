@@ -27,6 +27,7 @@ COUNTER_PREFIX = "state:counter:"
 LEASE_PREFIX = "state:lease:"
 POOL_PREFIX = "state:pool:"
 WINDOW_PREFIX = "state:"
+MEMBERSHIP_TOKEN_PREFIX = "state:mtoken:"
 
 _ACQUIRE = """/* pipeshub:state.lock */
 INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
@@ -67,6 +68,20 @@ _DELETE = """/* pipeshub:state.delete */
 DELETE FROM platform.kv_entries WHERE key = ANY($1::text[])"""
 _ANY_LIVE = """/* pipeshub:state.anylive */
 SELECT count(*) FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > now())"""
+# membership tokens (app/services/vector_db/membership_seq.py): one statement each
+_MTOKEN_OPEN = """/* pipeshub:state.mtokenopen */
+INSERT INTO platform.kv_entries (key, value, expires_at, updated_at)
+VALUES ($1, convert_to('b:' || $2, 'UTF8'), clock_timestamp() + make_interval(secs => $3::double precision), clock_timestamp())
+ON CONFLICT (key) DO NOTHING RETURNING true"""
+# rows are locked in key order, so two overlapping bumps cannot wait on each other; a key that does not exist is not created
+_MTOKEN_BUMP = """/* pipeshub:state.mtokenbump */
+WITH k AS (SELECT key FROM platform.kv_entries WHERE key = ANY($1::text[]) AND (expires_at IS NULL OR expires_at > clock_timestamp())
+           ORDER BY 1 FOR UPDATE)
+UPDATE platform.kv_entries e SET value = convert_to('s:' || $2, 'UTF8'), updated_at = clock_timestamp()
+FROM k WHERE e.key = k.key"""
+_MTOKEN_CONFIRM = """/* pipeshub:state.mtokenconfirm */
+DELETE FROM platform.kv_entries WHERE key = $1 AND value = convert_to($2, 'UTF8')
+AND (expires_at IS NULL OR expires_at > clock_timestamp()) RETURNING true"""
 # capacity leases
 # a pool is serialised by a transaction-scoped advisory lock on a hash of its name: no row is left behind per pool, and it works
 # behind a transaction pooler because it is released at COMMIT (the two-integer lock classes are the kernel's; this one-key form is a different namespace)
@@ -221,6 +236,26 @@ class PgState:
             return bool(
                 await tx.fetchval(_ANY_LIVE, [COUNTER_PREFIX + k for k in keys])
             )
+
+    # membership tokens ----------------------------------------------------------------------------------------
+    async def mtoken_open(self, vrid: str, token: str, ttl_seconds: float) -> bool:
+        """Create the key holding ``b:<token>`` unless a live one exists. True when this call created it."""
+        async with await self._tx() as tx:
+            return bool(await tx.fetchval(_MTOKEN_OPEN, MEMBERSHIP_TOKEN_PREFIX + vrid, token, float(ttl_seconds)))
+
+    async def mtoken_bump(self, vrids: Sequence[str], token: str) -> None:
+        """Set ``s:<token>`` on the keys that exist (never creating one). Keys are passed and locked in sorted order."""
+        keys = sorted({MEMBERSHIP_TOKEN_PREFIX + v for v in vrids})
+        if not keys:
+            return
+        async with await self._tx() as tx:
+            await tx.execute(_MTOKEN_BUMP, keys, token)
+
+    async def mtoken_confirm(self, vrid: str, value: str) -> bool:
+        """Delete the key if it still holds ``value`` (the opened token, with its ``b:``): True only then. A write, so a read-only
+        database fails it."""
+        async with await self._tx() as tx:
+            return bool(await tx.fetchval(_MTOKEN_CONFIRM, MEMBERSHIP_TOKEN_PREFIX + vrid, value))
 
     # short-lived flags --------------------------------------------------------------------------------------
     async def set_flag(self, key: str, value: str, ttl_seconds: float | None) -> None:

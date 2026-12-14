@@ -31,6 +31,7 @@ from app.services.llm_gateway.embed_window import (
 )
 from app.services.llm_gateway.rate_bucket import AdmitAllowance, Cost, Ticket
 from app.services.spend_guard.retry_policy import MAX_TOTAL_SLEEP_S
+from app.utils.error_class import log_failure
 from app.utils.indexing_timing import note_embed_started
 
 if TYPE_CHECKING:
@@ -60,7 +61,10 @@ def _rate_module() -> Any:  # noqa: ANN401 - the adapter module
 def limiter_for(embedder: object) -> Any:  # noqa: ANN401 - an EmbeddingRateAdapter
     """The adapter of ``embedder`` when its key has a limit now, else None (no limit, a local client, or an unwrapped one)."""
     adapter = _rate_module().embed_limiter_of(embedder)
-    if adapter is None or adapter.limits is None or adapter.limits.is_empty:
+    if adapter is None:
+        return None
+    limits = adapter.limits  # read once: a refresh may remove the key's limit between two reads of the property
+    if limits is None or limits.is_empty:
         return None
     return adapter
 
@@ -77,6 +81,7 @@ class Attempt:
     reservation: Reservation | None
     cost: Cost
     pause_written: bool = False  # the store confirmed the fleet pause this attempt's 429 asked for (see ``throttle``)
+    paused_s: float = 0.0  # time its admission was parked on a provider pause: the retry owner charges it to the call's allowance
 
     async def throttle(self, retry_after_s: float | None) -> None:
         """The provider answered 429: pause the key for the fleet and remember whether the store confirmed it, so a caller
@@ -180,7 +185,7 @@ async def begin_attempt(
     slot = _SLOT.get()
     if slot is not None:
         slot.admitted()
-    return Attempt(adapter, ticket, holder[0], cost)
+    return Attempt(adapter, ticket, holder[0], cost, paused_s=allowance.paused_s)
 
 
 # -- the window ------------------------------------------------------------------------------------------------------
@@ -388,7 +393,7 @@ def post_limits_refresh() -> None:
             return
         asyncio.run_coroutine_threadsafe(rate.refresh_all_limits(), loop)
     except Exception as e:  # a missed refresh is made good by the 60 s re-read
-        logger.warning("embed_rate.limits_refresh_not_posted", extra={"error_class": type(e).__name__})
+        log_failure(logger, "embed_rate.limits_refresh_not_posted", e, level=logging.WARNING, include_error_text=False)
 
 
 def repack_parts(

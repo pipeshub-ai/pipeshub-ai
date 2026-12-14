@@ -13,6 +13,7 @@ import { withOwnerGrant } from '../../helpers/conversation-grant'
 import { turnDeps } from '../../helpers/turn-deps'
 import { registerUpstreams } from '../../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../../helpers/request-org-context'
 
 /** A guard may authorize a conversation of another kind than the route's; the handlers then read that kind. */
 
@@ -66,7 +67,8 @@ describe('kindFilterOf', () => {
     const call = async (handler: (req: never, res: never, next: never) => unknown, req: unknown) => {
       const res = new FakeSSEResponse()
       const next = sinon.stub()
-      await handler(req as never, res as never, next as never)
+      // Behind the auth middleware, in the owner's org.
+      await asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, () => handler(req as never, res as never, next as never))
       await settle()
       return { res, next }
     }

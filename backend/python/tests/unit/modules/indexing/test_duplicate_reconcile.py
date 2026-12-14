@@ -14,6 +14,9 @@ from app.config.constants.arangodb import CollectionNames
 from app.modules.indexing.duplicate_reconcile import (
     MAX_RECONCILE_ATTEMPTS,
     DuplicateReconciler,
+    arm_pending_reconcile,
+    clear_pending_reconcile,
+    read_reconcile_token,
     retry_pending_duplicate_reconciles,
 )
 from app.services.graph_db.interface.graph_db_provider import (
@@ -24,6 +27,9 @@ from app.services.graph_db.interface.graph_db_provider import (
 )
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_PENDING_FIELD,
+)
+from app.services.graph_db.interface.graph_db_provider import (
+    DUPLICATE_RECONCILE_TOKEN_FIELD as TOKEN,
 )
 
 RECORDS = CollectionNames.RECORDS.value
@@ -81,7 +87,8 @@ class FakeGraph:
     ) -> list[dict]:
         self.pending_queries.append((due_before_ms, limit))
         rows = [
-            {"_key": k, "orgId": d.get("orgId"), RECONCILE_ATTEMPTS_FIELD: d.get(RECONCILE_ATTEMPTS_FIELD), DUE_AT: d.get(DUE_AT)}
+            {"_key": k, "orgId": d.get("orgId"), RECONCILE_ATTEMPTS_FIELD: d.get(RECONCILE_ATTEMPTS_FIELD), DUE_AT: d.get(DUE_AT),
+             TOKEN: d.get(TOKEN)}
             for k, d in sorted(self.docs.items())
             if d.get(DUPLICATE_RECONCILE_PENDING_FIELD) is True
             and (d.get(DUE_AT) or 0) < due_before_ms
@@ -469,6 +476,67 @@ class TestRetrySweep:
         reconciler, _ = _reconciler(graph)
         with pytest.raises(RuntimeError):
             await _sweep(graph, reconciler)
+
+
+class TestOwedCopiesKeepTheirOutcomeForTheFollower:
+    async def test_a_copy_that_owes_classification_is_not_given_the_twins_outcome(self) -> None:
+        graph = FakeGraph()
+        _group(graph, siblings=("owing", "plain"), extractionStatus="COMPLETED")
+        for key, owed in (("owing", True), ("plain", None)):
+            graph.docs[key].update(indexingStatus="COMPLETED", extractionStatus="NOT_STARTED", contentRev="r",
+                                   **({"classifyOwed": True} if owed else {}))
+        reconciler, _ = _reconciler(graph)
+        assert await reconciler.reconcile("p1", "vr1") is True
+        assert graph.docs["owing"]["extractionStatus"] == "NOT_STARTED", "its follower writes the outcome with the taxonomy"
+        assert graph.docs["plain"]["extractionStatus"] == "COMPLETED"
+
+
+class TestTokenFencedFlag:
+    """The flag is cleared only on the arm token it read: two arms are told apart even in one millisecond."""
+
+    async def test_two_arms_in_the_same_millisecond_get_two_tokens(self) -> None:
+        graph = FakeGraph()
+        _group(graph, indexingStatus="COMPLETED")
+        await arm_pending_reconcile(graph, "p1", now_ms=lambda: NOW)
+        first = graph.docs["p1"][TOKEN]
+        await arm_pending_reconcile(graph, "p1", now_ms=lambda: NOW)
+        assert (first, graph.docs["p1"][TOKEN]) == (1, 2)
+        assert graph.docs["p1"][DUE_AT] == NOW + 600_000
+
+    async def test_a_clear_with_the_older_token_leaves_the_flag(self) -> None:
+        graph = FakeGraph()
+        _group(graph, indexingStatus="COMPLETED")
+        await arm_pending_reconcile(graph, "p1", now_ms=lambda: NOW)
+        older = await read_reconcile_token(graph, "p1")
+        await arm_pending_reconcile(graph, "p1", now_ms=lambda: NOW)  # a later promotion, same millisecond
+        assert await clear_pending_reconcile(graph, "p1", older) is False
+        assert graph.docs["p1"][DUPLICATE_RECONCILE_PENDING_FIELD] is True
+        assert await clear_pending_reconcile(graph, "p1", 2) is True
+        assert graph.docs["p1"][DUPLICATE_RECONCILE_PENDING_FIELD] is False
+
+    async def test_the_sweep_reconciles_a_due_flag_whose_twin_is_still_classifying(self) -> None:
+        graph = FakeGraph()
+        _pending(graph, extractionStatus="QUEUED", **{TOKEN: 3})
+        reconciler, _ = _reconciler(graph)
+        assert await _sweep(graph, reconciler) == 1
+        assert graph.docs["p1"][DUPLICATE_RECONCILE_PENDING_FIELD] is False
+
+    async def test_a_promotion_arming_during_the_sweeps_reconcile_keeps_its_flag(self) -> None:
+        graph = FakeGraph()
+        _pending(graph, **{TOKEN: 3})
+        reconciler, _ = _reconciler(graph)
+        real = reconciler.reconcile
+
+        async def reconcile_while_promoted(record_id: str, vrid: str | None) -> bool:
+            done = await real(record_id, vrid)
+            # Armed so that its due time equals the one the sweep read: only the token tells the arms apart.
+            await arm_pending_reconcile(graph, record_id, now_ms=lambda: NOW - 600_001)
+            return done
+
+        reconciler.reconcile = reconcile_while_promoted  # type: ignore[method-assign]
+        assert await _sweep(graph, reconciler) == 0
+        doc = graph.docs["p1"]
+        assert doc[DUPLICATE_RECONCILE_PENDING_FIELD] is True and doc[TOKEN] == 4
 
 
 def test_stale_recovery_runs_the_retry() -> None:

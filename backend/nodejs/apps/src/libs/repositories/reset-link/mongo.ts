@@ -1,5 +1,6 @@
 import { UsedPasswordResetLink } from '../../../modules/auth/schema/usedPasswordResetLink.schema';
 import { isDuplicateKeyError } from '../../utils/mongo.utils';
+import { ambientOrgId } from '../mongo';
 import { ResetLinkStoreNotReadyError } from './types';
 import type { ResetLinkRepository } from './types';
 
@@ -38,7 +39,7 @@ export class MongoResetLinkRepository implements ResetLinkRepository {
   }
 
   async release(linkHash: string): Promise<void> {
-    await UsedPasswordResetLink.deleteOne({ linkHash });
+    await UsedPasswordResetLink.deleteOne({ linkHash, orgId: ambientOrgId() });
   }
 
   async deleteForUser(orgId: string, userId: string): Promise<number> {

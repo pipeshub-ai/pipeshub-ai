@@ -235,9 +235,17 @@ def spawn_detached(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -
     return asyncio.get_running_loop().create_task(coro, name=name, context=context)
 
 
-def spawn_in_request(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
-    """Start request-scoped child work, explicitly keeping the caller's context."""
-    return asyncio.get_running_loop().create_task(coro, name=name, context=contextvars.copy_context())
+def spawn_in_request(
+    coro: Coroutine[Any, Any, Any], *, name: str | None = None, context: contextvars.Context | None = None,
+) -> asyncio.Task:
+    """Start request-scoped child work, explicitly keeping the caller's context.
+
+    ``context`` is the request's own context captured earlier (an object that works for one request but is driven from other
+    tasks, such as a per-record buffer flushed when another record needs its memory): the task runs in a copy of it instead of
+    the caller's. The default is a copy of the caller's.
+    """
+    run_in = context.copy() if context is not None else contextvars.copy_context()
+    return asyncio.get_running_loop().create_task(coro, name=name, context=run_in)
 
 
 # --- shadow / enforce -------------------------------------------------------

@@ -46,8 +46,6 @@ interface KBHeaderProps {
   /** Shown when browsing inside a KB collection */
   showIndexingStatus?: boolean;
   onIndexingStatusClick?: () => void;
-  /** Opens the collection's Recently deleted page; only passed while the trash is on */
-  onRecentlyDeletedClick?: () => void;
 
   // Collections mode only actions (hidden in all-records mode)
   onCreateFolder?: () => void;
@@ -227,7 +225,6 @@ export function Header({
   onRefresh,
   showIndexingStatus,
   onIndexingStatusClick,
-  onRecentlyDeletedClick,
   onCreateFolder,
   onUpload,
   onShare,
@@ -445,18 +442,6 @@ export function Header({
               {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
             </Button>
           )}
-          {!foldActions && onRecentlyDeletedClick && (
-            <Button
-              variant="ghost"
-              size="1"
-              color="gray"
-              onClick={onRecentlyDeletedClick}
-              style={HEADER_TEXT_BUTTON}
-            >
-              <MaterialIcon name="delete_outline" size={14} color="var(--slate-11)" />
-              {t('collections.trash.menuLabel')}
-            </Button>
-          )}
         </Flex>
 
         {/* Collections mode only actions */}
@@ -570,9 +555,6 @@ export function Header({
               { label: t('action.refresh'), icon: 'refresh', onSelect: onRefresh },
               ...(showIndexingStatus && onIndexingStatusClick
                 ? [{ label: t('collections.stats.menuLabel', { defaultValue: 'Analytics' }), icon: 'analytics', onSelect: onIndexingStatusClick }]
-                : []),
-              ...(onRecentlyDeletedClick
-                ? [{ label: t('collections.trash.menuLabel'), icon: 'delete_outline', onSelect: onRecentlyDeletedClick }]
                 : []),
               viewMode === 'grid'
                 ? { label: t('artifacts.listView'), icon: 'view_list', onSelect: () => setViewMode('list') }

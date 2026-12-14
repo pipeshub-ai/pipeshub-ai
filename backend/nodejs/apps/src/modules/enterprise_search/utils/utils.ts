@@ -17,8 +17,10 @@ import {
 import type { AppConfig } from '../../tokens_manager/config/config';
 import {
   messageActor,
+  newReadable,
   redactConversationFor,
   redactMessagesFor,
+  withShownProvenance,
   viewerOf,
   type Readable,
   type ViewerMessage,
@@ -130,6 +132,9 @@ import { stripSignedUrlLinks } from './signed-url';
 import { sanitizeAnswerMessage } from './answer-sanitizer';
 import { sanitizeUnavailableTools } from './unavailable-tools';
 import { adminRefusals, AIRequestRefusedError } from './ai-stream';
+import { CUT_OFF_FAIL_REASON, isCutOffAnswer } from './cut-off-answer';
+
+export { CUT_OFF_FAIL_REASON } from './cut-off-answer';
 import {
   answerLabelFrom,
   sealAnswerForStorage,
@@ -190,6 +195,8 @@ export { conversationTitleFromQuery } from './quoted-selection';
 
 /** Who wrote a `user_query` row, and any other fields it is stored with. */
 export type UserQueryAuthorship = Partial<IMessage>;
+
+export { storedScopeOf } from './stored-scope';
 
 export const buildUserQueryMessage = (
   query: string,
@@ -311,8 +318,8 @@ export const findSessionIdsMatchingContent = async (
     );
   }
   const sessions = new Set(found.sessionIds);
-  // An answer can be hidden from its own asker (a source they lost, a label the check can't rely on): it matches
-  // only when the reader check shows it to them. The newest matches are checked; past them, fewer hits, never more.
+  // An answer matches only when the reader check shows it to the searcher (it never hides one from its own asker).
+  // The newest matches are checked; past them, fewer hits, never more.
   const unseen = found.answers.filter((a) => !sessions.has(a.sessionId));
   if (unseen.length > 0) {
     const verdicts = await visibleRows(
@@ -747,6 +754,8 @@ export const redactRunConversationFor = async (
   const { userId, orgId } = viewer;
   // As a fetch judges them: the reader check over the per-record view, so another person's answer after one hidden from
   // the watcher is hidden too, and their failed run says only that it failed.
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     { userId, orgId, member: true },
     conversation as ReaderSession,
@@ -755,10 +764,12 @@ export const redactRunConversationFor = async (
       member: true,
       appConfig,
       ownerId: owner,
+      known: settled,
       perRecordView: async <R extends object>(list: R[], known: Readable) =>
         (await redactMessagesFor(
           appConfig,
-          { userId, orgId },
+          // The viewer as given: their connection limit too, which the provenance of what they read is narrowed by.
+          viewer,
           list as unknown as ViewerMessage[],
           ownerOf,
           {
@@ -767,6 +778,7 @@ export const redactRunConversationFor = async (
               opts.ownAnswer !== undefined && m.runId === opts.ownAnswer,
             ...(opts.citationsDecided && { citationsDecided: () => true }),
             checkFailed: opts.checkFailed,
+            provenance: true,
           },
         )) as unknown as R[],
     },
@@ -775,7 +787,7 @@ export const redactRunConversationFor = async (
     ...(owner === viewer.userId
       ? conversation
       : { ...withoutOwnerOnlyFields(conversation), sharedWith: undefined }),
-    messages: rows,
+    messages: await withShownProvenance(appConfig, viewer, rows, settled),
   };
 };
 
@@ -788,6 +800,20 @@ const withoutUnselectedFields = (session: object): Record<string, unknown> => {
   return Object.fromEntries(
     Object.entries(session).filter(([field]) => !unselected.has(field)),
   );
+};
+
+/**
+ * A session's owner as text, the person whose turn a row that names no sender is; undefined when it has none. A
+ * detail read selects `initiator`, not `userId` (`SessionDetailDto`), so the owner falls back to it; never the viewer.
+ */
+export const ownerIdOf = (session: unknown): string | undefined => {
+  type Id = { toString(): string } | null | undefined;
+  const { userId, initiator } = (session ?? {}) as {
+    userId?: Id;
+    initiator?: Id;
+  };
+  const owner = userId ?? initiator;
+  return owner === undefined || owner === null ? undefined : owner.toString();
 };
 
 /**
@@ -827,6 +853,7 @@ export const attachMessages = (
         conversationExtensions().views.viewMessage(
           withoutLabelFields(shaped),
           viewerId,
+          ownerIdOf(session),
         ),
       );
     }),
@@ -1048,6 +1075,12 @@ export const isClassifiedFailureAnswer = (
   data.answerMatchType === 'Error' ||
   (typeof data.errorCode === 'string' && data.errorCode.length > 0);
 
+/** What a classified failure records on its session: the answer's fixed sentence, never the model's own text. */
+export const classifiedFailureReason = (
+  data: Pick<IAIResponse, 'answer'> & { errorCode?: string },
+): string =>
+  isCutOffAnswer(data.errorCode) ? CUT_OFF_FAIL_REASON : data.answer;
+
 /** The status (and failure record) a finished run leaves on its session. */
 export const classifiedFailureChange = (
   completeData: IAIResponse,
@@ -1059,11 +1092,12 @@ export const classifiedFailureChange = (
     return { status: CONVERSATION_STATUS.COMPLETE };
   }
   const code = completeData.errorCode || 'unknown_error';
+  const reason = classifiedFailureReason(completeData);
   return {
     status: CONVERSATION_STATUS.FAILED,
-    failReason: completeData.answer,
+    failReason: reason,
     appendError: buildSessionError(
-      completeData.answer,
+      reason,
       code,
       undefined,
       undefined,
@@ -1092,10 +1126,11 @@ export const recordClassifiedFailureOnSession = (
   conversation.status = CONVERSATION_STATUS.FAILED;
   conversation.failedRunBy = askerOfTurn(run, conversation);
   if (!failsOnConversation(run, conversation)) return;
-  conversation.failReason = completeData.answer;
+  const reason = classifiedFailureReason(completeData);
+  conversation.failReason = reason;
   addErrorToConversation(
     conversation,
-    completeData.answer,
+    reason,
     code,
     undefined,
     undefined,
@@ -1153,6 +1188,17 @@ const cutShortBy = (
       }
     : {};
 
+/** Python caps the provider's reason at 240 characters; this keeps a store's row bounded whatever sent it. */
+const ERROR_DETAIL_MAX_LENGTH = 500;
+
+/** A failure answer's provider reason (Python's `error_detail`), kept with its code so a reload shows it too. */
+const errorDetailOf = (data: IAIResponse): Pick<IMessage, 'errorDetail'> =>
+  isClassifiedFailureAnswer(data) &&
+  typeof data.errorDetail === 'string' &&
+  data.errorDetail.trim().length > 0
+    ? { errorDetail: data.errorDetail.trim().slice(0, ERROR_DETAIL_MAX_LENGTH) }
+    : {};
+
 export const buildAIResponseMessage = (
   aiResponse: AIServiceResponse<IAIResponse>,
   // Saved citation documents, or the repository's (the harness's writers): each answer row names them by id as given.
@@ -1182,6 +1228,7 @@ export const buildAIResponseMessage = (
     adminRefusals().isCode(errorCode)
       ? { errorCode }
       : {}),
+    ...errorDetailOf(data),
     createdAt: new Date(),
     updatedAt: new Date(),
     content: data.answer ?? '',
@@ -2529,14 +2576,16 @@ export const buildConversationResponse = (
     projectVisibility: conversation.projectVisibility,
     // Runs on the durable harness (LC2FIX): the chat's commands follow the session, not its latest answer.
     durable: conversation.harnessVersion === 'durable-v1',
-    messages: viewMessages(messages, userId).map((message) => ({
-      ...withoutLabelFields(message),
-      citations:
-        message.citations?.map((citation) => ({
-          citationId: citation.citationId?._id,
-          citationData: citation.citationId,
-        })) || [],
-    })),
+    messages: viewMessages(messages, userId, ownerIdOf(conversation)).map(
+      (message) => ({
+        ...withoutLabelFields(message),
+        citations:
+          message.citations?.map((citation) => ({
+            citationId: citation.citationId?._id,
+            citationData: citation.citationId,
+          })) || [],
+      }),
+    ),
     modelInfo: conversation.modelInfo,
     pagination: {
       page,
@@ -2818,7 +2867,9 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    logger.error(`Error saving complete ${noun}`, {
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
+    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
       error: error instanceof Error ? error.message : String(error),

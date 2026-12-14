@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from app.connectors.core.base.connector.connector_service import BaseConnector
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("hard_delete_by_default")]  # these cover the hard delete
 
 REPO_ID = "local-repo-e2e-1"
 FS_ID = "local-fs-e2e-1"
