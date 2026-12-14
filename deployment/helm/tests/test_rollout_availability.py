@@ -50,6 +50,16 @@ class RolloutAvailability(unittest.TestCase):
         self.assertEqual(rule["labelSelector"]["matchLabels"]["app.kubernetes.io/component"], "main")
         self.assertIn("podAntiAffinity", spec["affinity"])
 
+    def test_spread_counts_only_this_releases_app_pods(self) -> None:
+        deployment = render()
+        spec = deployment["spec"]["template"]["spec"]
+        selector = spec["topologySpreadConstraints"][0]["labelSelector"]["matchLabels"]
+        anti = spec["affinity"]["podAntiAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"][0]
+        self.assertEqual(selector, anti["podAffinityTerm"]["labelSelector"]["matchLabels"])
+        self.assertIn("app.kubernetes.io/instance", selector)  # without the release it counts another release's pods
+        pod_labels = deployment["spec"]["template"]["metadata"]["labels"]
+        self.assertLessEqual(selector.items(), pod_labels.items())
+
     def test_spread_can_be_turned_off_and_an_explicit_affinity_wins(self) -> None:
         off = render("--set", "spreadAcrossNodes=false")["spec"]["template"]["spec"]
         self.assertNotIn("topologySpreadConstraints", off)

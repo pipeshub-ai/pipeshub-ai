@@ -95,6 +95,13 @@ case "$VARIANT" in
     ;;
 esac
 
+# The rollout step needs two schedulable nodes (the control-plane is tainted) and two app pods that fit them.
+ROLLOUT_SCALE_ARGS=(
+  --set replicaCount=2 --set autoscaling.enabled=false --set persistence.enabled=false
+  --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
+)
+if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-kind-smoke.XXXXXX")"
 PF_PID=""
 
@@ -468,38 +475,36 @@ parsing_liveness() {
 }
 if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
 
-# rollout_keeps_ready: a rolling update must never leave the app with no Ready pod. A starting app pod holds
-# its node's CPU at the limit for about two minutes; placed beside a serving pod it used to starve that pod's probes
-# until both were restarted. Scales the app to two replicas, then upgrades it with a changed pod template and samples
-# the Ready app pods every 2 s the whole way. A restart of any pod the upgrade created also fails.
+# rollout_keeps_ready: a rolling update must never leave the app with no Ready pod, and must not restart one. A
+# starting app pod holds its node's CPU at the limit for about two minutes; placed beside a serving pod it used to starve
+# that pod's probes until it was restarted. Scales the app to two replicas (persistence off and requests sized for kind,
+# for this step only: two pods share a kind node's CPU and a ReadWriteOnce volume cannot serve two), upgrades it with a
+# changed pod template, and has rollout_gap.py poll the app pods every 2 s until the rollout is complete and no app pod
+# is Terminating. A poll that failed, a window with no Ready pod, or any restart of the app container of any pod seen
+# (the old ones included) fails the step. A SMOKE_ROLLOUT=1 cluster has two workers (see KIND_NODES), so the spread has
+# a second node to use.
 rollout_keeps_ready() {
-  local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" samples="$WORK/rollout.samples"
+  local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main"
+  local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" tool
+  tool="$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py"
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
-    --set replicaCount=2 --set autoscaling.enabled=false \
+    "${ROLLOUT_SCALE_ARGS[@]}" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
-  : >"$samples"
-  (
-    while :; do
-      ready="$(kubectl get pods -n "$NAMESPACE" -l "$label" \
-        -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
-        2>/dev/null | grep -c '^|True$' || true)"
-      echo "$(date +%s) ${ready}" >>"$samples"
-      sleep 2
-    done
-  ) &
-  local sampler=$!
-  local rc=0
+  kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null \
+    || die "rollout_keeps_ready: the 2-replica app did not settle"
+  rm -f "$samples" "$stop"
+  python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" &
+  local sampler=$! rc=0
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     --set-string "podAnnotations.rollout-check=$(date +%s)" \
     --wait --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
-  kill "$sampler" >/dev/null 2>&1 || true
-  wait "$sampler" 2>/dev/null || true
-  [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: helm upgrade failed (${rc})"
-  python3 "$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py" "$samples" || die "rollout_keeps_ready: the app had no Ready pod during the rollout"
-  local restarts_after
-  restarts_after="$(kubectl get pods -n "$NAMESPACE" -l "$label" \
-    -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | awk '{n += $1} END {print n + 0}')"
-  [[ "${restarts_after:-0}" -le 0 ]] || die "rollout_keeps_ready: a rolled-out app pod restarted (${restarts_after} restarts since the upgrade)"
+  if [[ "$rc" -eq 0 ]]; then
+    kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
+  fi
+  : >"$stop"
+  wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
+  [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
+  python3 "$tool" check "$samples" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
   echo "${LOG_PREFIX}: rollout_keeps_ready ok"
 }
 if [[ "$VARIANT" == "eks" || "${SMOKE_ROLLOUT:-}" == "1" ]]; then rollout_keeps_ready; fi
