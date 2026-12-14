@@ -522,6 +522,9 @@
       "waiting_store": {
         "description": "The run waits for a store it saves to (file storage) to come back; it retries at `retry_at`."
       },
+      "waiting_capability": {
+        "description": "A tool or connection the run was pinned with is unavailable; the run re-checks it at `retry_at`."
+      },
       "running": {
         "description": "A sub-agent runs (its snapshot names its parent)."
       },

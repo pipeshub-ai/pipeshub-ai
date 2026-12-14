@@ -453,6 +453,57 @@ describe('OAuthDcrService', () => {
       expect(app.allowedScopes).to.deep.equal(['offline_access', 'kb:read', 'user:read'])
     })
 
+    // ChatGPT's document names no scope and its /authorize asks for openid and email; a DCR client that names them gets them.
+    it('gives a document without a scope the identity scopes a member may hold, so its consent page grants openid and email', async () => {
+      setClientMetadataGetter(async () => JSON.stringify({ ...doc, scope: undefined }))
+      const validator = new ScopeValidatorService()
+      const real = new OAuthDcrService(newLogger(), mockOAuthAppService, validator, {
+        mcpScopes: shippedMcpScopes,
+      } as any)
+
+      const { app } = await real.resolveAuthorizeClient(CID, 'o1')
+
+      expect(app.allowedScopes).to.include.members(['openid', 'profile', 'email'])
+      expect(app.allowedScopes).to.not.include('usergroup:read')
+      const { notGranted } = validator.resolveGrantedScopes(
+        ['openid', 'email', 'offline_access', 'kb:read'],
+        app.allowedScopes,
+      )
+      expect(notGranted).to.deep.equal([])
+    })
+
+    it('leaves an identity scope out of the no-scope default when MCP_SCOPES leaves it out', async () => {
+      setClientMetadataGetter(async () => JSON.stringify({ ...doc, scope: undefined }))
+      ;(service as any).appConfig.mcpScopes = ['openid', 'profile', 'offline_access', 'kb:read']
+      mockScopeValidatorService.getAllowedScopeNamesForRole.returns(['openid', 'profile', 'email', 'offline_access', 'kb:read'])
+
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
+
+      expect(app.allowedScopes).to.deep.equal(['openid', 'profile', 'offline_access', 'kb:read'])
+    })
+
+    it('widens a stored no-scope client to the identity scopes at its next authorization', async () => {
+      setClientMetadataGetter(async () => JSON.stringify({ ...doc, scope: undefined }))
+      ;(service as any).appConfig.mcpScopes = ['openid', 'email', 'offline_access', 'kb:read']
+      mockScopeValidatorService.getAllowedScopeNamesForRole.returns(['openid', 'email', 'offline_access', 'kb:read'])
+      stored = {
+        _id: 'app-1',
+        orgId: 'org-1',
+        clientId: CID,
+        allowedScopes: ['offline_access', 'kb:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.REFRESH_TOKEN],
+        isDynamic: true,
+      }
+
+      const { app } = await service.resolveAuthorizeClient(CID, 'o1')
+
+      expect(app.allowedScopes).to.deep.equal(['openid', 'email', 'offline_access', 'kb:read'])
+      expect(setDynamicGrant.calledOnceWith('org-1', 'app-1', {
+        allowedScopes: ['openid', 'email', 'offline_access', 'kb:read'],
+        allowedGrantTypes: [OAuthGrantType.AUTHORIZATION_CODE, OAuthGrantType.REFRESH_TOKEN],
+      })).to.be.true
+    })
+
     it('refuses a document that names only a retired scope instead of giving it the default', async () => {
       setClientMetadataGetter(async () => JSON.stringify({ ...doc, scope: 'config:write' }))
       try {

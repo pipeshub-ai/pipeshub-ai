@@ -33,14 +33,12 @@ import { ValidationMiddleware } from '../../../../libs/middlewares/validation.mi
 import {
   SamlController,
   SamlRequestContext,
-  SamlStartedRequest,
   isValidEmail,
   orgSignInPolicy,
   policyAllowsSaml,
   samlAcsUrl,
 } from '../controller/saml.controller';
 import { assertMethodAllowedAtStep } from '../../../../modules/auth/utils/authMethodGuard';
-import { withoutRemovedSignInMethods } from '../../../../modules/auth/utils/removedSignInMethods';
 import type { AuthStepDto } from '../../../../libs/repositories/org-auth-config/types';
 import { Logger, isPipesHubId } from '../../../../libs/services/logger.service';
 import {
@@ -62,10 +60,6 @@ import { requireScopes } from '../../../../libs/middlewares/require-scopes.middl
 import { requireSessionAuth } from '../../../../libs/middlewares/require-session-auth.middleware';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { userAdminCheck } from '../../../../modules/user_management/middlewares/userAdminCheck';
-import {
-  ConfigurationManagerService,
-  SSO_AUTH_CONFIG_PATH,
-} from '../../../../modules/auth/services/cm.service';
 import {
   JitProvisioningService,
   JitUserDetails,
@@ -104,7 +98,7 @@ export const SAML_ERROR_CODES: readonly string[] = [
   'missing_org_context',
   SAML_ERROR_ACCOUNT_CHANGED,
   'logout_unsupported',
-  'response_unsigned',
+  'idp_initiated_unavailable',
   'unknown',
 ];
 
@@ -244,8 +238,6 @@ export function createSamlRouter(container: Container): Router {
   const jitProvisioningService = container.get<JitProvisioningService>(
     'JitProvisioningService',
   );
-  const configurationManagerService =
-    container.get<ConfigurationManagerService>('ConfigurationManagerService');
   const samlDesktopHandoffService = container.get<SamlDesktopHandoffService>(
     'SamlDesktopHandoffService',
   );
@@ -328,7 +320,9 @@ export function createSamlRouter(container: Container): Router {
             return redirectSamlError(
               req,
               res,
-              unsignedIdpInitiated ? 'response_unsigned' : 'auth_failed',
+              unsignedIdpInitiated
+                ? 'idp_initiated_unavailable'
+                : 'auth_failed',
             );
           }
           next();
@@ -383,47 +377,32 @@ export function createSamlRouter(container: Container): Router {
         }
         who.org = shownOrgId(orgId);
 
-        // A response that answers a request sent from here (node-saml checked its
-        // InResponseTo) is held to what was saved for that request: its session,
-        // client and PKCE challenge. RelayState cannot take any of them away.
-        // Only a request a signature confirms (node-saml sets nothing else); an id on the
-        // unsigned Response could be any pending request, so such a response is IdP-initiated.
+        // Only a response to a request sent from here, held to the session, client and PKCE challenge
+        // saved for it, can sign in: the verifier stays in the browser that started it. An IdP-initiated
+        // response (an app tile) names no request, so anyone holding one signed for their own account
+        // could post it from another site and sign the visitor into that account. node-saml sets
+        // inResponseTo only from a signed Response or assertion, so an unsigned id cannot claim a request.
         const requestId = samlProfile.inResponseTo;
-        let started: SamlStartedRequest | null = null;
-        if (typeof requestId === 'string' && requestId !== '') {
-          started = await samlController().takeStartedRequest(requestId);
-          if (!started || started.orgId !== orgId) {
-            return refuse('sign_in_restart', 'no_session');
-          }
-        } else {
-          const claims = samlController().parseRelayState(req);
-          // Names no request, yet RelayState says one was started here: not a real IdP-initiated sign-in.
-          if (claims.client === 'web' || claims.client === 'desktop') {
-            return refuse('sign_in_restart', 'no_session');
-          }
-          // IdP-initiated rests on a signed Response, which node-saml required for this one.
-          if (req.samlIdp?.responseSigned !== true) {
-            return refuse('response_unsigned', 'sso_token_invalid');
-          }
+        if (typeof requestId !== 'string' || requestId === '') {
+          return refuse('idp_initiated_unavailable', 'method_not_allowed');
         }
-
-        // Every sign-in started here finishes with PKCE; only an IdP-initiated one (Okta tile) has no challenge.
-        let handoff: { state?: string; codeChallenge?: string } = {};
-        if (started) {
-          const challenge = started.codeChallenge;
-          const desktopOk =
-            started.client === 'desktop' && isValidDesktopState(started.state);
-          if (
-            !isValidCodeChallenge(challenge) ||
-            !(started.client === 'web' || desktopOk)
-          ) {
-            return refuse('sign_in_restart', 'no_session');
-          }
-          handoff = {
-            codeChallenge: challenge,
-            ...(desktopOk ? { state: started.state } : {}),
-          };
+        const started = await samlController().takeStartedRequest(requestId);
+        if (!started || started.orgId !== orgId) {
+          return refuse('sign_in_restart', 'no_session');
         }
+        const challenge = started.codeChallenge;
+        const desktopOk =
+          started.client === 'desktop' && isValidDesktopState(started.state);
+        if (
+          !isValidCodeChallenge(challenge) ||
+          !(started.client === 'web' || desktopOk)
+        ) {
+          return refuse('sign_in_restart', 'no_session');
+        }
+        const handoff = {
+          codeChallenge: challenge,
+          ...(desktopOk ? { state: started.state } : {}),
+        };
 
         const orgAuthConfig = await orgSignInPolicy(orgId);
         if (!policyAllowsSaml(orgAuthConfig?.authSteps)) {
@@ -445,16 +424,16 @@ export function createSamlRouter(container: Container): Router {
 
         samlProfile.email = verifiedEmail;
 
-        let samlSession = started
-          ? await sessionService.getSession(started.sessionToken)
-          : null;
-        if (started && !samlSession) {
+        const samlSession = await sessionService.getSession(
+          started.sessionToken,
+        );
+        if (!samlSession) {
           return refuse('sign_in_restart', 'session_expired');
         }
 
         // The assertion was verified against this org's IdP only, so it cannot
         // finish a sign-in that was started for another org.
-        if (samlSession && String(samlSession.orgId) !== orgId) {
+        if (String(samlSession.orgId) !== orgId) {
           logger.warn(
             'SAML callback: session belongs to a different org than the RelayState',
           );
@@ -471,12 +450,6 @@ export function createSamlRouter(container: Container): Router {
         );
         let user: UserDto | null = orgMember;
 
-        const cm = await configurationManagerService.getConfig(
-          appConfig().cmBackend,
-          SSO_AUTH_CONFIG_PATH,
-          samlProfile,
-          appConfig().scopedJwtSecret,
-        );
         const userDetails = extractSamlUserDetails(samlProfile, verifiedEmail);
         const provision = (): Promise<UserDto> =>
           forOrg(orgId, 'jit-provision', () =>
@@ -487,35 +460,6 @@ export function createSamlRouter(container: Container): Router {
               'saml',
             ),
           );
-
-        if (!samlSession) {
-          // IdP-initiated: SAML must be the first step of the policy, read as sign-in reads it.
-          const steps = withoutRemovedSignInMethods(
-            orgAuthConfig?.authSteps,
-            await getSignInGate().unavailable(),
-          ).steps;
-          if (
-            !steps[0]?.allowedMethods.some(
-              (m) => m.type === (AuthMethodType.SAML_SSO as string),
-            )
-          ) {
-            return refuse('saml_sso_disabled', 'method_not_allowed');
-          }
-          if (!user) {
-            if (!(cm.data as { enableJit?: unknown } | undefined)?.enableJit) {
-              return refuse('jit_disabled', 'no_account');
-            }
-            user = await provision();
-          }
-
-          samlSession = await sessionService.createSession({
-            userId: user._id,
-            email: user.email,
-            orgId,
-            authConfig: steps,
-            currentStep: 0,
-          });
-        }
 
         // The same rule as password and OTP: SAML only at the step the session is on.
         const currentStep = Number(samlSession.currentStep ?? 0);
@@ -660,16 +604,8 @@ export function createSamlRouter(container: Container): Router {
           res.clearCookie(SAML_HANDOFF_COOKIE, handoffCookieOptions(req));
         }
         const tokens = cookieCode
-          ? await samlDesktopHandoffService.redeem(
-              cookieCode,
-              codeVerifier,
-              true,
-            )
-          : await samlDesktopHandoffService.redeem(
-              code ?? '',
-              codeVerifier,
-              false,
-            );
+          ? await samlDesktopHandoffService.redeem(cookieCode, codeVerifier)
+          : await samlDesktopHandoffService.redeem(code ?? '', codeVerifier);
         res.status(200).json(tokens);
       } catch (error) {
         next(error);

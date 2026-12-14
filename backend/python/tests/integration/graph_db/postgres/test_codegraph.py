@@ -365,6 +365,20 @@ async def test_record_fields_are_written_only_while_the_record_holds_the_revisio
     assert await p.get_record_content_revs(["r1"], status_field="indexingStatus", statuses=[]) == {}
 
 
+async def test_an_enrichment_reason_lands_only_on_a_searchable_record(pg_db) -> None:
+    p = bound(pg_db)
+    await p.batch_upsert_nodes([{"_key": "f", "contentRev": "1", "indexingStatus": "FAILED", "reason": "Access denied"},
+                                {"_key": "s", "contentRev": "1", "indexingStatus": "COMPLETED", "reason": "old"}], "records")
+    written = await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "FAILED"}, if_searchable={"reason": "No summary"})
+    assert sorted(written) == ["f", "s"]
+    failed, searchable = await p.get_document("f", "records"), await p.get_document("s", "records")
+    assert (failed["extractionStatus"], failed["reason"]) == ("FAILED", "Access denied")                # a failed index keeps why
+    assert (searchable["extractionStatus"], searchable["reason"]) == ("FAILED", "No summary")
+    await p.compare_and_set_record_fields(["f", "s"], "1", {"extractionStatus": "COMPLETED"}, if_searchable={"reason": None})
+    assert (await p.get_document("f", "records"))["reason"] == "Access denied"
+    assert (await p.get_document("s", "records")).get("reason") is None
+
+
 async def test_stage_states_by_revision_connector_age_and_what_no_record_holds(pg_db) -> None:
     p = bound(pg_db)
     await p.batch_upsert_nodes([{"_key": "r1", "virtualRecordId": "v1", "contentRev": "2", "connectorId": "c", "indexingStatus": "QUEUED"},

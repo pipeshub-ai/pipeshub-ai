@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
@@ -50,6 +51,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import Record
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
 from .identifiers import CanonicalRef, RefKind, normalize_weburl, resolve_canonical_ref
@@ -160,6 +162,14 @@ def _holds_token(name: str, token: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _lookup_status(status: str | None, is_file: object, mime_type: object) -> str | None:
+    """``FOLDER`` for a folder that is not indexed: a read never parses a folder,
+    so its note must not offer one."""
+    if is_not_indexed(status) and (is_file is False or mime_type in FOLDER_MIME_TYPES):
+        return "FOLDER"
+    return status
+
+
 def _record_to_match(
     record: Any, identifier_used: str, frontend_url: str | None = None,
 ) -> LookupMatch | None:
@@ -185,7 +195,9 @@ def _record_to_match(
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
             web_url=None if record.hide_weburl else record.weburl,
-            indexing_status=record.indexing_status,
+            indexing_status=_lookup_status(
+                record.indexing_status, getattr(record, "is_file", None), record.mime_type,
+            ),
             identifier_used=identifier_used,
             external_id=record.external_record_id or None,
             context_block=record.to_llm_context(frontend_url=frontend_url),
@@ -197,7 +209,9 @@ def _record_to_match(
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
             web_url=record.get("webUrl"),
-            indexing_status=record.get("indexingStatus"),
+            indexing_status=_lookup_status(
+                record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
+            ),
             identifier_used=identifier_used,
             external_id=record.get("externalRecordId") or record.get("external_record_id"),
         )

@@ -9,6 +9,7 @@ import { HttpError } from '../../../../src/libs/errors/http.errors'
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
@@ -505,6 +506,25 @@ describe('es_controller non-streaming chat routes', () => {
         expect(r.ai.calls).to.have.length(1)
         expect(r.ai.signals[0]?.aborted, 'the Python run must not outlive its caller').to.equal(true)
         expect(r.conversation().status).to.equal('Failed')
+      })
+
+      it('logs a client that left as cancelled, not as a server error, and passes no error on', async () => {
+        const records = captureLogRecords()
+        const requestId = newRequestId('non-stream-client-left')
+        const r = inRequestContext(requestId, () => start(flow, (ai) => ai.stall(exactPath(flow.aiPath))))
+        while (r.ai.calls.length === 0) await new Promise((resolve) => setImmediate(resolve))
+
+        r.res.disconnect()
+        await r.done
+
+        const mine = recordsOf(records, requestId)
+        const levelOf = (message: string) => mine.find((record) => record.message === message)?.level
+        expect(mine.filter((record) => String(record.level) === 'error'), 'nothing is logged as an error').to.deep.equal([])
+        expect(levelOf('AI backend call failed')).to.equal('info')
+        expect(levelOf('Non-streaming chat turn failed')).to.equal('info')
+        expect(r.next.called, 'nobody is waiting for an error response').to.equal(false)
+        expect(r.conversation().status).to.equal('Failed')
+        expect(r.conversation().failReason).to.equal(CHAT_ERROR_MESSAGES.interrupted)
       })
 
       it('makes no AI call when its client disconnected while the turn was set up', async () => {
