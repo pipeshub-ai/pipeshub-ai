@@ -1779,7 +1779,7 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
       "$(printf '\n' | REQ=false script -qec "bash '$offer'" /dev/null 2>&1)" "KEEP"
   fi
   check "a hardened upgrade refuses a MongoDB user without its password before starting it" \
-    "$(grep -c 'PIPESHUB_HARDENED:-false}" != true ]] || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
+    "$(grep -c '! mongo_auth_enforced "${PIPESHUB_HARDENED:-false}" || die "MongoDB already has a user' "$INNER_INSTALLER")" "1"
   check "and an unreadable count is never read as a user" "$(grep -c 'if \[\[ ! "\$count" =~ \^\[0-9\]+\$ \]\]; then' "$INNER_INSTALLER")" "2"
 )
 
@@ -1879,6 +1879,7 @@ case "$1 $2" in
   "volume inspect") [[ "$3" == *_mongodb_data ]] && exit 0; exit 1 ;;
   "ps -q") [[ "$*" == *service=mongodb* ]] && printf '%s' "${RUNNING:-}"; exit 0 ;;
   "ps -aq") [[ "$*" == *service=mongodb* ]] && printf '%s' "${ALL:-}"; exit 0 ;;
+  "inspect --format") printf 'PATH=/usr/bin\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "${ROOTPW:-}"; exit 0 ;;
 esac
 [[ "$1" == compose && "$*" == *"--images mongodb"* ]] && { echo mongo:8; exit 0; }
 if [[ "$1" == exec && "$*" == *mongosh* ]]; then
@@ -1916,11 +1917,31 @@ STUB
   [[ "$(grep -c 'mongo-new' "$DOCKER_LOG")" == 0 ]] && pass "not the stopped newer one" || fail "not the stopped newer one"
   check_exact "and no probe was started" "$(launched)" ""
 
-  # Nothing running: a throwaway mongod reads the volume, and a volume without the user switches.
-  export RUNNING="" ALL=$'mongo-1\n' COUNT=0; switch
-  check "a volume without the user switches (exit 0)" "$rc" "0"
-  check "read through a probe" "$(grep -E '^run ' "$DOCKER_LOG")" "mongodb-rs-migrate"
+  # A MongoDB still running from a start that had MONGO_PASSWORD refuses the anonymous count, and has its root user: the
+  # operator is told to set the password, not to retry. The password is tested, never printed.
+  export RUNNING=$'mongo-1\n' ALL=$'mongo-1\n' ROOTPW=s3cret-root-pw; unset COUNT; switch
+  check "a running MongoDB with a root password is a user, not unreadable" "$rc:$out" "MongoDB already has a user 'admin'"
+  [[ "$out" != *"s3cret-root-pw"* ]] && pass "and its password is not printed" || fail "and its password is not printed"
+  diff -q "$work/env.nomongo" "$work/.env" >/dev/null && pass "and .env is as it was" || fail "and .env is as it was"
+  export ROOTPW=""
+
+  # --print-env-only starts no container: with none running, the check waits for the launch and says so.
+  export RUNNING="" ALL=$'mongo-1\n' COUNT=2; switch
+  check "print-only, nothing running: it switches (exit 0)" "$rc" "0"
+  check_exact "and starts no container" "$(launched)" ""
+  check "and says the check runs at launch" "$out" "checked when PipesHub is launched"
   check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts the hardened MongoDB without authentication (the compose entrypoint), so the switch warns
+  # and goes on, as the app and the container do.
+  printf 'STORE_AUTH_CHECK=warn\n' >>"$work/.env"; cp "$work/.env" "$work/env.warn"
+  export RUNNING=$'mongo-1\n' COUNT=1; switch
+  check "STORE_AUTH_CHECK=warn: a user without MONGO_PASSWORD does not stop the switch (exit 0)" "$rc" "0"
+  check "and says it starts without authentication" "$out" "STORE_AUTH_CHECK=warn starts it without"
+  check "hardened then" "$(val PIPESHUB_HARDENED)" "true"
+  cp "$work/env.warn" "$work/.env"; unset COUNT; switch
+  check "STORE_AUTH_CHECK=warn: an unreadable volume does not stop it either (exit 0)" "$rc" "0"
   cp "$work/env.nomongo" "$work/.env"
   export RUNNING=$'mongo-1\n' COUNT=1
   rc=0; out="$(cd "$work" && PATH="$mongobin:$PATH" bash ./install.sh --upgrade --print-env-only </dev/null 2>&1)" || rc=$?
@@ -2074,7 +2095,8 @@ STUB
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
   for fn in get_existing_val persist_env_var gen_secret volume_exists mongo_container_ids mongo_probe_name \
-            stop_mongo_probe start_mongo_probe mongo_user_count ensure_mongo_root_user; do
+            stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced mongo_root_user_state \
+            ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -2109,6 +2131,25 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   check "a volume that already has the user is left without authentication" "$(cat "$ENV_FILE")" "MONGO_PASSWORD="
   [[ "$(grep -c createUser "$calls")" == 0 ]] && pass "and no user is created" || fail "and no user is created"
   check "and the operator is told" "$out" "keeps running without"
+
+  : >"$calls"; printf 'MONGO_PASSWORD=\nSTORE_AUTH_CHECK=warn\n' >"$ENV_FILE"; MOCK_USERS=1
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened with STORE_AUTH_CHECK=warn: an existing user is warned about, not refused (rc 0)" "$rc:$out" "0:"
+  check "and the operator is told" "$out" "keeps running without"
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "hardened without it: refused" "$rc:$out" "1:"; check "with the password advice" "$out" "x MongoDB already has a user"
+  MOCK_USERS=""; out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1)"; rc=$?
+  check "an unreadable count stops a hardened launch" "$rc:$out" "1:"; check "as unreadable, with no password advice" "$out" "x Could not read the users"
+
+  # Nothing running and a launch (not --print-env-only): a throwaway mongod reads the volume.
+  : >"$calls"; printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MOCK_USERS=0; FLAG_PRINT_ENV_ONLY=false
+  check_exact "a launch reads the volume through a probe: no user" "$(mongo_root_user_state)" "none"
+  check "with a throwaway mongod" "$(cat "$calls")" "run -d --name pxh-r51-mongodb-rs-migrate"
+  MOCK_USERS=3; check_exact "a user" "$(mongo_root_user_state)" "user"
+  : >"$calls"; FLAG_PRINT_ENV_ONLY=true
+  check_exact "--print-env-only does not start one" "$(mongo_root_user_state)" "unchecked"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "no container started" || fail "no container started"
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1
