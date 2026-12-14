@@ -6,13 +6,15 @@ from typing import TYPE_CHECKING, Any
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
-from app.connectors.sources.atlassian.jira.enrichment.field_discovery import discover_custom_field_ids
-from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
-    is_jira_connector,
+from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
+    discover_custom_field_ids,
 )
 from app.connectors.sources.atlassian.jira.enrichment.issue_fetcher import (
     batch_fetch_issues,
     resolve_is_cloud_api,
+)
+from app.connectors.sources.atlassian.jira.enrichment.record_identifiers import (
+    is_jira_connector,
 )
 from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
     enrich_from_issue,
@@ -23,6 +25,7 @@ from app.connectors.sources.atlassian.jira.enrichment.value_formatter import (
 from app.models.entities import RecordType, TicketRecord
 from app.sources.client.jira.jira import JiraClient, JiraConfigUnavailableError
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -64,6 +67,8 @@ async def _sync_oauth_token_if_needed(
             return
         if inner.get_token() != fresh_token:
             inner.set_token(fresh_token)
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not sync OAuth token for connector %s: %s",
@@ -121,6 +126,8 @@ async def _get_data_source(
         _is_cloud[connector_id] = resolve_is_cloud_api(connector_name, str(base_url))
         _unavailable_until.pop(connector_id, None)
         return ds
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning("Failed to set up the Jira client for connector %s: %s", connector_id, exc)
         return None

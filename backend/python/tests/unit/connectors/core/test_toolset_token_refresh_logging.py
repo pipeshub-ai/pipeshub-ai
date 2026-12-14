@@ -634,7 +634,9 @@ class TestDeauthentication:
         await service._mark_toolset_unauthenticated(PATH)
 
         [line] = events(caplog, CR.EVENT_DEAUTHENTICATE_FAILED)
-        assert (line.levelno, fields(line)["outcome"], fields(line)["reason"]) == (logging.ERROR, "failure", "not_updated")
+        # update_config raises when the store does not take the write (ConfigStoreUnavailable, a ConnectionError), so it is
+        # logged as the failed write it is.
+        assert (line.levelno, fields(line)["outcome"], fields(line)["error_type"]) == (logging.ERROR, "failure", "ConfigStoreUnavailable")
         assert events(caplog, CR.EVENT_DEAUTHENTICATED) == []
 
     async def test_write_that_raised_is_an_error_with_a_stack(

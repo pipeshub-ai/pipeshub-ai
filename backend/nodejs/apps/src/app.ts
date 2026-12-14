@@ -228,6 +228,13 @@ import { mcpJsonBodyParser } from './modules/mcp/middlewares/mcp-body.middleware
 import { releaseOnClientClose } from './libs/utils/release-on-close';
 // Side-effect import: registers edition-specific Redis providers for this process.
 import './redisProviders';
+import { EncryptionService } from './libs/encryptor/encryptor';
+import { keepKeyFenceLease } from './libs/secrets/keyFence';
+import {
+  bootMessage,
+  causedByUnreadable,
+  unreadableBootKeys,
+} from './libs/secrets/bootKeys';
 import { AGENT_HARNESS_INTERNAL_PREFIX } from './modules/agent-harness/transport/internal-routes';
 import { AGENT_HARNESS_AUTHORITY } from './modules/agent-harness/binders/tokens';
 import type { HarnessAuthority } from './modules/agent-harness/application/harness-authority';
@@ -779,12 +786,38 @@ export class Application {
         sendShell(_req, res);
       });
 
+      const leaseStore = KeyValueStoreService.getInstance(
+        loadConfigurationManagerConfig(),
+      );
+      keepKeyFenceLease(
+        (key, value, ttl) => leaseStore.setWithExpiry(key, value, ttl),
+        'nodejs',
+        (error) =>
+          this.logger.warn('Could not renew the key fence lease', {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      );
       this.logger.info('Application initialized successfully');
     } catch (error: any) {
       this.logger.error(
         `Failed to initialize application: ${error.message}`,
         error.stack,
       );
+      if (causedByUnreadable(error)) {
+        // Fail closed as before, but say which start-up values cannot be read and what the operator can do.
+        let keys: string[] = [];
+        try {
+          const config = loadConfigurationManagerConfig();
+          keys = await unreadableBootKeys(
+            KeyValueStoreService.getInstance(config),
+            EncryptionService.getInstance(config.algorithm, config.secretKey),
+            'nodejs',
+          );
+        } catch {
+          /* the store itself is not answering: the line above already says why */
+        }
+        this.logger.error(bootMessage(keys));
+      }
       throw error;
     }
   }

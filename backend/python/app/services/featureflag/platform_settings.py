@@ -10,10 +10,14 @@ from __future__ import annotations
 import logging
 from collections import OrderedDict
 from contextvars import ContextVar
+from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional
 
+from app import edition
+from app.config.secret_key_registry_data import REGISTRY
 from app.services.featureflag.config.config import CONFIG
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import AGENT_HARNESS_WORKER_ENABLED, env_flag
 from app.utils.env_utils import high_accuracy_mode
 from app.utils.logging_fields import log_event
@@ -68,13 +72,35 @@ def platform_flag_default(flag_name: str) -> bool:
     return PLATFORM_FLAG_DEFAULTS[name]
 
 
+OnUnreadable = Literal["safe", "raise"]
+
+
+@cache
+def feature_flag_safe_values() -> dict[str, dict]:
+    """The shared registry's ``featureFlags`` plus the flags this build defines (``edition.extra_feature_flag_safe_values``).
+    A build flag that repeats a shared one is a build error: one flag has one safe value."""
+    extra = edition.extra_feature_flag_safe_values()
+    repeated = sorted(set(extra) & set(REGISTRY["featureFlags"]))
+    if repeated:
+        raise RuntimeError(f"feature flags listed twice (shared registry and edition): {repeated}")
+    return {**REGISTRY["featureFlags"], **extra}
+
+
+def flag_safe_value(flag_name: str) -> bool | Literal["refuse"]:
+    """What enforcement uses for ``flag_name`` while the stored settings cannot be read (``feature_flag_safe_values``):
+    False for a capability, True for a restriction, ``"refuse"`` when the gated operation must not run either way.
+    A flag no table lists is ``"refuse"`` (fail closed); a test keeps every flag listed."""
+    entry = feature_flag_safe_values().get(str(flag_name).upper())
+    return entry["safe"] if entry is not None else "refuse"
+
+
 async def read_platform_feature_flag(
     flag_name: str,
     config_service: Any,
     *,
     use_cache: bool = False,
     fail_closed: bool = False,
-    raise_on_error: bool = False,
+    on_unreadable: OnUnreadable = "safe",
 ) -> bool:
     """Return a platform feature flag's boolean value from encrypted settings.
 
@@ -84,20 +110,81 @@ async def read_platform_feature_flag(
     every process. On missing settings or an absent flag key, returns the flag's release default
     (``PLATFORM_FLAG_DEFAULTS``).
 
-    ``get_config`` answers ``default`` for a store outage or an undecryptable
-    value, which here reads as "flag absent". For a flag whose default is on,
-    that would silently undo an admin's saved opt-out, so ``fail_closed=True``
-    asks ``get_config`` to raise and returns ``False`` when the saved value
-    cannot be read. Without it, a read failure also returns the flag's release default
-    (``PLATFORM_FLAG_DEFAULTS``).
+    A store that cannot be reached is not "never saved": answering the
+    release default then would undo an admin's saved choice whenever the default is not the
+    flag's registry safe value (Actions, Skills and user context are on by
+    default; soft delete's opt-in must not turn into hard deletes). So a flag
+    whose safe value differs from ``default``, or a caller passing
+    ``fail_closed=True``, reads raising and answers the safe value when the
+    store cannot be reached; a flag whose safe value is ``"refuse"`` re-raises
+    (503), as it does when the settings cannot be decrypted. Only a flag whose
+    default is its safe value answers ``default`` on an outage.
 
-    ``raise_on_error=True`` raises a store that could not answer (``error_class.retry_later``), for a route
-    gate that must not answer "off" during an outage; any other failure still answers the fallback above.
+    Settings that are stored but cannot be decrypted (a changed ``SECRET_KEY``)
+    never answer ``default``. With ``on_unreadable="safe"`` (enforcement) the
+    flag answers its registry safe value, so an admin's opt-out is never undone;
+    a flag whose safe value is ``"refuse"`` raises ``SecretUnavailable`` (503).
+    With ``on_unreadable="raise"`` (an admin page's gate) it always raises, so
+    the page says the settings are unavailable and offers their recovery; a store
+    that cannot be reached raises ``ConfigStoreUnavailable`` (503) there too,
+    never "the flag is off".
     """
-    flags = await read_platform_feature_flags(
-        (flag_name,), config_service, use_cache=use_cache, fail_closed=fail_closed, raise_on_error=raise_on_error,
-    )
-    return flags[flag_name]
+    default = platform_flag_default(flag_name)
+    safe = flag_safe_value(flag_name)
+    # A page's gate reads raising too: a store that can't be reached must not read as "never saved", the flag's default.
+    fail_closed = fail_closed or safe != default or on_unreadable == "raise"
+    try:
+        if fail_closed:
+            settings = await config_service.get_config(
+                PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache, raise_on_error=True,
+            )
+        else:
+            settings = await config_service.get_config(
+                PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache,
+            )
+        flags = settings.get("featureFlags") if isinstance(settings, dict) else None
+        if not isinstance(flags, dict):
+            return default
+        # Keys are normalized to upper-case, matching `EtcdProvider`.
+        normalized = {str(k).upper(): v for k, v in flags.items()}
+        if str(flag_name).upper() not in normalized:
+            return default
+        return bool(normalized[str(flag_name).upper()])
+    except SecretUnavailable:
+        if on_unreadable == "raise" or safe == "refuse":
+            raise
+        logger.warning(
+            "Platform settings cannot be read; feature flag %s is enforced as its safe value %s", flag_name, safe,
+        )
+        return safe
+    except Exception as e:
+        if on_unreadable == "raise" and isinstance(e, ConnectionError):
+            from app.config.configuration_service import (
+                ConfigStoreUnavailable,  # local: no new top-level line (kv access map pins lines)
+            )
+
+            # An admin page's gate: a store that can't be reached is unavailable (503), not "the flag is off". The store's
+            # own text can quote what was sent, so it is never logged.
+            error_class.mark_error(e.__cause__ if isinstance(e, ConfigStoreUnavailable) and e.__cause__ else e, hide_text=True)
+            if isinstance(e, ConfigStoreUnavailable):
+                raise
+            raise ConfigStoreUnavailable.caused_by(PLATFORM_SETTINGS_KEY, e, read=True) from e
+        if fail_closed and safe == "refuse":
+            logger.warning(
+                "Failed to read %s for feature flag %s; the gated operation is refused: %s",
+                PLATFORM_SETTINGS_KEY, flag_name, type(e).__name__,
+            )
+            raise
+        fallback = safe if fail_closed else default
+        logger.error(
+            "Failed to read %s for feature flag %s; using %s: %s",
+            PLATFORM_SETTINGS_KEY,
+            flag_name,
+            fallback,
+            e,
+            exc_info=True,
+        )
+        return fallback
 
 
 def _flags_from_settings(settings: object, defaults: Mapping[str, bool]) -> dict[str, bool]:
@@ -122,15 +209,19 @@ async def read_platform_feature_flags(
     raise_on_error: bool = False,
     closed_on_failure: Collection[str] = (),
 ) -> dict[str, bool]:
-    """``read_platform_feature_flag`` for several flags from one read of the
-    settings: ``{flag: value}`` for every name, each one its release default
-    (``PLATFORM_FLAG_DEFAULTS``) when absent. A read failure answers every
-    default, or every flag False with ``fail_closed``, or only the flags in
-    ``closed_on_failure`` False; with ``raise_on_error`` a store that could not
-    answer raises instead."""
+    """Several flags from one read of the settings: ``{flag: value}`` for every
+    name, each one its release default (``PLATFORM_FLAG_DEFAULTS``) when absent.
+    A read that fails answers each flag as ``read_platform_feature_flag`` does:
+    its registry safe value when that differs from its default, when the
+    settings cannot be decrypted, with ``fail_closed`` or when it is in
+    ``closed_on_failure``; else its default. A flag whose safe value is
+    ``"refuse"`` re-raises then, and with ``raise_on_error`` a store that could
+    not answer raises instead."""
     defaults = {name: platform_flag_default(name) for name in flag_names}
+    safe = {name: flag_safe_value(name) for name in defaults}
+    closed = {name for name in defaults if fail_closed or name in closed_on_failure or safe[name] != defaults[name]}
     try:
-        if fail_closed or raise_on_error or closed_on_failure:
+        if closed or raise_on_error:
             settings = await config_service.get_config(
                 PLATFORM_SETTINGS_KEY, default={}, use_cache=use_cache, raise_on_error=True,
             )
@@ -142,14 +233,17 @@ async def read_platform_feature_flags(
     except Exception as e:
         if raise_on_error and error_class.retry_later(e):
             raise
-        fallback = {name: False if fail_closed or name in closed_on_failure else default for name, default in defaults.items()}
+        undecryptable = isinstance(e, SecretUnavailable)
+        held = set(defaults) if undecryptable else closed
+        if any(safe[name] == "refuse" for name in held):
+            raise
+        fallback = {name: safe[name] if name in held else default for name, default in defaults.items()}
         logger.error(
             "Failed to read %s for feature flags %s; using %s: %s",
             PLATFORM_SETTINGS_KEY,
             ", ".join(defaults),
             fallback,
-            e,
-            exc_info=True,
+            type(e).__name__,
         )
         return fallback
 
@@ -176,7 +270,7 @@ async def _platform_flag(
     flag: str,
     *,
     fail_closed: bool = False,
-    raise_on_error: bool = False,
+    on_unreadable: OnUnreadable = "safe",
 ) -> bool:
     """Shared resolution path for org-level platform feature flags.
 
@@ -196,47 +290,56 @@ async def _platform_flag(
         return pinned
     if config_service is not None:
         return await read_platform_feature_flag(
-            flag, config_service, fail_closed=fail_closed, raise_on_error=raise_on_error,
+            flag, config_service, fail_closed=fail_closed, on_unreadable=on_unreadable
         )
 
     try:
         from app.services.featureflag.featureflag import FeatureFlagService
 
-        return bool(
-            FeatureFlagService.get_service().is_feature_enabled(flag)
-        )
+        service = FeatureFlagService.get_service()
     except Exception as e:
         fallback = False if fail_closed else platform_flag_default(flag)
         logger.warning(f"FeatureFlagService unavailable for {flag}, treating it as {fallback}: {e}")
         return fallback
+    if not service.flags_known() and flag_safe_value(flag) == "refuse":
+        # The settings have never been read in this process: refused, as when they cannot be read.
+        from app.config.configuration_service import ConfigStoreUnavailable
+
+        raise ConfigStoreUnavailable(PLATFORM_SETTINGS_KEY, read=True)
+    return bool(service.is_feature_enabled(flag))
 
 
 async def is_api_toolsets_enabled(
-    config_service: Optional["ConfigurationService"] = None, *, raise_on_error: bool = False,
+    config_service: Optional["ConfigurationService"] = None, *, on_unreadable: OnUnreadable = "safe",
 ) -> bool:
     """Org-level gate for API Toolsets: their routes, UI and agent tools. Source of truth is
     the ``ENABLE_API_TOOLSETS`` platform feature flag. Defaults to DISABLED: agents call
-    org-internal APIs only once an admin opts in from Labs."""
-    return await _platform_flag(config_service, CONFIG.ENABLE_API_TOOLSETS, raise_on_error=raise_on_error)
+    org-internal APIs only once an admin opts in from Labs. ``on_unreadable="raise"`` is the
+    routes' gate: settings that cannot be read or reached are a 503, never "disabled"."""
+    return await _platform_flag(
+        config_service, CONFIG.ENABLE_API_TOOLSETS, on_unreadable=on_unreadable,
+    )
 
 
 async def is_actions_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
     """Deployment-level gate for Actions: agents may only load/use toolset
     (connector) tools when this is true. Source of truth is the
     ``ENABLE_ACTIONS`` platform feature flag. Defaults to ENABLED; admins
-    may opt out from Labs.
+    may opt out from Labs, and an outage of the store never undoes that.
     """
     return await _platform_flag(config_service, CONFIG.ENABLE_ACTIONS)
 
 
-async def is_mcp_enabled(config_service: "ConfigurationService | None" = None, *, raise_on_error: bool = False) -> bool:
+async def is_mcp_enabled(
+    config_service: "ConfigurationService | None" = None, *, on_unreadable: OnUnreadable = "safe",
+) -> bool:
     """Deployment-level gate for MCP: agents may only load/use MCP servers when
     this is true. Source of truth is the ``ENABLE_MCP`` platform feature flag.
     Defaults to ENABLED when the flag was never saved; admins may opt out from
     Labs. A saved value that cannot be read is treated as DISABLED, so an outage
     never re-enables MCP for a workspace that turned it off.
     """
-    return await _platform_flag(config_service, CONFIG.ENABLE_MCP, fail_closed=True, raise_on_error=raise_on_error)
+    return await _platform_flag(config_service, CONFIG.ENABLE_MCP, fail_closed=True, on_unreadable=on_unreadable)
 
 
 async def is_skills_enabled(config_service: Optional["ConfigurationService"] = None) -> bool:
@@ -247,7 +350,7 @@ async def is_skills_enabled(config_service: Optional["ConfigurationService"] = N
 
     This is layered *under* the deployment-level ``PIPESHUB_ENABLE_SKILLS`` env
     kill-switch (see ``skills_wiring.skills_enabled()``); both must be true for
-    skills to run.
+    skills to run. An outage of the store never undoes an admin's opt-out.
     """
     return await _platform_flag(config_service, CONFIG.ENABLE_SKILLS)
 
@@ -262,7 +365,9 @@ async def is_named_entity_extraction_enabled(
     and a copy written without it is never given mentions)."""
     if high_accuracy_mode():
         return True
-    return await _platform_flag(config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, raise_on_error=raise_on_error)
+    return await _platform_flag(
+        config_service, CONFIG.ENABLE_NAMED_ENTITY_EXTRACTION, on_unreadable="raise" if raise_on_error else "safe"
+    )
 
 
 async def named_entities_owed(config_service: ConfigurationService | None) -> bool:
@@ -440,7 +545,8 @@ def _flag_on(flags: object, name: str) -> bool:
 
 
 async def _artifact_blob(config_service: ConfigurationService | None) -> dict:
-    """The settings blob, from the config cache at most 30 s old; {} when unreadable."""
+    """The settings blob, from the config cache at most 30 s old; {} when it cannot be read. Every artifact flag's safe
+    value (registry ``featureFlags``) is off, so an unreadable blob is enforced as "both flags off"."""
     if config_service is None:
         return {}
     try:
@@ -448,6 +554,9 @@ async def _artifact_blob(config_service: ConfigurationService | None) -> dict:
             PLATFORM_SETTINGS_KEY, default={}, use_cache=True,
             max_age_seconds=ARTIFACT_SETTINGS_MAX_AGE_SECONDS,
         )
+    except SecretUnavailable:
+        logger.warning("Platform settings cannot be read; the artifact flags are enforced as their safe value (off)")
+        return {}
     except Exception as exc:
         logger.error("Could not read %s for the artifact settings: %s", PLATFORM_SETTINGS_KEY, type(exc).__name__)
         return {}

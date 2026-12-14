@@ -391,9 +391,10 @@ class EntityEventService(BaseEventService):
             self.logger.info(
                 f"Successfully soft-deleted organization: {payload['orgId']}"
             )
-            await self._remove_mcp_data("org", payload["orgId"])
+            sole_org = await self._is_sole_org(org_id)
+            await self._remove_mcp_data("org", payload["orgId"], sole_org=sole_org)
             await self._remove_personal_toolsets("org", payload["orgId"])
-            await self._remove_api_toolset_data(payload["orgId"])
+            await self._remove_api_toolset_data(payload["orgId"], sole_org=sole_org)
             # Erasure: every stored model output of the org. A storage failure raises, so the event is redelivered.
             await paid_cache_access.paid_cache_for(self.app_container.config_service(), self.logger).purge_org(org_id)
             # Redis can lose the marker while a parse that outlived the org is still running: one durable delayed
@@ -470,9 +471,10 @@ class EntityEventService(BaseEventService):
                                            actor=ORG_PURGE_ACTOR, logger=self.logger)
 
         async def remove_org_kv(org: str) -> None:
-            await self._remove_mcp_data("org", org)
+            sole_org = await self._is_sole_org(org)
+            await self._remove_mcp_data("org", org, sole_org=sole_org)
             await self._remove_personal_toolsets("org", org)
-            await self._remove_api_toolset_data(org)
+            await self._remove_api_toolset_data(org, sole_org=sole_org)
 
         deps = OrgPurgeDeps(
             logger=self.logger,
@@ -1094,7 +1096,20 @@ class EntityEventService(BaseEventService):
             await notify_principals_changed(org_id)
         return True
 
-    async def _remove_mcp_data(self, owner_kind: str, org_id: str, user_id: str | None = None) -> None:
+    async def _is_sole_org(self, org_id: str) -> bool:
+        """Whether `org_id` is the only organisation there is (deleted ones count): then every org-wide record whose
+        key names no org is its own. Only such keys consult it, and a store that scopes keys by org lists none. A
+        failed lookup answers False, so nothing is guessed."""
+        try:
+            orgs = await self.graph_provider.get_all_orgs(active=False, raise_on_error=True)
+        except Exception as e:
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="list_orgs")
+            return False
+        return [str(o.get("_key") or o.get("id")) for o in orgs or []] == [org_id]
+
+    async def _remove_mcp_data(
+        self, owner_kind: str, org_id: str, user_id: str | None = None, *, sole_org: bool = False,
+    ) -> None:
         """MCP servers and credentials go with their user or org, so nothing keeps refreshing
         their tokens. The graph change is already done, so a failure here is logged, not raised."""
         from app.agents.mcp import lifecycle as mcp_lifecycle
@@ -1102,7 +1117,7 @@ class EntityEventService(BaseEventService):
         try:
             config_service = self.app_container.config_service()
             if owner_kind == "org":
-                removed = await mcp_lifecycle.remove_org_mcp_data(config_service, org_id)
+                removed = await mcp_lifecycle.remove_org_mcp_data(config_service, org_id, sole_org=sole_org)
             else:
                 removed = await mcp_lifecycle.remove_user_mcp_data(config_service, org_id, user_id or "")
             self.logger.info(f"Removed {len(removed)} MCP keys for deleted {owner_kind} {user_id or org_id}")
@@ -1142,7 +1157,7 @@ class EntityEventService(BaseEventService):
             raise
         self.logger.info("Removed the deleted user's personal OAuth apps")
 
-    async def _remove_api_toolset_data(self, org_id: str, user_id: str | None = None) -> None:
+    async def _remove_api_toolset_data(self, org_id: str, user_id: str | None = None, *, sole_org: bool = False) -> None:
         """A deleted org's API toolsets, or a deleted user's credentials for them. The graph
         change is already done, so a failure here is logged, not raised."""
         from app.agents.openapi.store import ApiToolsetStore
@@ -1152,7 +1167,7 @@ class EntityEventService(BaseEventService):
             if user_id:
                 await store.remove_owner(org_id, user_id)
             else:
-                await store.remove_org(org_id)
+                await store.remove_org(org_id, sole_org=sole_org)
         except Exception as e:
             error_class.log_failure(self.logger, "entity_event.step_failed", e, step="remove_api_toolset_data", target_user_id=user_id)
 

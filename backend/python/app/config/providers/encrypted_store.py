@@ -1,5 +1,5 @@
 import ast
-import asyncio
+import asyncio  # noqa: F401
 import json
 import os
 from collections.abc import Collection
@@ -8,38 +8,31 @@ from typing import Any, Callable, Dict, Generic, List, Optional, TypeVar, Union
 
 import dotenv  # type: ignore
 
-from app.config.constants.service import config_node_constants
 from app.config.constants.store_type import StoreType
-from app.config.key_value_store import KeyValueStore
+from app.config.key_fence import KeyFence
+from app.config.key_value_store import KeyValueStore, StoredValueUnreadable
 from app.config.key_value_store_factory import KeyValueStoreFactory, StoreConfig
 from app.config.providers.etcd.etcd_env import etcd_store_config
+from app.config.secret_keys import (
+    LEGACY_PLAINTEXT_KEYS,  # noqa: F401
+    UNENCRYPTED_KEYS,  # noqa: F401
+    UNENCRYPTED_PREFIXES,  # noqa: F401
+    is_secret_bearing,
+    is_unencrypted_key,
+    legacy_plaintext_allowed,
+    read_legacy_encrypted_plain,
+    writes_encrypted,
+)
 from app.utils.encryption.component_key import process_cipher_key
-from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.encryption.encryption_service import (
+    EncryptionService,
+    SecretUnavailable,
+)
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
 # Constants
 
-UNENCRYPTED_KEYS = (
-    config_node_constants.ENDPOINTS.value,
-    config_node_constants.STORAGE.value,
-    config_node_constants.MIGRATIONS.value,
-    config_node_constants.DEPLOYMENT.value,
-    # Read by the Node health route without decryption; holds no secret.
-    config_node_constants.PRECISION_VERDICT.value,
-)
-# Directories whose keys are all plaintext: Node reads them without the Python encryption
-# (the artifact-rollout membership entries and the janitor's task states, which hold no secret).
-# The sign-out times Node records (see `SESSION_ENDED_PREFIX` in the Node API): a timestamp, no secret.
-UNENCRYPTED_PREFIXES = (
-    "/services/platform/artifactRollout/membership/",
-    "/services/platform/sessionEnded/",
-    "/services/janitor/",
-)
-
-
-def is_unencrypted_key(key: str) -> bool:
-    return key in UNENCRYPTED_KEYS or key.startswith(UNENCRYPTED_PREFIXES)
 
 T = TypeVar("T")
 
@@ -192,6 +185,25 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("ETCD store created successfully")
         return store
 
+    def _fence(self, key: str) -> KeyFence | None:
+        """The fence a write or delete of ``key`` goes through (``app.config.key_fence``): ``None`` for a plain key (leases,
+        markers, endpoints hold nothing a wrong key can damage) or a cipher with no derived key to fingerprint."""
+        if not is_secret_bearing(key):
+            return None
+        fence = getattr(self, "_key_fence", None)
+        if fence is None:
+            hex_key = getattr(self.encryption_service, "secret_key", None)
+            if not isinstance(hex_key, str):
+                return None  # not the AES cipher the fence describes
+            fence = self._key_fence = KeyFence(self.store, hex_key)
+        return fence
+
+    async def _fence_check(self, key: str) -> None:
+        """Refuse a write or delete of a stored secret when this process's key is not the install's."""
+        fence = self._fence(key)
+        if fence is not None:
+            await fence.check()
+
     async def create_key(
         self, key: str, value: T, overwrite: bool = True, ttl: Optional[int] = None
     ) -> bool:
@@ -201,19 +213,48 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         when the store did not keep the value. Raises when the store fails, so
         "already exists" is never how an outage is reported.
         """
+        await self._fence_check(key)
         # Check if key exists
         existing_value = await self.store.get_key(key)
         if existing_value is not None and not overwrite:
             self.logger.debug("Skipping existing key: %s", key)
             return False  # Key was not created (already exists)
 
-        encrypt_value = not is_unencrypted_key(key)
-        store_value = self._encode_value(key, value)
+        # Convert value to JSON string
+        # Use datetime-safe encoder to handle any datetime objects that may have leaked into the config
+        value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
+
+        encrypt_value = writes_encrypted(key, value)
+
+        if encrypt_value:
+            # Encrypt the value
+            store_value = _Ciphertext(self.cipher.encrypt(key, value_json))
+        else:
+            # The underlying store serializes what it is given (Redis and
+            # PostgreSQL json.dumps it, etcd writes a str as-is and json.dumps
+            # anything else). So pass the decoded structure, never value_json:
+            # a pre-dumped string would be encoded a second time, and Node,
+            # which reads these keys with one JSON.parse, would get a string
+            # where it expects an object. Round-tripping through value_json
+            # keeps the datetime-safe encoding. A str stays a JSON string
+            # (value_json) so "123" or "true" reads back as the str that was
+            # written; None has no one-layer form either.
+            store_value = (
+                value_json
+                if isinstance(value, str) or value is None
+                else json.loads(value_json)
+            )
 
         self.logger.debug("Encrypted value for key %s", key)
 
         # Store the value
-        success = await self.store.create_key(key, store_value, overwrite, ttl)
+        # A secret's write compares the fence in the same store operation (a TTL write, which holds no lasting secret,
+        # keeps the check above).
+        fence = self._fence(key)
+        if fence is not None and ttl is None:
+            success = await fence.put(self.store, key, store_value, overwrite=overwrite)
+        else:
+            success = await self.store.create_key(key, store_value, overwrite, ttl)
         if success:
             self.logger.debug("Successfully stored encrypted key: %s", key)
 
@@ -240,45 +281,26 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.error("Failed to store key: %s", key)
         return False
 
-    def _encode_value(self, key: str, value: T) -> object:
-        # Datetime-safe: a datetime that slipped into a config value must not fail the write.
-        value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
-        if not is_unencrypted_key(key):
-            # kept as its own text, as Node keeps what it encrypts (_Ciphertext)
-            return _Ciphertext(self.cipher.encrypt(key, value_json))
-        # The underlying store serializes what it is given (Redis and PostgreSQL json.dumps it, etcd writes a str as-is
-        # and json.dumps anything else), so a plaintext key gets the decoded structure, never value_json: a pre-dumped
-        # string would be encoded twice and Node, which reads these keys with one JSON.parse, would get a string where
-        # it expects an object. A str stays a JSON string so "123" or "true" reads back as the str that was written;
-        # None has no one-layer form either.
-        return value_json if isinstance(value, str) or value is None else json.loads(value_json)
-
     async def update_value(
         self, key: str, value: T, ttl: Optional[int] = None
     ) -> None:
         return await self.create_key(key, value, True, ttl)
 
-    async def compare_and_set(self, key: str, expected: Optional[T], new: T) -> bool:
-        # Compared decrypted: the same value encrypts to different bytes every time (a random IV),
-        # so the inner store is asked to swap the exact ciphertext read here.
-        stored = await self.store.get_key(key, raise_on_error=True)
-        current = None if stored is None else self._decode_value(key, stored)
-        if current != expected:
-            return False
-        return await self.store.compare_and_set(key, stored, self._encode_value(key, new))
-
     async def get_key(self, key: str, *, raise_on_error: bool = False) -> Optional[T]:
         try:
-            # Forwarded, or the backend's own swallow of an unreadable value
-            # answers None here and reads as a missing key.
-            if raise_on_error:
+            # Always asked to raise on an unreadable value: the backend's own swallow of one
+            # answers None here, which would read as a missing key.
+            try:
                 encrypted_value = await self.store.get_key(key, raise_on_error=True)
-            else:
-                encrypted_value = await self.store.get_key(key)
+            except StoredValueUnreadable:
+                raise SecretUnavailable(key, "unknown_format") from None
 
             if encrypted_value is not None:
                 try:
                     return self._decode_value(key, encrypted_value)
+                except SecretUnavailable:
+                    # Present but unreadable is never "absent", whatever the caller asked for.
+                    raise
                 except Exception as e:
                     # A value came back and could not be read: not the same as
                     # no value, so a caller that asked must not see None.
@@ -292,6 +314,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                 self.logger.debug(f"No value found for key: {key}")
                 return None
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             # Raised for the caller that asked to handle it; logged only when answered as None.
             if raise_on_error:
@@ -301,21 +325,38 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     def _decode_value(self, key: str, stored: object) -> T | None:
         """Turn what the inner store returned for ``key`` into the caller's value."""
-        if isinstance(stored, (dict, list, int, float)):
-            return stored
-
         needs_decryption = not is_unencrypted_key(key)
-        value = (
-            self.cipher.decrypt(key, stored)
-            if needs_decryption
-            else stored
-        )
+        if isinstance(stored, (dict, list, int, float)):
+            # A plain JSON value under a key the store encrypts was not written by it: a legacy write, or someone
+            # with write access to the backend planting a value. Accepting it would make that a way to set secrets.
+            if needs_decryption and not legacy_plaintext_allowed(key):
+                raise SecretUnavailable(key, "plaintext")
+            return stored
+        if needs_decryption:
+            try:
+                value = self.cipher.decrypt(key, stored)
+            except SecretUnavailable as e:
+                raise e.for_key(key) from None
+        else:
+            try:
+                legacy, legacy_value = read_legacy_encrypted_plain(key, stored, lambda s: self.cipher.decrypt(key, s))
+            except SecretUnavailable as e:
+                raise e.for_key(key) from None
+            except ValueError as e:
+                raise SecretUnavailable(key, "unknown_format") from e
+            if legacy:
+                return legacy_value
+            value = stored
 
         # Parse value — already-deserialized types pass through
         if isinstance(value, (dict, list, int, float)):
             return value
         if needs_decryption:
-            return json.loads(value)
+            try:
+                return json.loads(value)
+            except ValueError as e:
+                # Decrypted fine but is not what this store writes.
+                raise SecretUnavailable(key, "unknown_format") from e
         try:
             return json.loads(value)
         except (json.JSONDecodeError, TypeError):
@@ -329,7 +370,52 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
             except (ValueError, SyntaxError):
                 return value
 
+    async def get_raw(self, key: str) -> Optional[bytes]:
+        """What the backend holds under ``key``, undecoded and uncached; ``None`` only when nothing is stored."""
+        return await self.store.get_raw(key)
+
+    async def get_for_update(self, key: str) -> tuple[Optional[T], Optional[bytes]]:
+        """``(value, raw)`` for a read-modify-write. Raises ``SecretUnavailable`` for a value that is stored but unreadable."""
+        raw = await self.store.get_raw(key)
+        if raw is None:
+            return None, None
+        if not raw:
+            return None, raw
+        return self._decode_value(key, self._parse_raw(raw)), raw
+
+    @staticmethod
+    def _parse_raw(raw: bytes) -> object:
+        try:
+            decoded = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return raw  # not text: decryption rejects it as unreadable
+        try:
+            return json.loads(decoded)
+        except json.JSONDecodeError:
+            return decoded
+
+    async def compare_and_set(self, key: str, expected_raw: Optional[bytes], value: T) -> bool:
+        """Write ``value`` (encrypted as :meth:`create_key` does) only if the stored bytes are still ``expected_raw``."""
+        value_json = json.dumps(value, cls=_DatetimeSafeEncoder)
+        store_value = _Ciphertext(self.cipher.encrypt(key, value_json)) if writes_encrypted(key, value) else value_json
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.cas(self.store, key, expected_raw, store_value)
+        return await self.store.compare_and_set(key, expected_raw, store_value)
+
+    def decode_raw(self, key: str, raw: bytes) -> Optional[T]:
+        return self._decode_value(key, self._parse_raw(raw)) if raw else None
+
+    async def compare_and_delete(self, key: str, expected_raw: bytes) -> bool:
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.compare_and_delete(self.store, key, expected_raw)
+        return await self.store.compare_and_delete(key, expected_raw)
+
     async def delete_key(self, key: str) -> bool:
+        fence = self._fence(key)
+        if fence is not None:
+            return await fence.delete(self.store, key)
         return await self.store.delete_key(key)
 
     async def get_all_keys(self) -> List[str]:
@@ -388,7 +474,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def subscribe_cache_invalidation(
         self, callback: Callable[[str], None]
-    ) -> Optional[Any]:
+    ) -> Optional[Any]:  # noqa: ANN401
         """Deprecated alias; use ``subscribe_changes`` (KeyValueStore interface, R15)."""
         return await self.subscribe_changes(callback)
 
@@ -399,7 +485,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
 
     async def subscribe_changes(
         self, callback: Callable[[str], None], *, keys: Collection[str] | None = None
-    ) -> Optional[Any]:
+    ) -> Optional[Any]:  # noqa: ANN401
         if keys is None:
             return await self.store.subscribe_changes(callback)
         return await self.store.subscribe_changes(callback, keys=keys)

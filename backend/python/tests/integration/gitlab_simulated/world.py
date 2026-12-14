@@ -60,6 +60,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
@@ -161,6 +162,8 @@ class ConfigService:
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.kv if k.startswith(directory)]
+
+bridge_cas_class(ConfigService)
 
 
 class LogCapture(logging.Handler):

@@ -54,6 +54,8 @@ NODE_ONLY = ("/services/smtp", "/services/slackBot", "/services/auth/", "/servic
 # the key or the constant that names it. A constant's definition is not a read; a store built at module level around the key is
 # cited by that binding. Reads only; writes are the revision's own allow-lists.
 _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
+_OWN_LEASE = "re:^/services/keyFence/live/[^/]+/indexing-"  # its own lease only (key_fence.lease_key: <fp8>/<service>-<host>-<pid>)
+_PROBE = {_META: "/services/connectors/c1/metadataSchemas/latest", _OWN_LEASE: "/services/keyFence/live/5f5342e2/indexing-h-1"}
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
@@ -66,6 +68,8 @@ READS = {
         # parsing and extraction bind the fleet breaker at start (fleet_redis.bind_service_fleet): created if absent, then read
         "/services/indexing/spendGuard/hmacKey": ("app/services/llm_gateway/fleet_breaker.py::load_install_secret", "get_config(INSTALL_HMAC_KEY_PATH"),
         "/services/redis": ("app/config/configuration_service.py::ConfigurationService.get_redis_config", "config_node_constants.REDIS.value"),  # the same: fleet_redis.py::fleet_redis_config
+        # the fleet breaker's key is an encrypted write, and every encrypted write compares the fence (encrypted_store.py)
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
     },
     "indexing": {
         "state:*": ("app/services/pg_state.py::PgState.lock_owner", "fetchval(_GET, LOCK_PREFIX"),
@@ -109,6 +113,9 @@ READS = {
         # the record index backfill (app/scripts/record_index_backfill.py, run in indexing's environment): the catalog, and its checkpoints
         "/services/recordIndex/catalog/*": ("app/modules/record_index/stores.py::ConfigCatalogStore.load", "CATALOG_ROOT"),
         "/services/recordIndex/backfill/*": ("app/modules/record_index/stores.py::ConfigCheckpointStore.load", "self._key(org_id, connector_id)"),
+        # the key fence: compared on every encrypted write (encrypted_store.py); its own lease kept at start (boot_keys.py), an upsert
+        "/services/keyFence": ("app/config/key_fence.py::KeyFence.check", "FENCE_KEY"),
+        _OWN_LEASE: ("app/config/key_fence.py::write_lease", "lease_key(fp, instance)"),
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
@@ -156,6 +163,8 @@ _COMMON_NOT_READ = {
 }
 NOT_READ = {
     "indexing": {**_COMMON_NOT_READ,
+                 "/services/keyFence/live/*": "other processes' leases: read by the recover command (the Node API's login); "
+                                              "indexing writes its own (READS)",
                  "/services/platform/*": "only settings (READS) and the rollout membership (READS) under it are read",
                  "/services/scopeFields*": "the keys under /services/scopeFields/ are in READS",
                  "/services/recordIndex/catalog": "the root of the catalog's keys: the keys under it are in READS",
@@ -175,6 +184,8 @@ NOT_READ = {
            "/services/kafka": _ENVFB, "/services/qdrant": _ENVFB, "/services/opensearch": _ENVFB,
            "/services/redis-vector": _ENVFB, "/services/pgvector": "the pgvector store: indexing and query",
            "/services/file_types/config": "file-type settings: read by indexing's record event handler only (record.py::RecordEventHandler._disabled_file_types)",
+           "/services/keyFence/live/*": "leases: kept by the services boot_keys.boot_guard starts (connectors, query, indexing mains); "
+                                        "the kv services compare the fence (READS) and keep none",
            "/services/indexing/spendGuard": "the pause caps of stage jobs: read by the indexing pipeline's pause judge only (modules/pipeline/runtime.py::build_pipeline_runtime)",
            "/services/indexing/parseAdmission": "the class admission's numbers: only indexing_main.py::lifespan attaches the store; elsewhere "
                                                 "the wiring's LiveAdmissionConfig(None) reads no key (parse_engine/wiring.py::_Registry)"},
@@ -443,7 +454,7 @@ def matrix(cluster):
 @pytest.mark.parametrize("role", sorted(READS))
 def test_the_role_can_read_every_key_it_reads(matrix, role):
     """Under-grant, against the matrix: every READS entry is readable in enforce (a prefix through a key under it)."""
-    probe = {e: (e[:-1] + "x" if e.endswith("*") else ("/services/connectors/c1/metadataSchemas/latest" if e == _META else e)) for e in READS[role]}
+    probe = {e: (e[:-1] + "x" if e.endswith("*") else _PROBE.get(e, e)) for e in READS[role]}
     assert [e for e, k in probe.items() if not matrix(role, k)] == []
 
 

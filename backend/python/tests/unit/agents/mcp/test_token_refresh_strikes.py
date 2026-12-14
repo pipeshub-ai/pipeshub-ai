@@ -497,6 +497,10 @@ class _CredWriteFails(FakeConfigService):
         super().__init__(data)
         self.outcome = outcome
 
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        """The write the code under test makes; it answers what this double's ``set_config`` answers."""
+        return await self.set_config(key, mutate(await self.get_config(key, default=None)), **kwargs)
+
     async def set_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
         if key != CRED:
             return await super().set_config(key, value, **kwargs)

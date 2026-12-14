@@ -48,6 +48,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -898,6 +899,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         mock_config_service.set_config = AsyncMock(side_effect=record)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
@@ -939,6 +941,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock()
         mock_config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is False and result["code"] == 500
@@ -1081,6 +1084,7 @@ class TestDeleteKBStorageCleanup:
         _setup_kb_owner_resolve(service)
         calls = []
         mock_config_service.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(mock_config_service)
         service.graph_provider.delete_connector_instance = AsyncMock(
             side_effect=lambda **kw: calls.append("delete") or {"success": True}
         )

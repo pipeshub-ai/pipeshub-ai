@@ -32,7 +32,7 @@ import json
 import logging
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import TYPE_CHECKING, ClassVar, NamedTuple
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -483,7 +483,7 @@ async def forget_applied_scope(
     """
     if await _read_applied(config_service, connector_id, filter_key) is None:
         return
-    if not await config_service.set_config(_applied_path(connector_id, filter_key), {"applied": None}, keep_in_cache=False):
+    if not await _saved(config_service, _applied_path(connector_id, filter_key), {"applied": None}):
         raise FilterSettingsUnavailableError(
             f"The folder filter connector {connector_id} last applied could not be cleared"
         )
@@ -513,7 +513,7 @@ async def apply_scope(
     applied = await _read_applied(config_service, connector_id, filter_key)
     if applied == key:
         return None
-    if applied is not None and not await config_service.set_config(path, {"applied": None}, keep_in_cache=False):
+    if applied is not None and not await _saved(config_service, path, {"applied": None}):
         raise FilterSettingsUnavailableError(
             f"The folder filter connector {connector_id} last applied could not be cleared"
         )
@@ -524,7 +524,7 @@ async def apply_scope(
             connector_id=connector_id, removed=result.removed, failed=result.failed, unknown=result.unknown,
             held=result.held, missing_folders=len(scope.missing),
         )
-    if result.complete and not await config_service.set_config(path, {"applied": key}, keep_in_cache=False):
+    if result.complete and not await _saved(config_service, path, {"applied": key}):
         # The cleared key stays: the next run removes again and finds nothing left.
         log_event(logger, "folder_scope.applied_not_saved", level=logging.WARNING, connector_id=connector_id)
     return result
@@ -659,3 +659,11 @@ class FolderIdScoped:
                 unknown=result.unknown, held=result.held,
             )
         return result
+
+
+async def _saved(config_service: ConfigurationService, path: str, value: dict[str, Any]) -> bool:
+    """Whether ``value`` was written to ``path``; a store that could not take it is a write that did not happen."""
+    try:
+        return await config_service.update_config(path, lambda _current: value, keep_in_cache=False)
+    except ConnectionError:
+        return False

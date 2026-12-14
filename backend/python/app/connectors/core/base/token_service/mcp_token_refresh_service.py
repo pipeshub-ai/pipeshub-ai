@@ -20,7 +20,11 @@ from app.agents.mcp import lifecycle as mcp_lifecycle
 from app.agents.mcp import oauth_client as oauth_client_module
 from app.agents.mcp import token_refresh as mcp_token_refresh
 from app.agents.mcp.models import OAuthTokens
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    NO_CHANGE,
+    ConfigurationService,
+    update_config_changed,
+)
 from app.core.org_context import spawn_detached
 from app.utils.credential_refresh_log import (
     EVENT_DEAUTHENTICATE_FAILED,
@@ -34,6 +38,7 @@ from app.utils.credential_refresh_log import (
     log_strike,
     org_of,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logging_fields import log_event
 from app.utils.request_context import new_system_root, reset_context, set_context
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -241,13 +246,26 @@ class MCPTokenRefreshService:
             if not isinstance(record, dict):
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_found")
                 return
-            record["isAuthenticated"] = False
-            record["deauthReason"] = "refresh_token_invalid"
-            record["updatedAt"] = get_epoch_timestamp_in_ms()
-            if await self.configuration_service.set_config(config_path, record):
+            now_ms = get_epoch_timestamp_in_ms()
+
+            removed = {"gone": False}
+
+            def sign_out(current: object) -> object:
+                # From the stored record, re-read on a lost race: a credential removed meanwhile is not restored.
+                if not isinstance(current, dict):
+                    removed["gone"] = True
+                    return NO_CHANGE
+                return {**current, "isAuthenticated": False, "deauthReason": "refresh_token_invalid", "updatedAt": now_ms}
+
+            if await update_config_changed(self.configuration_service, config_path, sign_out):
                 log_deauthenticated(self.logger, reason="refresh_token_invalid", strikes=failures)
+            elif removed["gone"]:
+                # Removed while this ran (Disconnect, Reconnect): nothing to sign out, so not an error.
+                log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.INFO, outcome="skipped", reason="credential_removed")
             else:
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
 

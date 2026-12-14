@@ -10,6 +10,7 @@ from typing import Any, AsyncGenerator, Callable, DefaultDict, Dict, List, Optio
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import uuid4
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.html_markdown import html_to_markdown, html_to_markdown_async
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
@@ -863,6 +864,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             if config and config.get("apiVersion"):
                 return str(config.get("apiVersion"))
+        except SecretUnavailable:
+            raise
         except Exception:
             pass
         return self.api_version
@@ -1117,6 +1120,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self.logger.info("Salesforce client initialized successfully.")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Salesforce client: {e}", exc_info=True)
             return False
@@ -1202,6 +1207,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             await refresh_service._perform_token_refresh(
                 self.connector_id, connector_type, refresh_token
             )
+        except SecretUnavailable:
+            raise
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_CHECK_FAILED, e)
             return False
@@ -1245,6 +1252,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             if not config:
                 return None
             return config.get("credentials", {}).get("access_token")
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to get access token: {e}")
             return None

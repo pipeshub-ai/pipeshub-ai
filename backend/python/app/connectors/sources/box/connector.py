@@ -7,7 +7,7 @@ import uuid
 import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import partial
@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 # Base connector and service imports
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import NO_CHANGE, ConfigurationService
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -325,7 +325,9 @@ async def _keep_service_account_id(
 ) -> None:
     """Keep the app's own Box id for the next run. A store that cannot keep it logs that itself; that run then asks
     Box again."""
-    await config_service.set_config(path, {**app, "userId": user_id}, keep_in_cache=False)
+    kept = {**app, "userId": user_id}
+    with suppress(ConnectionError):  # the store logs it; the next run asks Box again
+        await config_service.update_config(path, lambda _current: kept, keep_in_cache=False)
 
 
 def box_person(user: dict | None) -> SourcePerson | None:
@@ -2159,9 +2161,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _note_hold_told(self, *, told: bool) -> None:
         try:
-            saved = await self.config_service.set_config(
-                self._hold_told_path(), {"told": told, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"told": told, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._hold_told_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.accounts.hold_notice_write_failed", e, include_error_text=False)
             saved = False
@@ -2193,9 +2194,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             self.logger.info("box.owner_edges.not_noted_records_kept")
             return
         try:
-            saved = await self.config_service.set_config(
-                self._owner_edges_path(), {"complete": True, "at": get_epoch_timestamp_in_ms()}, keep_in_cache=False,
-            )
+            note = {"complete": True, "at": get_epoch_timestamp_in_ms()}
+            saved = await self.config_service.update_config(self._owner_edges_path(), lambda _current: note, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.owner_edges.write_failed", e, include_error_text=False)
             saved = False
@@ -3124,11 +3124,21 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         wanted = set(folder_ids)
         return {k: v for k, v in (await self._read_owner_hints() or {}).items() if k in wanted}
 
-    async def _write_owner_hints(self, owners: dict[str, str]) -> None:
-        # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
-        kept = dict(list(owners.items())[-_MAX_OWNER_HINTS:])
+    async def _change_owner_hints(self, change: Callable[[dict[str, str]], dict[str, str]]) -> None:
+        """``change`` applied to the hints as stored, not to an earlier read: a hint a picker or a run in another process
+        saved meanwhile stays. Best effort."""
+
+        def apply(current: object) -> object:
+            owners = current.get("owners") if isinstance(current, dict) else None
+            stored = {str(k): str(v) for k, v in owners.items() if v} if isinstance(owners, dict) else {}
+            changed = change(dict(stored))
+            if changed == stored:
+                return NO_CHANGE
+            # The most recent last: hints for folders no filter names yet (a picker's) are kept up to a bound.
+            return {"owners": dict(list(changed.items())[-_MAX_OWNER_HINTS:])}
+
         try:
-            await self.config_service.set_config(self._chosen_owners_path(), {"owners": kept}, keep_in_cache=False)
+            await self.config_service.update_config(self._chosen_owners_path(), apply, keep_in_cache=False)
         except Exception as e:
             error_class.log_failure(self.logger, "box.scope.chosen_owners_unsaved", e, include_error_text=False)
 
@@ -3140,25 +3150,25 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         read = self._chosen_owner_hints_read
         learned = {k: v for k, v in self._chosen_owner_hints.items() if k in wanted and read.get(k) != v}
         learned.update({k: v for k, v in self._chosen_folder_owners.items() if k in wanted})
+        if not learned:
+            return
+        def keep_newer(stored: dict[str, str]) -> dict[str, str]:
+            # Only over a hint as this run read it: one a picker saved since is newer than what the run learned.
+            return {**stored, **{k: v for k, v in learned.items() if stored.get(k) == read.get(k)}}
+
         async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None:
-                return
-            merged = {**stored, **learned}
-            if merged == stored:
-                return
-            await self._write_owner_hints(merged)
+            await self._change_owner_hints(keep_newer)
 
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
         folder not stored as that owner too, as the walk may never meet it (an owner not synced as a user). Only a
         hint: the run still reads the folder as them and checks they own it. Best effort."""
-        async with self._owner_hints_lock:
-            stored = await self._read_owner_hints()
-            if stored is None or stored.get(folder_id) == owner_id:
-                return
+        def picked(stored: dict[str, str]) -> dict[str, str]:
             stored.pop(folder_id, None)
-            await self._write_owner_hints({**stored, folder_id: owner_id})
+            return {**stored, folder_id: owner_id}
+
+        async with self._owner_hints_lock:
+            await self._change_owner_hints(picked)
 
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned
@@ -3263,7 +3273,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 self._unfound_path(), use_cache=False, keep_in_cache=False, raise_on_error=True,
             )
             if isinstance(state, dict) and state and state.get("filter") != key:
-                await self.config_service.set_config(self._unfound_path(), {}, keep_in_cache=False)
+                await self.config_service.update_config(self._unfound_path(), lambda _current: {}, keep_in_cache=False)
         except Exception as e:  # ``_read_unfound`` still keeps them only for the filter they were kept for
             error_class.log_failure(self.logger, "box.scope.unfound_unforgotten", e, include_error_text=False)
 
@@ -3294,7 +3304,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 "filter": key, "readers": self._readers_mark(readers), "at": get_epoch_timestamp_in_ms(),
                 "ids": sorted(folder_ids)[:_MAX_OWNER_HINTS],
             }
-            await self.config_service.set_config(self._unfound_path(), kept, keep_in_cache=False)
+            await self.config_service.update_config(self._unfound_path(), lambda _current: kept, keep_in_cache=False)
         except Exception as e:  # looked for again next full sync
             error_class.log_failure(self.logger, "box.scope.unfound_unsaved", e, include_error_text=False)
 
@@ -3678,7 +3688,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         saved: dict[str, list[str]] = {"told": now, "left_out": left_out}
         if waiting or told_pending:
             saved["pending"] = waiting
-        await self.config_service.set_config(path, saved, keep_in_cache=False)
+        await self.config_service.update_config(path, lambda _current: saved, keep_in_cache=False)
 
     def folder_scope(self, sync_filters: FilterCollection | None) -> FolderIdScope:
         """Folder IDs as saved, or parsed from folder links (``scope.box_folder_id``)."""

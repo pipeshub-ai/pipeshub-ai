@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from tests.support.config_double import bridge_cas
 from tests.unit.api.routes.test_toolsets import (
     assert_oauth_app_save_failed,
     oauth_app_save_failure,
@@ -120,6 +121,7 @@ class TestOAuthConfigSave:
             return True
 
         config_service.set_config = AsyncMock(side_effect=save)
+        bridge_cas(config_service)
         with patch.object(toolsets, "_prepare_toolset_auth_config", new=AsyncMock(side_effect=lambda cfg, *_: cfg)):
             await toolsets._create_or_update_toolset_oauth_config(
                 toolset_type="jira",
@@ -236,6 +238,7 @@ def _config_service() -> MagicMock:
     config_service = MagicMock()
     config_service.get_config = AsyncMock(return_value=[])
     config_service.set_config = AsyncMock()
+    bridge_cas(config_service)
     return config_service
 
 
