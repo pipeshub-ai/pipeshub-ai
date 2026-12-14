@@ -6,6 +6,7 @@ missed some spelling GitHub accepts. The rest is pattern-based.
 """
 
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -424,9 +425,35 @@ PRIVILEGED_TRIGGER_ALLOWLIST = {"post-release-probe.yml"}
 # it and pins the new hash. A pinned file that is not in the tree has nothing to
 # check. dco.yml is a sign-off check: it reads a pull request's commits through
 # the API and fetches or checks out nothing of it.
+# A downstream copy of this repository signs off its own privileged workflows in an optional
+# .github/workflow-trust-pins.json, so this file stays the same in every copy:
+#   {"privileged": {"<file>.yml": "<sha256>"}, "pr_data_readers": {"<file>.yml": "<sha256>"}}
+# Both maps take the same security sign-off as the pins below. A malformed file fails the checks.
+EXTRA_PINS_FILE = REPO / ".github" / "workflow-trust-pins.json"
+
+
+def _extra_pins(path: Path, kind: str) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    pins = data.get(kind, {}) if isinstance(data, dict) else None
+    if not isinstance(pins, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for k, v in pins.items()
+    ):
+        raise ValueError(f"{path.name}: '{kind}' must map workflow file names to SHA-256 digests")
+    return dict(pins)
+
+
 PINNED_PRIVILEGED_WORKFLOWS = {
     "dco.yml": "4d2ad49edd32c642d57e6e997fa5cb6d1cf3ee7f59a46b3b609b7d6102169310",
+    **_extra_pins(EXTRA_PINS_FILE, "privileged"),
 }
+
+# Reusable workflows that a pinned privileged caller may call although they check out the PR: each reads the PR as
+# data only (every command is the base branch's own script, the PR is never on a path or imported, the token is
+# read-only, no secret is read and no checkout keeps credentials). Pinned by the SHA-256 of the file's raw bytes, so
+# any edit fails until a security reviewer reads it and pins the new hash.
+PINNED_PR_DATA_READERS: dict[str, str] = _extra_pins(EXTRA_PINS_FILE, "pr_data_readers")
 
 _FORK_GUARDS = {
     "github.event.pull_request.head.repo.full_name == github.repository",
@@ -493,6 +520,36 @@ def _unsigned_privileged_workflows(
                 "a security reviewer must read it and pin the new hash"
             )
     return offenders
+
+
+def _calls_only_pinned_data_readers(
+    path: Path,
+    pinned: dict[str, str] | None = None,
+    readers: dict[str, str] | None = None,
+) -> bool:
+    """A pinned privileged caller whose every job only calls a pinned PR-data reader in this repository, by hash."""
+    pinned = PINNED_PRIVILEGED_WORKFLOWS if pinned is None else pinned
+    readers = PINNED_PR_DATA_READERS if readers is None else readers
+    if pinned.get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
+        return False
+    workflow = _parsed(path)
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    if not isinstance(jobs, dict) or not jobs:
+        return False
+    prefix = "./.github/workflows/"
+    for job in jobs.values():
+        if not isinstance(job, dict) or "steps" in job or "runs-on" in job:
+            return False
+        uses = job.get("uses")
+        if not isinstance(uses, str) or not uses.startswith(prefix) or "@" in uses:
+            return False
+        name = uses[len(prefix):]
+        called = path.parent / name
+        if called.name != name or name not in readers or not called.is_file():
+            return False
+        if hashlib.sha256(called.read_bytes()).hexdigest() != readers[name]:
+            return False
+    return True
 
 
 def _split_top_level(expr: str, op: str) -> list[str]:
@@ -754,7 +811,7 @@ class TestWorkflowTrust(unittest.TestCase):
         offenders = [
             p.name
             for p in WORKFLOWS
-            if _privileged(_text(p)) and _references_pr_head(_text(p))
+            if _privileged(_text(p)) and _references_pr_head(_text(p)) and not _calls_only_pinned_data_readers(p)
         ]
         unreviewed = {p.name: _unreviewed_scripts(_parsed(p)) for p in WORKFLOWS if p.name in offenders}
         parts = {p.name: _unreviewed_parts(_parsed(p)) for p in WORKFLOWS if p.name in offenders}
@@ -1576,6 +1633,54 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
     def test_the_name_allowlist_still_admits_its_own_workflows(self) -> None:
         probe = self.workflow("post-release-probe.yml", "on:\n  workflow_run:\njobs: {}\n")
         self.assertEqual(_unsigned_privileged_workflows([probe], {"post-release-probe.yml"}, {}), [])
+
+    CALLER = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+    READER = "on:\n  workflow_call:\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo data\n"
+
+    def _caller(self, caller: str = CALLER, reader: str = READER) -> Path:
+        self.workflow("reader.yml", reader)
+        return self.workflow("caller.yml", caller)
+
+    def test_a_pinned_caller_of_a_pinned_reader_is_exempt(self) -> None:
+        caller = self._caller()
+        self.assertTrue(_calls_only_pinned_data_readers(
+            caller, {"caller.yml": self.pin(self.CALLER)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_an_edited_reader_loses_the_exemption(self) -> None:
+        caller = self._caller(reader=self.READER + "      - run: gh pr checkout 1\n")
+        self.assertFalse(_calls_only_pinned_data_readers(
+            caller, {"caller.yml": self.pin(self.CALLER)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_an_edited_or_unpinned_caller_loses_the_exemption(self) -> None:
+        edited = self.CALLER + "  other:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"
+        readers = {"reader.yml": self.pin(self.READER)}
+        caller = self._caller(caller=edited)
+        self.assertFalse(_calls_only_pinned_data_readers(caller, {"caller.yml": self.pin(self.CALLER)}, readers))
+        self.assertFalse(_calls_only_pinned_data_readers(caller, {"caller.yml": self.pin(edited)}, readers))
+        self.assertFalse(_calls_only_pinned_data_readers(self._caller(), {}, readers))
+
+    def test_a_caller_of_an_unpinned_or_remote_workflow_is_not_exempt(self) -> None:
+        for uses in ("./.github/workflows/other.yml", "org/repo/.github/workflows/reader.yml@main",
+                     "./.github/workflows/../workflows/reader.yml"):
+            text = self.CALLER.replace("./.github/workflows/reader.yml", uses)
+            with self.subTest(uses=uses):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_extra_pins_come_from_an_optional_file_and_a_bad_one_fails(self) -> None:
+        pins = self.dir / "pins.json"
+        self.assertEqual(_extra_pins(pins, "privileged"), {})
+        pins.write_text(json.dumps({"privileged": {"a.yml": "0" * 64}}), encoding="utf-8")
+        self.assertEqual(_extra_pins(pins, "privileged"), {"a.yml": "0" * 64})
+        self.assertEqual(_extra_pins(pins, "pr_data_readers"), {})
+        pins.write_text(json.dumps({"privileged": {"a.yml": "not-a-digest"}}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            _extra_pins(pins, "privileged")
+
+    def test_the_repository_data_reader_pins_are_full_sha256_digests(self) -> None:
+        for name, digest in PINNED_PR_DATA_READERS.items():
+            with self.subTest(name=name):
+                self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
     def test_the_repository_pins_are_full_sha256_digests(self) -> None:
         for name, digest in PINNED_PRIVILEGED_WORKFLOWS.items():
