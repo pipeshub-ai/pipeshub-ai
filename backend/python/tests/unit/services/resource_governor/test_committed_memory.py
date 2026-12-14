@@ -484,12 +484,19 @@ def test_a_higher_cost_is_learned_while_records_are_released_every_sample(releas
     assert ledger.ratio == pytest.approx(6.0, rel=0.05)
 
 
-def _released_every_sample_with_the_bytes_draining(stays_for: int) -> tuple[ReservationLedger, float, float]:
-    """Eight records at 6x declared, one released every sample; each released record's bytes stay in the reading for *stays_for*
-    samples before they leave. Returns the ledger, the time and the reading after the last release has drained."""
-    ledger = _sized_at(6.0, records=8, base=1.0)
+def _released_every_sample_with_the_bytes_draining(stays_for: int, ratio: float = 6.0) -> tuple[ReservationLedger, float, float, list[float]]:
+    """Eight records at 6x declared and a ledger whose ratio is *ratio*, one record released every sample; each released record's bytes stay
+    in the reading for *stays_for* samples before they leave. Returns the ledger, the time and the reading after the last release has
+    drained, and the ratio after every reading."""
+    ledger = _ledger(first=1.0)
+    for key in range(1, 9):
+        ledger.reserve(HEAVY, key, 0.0)
+    ledger._sized = True
+    ledger._ratio.value = ratio
     held = DECLARED[HEAVY] * 6.0
-    live, t, draining = 8, 90.0, []
+    live, t, draining, ratios = 8, 90.0, [], []
+    raw = 1.0 + live * held
+    ledger.observe(_snap(raw), t)
     for _ in range(6):
         t += 15.0
         ledger.settle(HEAVY, live, t - 1.0, released=True)
@@ -497,27 +504,40 @@ def _released_every_sample_with_the_bytes_draining(stays_for: int) -> tuple[Rese
         draining = [n - 1 for n in draining if n > 1] + [stays_for]
         raw = 1.0 + live * held + len(draining) * held
         ledger.observe(_snap(raw), t)
+        ratios.append(ledger.ratio)
     for _ in range(stays_for):
         t += 15.0
         draining = [n - 1 for n in draining if n > 1]
         raw = 1.0 + live * held + len(draining) * held
         ledger.observe(_snap(raw), t)
-    return ledger, t, raw
+        ratios.append(ledger.ratio)
+    return ledger, t, raw, ratios
 
 
 @pytest.mark.parametrize("stays_for", [1, 2, 3])
 def test_bytes_of_a_released_record_still_in_the_reading_do_not_raise_the_ratio(stays_for: int) -> None:
-    ledger, _, _ = _released_every_sample_with_the_bytes_draining(stays_for)
+    ledger, _, _, _ = _released_every_sample_with_the_bytes_draining(stays_for)
     assert ledger.ratio == pytest.approx(6.0, rel=0.05)
 
 
 @pytest.mark.parametrize("stays_for", [1, 2, 3])
-def test_a_fall_another_process_makes_after_released_bytes_drained_is_still_held(stays_for: int) -> None:
-    ledger, t, raw = _released_every_sample_with_the_bytes_draining(stays_for)
+def test_a_ratio_above_the_cost_is_not_lowered_below_it_by_released_bytes_still_in_the_reading(stays_for: int) -> None:
+    """A release excuses a fall at the ratio (8 here), but only the bytes the records were seen to hold (6x) are still in the reading."""
+    _, _, _, ratios = _released_every_sample_with_the_bytes_draining(stays_for, ratio=8.0)
+    assert min(ratios) >= 6.0 * 0.99
+
+
+@pytest.mark.parametrize("ratio", [6.0, 8.0])
+@pytest.mark.parametrize("stays_for", [1, 2, 3])
+def test_a_fall_another_process_makes_after_released_bytes_drained_is_still_held(stays_for: int, ratio: float) -> None:
+    ledger, t, raw, _ = _released_every_sample_with_the_bytes_draining(stays_for, ratio)
     base = ledger._base
     ledger.observe(_snap(raw - 1.0), t + 15.0)  # another process lets 1 GiB go: no release of this process explains it
-    assert ledger._holds_bytes(t + 15.0) == pytest.approx(1.0 * GIB, rel=0.02)
-    assert base - ledger._base == pytest.approx(1.0 * GIB, rel=0.02)
+    # A release excuses a fall at the ratio. With the ratio above the cost, the part of the excuse above the bytes the record held (its
+    # premium) was never in the reading, and what is left of it within RELEASE_NET_READINGS still excuses a fall of someone else's.
+    short = 0.0 if ratio == 6.0 else 0.08 * GIB
+    assert 1.0 * GIB - short - 0.02 * GIB <= ledger._holds_bytes(t + 15.0) <= 1.0 * GIB + 2
+    assert 1.0 * GIB - short - 0.02 * GIB <= base - ledger._base <= 1.0 * GIB + 2
 
 
 def test_memory_another_process_freed_and_took_back_is_not_read_as_the_records() -> None:

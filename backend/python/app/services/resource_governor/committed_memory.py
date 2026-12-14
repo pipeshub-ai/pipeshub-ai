@@ -124,6 +124,15 @@ class NoCommittedMemory:
 
 
 @dataclass(slots=True)
+class _Released:
+    """A record that gave its permit back, while its memory may still be leaving the reading."""
+
+    at: int  # the reading number it was released at
+    excuse: float  # bytes of a fall it still explains: priced at least at the ratio, so a ratio not yet learned up excuses enough
+    in_reading: float  # bytes of it the reading may still hold: what the records were seen to hold, never the ratio's premium
+
+
+@dataclass(slots=True)
 class _Open:
     admitted_at: float
     declared_gb: float
@@ -149,7 +158,7 @@ class ReservationLedger:
         self._holds: list[tuple[float, int]] = []  # (seen_at, bytes freed by others)
         self._settling = 0
         self._settled_through = 0  # the reading that closed the last settle window: a release before the next one opens none
-        self._released: list[list[float]] = []  # [reading number, bytes still to leave] for each released record: a fall excuses each byte once
+        self._released: list[_Released] = []  # a fall excuses each released byte once
         self._readings = 0
         self._holding = 0.0  # what the records held per declared byte at the last reading (the ratio's units): a release takes at least that
         self._turned = 0  # records released since the ratio was last read
@@ -185,7 +194,9 @@ class ReservationLedger:
                     self._settling = RELEASE_SETTLE_READINGS
                 # A ratio not yet learned up to what the records hold would excuse too little of the fall, and the rest would be held as
                 # others' memory and taken off the base.
-                self._released.append([self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB])
+                self._released.append(_Released(
+                    self._readings, max(self._ratio.value, self._holding) * held.declared_gb * GIB, self._holding * held.declared_gb * GIB,
+                ))
                 self._turned += 1
             elif not held.landed:
                 held.landed = True
@@ -239,14 +250,11 @@ class ReservationLedger:
                     # The fall was taken off the base. Of what came back, only the part this process's own records cannot explain goes back on
                     # it: a rise that may be theirs stays theirs, so the learned ratio errs high.
                     self._base += int(min(returned, max(0.0, raw - previous - ours_due)))
-                self._released = [e for e in self._released if self._readings - e[0] <= RELEASE_NET_READINGS]
+                self._released = [e for e in self._released if self._readings - e.at <= RELEASE_NET_READINGS]
                 # The fall is first the memory this process released (each released byte excuses a fall once, whatever the readings it
-                # drains over); only what is left of it was freed by someone else.
-                fall = previous - raw
-                for entry in self._released:
-                    take = min(entry[1], max(0.0, fall))
-                    entry[1] -= take
-                    fall -= take
+                # drains over): the bytes the reading still held of it, then what its excuse has above them; only what is left of it was
+                # freed by someone else.
+                fall = self._net_releases(previous - raw)
                 if fall >= RELIEF_MIN_FRACTION * limit:
                     self._holds.append((now, int(fall)))
                     if self._base is not None:
@@ -291,11 +299,22 @@ class ReservationLedger:
                 return
             self._learn(raw, previous, before, now, live, declared, settling=settling, limit=limit)
 
+    def _net_releases(self, fall: float) -> float:
+        """Nets a fall of the reading against this process's releases and returns what is left of it."""
+        for still_in_reading in (True, False):
+            for entry in self._released:
+                take = min(entry.in_reading if still_in_reading else entry.excuse, max(0.0, fall))
+                entry.excuse -= take
+                entry.in_reading = min(max(0.0, entry.in_reading - take), entry.excuse)
+                fall -= take
+        return fall
+
     def _open_bytes(self, raw: int) -> float:
-        """This worker's share of the reading above the base, less the bytes of its released records that may still be in it (their
-        credit no fall has netted yet, while their settle window is open): what the open records hold. A released record has left the open
-        set, so its bytes counted here would price the open records, and the next release's credit, above what they hold."""
-        draining = sum(e[1] for e in self._released if self._readings - e[0] <= RELEASE_SETTLE_READINGS)
+        """This worker's share of the reading above the base, less the bytes of its released records that may still be in it (what they
+        were seen to hold, less what has fallen since, while their settle window is open): what the open records hold. A released record
+        has left the open set, so its bytes counted here would price the open records, and the next release's credit, above what they
+        hold; its fall excuse is not subtracted, since the part of it above what it held was never in the reading."""
+        draining = sum(e.in_reading for e in self._released if self._readings - e.at <= RELEASE_SETTLE_READINGS)
         return max(0.0, (raw - (self._base or 0)) / self._workers - draining)
 
     def _take_back(self, rise: int) -> int:
