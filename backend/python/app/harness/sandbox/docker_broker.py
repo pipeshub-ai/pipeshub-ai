@@ -474,9 +474,6 @@ class DockerSandboxBroker:
         )
         self.ledger = AcquireLedger(clock)
         self._sandboxes: dict[str, _Sandbox] = {}
-        # Sandboxes kept because their persistent changes could not be copied out yet: a reap copies them out first,
-        # since the next attempt of a run (a new key) reaps the run's sandboxes before it acquires.
-        self._unsaved: dict[str, _Sandbox] = {}
         # Released sandboxes whose removal the daemon did not finish: sandbox id -> container id, retried by the sweep.
         self._removals: dict[str, str] = {}
         # What runs in a sandbox the broker removes on its own, by its FAREWELL_LABEL (GAPS-2), and when this process
@@ -1170,7 +1167,6 @@ class DockerSandboxBroker:
                 try:
                     await self._copy_back(stale)
                 except Exception as exc:
-                    self._unsaved[sandbox_id] = stale
                     # Its changes exist only in the container: keep it, and refuse it and a fresh sandbox alike. Not an
                     # outage, so no other provider starts one without them.
                     self._log.error(
@@ -1180,7 +1176,6 @@ class DockerSandboxBroker:
                         f"sandbox {sandbox_id} is kept: its persistent changes could not be copied out yet"
                     ) from exc
                 # A kept sign-in goes with the container: its farewell runs first, as for any removal the broker makes.
-                _ = self._unsaved.pop(sandbox_id, None)
                 await self._farewell(sandbox_id, cast("str", info["Id"]), labels, reason="runsc_release_changed")
                 await self._remove(sandbox_id, info["Id"])
                 continue
@@ -1845,7 +1840,7 @@ class DockerSandboxBroker:
             if now - first < farewell.orphan_after_s:
                 continue
             async with self.ledger.lock(labels.get(self._labels.key, sandbox_id)):
-                if sandbox_id in self._sandboxes or not await self._copied_out(sandbox_id):
+                if sandbox_id in self._sandboxes:
                     continue
                 await self._farewell(sandbox_id, cast("str", info["Id"]), labels, reason="orphaned")
                 await self._forget_and_remove(sandbox_id, cast("str", info["Id"]))
@@ -1888,7 +1883,6 @@ class DockerSandboxBroker:
             # The changes exist only in the container now: keep it, its volumes and its ledger entry, and hand it
             # to the warm sweep, which copies out again before removing anything.
             self._sandboxes[sandbox_id] = sandbox
-            self._unsaved[sandbox_id] = sandbox
             if entry is not None:
                 _ = self.ledger.record(entry.key, sandbox_id, LeaseRef(entry.holder, entry.fence))
                 self.ledger.keep_warm(sandbox_id, 0)
@@ -1898,7 +1892,6 @@ class DockerSandboxBroker:
             raise SandboxReleaseIncomplete(
                 f"sandbox {sandbox_id} is kept: its persistent changes could not be copied out yet"
             ) from exc
-        _ = self._unsaved.pop(sandbox_id, None)
         try:
             await self._remove(sandbox_id, sandbox.container_id)
         except Exception as exc:
@@ -1992,17 +1985,14 @@ class DockerSandboxBroker:
             if not old(container_labels):
                 continue
             sandbox_id = container_labels.get(self._labels.sandbox_id, "")
-            if not await self._copied_out(sandbox_id):
-                continue
             # A lifetime past or a crash loop's reap: whoever held it is gone, so the broker says its farewell (GAPS-2).
             await self._farewell(sandbox_id, cast("str", info["Id"]), container_labels, reason="reaped")
             await self._forget_and_remove(sandbox_id, cast("str", info["Id"]))
             reaped += 1
         for marker in await self._markers(filters):
             marker_labels = cast("dict[str, str]", marker.get("Labels") or {})
-            marked = marker_labels.get(self._labels.sandbox_id, "")
-            if old(marker_labels) and await self._copied_out(marked):
-                await self._forget_and_remove(marked, None)
+            if old(marker_labels):
+                await self._forget_and_remove(marker_labels.get(self._labels.sandbox_id, ""), None)
                 reaped += 1
         reaped += await self._reap_warm(filters, old)
         live = await self._live_sandbox_ids()
@@ -2093,25 +2083,9 @@ class DockerSandboxBroker:
         )
         return removed
 
-    async def _copied_out(self, sandbox_id: str) -> bool:
-        """False while a sandbox kept for its unsaved changes still cannot copy them out: it is not removed."""
-        unsaved = self._unsaved.get(sandbox_id)
-        if unsaved is None:
-            return True
-        try:
-            await self._copy_back(unsaved)
-        except Exception as exc:
-            self._log.error(
-                "sandbox.copy_out_failed", exc=exc, sandboxId=sandbox_id, errorType=type(exc).__name__, kept=True
-            )
-            return False
-        del self._unsaved[sandbox_id]
-        return True
-
     async def _forget_and_remove(self, sandbox_id: str, container_id: str | None) -> None:
         _ = self.meter.ended(sandbox_id)
         _ = self._sandboxes.pop(sandbox_id, None)
-        _ = self._unsaved.pop(sandbox_id, None)
         _ = self.ledger.forget(sandbox_id)
         if sandbox_id:
             self.pool.forget(sandbox_id)

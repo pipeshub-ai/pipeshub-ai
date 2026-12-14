@@ -384,10 +384,10 @@ async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it
     assert not broker.holds("sbx-old")
 
 
-async def test_gv15_a_kept_stale_sandbox_survives_the_next_attempt_s_run_reap_until_copied_out() -> None:
-    """The kept sandbox's acquire waits (sandbox_wait), a yield; the next claim has a new attempt id, so its key
-    misses the kept container, and the kernel reaps the run's sandboxes ({orgId, runId}, older_than_s=0) before it
-    acquires. That reap copies the kept changes out first, and leaves the container while it still cannot."""
+async def test_gv15_a_kept_stale_sandbox_is_retried_under_its_own_key_and_never_copied_over_a_newer_turn() -> None:
+    """A kept sign-in sandbox (stable key, no run id) is not touched by a run's reap: the next acquire under the same
+    key copies it out. A turn's sandbox is keyed by its attempt: after a yield the run's reap removes it unsaved, as
+    for every dead attempt (the next attempt re-drives from its checkpoint), and never copies it over a newer turn."""
     broker, api = await _gvisor_broker([], FIXED)
     broker._copy_override = True
     copies: list[str] = []
@@ -407,23 +407,33 @@ async def test_gv15_a_kept_stale_sandbox_survives_the_next_attempt_s_run_reap_un
     async def _no_ids() -> set[str]:
         return set()
 
-    broker._copy_out = _copy_out  # type: ignore[method-assign]
-    broker._farewell = _none  # type: ignore[method-assign]
+    def _containers(*, filters: dict[str, list[str]], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        role = {broker._labels.managed, broker._labels.role}
+        wanted = [f for f in filters["label"] if "=" in f and f.split("=", 1)[0] not in role]
+        return [c for c in api.listed if all(c["Labels"].get(k) == v for k, v in (f.split("=", 1) for f in wanted))]
+
+    api.containers = _containers  # type: ignore[method-assign]
+    for name in ("_farewell", "_reap_warm", "_reap_orphan_seeders", "_reap_orphan_volumes"):
+        setattr(broker, name, _none)
     broker._markers = _no_markers  # type: ignore[method-assign]
-    broker._reap_warm = _none  # type: ignore[method-assign]
     broker._live_sandbox_ids = _no_ids  # type: ignore[method-assign]
-    broker._reap_orphan_seeders = _none  # type: ignore[method-assign]
-    broker._reap_orphan_volumes = _none  # type: ignore[method-assign]
+    broker._copy_out = _copy_out  # type: ignore[method-assign]
     mount = dataclasses.make_dataclass("Mount", ["source", "target", "read_only"])("vol-ws", "/workspace", False)
     spec = type("Spec", (), {"mounts": (mount,)})()
     run = {"orgId": "org-1", "runId": "run-1"}
-    api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "attempt-1", **run})]
-    with pytest.raises(SandboxReleaseIncomplete):
-        await broker._adopt("attempt-1", spec)  # type: ignore[arg-type]
+    kept = _running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "signin-k", "orgId": "org-1"})
+    turn = _running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "attempt-1", **run})
+    turn.update(Id="c-turn")
+    turn["Labels"][broker._labels.sandbox_id] = "sbx-turn"
+    api.listed = [kept, turn]
+    for key in ("signin-k", "attempt-1"):
+        with pytest.raises(SandboxReleaseIncomplete):
+            await broker._adopt(key, spec)  # type: ignore[arg-type]
 
-    assert await broker.reap(labels=run, older_than_s=0) == 0
-    assert api.removed == []
+    assert await broker.reap(labels=run, older_than_s=0) == 1
+    assert api.removed == ["c-turn"] and copies == []
+    api.listed = [kept]
 
     copy_ok = True
-    assert await broker.reap(labels=run, older_than_s=0) == 1
-    assert copies == ["vol-ws->/workspace"] and api.removed == ["c-old"]
+    assert await broker._adopt("signin-k", spec) is None  # type: ignore[arg-type]
+    assert copies == ["vol-ws->/workspace"] and api.removed == ["c-turn", "c-old"]
