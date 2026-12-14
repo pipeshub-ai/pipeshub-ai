@@ -887,9 +887,9 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
 
 
 def _naming_strength(words: set[str]) -> int:
-    """How strongly title words name a record: one each, a quarter three (it pins one period exactly, as no single
-    word of a title does: "Q3" against "Third Quarter … 2023")."""
-    return sum(3 if _QUARTER_WORD_RE.fullmatch(word) else 1 for word in words)
+    """How strongly title words name a record, in half words: two for each word, three for a quarter. A quarter pins
+    one period, so it outweighs any one word ("Q3" over "report"), but not two ("Q3" under "board pack")."""
+    return sum(3 if _QUARTER_WORD_RE.fullmatch(word) else 2 for word in words)
 
 
 def _whole_read_target(request: str, records: list[str], titles: Mapping[str, str] | None = None) -> str | None:
@@ -898,9 +898,9 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
     request compares nothing.
 
     Named (by title words no other retrieved title has, ``titles``): the record named most strongly
-    (`_naming_strength`), however the retrieval split the passages; a record the first passage is not from must be
-    named by two more words than the first passage's record (a quarter counts three), and records named equally are
-    told apart only by the first passage's being one of them. Two records joined as two ("the plan and the
+    (`_naming_strength`), however the retrieval split the passages; a record the first passage is not from must lead
+    the first passage's record by two words, or lead it by a quarter, and records named equally are told apart only by
+    the first passage's being one of them. Two records joined as two ("the plan and the
     report", "Harbourline, then Tidewatch") get no read, whatever each matched; "the leave section of the employee
     handbook" beside a "Leave Policy" is one document. A named record the read goes ahead beside keeps its best
     passage (`_read_turn_order`).
@@ -917,9 +917,12 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
         if len(leaders) > 1 and top not in leaders:
             return None  # named equally, and the ranking does not lead with either
         target = top if top in leaders else leaders[0]
-        if target != top and strongest - _naming_strength(named.get(top, set())) < 2:
-            # Off the record the ranking leads with only by a clear margin: one word ("report"), or one more than the
-            # first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi title).
+        lead = strongest - _naming_strength(named.get(top, set()))
+        quarter = any(_QUARTER_WORD_RE.fullmatch(word) for word in named[target])
+        if target != top and lead < 4 and not quarter:
+            # Off the record the ranking leads with only by two words or a quarter: one word ("report"), or one more
+            # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
+            # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
             return None
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.

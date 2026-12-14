@@ -392,7 +392,8 @@ def test_a_named_first_record_is_read_whatever_share_the_retrieval_gave_it() -> 
     titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
     live = ["a"] + ["b"] * 11 + ["a"] * 4
     assert _whole_read_target("Summarize Asana Q3 report", live, titles) == "a"
-    # Live again, the SOC report's passage ranked first: the quarter (three) still outweighs "report" (one).
+    # Live again, the SOC report's passage ranked first: the quarter still outweighs "report", and a lead by a
+    # quarter moves the read off the first record.
     assert _whole_read_target("Summarize Asana Q3 report", ["b", "a"] + ["b"] * 7, titles) == "a"
     # Unnamed, the same split still has no single clear target.
     assert _whole_read_target("Summarize the document", live, titles) is None
@@ -400,6 +401,22 @@ def test_a_named_first_record_is_read_whatever_share_the_retrieval_gave_it() -> 
     assert _whole_read_target("Summarize the SOC 3 report", live, titles) == "b"
     # Joined to another document: no read.
     assert _whole_read_target("Summarize the Q3 results and the SOC report", live, titles) is None
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order", "expected"), [
+    # A quarter outweighs one word, not two: "board pack" names the board pack more strongly than "Q3" the release.
+    ("Summarize the Q3 board pack", {"a": "Board Pack Notes", "b": "Third Quarter Press Release"}, "9A1B", "a"),
+    ("Summarize the Q3 board pack", {"a": "Board Pack Notes", "b": "Third Quarter Press Release"}, "1B1A8B", None),
+    ("Summarize the Q3 SOC report", {"a": SOC_REPORT, "b": "Third Quarter Press Release"}, "9A1B", "a"),
+    ("Summarize the Q3 SOC report", {"a": SOC_REPORT, "b": "Third Quarter Press Release"}, "1B1A8B", None),
+    # Three words of its own, one short of the margin over the quarter-named first record: no read, not the release.
+    ("Summarize the Q3 earnings call transcript", {"a": "Earnings Call Transcript", "b": "Third Quarter Press Release"},
+     "1B10A", None),
+])
+def test_a_quarter_outweighs_one_title_word_but_not_two(
+    request_text: str, titles: dict[str, str], order: str, expected: str | None,
+) -> None:
+    assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
 def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
