@@ -409,6 +409,9 @@ def test_a_named_first_record_is_read_whatever_share_the_retrieval_gave_it() -> 
     ("Summarize the Q3 board pack", {"a": "Board Pack Notes", "b": "Third Quarter Press Release"}, "1B1A8B", None),
     ("Summarize the Q3 SOC report", {"a": SOC_REPORT, "b": "Third Quarter Press Release"}, "9A1B", "a"),
     ("Summarize the Q3 SOC report", {"a": SOC_REPORT, "b": "Third Quarter Press Release"}, "1B1A8B", None),
+    # Written out, the quarter weighs the same as "Q3".
+    ("Summarize the third quarter board pack", {"a": "Board Pack Notes", "b": "Third Quarter Press Release"}, "9A1B", "a"),
+    ("Summarize the 3rd quarter SOC report", {"a": SOC_REPORT, "b": "Third Quarter Press Release"}, "9A1B", "a"),
     # Three words of its own, one short of the margin over the quarter-named first record: no read, not the release.
     ("Summarize the Q3 earnings call transcript", {"a": "Earnings Call Transcript", "b": "Third Quarter Press Release"},
      "1B10A", None),
@@ -425,6 +428,14 @@ def test_a_spelled_quarter_still_names_its_title_beside_one_written_short() -> N
     titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
     assert _whole_read_target("Summarize Third Quarter Results and Q3 Results Board Pack.", _order("9A1B"), titles) is None
     assert _whole_read_target("Summarize Q3 Results Board Pack.", _order("9A1B"), titles) == "b"
+
+
+@pytest.mark.parametrize("request_text", ["Summarize Q3", "Summarize the third quarter", "Summarize the 3rd quarter"])
+@pytest.mark.parametrize(("order", "expected"), [("9A1B", "a"), ("1A9B", None), ("9B1A", "b")])
+def test_every_way_of_writing_a_quarter_picks_the_same_record(request_text: str, order: str, expected: str | None) -> None:
+    # Both titles are the third quarter: however the request writes it, it names neither and the share rule decides.
+    titles = {"a": "Third Quarter Fiscal Results", "b": "Q3 Launch Plan"}
+    assert _whole_read_target(request_text, _order(order), titles) == expected
 
 
 def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
