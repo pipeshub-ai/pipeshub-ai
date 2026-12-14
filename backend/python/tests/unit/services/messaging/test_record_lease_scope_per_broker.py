@@ -72,9 +72,11 @@ class _LeaseStore:
 
     def __init__(self) -> None:
         self.held: dict[str, str] = {}
+        self.refused: list[str] = []
 
     async def try_acquire(self, pool: str, owner: str, limit: int, seconds: float) -> bool:
         if pool in self.held and pool.startswith("record:"):
+            self.refused.append(pool)
             return False
         self.held[pool] = owner
         return True
@@ -94,7 +96,6 @@ class _DuplicateHandler:
     """The record handler's duplicate step: the real ``_check_duplicate_by_md5``, attaching to a finished twin and settling inline."""
 
     def __init__(self, store: _LeaseStore) -> None:
-        self.elapsed = -1.0
         self.settled: list[tuple[str, str]] = []
         self.failure: BaseException | None = None
         leases = RecordLeases()
@@ -119,22 +120,19 @@ class _DuplicateHandler:
         record_id = str(message.payload["recordId"])  # type: ignore[attr-defined]
         doc = {"_key": record_id, "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc",
                "recordType": "FILE", "sizeInBytes": 10, "classifyOwed": True}
-        started = time.monotonic()
         try:
             decision = await self.ep._check_duplicate_by_md5(b"x", doc)
             assert decision.skip_indexing is True
         except BaseException as exc:
             self.failure = exc
             raise
-        finally:
-            self.elapsed = time.monotonic() - started
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
 
 def _assert_settled_inline(handler: _DuplicateHandler, store: _LeaseStore) -> None:
     assert handler.failure is None, handler.failure
     assert handler.settled == [("r1", "classify")]
-    assert 0 <= handler.elapsed < 1.0
+    assert store.refused == [], "the settle waited for the lease its own event holds"
     assert not any(pool.startswith("record:") for pool in store.held), "the record lease is released with the event"
 
 

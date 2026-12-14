@@ -464,7 +464,7 @@ The tier decides four things, all in `consumer_concurrency.py` and `resource_gov
 
 The tier also decides two things at the dispatch layer (added by the fix in section 5.8):
 
-5. **Which read-ahead bucket** a spawned task counts in: `GateWaiters` keeps one count per tier, and `DispatchBudget` gives heavy its own ceiling (the current `INDEX_HEAVY` limit, at least 2) under the shared total.
+5. **Which read-ahead bucket** a spawned task counts in: `GateWaiters` keeps one count per tier, and `DispatchBudget` gives heavy its own ceiling (the current `INDEX_HEAVY` limit, at least 2) under the shared total. With `PARSE_ADMISSION=classes` the heavy bucket is replaced by one per cost class, with their own ceilings (`_class_ceiling`; table in section 4.2).
 6. **Which leaf of the fairness tree** the message is buffered in: the fairness key is `(orgId, connectorId, tier)`, so a connector's heavy and light records are sibling queues and DRR can pass over a blocked heavy head.
 
 With `PARSE_ADMISSION=classes` a heavy-format record is dispatched, admitted and parsed by **cost class** instead of the single heavy tier (section 4.3, *Cost classes*).
@@ -646,7 +646,7 @@ A record passes through these, in order. Each is a separate limiter with its own
 | # | Layer | Where | Scope | Per tier? | What it bounds |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Scheduler buffer | consumer | process | no | messages read ahead of dispatch (2000 total, 500 per connector) |
-| 2 | **Dispatch budget** (`dispatch_budget` / `pending_task_ceiling`) | `consumer_concurrency.py` | process | yes | tasks spawned but not yet admitted through an index gate. Total `max(64, min(256, 2 × (index_heavy limit + index_light limit)))` (or `MAX_PENDING_INDEXING_TASKS`); heavy additionally capped at `max(2, index_heavy limit)`; light bounded by the total only. Without a scheduler (fair scheduling off) every tier gets the total |
+| 2 | **Dispatch budget** (`dispatch_budget` / `pending_task_ceiling`) | `consumer_concurrency.py` | process | yes | tasks spawned but not yet admitted through an index gate. Total `max(64, min(256, 2 × (index_heavy limit + index_light limit)))` (or `MAX_PENDING_INDEXING_TASKS`); heavy additionally capped at `max(2, index_heavy limit)`; light bounded by the total only. With `PARSE_ADMISSION=classes` there is no heavy bucket: `small` takes the total, and `large` and `huge` each `max(8, 2 × ceil(index_heavy limit × class cap))` (cap 0.5, so 8 each at `INDEX_HEAVY=2`), under the total (`_class_ceiling`). Without a scheduler (fair scheduling off) every tier gets the total |
 | 3 | `index_gates_saturated` | `consumer_concurrency.py` | process | both-tiers-AND | stops reads/dispatch only when **both** index gates are full |
 | 4 | Index gate (`INDEX_HEAVY` / `INDEX_LIGHT`) | `resource_governor/gate.py` | process | yes | records in flight per tier (permit held download → vector upsert) |
 | 5 | Distributed `indexing` lease | Redis | cluster | only with `INDEXING_SPLIT_LEASE_POOLS` | fleet-wide in-flight cap at the resolved ceiling for all worker processes together |
@@ -1285,8 +1285,8 @@ Same run with the pages coming from a second connector (Jira): 67 light records 
 Result after the fix (same inputs):
 
 ```
-budget='heavy 8/8, light 0/64, total 8/64'  index_heavy=4/4  index_light=0/8
-started={'heavy': 12, 'light': 100}  finished={'light': 100}  buffered=138
+budget='heavy 4/4, light 0/64, total 4/64'  index_heavy=4/4  index_light=0/8
+started={'heavy': 8, 'light': 100}  finished={'light': 100}  buffered=142
 ```
 
 Heavy is capped at its own ceiling, every page indexed, and the remaining attachments wait in the buffer for a heavy permit instead of holding the read-ahead budget.
@@ -1316,11 +1316,11 @@ Heavy is capped at its own ceiling, every page indexed, and the remaining attach
 The invariant the tier split was introduced for is "a queue of heavy records must never sit in front of light records". Layers 4, 7 and 8 honoured it; layer 2 broke it. Dispatch admission is now per tier, in `consumer_concurrency.py` and both consumers' dispatch phases:
 
 1. **Gate waiters are counted per tier.** `GateWaiters` (one lock, one count per `ParseTier`) replaces the bare integer; `GateWaiterToken(host, tier)` takes the tier that `dispatch_tier(host, message)` resolves from the envelope, the same function the wrapper uses for `acquire_index_slot`, so the token, the dispatcher and the gate can never disagree. Counts are reset when the worker loop stops.
-2. **`DispatchBudget`** (`dispatch_budget(host)`) is computed once per loop turn: the total is unchanged (`pending_task_ceiling`, still pinned by `MAX_PENDING_INDEXING_TASKS`); heavy gets the current `INDEX_HEAVY` limit (at least 2) under it, because its waiters park for the length of the heavy-parse queue; light is bounded by the total only, because its waiters are admitted in milliseconds. `allows(tier)`, `blocked`, `remaining` and `describe()` are the only things the consumers read. A collapsed light budget (`index_light == 0`) leaves one tier with the whole total; without a governor, or without a scheduler (fair scheduling off), every tier gets the total, which is exactly the previous behaviour.
+2. **`DispatchBudget`** (`dispatch_budget(host)`) is computed once per loop turn: the total is unchanged (`pending_task_ceiling`, still pinned by `MAX_PENDING_INDEXING_TASKS`); heavy gets the current `INDEX_HEAVY` limit (at least 2) under it, because its waiters park for the length of the heavy-parse queue; light is bounded by the total only, because its waiters are admitted in milliseconds. With `PARSE_ADMISSION=classes` the cost classes take the heavy tier's place, each with its own ceiling (section 4.2, layer 2). `allows(tier)`, `blocked`, `remaining` and `describe()` are the only things the consumers read. A collapsed light budget (`index_light == 0`) leaves one tier with the whole total; without a governor, or without a scheduler (fair scheduling off), every tier gets the total, which is exactly the previous behaviour.
 3. **Dispatch by tier.** `can_dispatch(item)` in both `__dispatch_phase`s rejects an entry whose tier is at its ceiling; `DRRScheduler.try_pop` skips that leaf without charging it. The loop breaks only when the budget is `blocked`, downstream is paused, or both index gates are saturated.
 4. **Tier is the innermost fairness level.** `FairSchedulerConfig.tier_level` (default on) adds a third key level; `TieredKeyExtractor` appends `dispatch_tier(...)` to the entity key, so every connector has a heavy leaf and a light leaf. The scheduler stays tier-agnostic (it only learns `key_depth` / `entity_depth`); the per-connector cap applies at `entity_key()`, and lane pause/resume and deferred parking compare at that depth.
 5. **Read-phase and partition backpressure** use `blocked`, so a heavy tier at its ceiling no longer pauses Redis reads or Kafka partitions while light can still be served. Recovery paths (PEL claim budget, FIFO read sizing) use `remaining`.
-6. **Observability.** `pipeshub_indexing_gate_waiters{broker,tier}`; `GET /health` → `dispatch.record` with the budget (`tiers.heavy/light.waiters|ceiling|allows`, `blocked`); the backpressure log line reads `heavy 8/8, light 0/64, total 8/64`.
+6. **Observability.** `pipeshub_indexing_gate_waiters{broker,tier}`; `GET /health` → `dispatch.record` with the budget (`tiers.heavy/light.waiters|ceiling|allows`, `blocked`); the backpressure log line reads `heavy 4/4, light 0/64, total 4/64`.
 
 What is deliberately unchanged: the broker-order path (fair scheduling disabled) still uses one shared total, because without a buffer it cannot pass over a record; lanes stay keyed by `connectorId`; the cluster-wide `indexing:light` lease remains behind `INDEXING_SPLIT_LEASE_POOLS`.
 

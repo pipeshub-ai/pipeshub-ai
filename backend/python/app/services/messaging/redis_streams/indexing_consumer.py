@@ -340,6 +340,8 @@ class _RecordWait:
     running: bool = False
     # Last refresh that found it still pending here.
     confirmed_at: float = 0.0
+    # When the event first queued (epoch ms): a parked entry is not started, so it counts in the queue age.
+    enqueued_ms: float = 0.0
 
 
 class _RecordWaiters:
@@ -1394,7 +1396,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if wait is None:
             if len(self._record_waits) >= _RECORD_WAIT_LIMIT:
                 return None
-            wait = _RecordWait(record_id, on_lease, now, now, parks=0)
+            wait = _RecordWait(
+                record_id, on_lease, now, now, parks=0,
+                enqueued_ms=self._dispatched.get(key) or self._enqueued_ms(message_id, {}),
+            )
             self._record_waits[key] = wait
         elif wait.record_key != record_id:
             self.__unindex_wait_locked(key, wait)
@@ -1987,6 +1992,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # keep their ownership confirmed, or the sweep would read a long
             # pause as a failed refresh and release them.
             await self.__refresh_held_ownership()
+            # Nothing is read meanwhile, so the read phase's refresh does not run: without this the age stays at its
+            # value from before the pause and the high-age warning cannot fire however long the pause lasts.
+            await self.__refresh_queue_age()
             remaining = self.downstream_read_pause()
             await asyncio.sleep(min(_DELAY_POLL_INTERVAL_SECONDS, remaining) if remaining > 0 else _DELAY_POLL_INTERVAL_SECONDS)
         if self._downstream_backpressure_active:
@@ -3665,20 +3673,25 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self._heavy_free_dirty = True
             self.logger.debug("Could not publish the free heavy permits: %s", error)
 
-    async def __peer_heavy_room(self) -> dict[str, int]:
+    async def __peer_heavy_room(self) -> tuple[dict[str, int], dict[str, frozenset[str]]]:
         """Per other consumer in the group, the free heavy permits it published recently less the entries this pod has handed
-        back against that report and not seen it take. A consumer that is listed but has stopped (nothing published within
-        the TTL), and this one, count for nothing. Never raises: unknown is no room."""
-        names: set[str] = set()
+        back against that report and not seen it take; and, per stream, the other consumers that read it. A consumer that is
+        listed but has stopped (nothing published within the TTL), and this one, count for nothing. Never raises: unknown is
+        no room.
+
+        Readers are per stream because replicas may read different lane subsets (every one reads the base stream): a peer
+        found through a stream it shares with this pod cannot take an entry handed back to a lane it does not read."""
+        readers: dict[str, set[str]] = {}
         try:
             for topic in self.config.topics:
                 for consumer in await self.redis.xinfo_consumers(topic, self.config.group_id) or []:  # type: ignore[union-attr]
                     raw = consumer.get("name", consumer.get(b"name"))
                     name = raw.decode() if isinstance(raw, bytes) else str(raw)
                     if name != self.consumer_name:
-                        names.add(name)
+                        readers.setdefault(topic, set()).add(name)
+            names = set().union(*readers.values())
             if not names:
-                return {}
+                return {}, {}
             ordered = sorted(names)
             # One GET per peer, not MGET: on Redis Cluster the keys fall in different slots and MGET refuses them.
             values = await asyncio.gather(*(self.redis.get(self._heavy_free_key(name)) for name in ordered))  # type: ignore[union-attr]
@@ -3700,12 +3713,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     room[name] = free - outstanding
             for name in set(self._shed_sent) - names:
                 del self._shed_sent[name]
-            return room
+            return room, {topic: frozenset(peers) for topic, peers in readers.items()}
         except asyncio.CancelledError:
             raise
         except Exception as error:
             self.logger.debug("Could not read the peers' free heavy permits: %s", error)
-            return {}
+            return {}, {}
 
     async def __shed_heavy_overflow(self) -> None:
         """Hand back buffered heavy entries this process cannot start, so a peer with free permits takes them.
@@ -3734,16 +3747,20 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             waiting = self._heavy_gate_waiters()
             if gate.in_use + waiting < gate.limit:
                 return  # a permit is free and no spawned task is in line for it: what is buffered is about to run
-            peers = await self.__peer_heavy_room()
+            peers, readers = await self.__peer_heavy_room()
             room = sum(peers.values())
             if room <= 0:
                 return  # nobody can take it
             allowed = max(0, gate.limit - waiting)
-            kept = handing = 0
+            kept = 0
             wall = time.time()
+            left = dict(peers)
+            # A hand-back is routed to the entry's own lane again (_retry_topic, the producer's router): only a peer that reads that
+            # stream can take it, so each entry is charged to such a peer's report.
+            target: dict[tuple[str, str], str] = {}
 
             def overflow(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
-                nonlocal kept, handing
+                nonlocal kept
                 _stream, _message_id, _fields, parsed, buffered_at = item
                 if now - buffered_at < _HEAVY_SHED_AFTER_SECONDS:
                     return False
@@ -3755,20 +3772,24 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     kept += 1
                     return False  # moved enough: this pod keeps it
                 kept += 1
-                if kept <= allowed or handing >= room:
+                if kept <= allowed:
                     return False
-                handing += 1
+                peer = next((name for name in sorted(readers.get(_stream, ())) if left.get(name, 0) > 0), None)
+                if peer is None:
+                    return False  # no peer that reads this stream has room
+                left[peer] -= 1
+                target[(_stream, _message_id)] = peer
                 return True
 
             removed = scheduler.purge(overflow)
-            handed = published = 0
+            handed = 0
+            charged: dict[str, int] = {}
             for stream_name, message_id, fields, parsed, _buffered_at in removed:
                 self._held_entries.discard((stream_name, message_id))
                 sheds = int(_number(parsed.payload.get("_heavy_sheds"), 0.0)) + 1
 
-                def sent(entry: StreamMessage = parsed, count: int = sheds) -> None:
-                    nonlocal published
-                    published += 1
+                def sent(entry: StreamMessage = parsed, count: int = sheds, peer: str = target[(stream_name, message_id)]) -> None:
+                    charged[peer] = charged.get(peer, 0) + 1
                     entry.payload["_heavy_sheds"] = count  # a copy is out: the original, if its ack fails, counts it too
 
                 if await self.__hand_back_entry(
@@ -3778,12 +3799,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     handed += 1
                 else:
                     self.__rebuffer_failed_hand_back(stream_name, message_id, fields, parsed, _HEAVY_SHED_DELAY_SECONDS)
-            left = published
-            for name, share in peers.items():  # count what went out against the reports it was sized from
-                if not left:
-                    break
-                taken = min(share, left)
-                left -= taken
+            for name, taken in charged.items():  # count what went out against the report it was sized from
                 last_free, outstanding, _at = self._shed_sent[name]
                 self._shed_sent[name] = (last_free, outstanding + taken, time.monotonic())
             if removed:
@@ -3826,8 +3842,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     async def __refresh_queue_age(self) -> None:
         """Read, at most every ``_QUEUE_AGE_REFRESH_SECONDS``, how long the oldest event that has not started has waited.
 
-        Not started means published and either unread by the group, held in this process's buffer, or queued at
-        the index gate; an event that is running is not counted, and one handed back keeps the time it first
+        Not started means published and either unread by the group, held in this process's buffer, queued at
+        the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
         queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
         (``indexing.queue_age_high``) a minute. Never raises.
         """
@@ -3853,6 +3869,10 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 note(stream, carried if carried else self._enqueued_ms(message_id, {}))
             for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
                 note(parked[0], self._enqueued_ms(parked[1], parked[3].payload if parked[3] is not None else {}))
+            with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
+                record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
+            for stream, enqueued_ms in record_waits:
+                note(stream, enqueued_ms)
             for stream in self.config.topics:
                 info = next(
                     (g for g in await self.redis.xinfo_groups(stream) if _text(g.get("name", g.get(b"name"))) == self.config.group_id),

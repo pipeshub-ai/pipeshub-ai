@@ -30,6 +30,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 from app.services.messaging.redis_streams.producer import RedisStreamsProducer
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.log_capture import assert_not_logged
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
 if TYPE_CHECKING:
@@ -48,8 +49,10 @@ class Probe(logging.Handler):
     def __init__(self) -> None:
         super().__init__(logging.DEBUG)
         self.lines: list[tuple[float, str, int, str]] = []
+        self.records: list[logging.LogRecord] = []
 
     def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
         self.lines.append((time.monotonic(), record.name, record.levelno, record.getMessage()))
 
     def handed(self, name: str) -> int:
@@ -187,7 +190,9 @@ async def test_p1_an_idle_peer_takes_the_braked_pods_overflow(redis_client: Redi
     try:
         await a.start()
         assert await _until(lambda: len(a.started) >= 2, 20), a.started
-        await asyncio.sleep(1.0)
+        # A read all ten in the batch it started two from; B joins once A reports no free heavy permit, so what B takes is
+        # A's overflow.
+        assert await _until_published_free(redis_client, (a,), 0, 20), "A, saturated, still publishes free heavy permits"
         await b.start()
         t_b = time.monotonic()
         await _until(lambda: len(b.done) >= 6, 60)
@@ -289,12 +294,11 @@ async def test_p4_a_running_record_is_not_reported_as_queued(redis_client: Redis
         await asyncio.sleep(32)
         age = a.consumer.queue_age()
         stats_waiting = a.governor.stats().get("waiting")
-        warned = [m for _t, n, lvl, m in probe.lines if "queue_age_high" in m]
-        print(f"\nP4 one record running ~32s, none waiting: queue_age={age} governor waiting={stats_waiting} warnings={warned}")
+        print(f"\nP4 one record running ~32s, none waiting: queue_age={age} governor waiting={stats_waiting}")
         a.release.set()
         await _until(lambda: len(a.done) == 1, 20)
     finally:
         await a.stop()
     await redis_client.delete(stream)
-    assert not warned, "a running record is reported as not started"
+    assert_not_logged(probe.records, "indexing.queue_age_high")  # a running record is not reported as not started
     assert age["oldest_not_started_s"] == 0, age

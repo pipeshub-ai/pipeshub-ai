@@ -31,6 +31,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor import DownstreamFeedback
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.log_capture import logged_line
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
 
@@ -585,7 +586,7 @@ class TestBackpressureSignalsArePerTier:
         with caplog.at_level(logging.WARNING, logger=logger.name):
             consumer._IndexingKafkaConsumer__apply_backpressure()
 
-        assert "heavy 4/4, light 60/64, total 64/64" in caplog.text
+        logged_line(caplog.records, logging.WARNING, "heavy 4/4, light 60/64, total 64/64")
         for token in tokens:
             token.release()
 

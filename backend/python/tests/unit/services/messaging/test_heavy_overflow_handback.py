@@ -31,6 +31,7 @@ from app.services.messaging.redis_streams.indexing_consumer import (
 )
 from app.services.messaging.scheduling.interface import FairSchedulerConfig
 from app.services.resource_governor.models import ParseTier, Pool
+from tests.support.log_capture import assert_not_logged, logged_line
 from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
 _FAIR = FairSchedulerConfig(
@@ -280,8 +281,8 @@ async def test_a_failed_publish_keeps_the_entry_and_a_failed_ack_is_named_for_wh
     await _buffer_heavy(consumer, 3, age=60.0)
     with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
         await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
-    text = " ".join(r.getMessage() for r in caplog.records)
-    assert "could not acknowledge the original" in text and "embedding precision" not in text
+    logged_line(caplog.records, logging.WARNING, "could not acknowledge the original")
+    assert_not_logged(caplog.records, "embedding precision")
     assert consumer._scheduler.pending_count == 3
 
 
@@ -312,8 +313,7 @@ async def test_queue_age_reaches_the_governor_waiting_block_and_warns(caplog: py
         await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
     waiting = consumer.governor.stats()["waiting"]
     assert 590 <= waiting["oldest_not_started_s"] <= 620
-    warned = [r.getMessage() for r in caplog.records if "indexing.queue_age_high" in r.getMessage()]
-    assert warned and "lane=record-events" in warned[0]
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", "lane=record-events")
 
 
 async def test_a_running_event_is_not_counted_as_not_started() -> None:
@@ -360,7 +360,7 @@ async def test_a_bad_queue_age_threshold_falls_back_and_warns_once(monkeypatch: 
         for _ in range(3):
             consumer._queue_age_read_at = 0.0
             await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
-    assert sum("is not a positive number" in r.getMessage() for r in caplog.records) == 1
+    logged_line(caplog.records, logging.WARNING, "INDEXING_QUEUE_AGE_WARN_SECONDS", "is not a positive number")
 
 
 async def test_the_read_phase_runs_the_shed_and_the_age_refresh() -> None:
@@ -532,3 +532,60 @@ async def test_the_fifo_loop_refreshes_the_queue_age() -> None:
     with contextlib.suppress(Exception):
         await consumer._consume_loop()
     refresh.assert_awaited()
+
+
+async def test_a_downstream_pause_keeps_the_queue_age_fresh_and_can_warn(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing is read while a downstream 429 pauses reads, so the read phase's refresh does not run: the pause's own wait
+    must read the age, or the high-age warning cannot fire for as long as the pause lasts."""
+    consumer = _consumer()
+    consumer.backpressure_coordinator = object()  # type: ignore[assignment]  # only checked for presence here
+    consumer._IndexingRedisStreamsConsumer__refresh_held_ownership = AsyncMock()
+    pauses = iter([5.0, 5.0, 0.0])
+    monkeypatch.setattr(consumer, "downstream_read_pause", lambda: next(pauses, 0.0))
+    monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(module.concurrency, "read_pausing_services", lambda *_a, **_k: ["docling"])
+    now_ms = int(time.time() * 1000)
+    _undelivered(consumer, [(f"{now_ms - 600_000}-0", {"recordId": "a"})])
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._wait_out_backpressure()
+    assert 590 <= consumer.queue_age()["oldest_not_started_s"] <= 620
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", "lane=record-events")
+
+
+async def test_an_entry_waiting_for_its_busy_record_counts_in_the_queue_age_until_it_runs() -> None:
+    """The second event of a record this process is already running is refused and parked, and its dispatch tracking ends
+    with the refusal: it must still count, with the time it first queued, until it runs."""
+    consumer = _consumer()
+    consumer.redis.xinfo_groups.return_value = []
+    now_ms = time.time() * 1000.0
+    assert consumer._claim_record_or_wait("rec-1", "record-events", "5-0") is True    # the running one
+    consumer._dispatched[("record-events", "6-0")] = now_ms - 400_000.0                # the second, queued 400 s ago
+    assert consumer._claim_record_or_wait("rec-1", "record-events", "6-0") is False   # parked behind it
+    consumer._dispatched.pop(("record-events", "6-0"))                                # the wrapper returned
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert 395 <= consumer.queue_age()["oldest_not_started_s"] <= 420
+    consumer._in_flight_record_ids.discard("rec-1")                                   # the first one ends
+    assert consumer._claim_record_or_wait("rec-1", "record-events", "6-0") is True    # the parked one runs now
+    consumer._queue_age_read_at = 0.0
+    await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    assert consumer.queue_age()["oldest_not_started_s"] == 0.0
+
+
+async def test_a_hand_back_is_charged_only_to_peers_that_read_its_lane(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replicas reading different lane subsets share the base stream. A lane-0 entry goes back to lane 0, so a peer that
+    reads only lane 1 cannot take it: its free permits must not be spent on that entry."""
+    consumer = _consumer()
+    consumer.config.topics = ["record-events", "record-events.lane.0"]
+    readers = {"record-events": [{"name": "lane-1-peer"}, {"name": "lane-0-peer"}], "record-events.lane.0": [{"name": "lane-0-peer"}]}
+    consumer.redis.xinfo_consumers.side_effect = lambda topic, _group: readers[topic]
+    consumer.redis.get.side_effect = lambda key: b"5" if key.endswith(":lane-1-peer") else b"1"
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
+    await _buffer_heavy(consumer, 6, age=60.0)
+    scheduler = consumer._scheduler
+    items = scheduler.purge(lambda _item: True)
+    for _stream, message_id, fields, parsed, at in items:  # every entry was read from lane 0
+        scheduler.enqueue(consumer.key_extractor.extract(parsed), ("record-events.lane.0", message_id, fields, parsed, at))
+    await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
+    assert consumer._requeue_message.await_count == 1           # the lane-0 peer's one free permit, not the lane-1 peer's five
+    assert consumer._shed_sent["lane-0-peer"][1] == 1 and consumer._shed_sent["lane-1-peer"][1] == 0

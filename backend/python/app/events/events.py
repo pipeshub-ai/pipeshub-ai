@@ -310,12 +310,25 @@ def extend_dedup_deadline(seconds: float) -> None:
 
     The attach is cancelled at the deadline and restores the record's identity, but past the commit that would turn an
     indexed duplicate into a failed one; the settle that follows is bounded by its own budget, so it gets its own time.
+    A deadline that has already fired is left as it is: its cancel was delivered and the attach kept the commit.
     """
     deadline = _DEDUP_DEADLINE.get()
-    if deadline is None or (when := deadline.when()) is None:
+    if deadline is None or deadline.expired() or (when := deadline.when()) is None:
         return
     loop_now = asyncio.get_running_loop().time()
     deadline.reschedule(max(when, loop_now + seconds))
+
+
+def _cancelled_by_dedup_deadline() -> bool:
+    """The running task's only pending cancel is the duplicate check's own deadline (not a shutdown or an outer deadline)."""
+    deadline = _DEDUP_DEADLINE.get()
+    task = asyncio.current_task()
+    return deadline is not None and deadline.expired() and task is not None and task.cancelling() <= 1
+
+
+# The restore after a failed or cancelled attach calls the graph again, and a deadline that has fired does not cancel a second
+# time: unbounded, a graph that stopped answering held the index permit for its own request timeout (300 s) past the deadline.
+ATTACH_RESTORE_BUDGET_SECONDS = 30.0
 
 
 class AttachAborted(IndexingError):
@@ -2846,14 +2859,28 @@ class EventProcessor:
                 "Failed to persist duplicate record fields",
                 doc,
             )
-        except (Exception, asyncio.CancelledError):
+        except (Exception, asyncio.CancelledError) as exc:
             # Left holding the twin's VRID after a failure, the record would
             # keep its connectorId on that VRID's points, and a later reindex
             # of it would overwrite the twin's vectors.
-            await self._restore_identity_after_failed_attach(
-                target_key, prior_identity, vrid if sync_attempted else None
-            )
-            raise
+            committed = False
+            try:
+                async with asyncio.timeout(ATTACH_RESTORE_BUDGET_SECONDS):
+                    committed = await self._restore_identity_after_failed_attach(
+                        target_key, prior_identity, vrid if sync_attempted else None
+                    )
+            except TimeoutError:
+                # The event fails as it would have anyway; its retry redoes the attach from the identity it finds.
+                self.logger.error(
+                    "Could not restore the previous content identity of %s within %.0fs after a failed duplicate attach; "
+                    "it may still hold VRID %s until its retry",
+                    target_key, ATTACH_RESTORE_BUDGET_SECONDS, vrid,
+                )
+            # The duplicate check's deadline cut the wait for the answer of a status write that had landed: the duplicate is
+            # indexed, and the TimeoutError would have the handler mark an indexed record FAILED. Any other failure, and a
+            # shutdown's cancel, still goes up.
+            if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
+                raise
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
@@ -2900,8 +2927,9 @@ class EventProcessor:
         record_key: str,
         prior_identity: dict[str, Any],
         attached_vrid: str | None,
-    ) -> None:
-        """Best effort: the event is already failing, and its retry redoes the attach."""
+    ) -> bool:
+        """Best effort: the event is already failing, and its retry redoes the attach. True when the attach had in fact
+        committed (its status write landed), so there is nothing to restore."""
         restored = False
         try:
             current = await self.graph_provider.get_document(
@@ -2913,7 +2941,7 @@ class EventProcessor:
                 # The status write landed and only its answer was lost. The
                 # attach is complete; taking its identity away now would leave
                 # a finished record with no VRID and nothing to retry it.
-                return
+                return True
             left_vrid = (current or {}).get("virtualRecordId")
             leaving = bool(left_vrid) and "virtualRecordId" in prior_identity and left_vrid != prior_identity["virtualRecordId"] and scope_fields_enabled()
             # The record leaves the virtual record it attached to: fenced like any other move off a shared one (see leaving_vrid)
@@ -2932,7 +2960,7 @@ class EventProcessor:
                     attached_vrid,
                     e,
                 )
-                return
+                return False
             # The identity is back and only the fence failed, which leaves the connector not current: the re-sync is still owed.
             self.logger.error(
                 "Restored the previous content identity of %s, but could not register the "
@@ -2941,7 +2969,7 @@ class EventProcessor:
                 e,
             )
         if not attached_vrid:
-            return
+            return False
         try:
             await self.sync_vector_membership(attached_vrid)
         except Exception as e:
@@ -2952,6 +2980,7 @@ class EventProcessor:
                 record_key,
                 e,
             )
+        return False
 
     async def on_event(
         self, event_data: dict[str, Any], spool_handle: SpoolHandle | None = None

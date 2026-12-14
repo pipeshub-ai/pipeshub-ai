@@ -166,13 +166,11 @@ async def test_a_write_under_the_lease_this_task_holds_proceeds_at_once() -> Non
     async def still_current() -> bool:
         return True
 
-    started = asyncio.get_running_loop().time()
     with holding_record_lease("copy-1"):
         async with leases.hold("copy-1", owner="stage:x", wait_s=0.5, still_current=still_current):  # type: ignore[attr-defined]
             wrote.append("classification")
     assert wrote == ["classification"]
-    assert asyncio.get_running_loop().time() - started < 1
-    assert manager.tries == 0  # the lease store was not even asked
+    assert manager.tries == 0  # no wait: the lease store, which refuses every try, was not even asked
 
 
 @pytest.mark.asyncio
@@ -215,7 +213,7 @@ async def test_the_real_duplicate_path_attaches_settles_and_frees_the_heavy_perm
     from tests.unit.services.messaging.governor_test_helpers import make_test_governor
 
     monkeypatch.setenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS", "3")  # the backstop, far above what the fix needs
-    leases, _manager = _leases_held_elsewhere()
+    leases, manager = _leases_held_elsewhere()
     ep, gp = _make_multi_collection_event_processor()
     gp.find_duplicate_records.return_value = [{
         "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
@@ -235,14 +233,13 @@ async def test_the_real_duplicate_path_attaches_settles_and_frees_the_heavy_perm
     doc = {"_key": "r1", "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc", "recordType": "FILE", "sizeInBytes": 10, "classifyOwed": True}
     governor = make_test_governor()
     gate = governor.gate(Pool.INDEX_HEAVY)
-    started = asyncio.get_running_loop().time()
     async with gate.slot() as admitted:
         assert admitted and gate.in_use == 1
         with holding_record_lease("r1"):
             decision = await ep._check_duplicate_by_md5(b"x", doc)
     assert decision.skip_indexing is True
     assert settled == [("r1", "classify")]
-    assert asyncio.get_running_loop().time() - started < 1
+    assert manager.tries == 0  # no wait for the lease: the store, which refuses every try, was never asked
     assert gate.in_use == 0
 
 
@@ -339,3 +336,131 @@ async def test_an_attach_that_has_not_committed_is_still_cut_by_the_dedup_deadli
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(events.within_dedup_budget(never_commits()), timeout=5)
     events.extend_dedup_deadline(5)  # outside any budget: nothing to extend, no error
+
+
+def _duplicate_world(monkeypatch: pytest.MonkeyPatch) -> tuple[object, object, dict, list[tuple[str, str]]]:
+    """The real duplicate check and attach on a finished twin, the status write left to the test."""
+    from app.models.entities import ProgressStatus
+    from tests.unit.events.test_events import _make_multi_collection_event_processor
+
+    monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "0.3")
+    monkeypatch.setenv("INDEXING_INLINE_SETTLE_BUDGET_SECONDS", "1")
+    ep, gp = _make_multi_collection_event_processor()
+    gp.find_duplicate_records.return_value = [{
+        "_key": "twin", "connectorName": "GOOGLE_DRIVE", "virtualRecordId": "vr-1",
+        "indexingStatus": ProgressStatus.COMPLETED.value, "extractionStatus": ProgressStatus.COMPLETED.value,
+        "summaryDocumentId": "sum-1",
+    }]
+    settled: list[tuple[str, str]] = []
+
+    async def settle_owed_copy(copy_id: str, stage: str) -> None:
+        settled.append((copy_id, stage))
+
+    ep.settle_owed_copy = settle_owed_copy
+    doc = {"_key": "r1", "orgId": "org-1", "connectorName": "GOOGLE_DRIVE", "md5Checksum": "abc", "recordType": "FILE",
+           "sizeInBytes": 10, "classifyOwed": True}
+    return ep, gp, doc, settled
+
+
+def _status_write(ep: object, on_status: object) -> None:
+    real = ep.update_record_fields  # type: ignore[attr-defined]
+
+    async def update_record_fields(doc: dict, fields: dict, **kwargs: object) -> bool:
+        if "indexingStatus" in fields and "lastIndexTimestamp" in fields:  # the attach's final, committing write
+            return await on_status(real, doc, fields, **kwargs)  # type: ignore[operator]
+        return await real(doc, fields, **kwargs)
+
+    ep.update_record_fields = update_record_fields  # type: ignore[attr-defined]
+
+
+async def test_an_attach_committed_before_the_deadline_but_answered_after_it_stays_indexed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The status write lands at 0.2 s of a 0.3 s deadline and its answer comes at 1.2 s: the restore finds the record
+    COMPLETED, so the duplicate is indexed and the check returns. It used to raise TimeoutError, and the handler then
+    marked an indexed duplicate FAILED."""
+    from app.models.entities import ProgressStatus
+
+    ep, gp, doc, settled = _duplicate_world(monkeypatch)
+
+    async def commits_then_answers_late(real, doc: dict, fields: dict, **kwargs: object) -> bool:  # noqa: ANN001
+        await asyncio.sleep(0.2)
+        gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.COMPLETED.value}
+        await asyncio.sleep(1.0)  # the deadline fires while the answer is on its way
+        return await real(doc, fields, **kwargs)  # pragma: no cover - cancelled before
+
+    _status_write(ep, commits_then_answers_late)
+    virtual_loop_time(monkeypatch)
+    decision = await asyncio.wait_for(events.within_dedup_budget(ep._check_duplicate_by_md5(b"x", doc)), timeout=10)
+    assert decision.skip_indexing is True
+    # The stored record carries the owed markers of the write that landed; the follower job and the sweep settle them.
+    assert settled == []
+    assert not any(call.args[2] == {"virtualRecordId": None, "summaryDocumentId": None} for call in gp.update_node.await_args_list), \
+        "a committed attach must keep its identity"
+
+
+async def test_an_attach_that_never_committed_is_still_cut_and_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.models.entities import ProgressStatus
+
+    ep, gp, doc, settled = _duplicate_world(monkeypatch)
+
+    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+        gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.IN_PROGRESS.value}
+        await asyncio.sleep(3600)
+        return True  # pragma: no cover
+
+    _status_write(ep, never_commits)
+    virtual_loop_time(monkeypatch)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(events.within_dedup_budget(ep._check_duplicate_by_md5(b"x", doc)), timeout=10)
+    assert settled == []
+    restores = [call for call in gp.update_node.await_args_list if call.args[0] == "r1" and "virtualRecordId" in call.args[2]]
+    assert restores and restores[-1].args[2]["virtualRecordId"] is None
+
+
+async def test_a_restore_that_never_answers_is_bounded_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deadline cancels the attach; its restore then reads a graph that never answers. The cancel that fired does not
+    cut it again, so the check held the index permit for the graph's own request timeout. Now it ends within the restore's
+    budget, with the TimeoutError the consumer hands back."""
+    ep, gp, doc, _settled = _duplicate_world(monkeypatch)
+    monkeypatch.setattr(events, "ATTACH_RESTORE_BUDGET_SECONDS", 0.5)
+    hung = asyncio.Event()
+
+    async def never_commits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+        async def graph_never_answers(*_a: object, **_k: object) -> dict:
+            hung.set()
+            await asyncio.sleep(3600)
+            return {}  # pragma: no cover
+
+        gp.get_document.side_effect = graph_never_answers
+        await asyncio.sleep(3600)
+        return True  # pragma: no cover
+
+    _status_write(ep, never_commits)
+    virtual_loop_time(monkeypatch)
+    began = asyncio.get_running_loop().time()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(events.within_dedup_budget(ep._check_duplicate_by_md5(b"x", doc)), timeout=10)
+    assert hung.is_set()
+    assert asyncio.get_running_loop().time() - began < 2, "the restore's budget ended it, not the test's outer guard"
+
+
+async def test_a_shutdown_cancel_after_the_commit_still_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the duplicate check's own deadline is absorbed by a committed attach: a shutdown still cancels the event."""
+    from app.models.entities import ProgressStatus
+
+    ep, gp, doc, _settled = _duplicate_world(monkeypatch)
+    monkeypatch.setenv("INDEXING_DEDUP_STEP_TIMEOUT_SECONDS", "60")
+    committed = asyncio.Event()
+
+    async def commits_then_waits(_real, _doc: dict, _fields: dict, **_kwargs: object) -> bool:  # noqa: ANN001
+        gp.get_document.return_value = {"_key": "r1", "indexingStatus": ProgressStatus.COMPLETED.value}
+        committed.set()
+        await asyncio.sleep(3600)
+        return True  # pragma: no cover
+
+    _status_write(ep, commits_then_waits)
+    virtual_loop_time(monkeypatch)
+    task = asyncio.create_task(events.within_dedup_budget(ep._check_duplicate_by_md5(b"x", doc)))
+    await asyncio.wait_for(committed.wait(), timeout=10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
