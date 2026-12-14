@@ -51851,7 +51851,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Replacement file content; at most one file, with the stored file's extension.
+                  description: Replacement file content; at most one file, not empty, with the stored file's extension.
           application/json:
             schema:
               type: object
