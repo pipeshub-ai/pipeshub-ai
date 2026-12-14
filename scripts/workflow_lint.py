@@ -18,8 +18,9 @@ the job can then do with its token, its secrets and the text it reads:
               pull_request_target if workflow-exceptions.json lists it (rule WF-TRIGGER, job "*") with its reason
               (a non-blank reason) and its file is signed off by content (the SHA-256 of its bytes) in
               .github/workflow-trust-pins.json; an entry with no reason, whose workflow is not pinned, or that excuses
-              nothing, fails. scripts/test_workflow_trust.py keeps its own pins (PINNED_PRIVILEGED_WORKFLOWS, by the
-              same digest), so a privileged workflow also needs an entry there to pass that test.
+              nothing, fails. scripts/test_workflow_trust.py checks privileged workflows against its
+              PINNED_PRIVILEGED_WORKFLOWS map (same digest): the workflow must be in that map too, as a literal entry
+              or through a pins file that test loads into it.
 - WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
               `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
@@ -46,8 +47,9 @@ REPO = Path(os.environ.get("REPO_ROOT", Path(__file__).resolve().parent.parent))
 EXCEPTIONS = Path("contracts/supply-chain/workflow-exceptions.json")
 #: A copy of this repository may add exceptions of its own in a file of the same name here (as scripts/supply_chain.py does).
 EXTRA_EXCEPTIONS = Path("contracts/supply-chain/extra/workflow-exceptions.json")
-#: The workflows whose privileged trigger has had a security sign-off by content. scripts/test_workflow_trust.py does not read
-#: it: it pins the same digests in its own PINNED_PRIVILEGED_WORKFLOWS, which a privileged workflow must also be added to.
+#: The workflows whose privileged trigger has had a security sign-off by content. scripts/test_workflow_trust.py checks the
+#: same digests in its PINNED_PRIVILEGED_WORKFLOWS map; a privileged workflow must be in that map too (a literal entry, or a
+#: pins file that test loads into it).
 TRUST_PINS = Path(".github/workflow-trust-pins.json")
 #: The job an exception for a whole workflow (its trigger) names.
 WHOLE_WORKFLOW = "*"
