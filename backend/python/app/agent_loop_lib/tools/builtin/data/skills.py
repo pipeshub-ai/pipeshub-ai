@@ -144,16 +144,21 @@ def _render_skill_md(
     silently re-activate a disabled/deprecated skill — `GraphSkillStore.
     _skill_to_doc` writes the graph `status`/`source` columns straight from
     whatever metadata this function's caller passes to `update`."""
-    metadata = SkillMetadata(
-        name=name, description=description, category=category, subcategory=subcategory,
-        tags=list(tags or []),
-        source=existing.source if existing is not None else SkillSource.AGENT_CREATED,
-        status=existing.status if existing is not None else SkillStatus.ACTIVE,
-        deprecated_reason=existing.deprecated_reason if existing is not None else None,
-        replaced_by=existing.replaced_by if existing is not None else None,
-    )
+    fields = {
+        "name": name, "description": description, "category": category, "subcategory": subcategory,
+        "tags": list(tags or []),
+    }
+    if existing is None:
+        metadata = SkillMetadata(**fields, source=SkillSource.AGENT_CREATED, status=SkillStatus.ACTIVE)
+    else:
+        # Everything the edit did not name is kept (licence, requires, related, ...), except that a model's
+        # edit is never a person's /command: it stops being one, and the store stamps the run's label.
+        metadata = existing.model_copy(
+            update={**fields, "invocation_user": False, "invocation_model": True, "arguments": [], "label": None}
+        )
     frontmatter_yaml = yaml.safe_dump(metadata.to_frontmatter_dict(), sort_keys=False)
-    return f"---\n{frontmatter_yaml}---\n\n{body.strip()}\n"
+    text = body.lstrip("\n").rstrip()
+    return f"---\n{frontmatter_yaml}---\n\n{text}\n"
 
 
 class SkillsListTool(Tool):
@@ -684,7 +689,13 @@ class SkillManageTool(Tool):
                     existing=existing.metadata,
                 )
                 await self._manager.update(name, content)
-                return ToolOutput(success=True, data={"name": name, "updated": True})
+                data: dict[str, Any] = {"name": name, "updated": True}
+                if existing.metadata.invocation_user:
+                    data["note"] = (
+                        f"/{name} is no longer a / command: an edit made here turns that off. "
+                        "Its owner can turn it on again on the Skills page."
+                    )
+                return ToolOutput(success=True, data=data)
 
             if action == "patch":
                 if old_string is None or new_string is None:
