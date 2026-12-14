@@ -225,7 +225,7 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
         backgroundColor: 'var(--slate-2)',
         padding: 'var(--space-4)',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         style={{
