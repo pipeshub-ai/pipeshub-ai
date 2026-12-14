@@ -4123,6 +4123,7 @@ const runFork = async (
         tx,
         artifacts,
         rowFilter,
+        callerIdentityOf(req),
       ),
     );
     // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is

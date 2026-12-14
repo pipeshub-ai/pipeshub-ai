@@ -1160,3 +1160,107 @@ describe('redactMarkedCitationRows: a copy committed after a redaction read the 
     expect(redact.called).to.equal(false)
   })
 })
+
+describe("a fork of the forker's own answers built with an agent", () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  // As a deployment that checks agent use against the request does: a read with no request behind it cannot say.
+  const agentUseByRequest = (usable: boolean) =>
+    configureVisibility({
+      labelRule: async () => true,
+      canUseAgent: async (reader) => (reader.identity === undefined ? undefined : usable),
+    })
+
+  const agentChat = () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Agent chat', sessionType: 'agent', agentKey: 'helper' })
+    const content = 'The helper says the launch is on track.'
+    const parts = [{ type: 'text', content }]
+    const ver = String(oid())
+    const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'helper', kind: 'config' }], chat: [], projects: [], marks: [] }
+    store.addMessage(source, { messageType: 'user_query', content: 'Is the launch on track?', authorUserId: owner })
+    const answer = store.addMessage(source, {
+      messageType: 'bot_response',
+      requestedBy: owner,
+      content,
+      parts,
+      labelVer: ver,
+      provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+    } as never)
+    const identity = { userId: String(owner), orgId: String(orgId), authHeaders: {}, requestKey: {} }
+    return { store, orgId, owner, source, answer, identity }
+  }
+
+  it("copies the answer when the forker's request is passed and they may use the agent", async () => {
+    agentUseByRequest(true)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(result.messageCount).to.equal(2)
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query', 'bot_response'])
+  })
+
+  it('still leaves the answer behind when the forker may no longer use the agent', async () => {
+    agentUseByRequest(false)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
+  })
+})
+
+describe('who a copied row is by', () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
+    configureVisibility({ labelRule: async () => true })
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    const labelled = (content: string) => {
+      const ver = String(oid())
+      const parts = [{ type: 'text', content }]
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
+    }
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'tool_call', content: '', requestedBy: owner })
+    // A row with no author stored is the owner's, the forker here.
+    store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → Board', answersCard: 'card' })
+    store.addMessage(source, { messageType: 'bot_response', requestedBy: owner, ...labelled('The board deck leads.') } as never)
+    store.addMessage(source, { messageType: 'user_query', content: 'And the budget?', authorUserId: bob })
+    const last = store.addMessage(source, { messageType: 'bot_response', requestedBy: bob, ...labelled('The budget is flat.') } as never)
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copied = store.messagesOf(result.conversation._id) as unknown as Array<Record<string, unknown>>
+    const byContent = new Map(copied.map((m) => [m.content, m]))
+    expect(copied.map((m) => m.content)).to.include.members(['And the budget?', 'The budget is flat.'])
+    expect(String(byContent.get('Which deck leads?')?.authorUserId)).to.equal(String(owner))
+    expect(String(byContent.get('User selections:\n1. "Which deck?" → Board')?.authorUserId)).to.equal(String(owner))
+    // An answer is by whoever asked for it, as before.
+    expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
+    expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
+    expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
+  })
+})
