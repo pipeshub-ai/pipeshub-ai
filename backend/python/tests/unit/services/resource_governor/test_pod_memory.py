@@ -568,6 +568,24 @@ async def test_a_docling_restart_restarts_the_five_minutes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_failed_docling_health_read_does_not_restart_the_five_minutes() -> None:
+    # A health read that fails or times out has no start id. It is not a restart: the same Docling answering again must
+    # not start the five minutes over, or one blip keeps a quiet, full pod refusing a measured file for ever.
+    clock = Clock()
+    docling = FakeDocling(start_id="a")
+    pod = PodMemoryGuard(FakeView(2560 * MIB, 1700 * MIB), TableFootprint(), FakeReclaimer(), docling, mode=Mode.ENFORCE, clock=clock)
+    for _ in range(4):
+        assert isinstance(await pod.admit("pdf", 157_000, 49), Full)
+        clock.advance(60)
+    docling.state = DoclingView(False, False, None)  # one failed health read
+    assert isinstance(await pod.admit("pdf", 157_000, 49), Full)
+    docling.state = DoclingView(True, True, "a")  # the same Docling answers again
+    clock.advance(60)
+    result = await pod.admit("pdf", 157_000, 49)
+    assert isinstance(result, Ticket) and pod.stats()["persistently_full"] is True
+
+
+@pytest.mark.asyncio
 async def test_the_terminal_answer_comes_from_the_pods_base_and_names_a_limit_above_the_pods_own() -> None:
     # 1536 MiB: a fresh pod (base 1024 + 542 + 160) cannot hold a 30-page PDF, whatever the pod holds now
     pod = PodMemoryGuard(FakeView(1536 * MIB, 1100 * MIB), TableFootprint(), FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, clock=Clock())

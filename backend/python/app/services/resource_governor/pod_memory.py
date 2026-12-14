@@ -394,7 +394,9 @@ class PodMemoryGuard:
             self._log_error("parse.memory_blind")
             return self._issue(footprint)
         dview = await self._docling_view()
-        if dview.start_id != self._docling_id:
+        # A failed or timed-out health read has no start id; it is not a restart, or one blip would start the five
+        # minutes over twice (once on the blip, once when the same Docling answers again).
+        if dview.start_id is not None and dview.start_id != self._docling_id:
             if self._docling_id is not _UNSET:
                 self._settled = None
                 self._floor_seen = None
