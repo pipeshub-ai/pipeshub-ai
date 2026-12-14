@@ -1,0 +1,56 @@
+import { RequestHandler } from 'express';
+import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { Logger } from '../../../libs/services/logger.service';
+import { classifyError } from '../../../libs/utils/error-class';
+import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+import { configPaths } from '../paths/paths';
+
+const logger = Logger.getInstance({ service: 'ConfigurationManager' });
+
+/** Reads a setting the setup gates look at. */
+export type SetupSettingsReader = (
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+  key: string,
+) => Promise<string | null>;
+
+let reader: SetupSettingsReader = (keyValueStoreService, key) =>
+  keyValueStoreService.get<string>(key);
+
+/** For a build that keeps these settings somewhere else than one install-wide key each. */
+export const useSetupSettingsReader = (next: SetupSettingsReader): void => {
+  reader = next;
+};
+
+export const readSetupSetting: SetupSettingsReader = (keyValueStoreService, key) =>
+  reader(keyValueStoreService, key);
+
+/**
+ * Refuses with `SETUP_REQUIRED` until an admin has saved the file storage once.
+ * Only a fresh install carries `confirmPending`, so an upgrade blocks nobody.
+ * Lets the request through when the setting can't be read.
+ */
+export const requireConfirmedStorage =
+  (keyValueStoreService?: Pick<KeyValueStoreService, 'get'>): RequestHandler =>
+  async (_req, _res, next) => {
+    if (keyValueStoreService === undefined) {
+      next();
+      return;
+    }
+    let pending = false;
+    try {
+      const stored = await readSetupSetting(
+        keyValueStoreService,
+        configPaths.storageService,
+      );
+      pending =
+        !!stored &&
+        (parseKvObject(stored) as { confirmPending?: unknown } | null)
+          ?.confirmPending === true;
+    } catch (error: unknown) {
+      logger.warn('Could not read the storage setting; the request goes on', {
+        error_class: classifyError(error),
+      });
+    }
+    next(pending ? new SetupRequiredError(['storage']) : undefined);
+  };

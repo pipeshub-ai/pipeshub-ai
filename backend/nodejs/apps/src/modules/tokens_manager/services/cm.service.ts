@@ -719,9 +719,15 @@ export class ConfigService {
     if (!storageType) {
       storageType = 'local';
       await this.keyValueStoreService.set<string>(
+        configPaths.freshInstall,
+        'true',
+      );
+      await this.keyValueStoreService.set<string>(
         configPaths.storageService,
         JSON.stringify({
           storageType,
+          // Uploads wait until an admin saves the storage page once.
+          confirmPending: true,
         }),
       );
     }

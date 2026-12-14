@@ -1,4 +1,9 @@
 import { NextFunction, Request, RequestHandler, Response } from 'express';
+import {
+  readSetupSetting,
+  requireConfirmedStorage,
+} from '../../configuration_manager/utils/require-confirmed-storage';
+import { configPaths } from '../../configuration_manager/paths/paths';
 import { SetupRequiredError } from '../../../libs/errors/setup-required.error';
 import {
   FAIL_FAST_CACHE_TIMEOUT_MS,
@@ -142,11 +147,71 @@ export const requireChatModel =
     try {
       aiModels = await readAiModels(keyValueStoreService, req);
     } catch (error: unknown) {
-      logger.warn('Could not read the chat models; the agent run goes on', {
+      logger.warn('Could not read the chat models; the request goes on', {
         error_class: classifyError(error),
       });
       next();
       return;
     }
     next(hasNoLlm(aiModels) ? new SetupRequiredError(['llm']) : undefined);
+  };
+
+// Spreadsheets and images are read by a model while they are indexed, so without one they only fail there.
+const NEEDS_MODEL = /\.(csv|tsv|xls[xm]?|png|jpe?g|webp|gif|bmp|tiff?|svg|heic|heif)$/i;
+
+/** `requireChatModel` for an upload, only when one of its files needs a model to be read. */
+export const requireChatModelForFiles = (
+  keyValueStoreService?: KvGet,
+): RequestHandler => {
+  const gate = requireChatModel(keyValueStoreService);
+  return (req, res, next) => {
+    type Named = { originalname: string; filePath?: string };
+    const body = req.body as { fileBuffers?: Named[]; fileBuffer?: Named };
+    const files = body.fileBuffers ?? (body.fileBuffer ? [body.fileBuffer] : []);
+    // Both names: the upload is stored under `filePath`, which the caller can set apart from the part's name.
+    return files.some(
+      (file) =>
+        NEEDS_MODEL.test(file.originalname) ||
+        NEEDS_MODEL.test(file.filePath ?? ''),
+    )
+      ? gate(req, res, next)
+      : next();
+  };
+};
+
+/**
+ * What adding files needs: confirmed storage and, on a new install, an embedding
+ * model the admin chose (the setup wizard used to ask for both). An upgraded
+ * install keeps running on the built-in model. Lets through what can't be read.
+ */
+export const requireFileSetup =
+  (keyValueStoreService?: KvGet): RequestHandler =>
+  async (req, res, next) => {
+    let embeddingMissing = false;
+    if (keyValueStoreService !== undefined) {
+      try {
+        if (await readSetupSetting(keyValueStoreService, configPaths.freshInstall)) {
+          const aiModels = await readAiModels(keyValueStoreService, req);
+          const embeddings = (aiModels as { embedding?: unknown } | null)
+            ?.embedding;
+          embeddingMissing =
+            !Array.isArray(embeddings) || embeddings.length === 0;
+        }
+      } catch (error: unknown) {
+        logger.warn('Could not read the embedding setup; the request goes on', {
+          error_class: classifyError(error),
+        });
+      }
+    }
+    await requireConfirmedStorage(keyValueStoreService)(req, res, (error) => {
+      if (!embeddingMissing) {
+        next(error);
+        return;
+      }
+      next(
+        new SetupRequiredError(
+          error ? ['embedding', 'storage'] : ['embedding'],
+        ),
+      );
+    });
   };
