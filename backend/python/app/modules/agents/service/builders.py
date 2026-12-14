@@ -4,7 +4,7 @@ servers, knowledge, skills), moved verbatim out of `app/api/routes/agent.py`."""
 import asyncio
 import json
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from logging import Logger
 from typing import TYPE_CHECKING, Any
 
@@ -181,6 +181,7 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
     The key of the returned dict is the toolset name (lowercase); with
     instance-scoped tool ids on (P2.2), a toolset bound to an instance is keyed
     by name and instance, so two instances of one type stay two toolsets.
+    With it off, two instances of one type are refused, as for MCP servers.
     Each value carries the parsed fields: its ``name`` and optional instanceId.
     """
     toolsets_with_tools = {}
@@ -215,6 +216,11 @@ def _parse_toolsets(raw_toolsets: list[Any]) -> dict[str, dict[str, Any]]:
                 "instanceId": instance_id,
                 "instanceName": instance_name,
             }
+        elif instance_id and toolsets_with_tools[entry_key].get("instanceId") not in (None, "", instance_id):
+            # Keyed by type, the second instance's tools would run with the first one's credentials.
+            raise InvalidRequestError(
+                f"Cannot attach two instances of the same action ('{toolset_name}') to one agent."
+            )
         elif instance_id and not toolsets_with_tools[entry_key].get("instanceId"):
             # Update instanceId if not yet set
             toolsets_with_tools[entry_key]["instanceId"] = instance_id
@@ -1321,6 +1327,34 @@ def _parse_skills(raw_skills: list[Any]) -> list[str]:
     return names
 
 
+async def _skill_creations(
+    names: list[str], user_key: str, graph_provider: IGraphDBProvider, transaction: str | None = None,
+) -> dict[str, Mapping[str, Any] | None]:
+    """The creation of the skill under each name now (`GraphSkillStore.creation`)."""
+    from app.core.org_context import current_org_id
+    from app.edition_services import skill_store
+
+    store = skill_store(graph_provider, current_org_id(), user_key)
+    return {name: await store.creation(name, transaction=transaction) for name in names}
+
+
+def _links_creation(
+    link: Mapping[str, Any], creation: Mapping[str, Any], earlier: Mapping[str, Any] | None,
+) -> bool:
+    """Whether an agent's skill link was made to the creation of the skill that holds its name now. A link made before
+    links carried the generation counts when `earlier`, the creation read before the read that found the link, is this
+    same one: a skill's delete takes its links with it, so a link found while one creation held the name throughout
+    was made to it. A skill from before generations gets its first on an edit, which keeps its creation's time and
+    author; a skill created again under the name has its own."""
+    if link.get("toGeneration"):
+        return link["toGeneration"] == creation.get("generation")
+    if earlier is None:
+        return False
+    if earlier.get("generation") is None and creation.get("generation") is not None:
+        return all(earlier.get(f) == creation.get(f) for f in ("createdAtTimestamp", "createdBy"))
+    return earlier.get("generation") == creation.get("generation")
+
+
 async def _create_skill_edges(
     agent_key: str,
     skill_names: list[str],
@@ -1328,6 +1362,8 @@ async def _create_skill_edges(
     graph_provider: IGraphDBProvider,
     logger: Logger,
     transaction: str | None = None,
+    already_linked: Mapping[str | None, Mapping[str, Any]] | None = None,
+    earlier_creations: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[str]:
     """Create `agentHasSkill` edges from an agent to each assigned skill —
     mirrors `_create_toolset_edges`/`_create_knowledge_edges` in shape, but
@@ -1339,9 +1375,17 @@ async def _create_skill_edges(
     can share it. Any name that doesn't resolve is logged
     and skipped rather than failing the whole create/update — a stale
     skill reference in the payload should never block agent creation.
+
+    A name in `already_linked` (the agent's links before this save, by name) is linked again without those checks
+    while it names the same creation of the skill: a save keeps what the agent has, so a skill switched off,
+    deprecated or owned by someone else stays assigned, and the run decides whether to use it (`skills.offer`). A
+    skill created under that name since is another skill, and is checked like any new name. A link without a
+    generation needs its name's creation in `earlier_creations`, read before the link was (`_links_creation`).
     """
     if not skill_names:
         return []
+    already_linked = already_linked or {}
+    earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
     from app.core.org_context import current_org_id
@@ -1355,7 +1399,13 @@ async def _create_skill_edges(
     linked_names: list[str] = []
 
     for name in skill_names:
-        status = await store.get_status(name, transaction=transaction)
+        creation = await store.creation(name, transaction=transaction)
+        prior = already_linked.get(name)
+        status, kept_at = None, None
+        if prior is not None and creation is not None and _links_creation(prior, creation, earlier_creations.get(name)):
+            status, kept_at = SkillStatus.ACTIVE.value, int(prior.get("createdAtTimestamp") or 0)
+        if status is None:
+            status = await store.get_status(name, transaction=transaction)
         if status is None:
             log_event(logger, "agent.skill.skipped", reason=await store.hidden_reason(name, transaction=transaction), skill=name)
             continue
@@ -1366,13 +1416,17 @@ async def _create_skill_edges(
             # deprecated skill the UI never offers.
             log_event(logger, "agent.skill.skipped", reason="inactive", skill=name)
             continue
-        edges.append({
+        edge: dict[str, Any] = {
             "_from": f"{CollectionNames.AGENT_INSTANCES.value}/{agent_key}",
             "_to": f"{skills_collection}/{org_id}_{name}",
             "skillName": name,
-            "createdAtTimestamp": time,
+            # A link kept keeps when it was first made, not this worker's clock.
+            "createdAtTimestamp": kept_at if kept_at is not None else time,
             "updatedAtTimestamp": time,
-        })
+        }
+        if creation is not None and creation.get("generation"):
+            edge["toGeneration"] = creation["generation"]
+        edges.append(edge)
         linked_names.append(name)
 
     if edges:

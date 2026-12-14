@@ -5,8 +5,9 @@ const packageRoot = path.resolve('node_modules/pptxgenjs');
 const packagePath = path.join(packageRoot, 'package.json');
 const metadata = JSON.parse(await readFile(packagePath, 'utf8'));
 
-// image-size has no patched npm release for GHSA-w3rx-r6r6-pgpr and
-// GHSA-5p2g-fcmc-qvqq. PptxGenJS 4.0.1 declares it but does not import it.
+// image-size 1.x has no fix for GHSA-w3rx-r6r6-pgpr and GHSA-5p2g-fcmc-qvqq,
+// so package.json overrides it to a patched 2.x that PptxGenJS's declared
+// range does not allow. PptxGenJS 4.0.1 declares it but does not import it.
 // Fail on any upstream graph or bundle change instead of silently applying an
 // unsafe patch to a new release.
 if (

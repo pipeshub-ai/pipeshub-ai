@@ -156,6 +156,20 @@ class TestAgentCannotMakeACommand:
         content = _render_skill_md("triage", "d", "body", None, None, None, existing=existing)
         assert parse_skill_md(content).metadata.invocation_user is False
 
+    def test_skill_manage_edit_keeps_what_it_did_not_name(self) -> None:
+        existing = SkillMetadata(
+            name="triage", description="old", license="MIT", compatibility="any", requires=["base"],
+            related=["other"], concepts=["incidents"], allowed_tools=["search"], version="1.2.0",
+            invocation_user=True, invocation_model=False, arguments=[{"name": "topic"}],
+        )
+        content = _render_skill_md("triage", "new", "body", None, None, None, existing=existing)
+        metadata = parse_skill_md(content).metadata
+        assert metadata.description == "new"
+        assert (metadata.license, metadata.compatibility, metadata.version) == ("MIT", "any", "1.2.0")
+        assert (metadata.requires, metadata.related, metadata.concepts) == (["base"], ["other"], ["incidents"])
+        assert metadata.allowed_tools == ["search"]
+        assert (metadata.invocation_user, metadata.invocation_model, metadata.arguments) == (False, True, [])
+
     def test_learning_loop_candidates_are_never_user_invocable(self) -> None:
         candidate = SkillCandidate(
             candidate_id="c1", name="learned", description="d", body="b", created_at="2026-10-16T00:00:00Z",

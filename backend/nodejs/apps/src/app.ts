@@ -862,7 +862,8 @@ export class Application {
     this.app.use(xssSanitizationMiddleware);
 
     // Before the rate limiter (which skips /internal/ paths) and every router.
-    // Default `log`; `deny` (any case) refuses public requests; an unknown value warns at boot.
+    // `deny` (any case) refuses public requests, `log` records them; unset follows the security profile;
+    // an unknown value warns at boot.
     this.app.use(
       createInternalRouteGuard(
         this.logger,
@@ -1467,11 +1468,15 @@ export class Application {
       // Stop accepting first. Requests already in flight get the drain; answers
       // still streaming get it too, and the rest are stopped, saving what they
       // have, before their connections are cut and Mongo closes.
+      // The answers' own streams stay open until each has finished or been told
+      // the server is restarting; other event streams are cut once they have.
+      const runsEnded = drainRuns(drainMs).then(() => stopAllRuns(RUN_STOP_MS));
       const drained = Promise.all(
-        this.drains.map((server) => server.drain(drainMs + RUN_STOP_MS)),
+        this.drains.map((server) =>
+          server.drain(drainMs + RUN_STOP_MS, runsEnded),
+        ),
       );
-      await drainRuns(drainMs);
-      const stopped = await stopAllRuns(RUN_STOP_MS);
+      const stopped = await runsEnded;
       if (stopped > 0) {
         this.logger.warn('Stopped answers still running after the drain', {
           stopped,

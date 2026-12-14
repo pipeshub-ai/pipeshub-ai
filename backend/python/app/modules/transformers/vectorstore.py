@@ -115,6 +115,7 @@ from app.modules.pipeline.leases import LeaseLost, RecordBusy
 from app.modules.transformers import embed_admission
 from app.modules.transformers.code_units import (
     RESIDUE_UNIT_KIND,
+    SYMBOL_UNIT_KIND,
     _pieces,
     class_header_unit,
     code_units,
@@ -195,6 +196,7 @@ from app.utils.aimodels import (
     INDEXING_SDK_RETRIES,
     EmbeddingProvider,
     _ambient_cloud_credentials_allowed,
+    configured_region,
     embedding_client_key,
     is_local_cpu_embedding_provider,
     rate_limit_of,
@@ -1721,6 +1723,7 @@ def _build_code_documents(
             "orgId": org_id,
             "isBlockGroup": False,
             "isBlock": unit.whole,
+            "unitKind": SYMBOL_UNIT_KIND,
         }
         if unit.sparse_extra:
             metadata[_SPARSE_EXTRA] = unit.sparse_extra
@@ -3209,9 +3212,7 @@ class VectorStore(Transformer):
             configuration.get("endpoint") if configuration else None
         )
         self.model_name = model_name
-        self.region_name = (
-            configuration.get("region") if configuration else None
-        )
+        self.region_name = configured_region(provider, configuration)
         from app.services.embeddings.multimodal.factory import configured_base_url
 
         self.base_url = configured_base_url(provider, configuration)

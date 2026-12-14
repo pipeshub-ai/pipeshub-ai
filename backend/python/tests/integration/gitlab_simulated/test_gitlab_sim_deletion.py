@@ -5,9 +5,39 @@ import contextlib
 
 import pytest
 
+from app.connectors.sources.gitlab import constants as gl_constants
+from app.connectors.sources.gitlab import deleted_work_items as deletions
 from tests.integration.gitlab_simulated.helpers import ends, fail, pid
 
 BOTH_TRASH_MODES = True
+
+
+async def _sync_past_the_zero_hold(world, title: str) -> None:
+    """The project's last issue was deleted, so GitLab counts 0: each sync keeps the issue and reports it,
+    up to 23h50 after the first; the first sync past 24 hours looks it up and says it is now removed, and the next,
+    15 minutes later, removes it by the second 404. The check's clock is moved to times taken around the first sync,
+    so how long a sync takes cannot move a sync across the 24-hour line."""
+    def jump_to(ms: int) -> None:
+        world.check_offset_ms += ms - deletions.SYSTEM_CLOCK.now_ms()
+
+    async def held() -> None:
+        err = await world.sync(expect_error=True)
+        assert "lists no issues" in str(err), err
+        assert title in await world.names("TICKET")
+
+    hold_ms = gl_constants.DELETION_ZERO_HOLD_S * 1000
+    start = deletions.SYSTEM_CLOCK.now_ms()             # the hold's clock starts in the first sync, no earlier ...
+    await held()
+    end = deletions.SYSTEM_CLOCK.now_ms()               # ... and no later than this
+    jump_to(start + hold_ms - 600_000)
+    await held()
+    jump_to(end + hold_ms + 1000)
+    err = await world.sync(expect_error=True)
+    assert "has listed no issues" in str(err) and "for 24 hours" in str(err), err
+    assert title in await world.names("TICKET")
+    world.check_offset_ms += gl_constants.DELETION_LAG_S * 1000
+    await world.sync()
+    assert title not in await world.names("TICKET")
 
 
 async def test_deleted_issue_is_removed(world, org) -> None:
@@ -16,7 +46,7 @@ async def test_deleted_issue_is_removed(world, org) -> None:
     gone = gl.add_issue(p, "Delete me", author=org["dev"])
     await world.sync()
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()                        # two 404s 15 minutes apart
     assert await world.names("TICKET") == [keep.title]
     diff = await world.diff()
     assert diff.clean(), diff
@@ -28,7 +58,7 @@ async def test_deleted_merge_request_is_removed(world, org) -> None:
     gone = gl.add_mr(p, "Delete me", author=org["dev"])
     await world.sync()
     gone.deleted = True
-    await world.sync()
+    await world.sync_confirmed()                        # two 404s 15 minutes apart
     assert await world.names("PULL_REQUEST") == [keep.title]
     diff = await world.diff()
     assert diff.clean(), diff
@@ -117,7 +147,7 @@ async def test_attachments_of_a_deleted_issue_are_removed(world, org) -> None:
     gone = gl.add_issue(p, "Has file", author=org["dev"], description=f"[n]({href})")
     await world.sync()
     gone.deleted = True
-    await world.sync()
+    await _sync_past_the_zero_hold(world, "Has file")
     diff = await world.diff()
     assert not diff.stale, diff
 
@@ -233,3 +263,60 @@ async def test_the_trash_is_on_only_when_the_world_asks_for_it(world, org, trash
 
     await world.sync()
     assert await is_soft_delete_enabled(world.config_service) is trash
+
+
+@pytest.mark.parametrize("kind", ["issue", "merge_request"])
+async def test_deletions_are_found_when_gitlab_gives_no_total(world, org, kind) -> None:
+    """Above its cap GitLab sends no ``X-Total``; the check must not depend on it."""
+    gl, p = world.gl, org["project"]
+    add = gl.add_issue if kind == "issue" else gl.add_mr
+    record_type = "TICKET" if kind == "issue" else "PULL_REQUEST"
+    items = [add(p, f"Item {i}", author=org["dev"]) for i in range(6)]
+    gl.behaviour.x_total_cap = 3
+    await world.sync()
+    items[2].deleted = True
+    await world.sync_confirmed()
+    assert sorted(await world.names(record_type)) == sorted(i.title for i in items if not i.deleted)
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+async def test_moves_and_hidden_items_are_reconciled(world, org) -> None:
+    gl, p = world.gl, org["project"]
+    other = gl.add_project(org["group"], "elsewhere")
+    keep = gl.add_issue(p, "Keep", author=org["dev"])
+    gone = gl.add_issue(p, "Delete me", author=org["dev"])
+    await world.sync()
+    gl.add_issue(p, "Moved in", author=org["dev"])      # arrives with an old creation time elsewhere
+    gone.deleted = True
+    await world.sync_confirmed()                        # two 404s 15 minutes apart
+    assert sorted(await world.names("TICKET")) == ["Keep", "Moved in"]
+    keep.deleted = True                                 # hidden for a while: GitLab answers 404 for it, then shows it
+    await world.sync_confirmed()
+    assert await world.names("TICKET") == ["Moved in"]
+    keep.deleted = False
+    for _ in range(2):
+        await world.sync()
+    assert sorted(await world.names("TICKET")) == ["Keep", "Moved in"]
+    assert other is not None
+    diff = await world.diff()
+    assert diff.clean(), diff
+
+
+async def test_a_trashed_item_comes_back_when_gitlab_shows_it(world, org, trash) -> None:
+    gl, p = world.gl, org["project"]
+    issue = gl.add_issue(p, "Hidden for a while", author=org["dev"])
+    await world.sync()
+    before = {d["recordName"]: d["_key"] for d in (await world.by_type("TICKET")).values()}
+    issue.deleted = True                                # hidden for a while: GitLab answers 404 for it and counts 0
+    await _sync_past_the_zero_hold(world, "Hidden for a while")
+    assert await world.names("TICKET") == []
+    issue.deleted = False
+    for _ in range(2):
+        await world.sync()
+    after = {d["recordName"]: d["_key"] for d in (await world.by_type("TICKET")).values()}
+    assert sorted(after) == ["Hidden for a while"]
+    if trash:
+        assert after == before                          # the same record is restored
+    diff = await world.diff()
+    assert diff.clean(), diff
