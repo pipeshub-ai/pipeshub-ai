@@ -138,9 +138,10 @@ async def finish_after_indexing_complete(event_gen: AsyncIterator[object]) -> No
 _PENDING_TASKS_PER_INDEX_SLOT = 2
 _MIN_PENDING_INDEXING_TASKS = 64
 _MAX_PENDING_INDEXING_TASKS = 256
-# Read-ahead floor for a tier whose own ceiling is derived (see
-# ``_tier_ceiling``): enough queued tasks to refill its gate the moment a
+# Read-ahead floor for a cost class whose own ceiling is derived (see
+# ``_class_ceiling``): enough queued tasks to refill its gate the moment a
 # permit frees, even when the pool has been braked to a couple of permits.
+# (``_tier_ceiling`` has its own floor of two.)
 _MIN_PENDING_PER_TIER = 8
 # Tiers whose queued tasks park for the length of a heavy-parse queue. Their
 # read-ahead is held to their own gate depth: a heavy record dispatched past
@@ -1552,8 +1553,11 @@ def _tier_ceiling(
 
     The total, unless the tier is one whose waiters park (heavy), there is a
     governor to size it from, and there is another tier to protect. Then
-    ``_PENDING_TASKS_PER_INDEX_SLOT`` times the tier's *current* limit,
-    floored so a braked pool still refills its gate from the queue.
+    the tier's *current* limit: one queued task per permit refills the
+    gate the moment a permit frees, and anything past that only holds a
+    broker entry, for the length of a heavy-parse queue, that a peer replica
+    with free permits could be working on. Never below two, so a pool braked
+    to one permit still has a task behind it.
     """
     if (lane := _lane(host)) is not None:
         return lane.tier_limit(wiring.as_tier(tier))
@@ -1566,8 +1570,8 @@ def _tier_ceiling(
         or tiers_present < 2
     ):
         return total_ceiling
-    derived = governor.limit(index_pool(tier)) * _PENDING_TASKS_PER_INDEX_SLOT
-    floor = min(_MIN_PENDING_PER_TIER, total_ceiling)
+    derived = governor.limit(index_pool(tier))
+    floor = min(2, total_ceiling)
     return max(floor, min(total_ceiling, derived))
 
 
