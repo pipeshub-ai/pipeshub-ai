@@ -331,6 +331,19 @@ export interface UserRepository {
     },
   ): Promise<UserDto | null>;
   /**
+   * One organisation's accounts removed at or after `since` (when: the row's last change), `limit` per page in id order after the
+   * cursor `after` (null for the first page); `next` is the cursor for the page after, null at the end. Reads that organisation only.
+   */
+  listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }>;
+  /**
    * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
    * account at them, restored now or already live. An account whose erasure has started stays removed.
    */

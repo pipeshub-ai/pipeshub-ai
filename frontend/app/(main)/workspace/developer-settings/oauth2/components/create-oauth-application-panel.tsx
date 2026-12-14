@@ -20,6 +20,7 @@ import {
   knowledgeLimitForApi,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
 import {
   FormField,
   FormFieldTextArea,
@@ -28,6 +29,7 @@ import {
   useFormValidation,
 } from '../../../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { Oauth2Api } from '../api';
@@ -169,6 +171,10 @@ export function CreateOAuthApplicationPanel({
 }: CreateOAuthApplicationPanelProps) {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
+  // The server refuses a client_credentials app from anyone but an administrator,
+  // and only they may list the service accounts it must name. Until the role is
+  // known (null), treat the person as a member rather than offer a refusal.
+  const isAdmin = useUserStore(selectRefreshedIsAdmin) === true;
 
   const [activeTab, setActiveTab] = useState<CreateTab>('general');
   const [knowledgeLimit, setKnowledgeLimit] = useState<KnowledgeLimitValue>(null);
@@ -414,7 +420,7 @@ export function CreateOAuthApplicationPanel({
    * what the retry button does.
    */
   useEffect(() => {
-    if (!grantTypes.has('client_credentials')) return;
+    if (!isAdmin || !grantTypes.has('client_credentials')) return;
     if (serviceAccounts !== null) return;
     if (serviceAccountsError !== null) return;
 
@@ -440,7 +446,7 @@ export function CreateOAuthApplicationPanel({
     return () => {
       cancelled = true;
     };
-  }, [grantTypes, serviceAccounts, serviceAccountsError, t]);
+  }, [isAdmin, grantTypes, serviceAccounts, serviceAccountsError, t]);
 
   const retryServiceAccounts = useCallback(() => {
     // Clearing the error is what re-arms the effect above.
@@ -448,6 +454,12 @@ export function CreateOAuthApplicationPanel({
     setServiceAccounts(null);
   }, []);
 
+
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  // A pick made before choosing client_credentials is sent only as that grant allows.
+  const effectiveKnowledgeLimit = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.onCreate(knowledgeLimit)
+    : knowledgeLimit;
 
   const buildPayload = useCallback(() => {
     const redirectUrisClean = usesAuthorizationCode
@@ -463,7 +475,7 @@ export function CreateOAuthApplicationPanel({
       privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
       termsOfServiceUrl: optionalUrlOrEmpty(termsUrl),
       isConfidential: true as const,
-      knowledgeLimit: knowledgeLimitForApi(knowledgeLimit),
+      knowledgeLimit: knowledgeLimitForApi(effectiveKnowledgeLimit),
       // Sent only where it means something; the server ignores it otherwise.
       tokenIdentityUserId: grantTypes.has('client_credentials')
         ? serviceAccountId
@@ -479,7 +491,7 @@ export function CreateOAuthApplicationPanel({
     privacyPolicyUrl,
     termsUrl,
     usesAuthorizationCode,
-    knowledgeLimit,
+    effectiveKnowledgeLimit,
     // Without this the form validates against the chosen account and then
     // submits whatever was selected at the last edit of another field —
     // an empty string, or the account chosen before.
@@ -502,7 +514,7 @@ export function CreateOAuthApplicationPanel({
       setActiveTab('scopes');
       return;
     }
-    if (!isKnowledgeLimitValid(knowledgeLimit)) {
+    if (!isKnowledgeLimitValid(effectiveKnowledgeLimit)) {
       setActiveTab('granular');
       return;
     }
@@ -533,7 +545,7 @@ export function CreateOAuthApplicationPanel({
     } finally {
       setIsCreating(false);
     }
-  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount, knowledgeLimit]);
+  }, [validateGeneral, buildPayload, addToast, t, onCreated, totalScopeCount, selectedScopeCount, effectiveKnowledgeLimit]);
 
   const onPrimaryClick = useCallback(() => {
     if (createdCredentials) {
@@ -575,7 +587,7 @@ export function CreateOAuthApplicationPanel({
     : undefined;
 
   const primaryDisabledGranular =
-    primaryDisabledScopes || !isKnowledgeLimitValid(knowledgeLimit);
+    primaryDisabledScopes || !isKnowledgeLimitValid(effectiveKnowledgeLimit);
 
   const documentationAction = (
     <Button
@@ -873,6 +885,10 @@ export function CreateOAuthApplicationPanel({
                     <Flex key={opt.value} align="center" gap="2">
                       <Checkbox
                         checked={grantTypes.has(opt.value)}
+                        // Still removable if the role was lost after it was ticked.
+                        disabled={
+                          opt.value === 'client_credentials' && !isAdmin && !grantTypes.has(opt.value)
+                        }
                         onCheckedChange={(c) =>
                           toggleGrant(opt.value, Boolean(c))
                         }
@@ -883,6 +899,15 @@ export function CreateOAuthApplicationPanel({
                     </Flex>
                   ))}
                 </Flex>
+                {!isAdmin && (
+                  <Text
+                    as="p"
+                    size="1"
+                    style={{ color: 'var(--slate-11)', marginTop: 'var(--space-2)' }}
+                  >
+                    {t('workspace.oauth2.create.clientCredentialsAdminOnly')}
+                  </Text>
+                )}
                 {grantTypes.has('client_credentials') && (
                   <Box style={{ marginTop: 'var(--space-3)' }}>
                     <Flex direction="column" gap="1">
@@ -1277,13 +1302,23 @@ export function CreateOAuthApplicationPanel({
 
           <Tabs.Content value="granular">
             <Box style={CARD_STYLE}>
-              <KnowledgeLimitChoice
-                appName={name.trim() || t('knowledgeLimit.app.thisApp')}
-                value={knowledgeLimit}
-                onChange={setKnowledgeLimit}
-                idPrefix="oauth-app-create"
-                forApp
-              />
+              {usesClientCredentials ? (
+                <ClientCredentialsKnowledgeLimitField
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={effectiveKnowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  serviceAccountId={serviceAccountId || undefined}
+                />
+              ) : (
+                <KnowledgeLimitChoice
+                  appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                  value={knowledgeLimit}
+                  onChange={setKnowledgeLimit}
+                  idPrefix="oauth-app-create"
+                  forApp
+                />
+              )}
             </Box>
           </Tabs.Content>
         </Tabs.Root>

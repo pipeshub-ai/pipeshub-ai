@@ -736,7 +736,7 @@ def _render_hits(
             item["entityId"] = _short(hit.entity_id, shortener)
             if not hit.indexed:
                 item["indexingStatus"] = hit.indexing_status
-                item["note"] = not_indexed_note(hit.indexing_status)
+                item["note"] = not_indexed_note(hit.indexing_status, listing=True)
             shown_record_ids.append(hit.entity_id)
         elif previews_left > 0 and hit.records:
             previews_left -= 1

@@ -54,6 +54,8 @@ def make_mock_connector() -> MagicMock:
     dep = MagicMock()
     dep.org_id = "org-1"
     dep.on_new_app_users = AsyncMock()
+    dep.get_app_user_links = AsyncMock(return_value=[])
+    dep.withdraw_app_user_access = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_record_metadata_update = AsyncMock()
@@ -87,6 +89,7 @@ def make_mock_connector() -> MagicMock:
     c.listing.list = AsyncMock(side_effect=_listing)
     c.deleted_issues = MagicMock(reconcile=AsyncMock())
     c.deleted_merge_requests = MagicMock(reconcile=AsyncMock())
+    c.deletion_checks = MagicMock(schedule=MagicMock(), run=AsyncMock())
     c.removed_projects = MagicMock(
         remember=AsyncMock(), moved_or_remove=AsyncMock(return_value=None), remove_unlisted=AsyncMock(),
     )
@@ -212,3 +215,12 @@ def failed_res(error: str = "error", status_code: int | None = None) -> MagicMoc
     # map it, so a MagicMock auto-attribute here would silently mean "unknown".
     res.status_code = status_code
     return res
+
+
+@pytest.fixture(autouse=True)
+def _reset_deletion_check_state() -> None:
+    """The deleted-item check keeps a pace per account and a registry of stored indexes in the process."""
+    from app.connectors.sources.gitlab import deleted_work_items, deletion_index
+
+    deleted_work_items._PACERS.clear()
+    deletion_index._LRU.clear()

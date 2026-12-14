@@ -1,4 +1,6 @@
 import asyncio
+import json
+import math
 import os
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
@@ -461,8 +463,12 @@ async def resolve_request_role(request: Request, payload: dict[str, Any]) -> str
             payload["oauthScopes"] = [s for s in payload.get("oauthScopes", []) if s not in ADMIN_ONLY_TOKEN_SCOPES]
         return caller.role
 
+    # Node's remembered answer is reused only while Node has recorded that its session-end records are complete: just after
+    # a restart some may not be written yet, and until then Node is asked each time.
     caller = await _session_checks.get(
-        payload["user"], lambda: fetch_caller_role(request, config_service)
+        payload["user"],
+        lambda: fetch_caller_role(request, config_service),
+        use_cached=await _session_end_records_complete(config_service),
     )
     _refuse_unconfirmed(caller, "Your session has ended. Please sign in again.", "session_ended")
     # Node's answer above may be up to ``SESSION_CHECK_CACHE_SECONDS`` old; a sign-out, password change, role change,
@@ -481,6 +487,45 @@ ORG_SESSION_ENDED_KEY = "_org"
 #: How long the store may take to answer before the request is told to come back (it is not left waiting on a store
 #: that retries for a minute).
 SESSION_ENDED_READ_TIMEOUT_SECONDS = 1.5
+
+
+#: Where Node records whether its session-end records are complete (``REPLAY_STATE_KEY`` in the Node API): ``{"state":
+#: "running" | "done", "at": epoch ms, "instance": id}``. Written at Node's start (``running``) and when it has finished
+#: writing the records again from its stored rows (``done``). Plaintext, under the same prefix as the records.
+REPLAY_STATE_KEY = f"{SESSION_ENDED_PREFIX}_replay"
+
+
+def _is_finite_json_number(value: object) -> bool:
+    """A JSON number that is finite, as Node reads the time of the replay state (a string, a boolean or an infinity is not one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:
+        return False
+
+
+def _replay_state(value: object) -> str | None:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    if isinstance(value, dict) and _is_finite_json_number(value.get("at")):
+        state = value.get("state")
+        if state in ("running", "done"):
+            return state
+    return None
+
+
+async def _session_end_records_complete(config_service: ConfigurationService) -> bool:
+    """Whether Node's remembered answers may be used: only when Node says its session-end records are complete.
+
+    A missing, ``running`` or unparsable state means they may not be, so the answer is no. A state that cannot be read at
+    all is the store not answering: remembered answers are dropped and the request is told to come back (503), as for any
+    other read of the session-end store, without asking Node.
+    """
+    return _replay_state(await _read_session_end(config_service, REPLAY_STATE_KEY)) == "done"
 
 
 def _epoch_ms(value: object) -> float | None:
@@ -531,6 +576,8 @@ async def _read_session_end(config_service: ConfigurationService, key: str) -> o
             timeout=SESSION_ENDED_READ_TIMEOUT_SECONDS,
         )
     except Exception as exc:  # a timeout or any store failure is "cannot confirm"
+        # Node's remembered answers are not trusted while the store holding the records does not answer.
+        _session_checks.drop_answers()
         raise unconfirmed_caller() from exc
 
 

@@ -97,7 +97,10 @@ class JinaMultimodalProvider(IMultimodalEmbeddingProvider):
                         for idx, _ in valid
                     ] + invalid_results
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        # The mode is checked on each request, so a batch queued behind a switch to a Private mode is never sent.
+        async with install_ai_mode_guards(httpx.AsyncClient(timeout=60.0), "embedding", self.provider_name, None) as client:
             batches = [
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)

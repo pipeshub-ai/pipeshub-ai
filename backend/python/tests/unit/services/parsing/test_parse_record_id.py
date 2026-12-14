@@ -52,12 +52,12 @@ async def test_the_client_sends_the_field_only_when_it_has_a_record_id(record_id
 
 async def test_the_provider_hands_the_record_id_and_the_table_model_flag_to_the_layout_parser() -> None:
     processor = MagicMock()
-    processor.parse_document = AsyncMock(return_value=[])
+    processor.parse_document_with_page_ocr = AsyncMock(return_value=MagicMock(pages=[]))
     processor.create_blocks = AsyncMock(return_value=BlocksContainer(blocks=[], block_groups=[]))
     await PdfPlumberParser(processor).parse(b"%PDF", "a.pdf", {"record_id": "rec-9"})
-    assert processor.parse_document.await_args.kwargs == {"table_model": True, "record_id": "rec-9"}
+    assert processor.parse_document_with_page_ocr.await_args.kwargs == {"table_model": True, "record_id": "rec-9"}
     await PdfPlumberParser(processor).parse(b"%PDF", "a.pdf", None)
-    assert processor.parse_document.await_args.kwargs == {"table_model": True, "record_id": None}
+    assert processor.parse_document_with_page_ocr.await_args.kwargs == {"table_model": True, "record_id": None}
 
 
 async def test_the_in_process_pdf_path_passes_the_record_id() -> None:
@@ -71,12 +71,12 @@ async def test_the_in_process_pdf_path_passes_the_record_id() -> None:
     gp.get_document.return_value = _base_record_dict(mimeType="application/pdf")
     with patch("app.events.processor.PDFPlumberOpenCVProcessor") as cls, patch("app.events.processor.IndexingPipeline") as pipeline:
         inst = AsyncMock()
-        inst.parse_document.return_value = []
+        inst.parse_document_with_page_ocr.return_value = MagicMock(pages=[])
         inst.create_blocks.return_value = []
         cls.return_value = inst
         pipeline.return_value = AsyncMock()
         await _collect(proc.process_pdf_with_pdf_plumber(recordName="t.pdf", recordId="rec-1", pdf_binary=b"pdf", virtual_record_id="vr-1"))
-    assert inst.parse_document.call_args.kwargs == {"table_model": True, "record_id": "rec-1"}
+    assert inst.parse_document_with_page_ocr.call_args.kwargs == {"private_ocr_done": True, "table_model": True, "record_id": "rec-1"}
 
 
 @patch.dict(os.environ, {"USE_PARSING_SERVICE": "true"})

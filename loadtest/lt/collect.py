@@ -23,7 +23,8 @@ from typing import Any, Callable
 
 import requests
 
-from .target import AGENT, Target
+from .processes import payload as build_payload
+from .target import Target
 
 
 class _Loop(threading.Thread):
@@ -222,7 +223,7 @@ class SampleCollector(threading.Thread):
 
     def run(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        script = AGENT.read_text(encoding="utf-8")
+        script = build_payload()
         try:
             with self.path.open("w", encoding="utf-8") as out:
                 self.proc = subprocess.Popen(

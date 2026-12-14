@@ -380,11 +380,11 @@ def _exclude(key: str, mime: str | None = None, *, alias: str | None = None,
 
 
 def _stored(key: str, mime: str | None = None, *, alias: str | None = None,
-            extensions: tuple[str, ...] | None = None) -> FileType:
+            extensions: tuple[str, ...] | None = None, plain_text: bool = False) -> FileType:
     """A type the Node upload table stores but nothing indexes."""
     return FileType(
         key=key, extensions=extensions or (key,), mimes=(mime,) if mime else (),
-        alias_mime=alias, upload=True,
+        alias_mime=alias, upload=True, plain_text=plain_text,
     )
 
 
@@ -627,8 +627,9 @@ FILE_TYPES: tuple[FileType, ...] = (
     _repo_text("pdl", code_language="pdl"),
     _repo_text("grdp", code_language="grdp"),
     # Text the OS mime table guesses a type for that no reader takes.
-    *(_plain(k) for k in ("toml", "patch", "diff", "grd", "bat", "rst", "info", "nc", "webmanifest",
-                          "fbs", "dot", "tpl")),
+    *(_plain(k) for k in ("toml", "grd", "bat", "rst", "info", "nc", "webmanifest", "fbs", "dot", "tpl")),
+    # Stored as uploads too: a coding engine writes its fix as a .patch/.diff under out/, and a refused upload lost it.
+    *(_stored(k, alias="text/plain", plain_text=True) for k in ("patch", "diff")),
     # PipesHub's own types: connectors write these mimes, no file carries them.
     _internal("gmail", "text/gmail_content", "application/vnd.google-apps.gmail", format="html",
               mime_indexable=True, mime_tier="light", route=Route.GMAIL),

@@ -108,6 +108,8 @@ jobs:
           EMBED_PERF_SEED: ${{ env.SEED_INPUT }}
           EMBED_PERF_OUT: ${{ runner.temp }}/embed-perf/embed.jsonl
           EMBED_PERF_REDIS_URL: redis://127.0.0.1:6379/0
+          # the heavy-tail gate writes the seeds it drew here, so a failure can be replayed from the uploaded results
+          RECORD_CONCURRENCY_TAIL_OUT: ${{ runner.temp }}/embed-perf/record-concurrency-tail.json
         run: |
           mkdir -p "$RUNNER_TEMP/embed-perf"
           args=(tests/perf/indexing_throughput -p no:cacheprovider -m slow)

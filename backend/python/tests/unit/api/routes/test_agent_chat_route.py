@@ -44,6 +44,7 @@ from tests.support.agent_routes import (
     make_client,
     user_key,
 )
+from tests.support.ai_mode_config import resolver_ready
 from tests.unit.harness.credentials.support import owned_toolsets
 
 if TYPE_CHECKING:
@@ -720,7 +721,7 @@ class TestChatStreamKnowledge:
         tool = StoragePatternMatch({
             "org_id": "org-1", "user_id": call["user_info"]["userId"], "graph_provider": provider,
             "filters": call["query_info"]["filters"], "agent_knowledge": call["query_info"]["knowledge"],
-            "config_service": AsyncMock(), "logger": MagicMock(),
+            "config_service": resolver_ready(AsyncMock()), "logger": MagicMock(),
         })
         # Stops each command where it would open the connector's records: only the scope refuses earlier.
         tool._resolve_connector_path = AsyncMock(return_value=(None, "stopped at the records"))
@@ -1111,9 +1112,27 @@ class TestChatStreamCodeVectorScope:
     """``codeVectorScope`` reaches the agent loop's turn dict (where the prefetch and the search tools read it)."""
 
     @pytest.mark.parametrize("scope", ["summary", "units", None])
-    def test_the_flag_is_in_the_turn_dict(self, graph, loop, scope) -> None:
+    def test_the_flag_is_in_the_turn_dict(self, graph, loop, monkeypatch, scope) -> None:
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", AsyncMock(return_value=True))
         c, _ = make_client(graph)
         body: dict[str, Any] = {"query": "hi", **({"codeVectorScope": scope} if scope else {})}
         _stream(c, "private", "alice", body)
         (call,) = loop.calls
         assert call["query_info"]["codeVectorScope"] == scope
+
+    def test_summary_before_the_symbol_points_are_marked_ends_the_turn_with_the_coded_error_frame(self, graph, loop, monkeypatch) -> None:
+        """What the OpenAPI text says: an error frame whose code is ``code_vector_scope_not_ready``; the model is not called."""
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", AsyncMock(return_value=False))
+        c, _ = make_client(graph)
+        response = _stream(c, "private", "alice", {"query": "hi", "codeVectorScope": "summary"})
+
+        assert "RUN_ERROR" in response.text and "code_vector_scope_not_ready" in response.text
+        assert not loop.calls
+
+    @pytest.mark.parametrize("scope", ["units", None])
+    def test_units_is_not_held_back_by_the_marker(self, graph, loop, monkeypatch, scope) -> None:
+        marked = AsyncMock(return_value=False)
+        monkeypatch.setattr("app.api.routes.agent.symbol_units_marked", marked)
+        c, _ = make_client(graph)
+        _stream(c, "private", "alice", {"query": "hi", **({"codeVectorScope": scope} if scope else {})})
+        assert len(loop.calls) == 1

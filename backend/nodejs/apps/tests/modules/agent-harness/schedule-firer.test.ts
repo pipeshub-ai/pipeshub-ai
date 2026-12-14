@@ -1,5 +1,6 @@
 /** P8a SF: the scheduler over the in-memory store and fakes of its ports. */
 import { expect } from 'chai';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
 import { InMemoryScheduleStore } from '../../../src/modules/agent-harness/adapters/in-memory-schedules';
 import {
   BrokerTriggerSource,
@@ -293,6 +294,19 @@ describe('P8a schedule firer (SF)', () => {
     w.clock.advance(REFUSAL_NOTICE_INTERVAL_MS);
     await w.firer.tick();
     expect(w.notifier.refusals).to.have.length(2);
+  });
+
+  it('SF-11b: an event delivered with no org bound (a webhook) fires as its schedule\'s org', async () => {
+    await w.store.create(aSchedule({ trigger: { kind: 'connector', connectorId: 'c1', coalesceS: 300 }, nextFireAt: null }), LIMITS);
+    const seen: Array<string | undefined> = [];
+    const admit = w.admission.admit.bind(w.admission);
+    w.admission.admit = (request) => {
+      seen.push(getCurrentOrgId());
+      return admit(request);
+    };
+    expect(getCurrentOrgId()).to.equal(undefined);
+    expect(await w.firer.deliver({ orgId: ORG, kind: 'connector', connectorId: 'c1', at: w.clock.value })).to.have.length(1);
+    expect(seen).to.deep.equal([ORG]);
   });
 
   it('SF-11: connector events coalesce per window; paused, other orgs and other connectors fire nothing', async () => {

@@ -81,6 +81,8 @@ class _Observation:
     mode: AiMode
     overrides: Mapping[str, Any]
     read_started: float
+    # When the document it came from was read from the store: a cache hit is as old as that read.
+    fetched_at: float
 
 
 class AiModeResolver:
@@ -133,15 +135,20 @@ class AiModeResolver:
         started = self._clock()
         await self._heartbeat(started)
         live = self._change_feed_live(started)
+        max_age = MAX_AGE_WITH_CHANGE_FEED_S if live else MAX_AGE_WITHOUT_CHANGE_FEED_S
         try:
-            document = await edition_services.read_effective_ai_models(
-                self._config,
-                org_id,
-                max_age_seconds=MAX_AGE_WITH_CHANGE_FEED_S if live else MAX_AGE_WITHOUT_CHANGE_FEED_S,
-            )
+            document = await edition_services.read_effective_ai_models(self._config, org_id, max_age_seconds=max_age)
         except Exception as exc:
             return self._fallback(org_id, exc)
-        return await self._from_document(org_id, document, started)
+        return await self._from_document(org_id, document, started, self._fetched_at(started, max_age))
+
+    def _fetched_at(self, started: float, max_age: float) -> float:
+        """When the document just read was read from the store. Unknown (a configuration service that does not say):
+        as old as the cache allows, so a blocking Cloud send reads the mode again first (``last_private``)."""
+        # shortcut: the deployment's one document; an edition that reads another per org reports this one's age.
+        cached_at = getattr(self._config, "cached_at", None)
+        stamp = cached_at(_AI_MODELS_KEY) if callable(cached_at) else None
+        return min(started, stamp) if isinstance(stamp, (int, float)) else started - max_age
 
     async def resolve_for_chat(self, org_id: str) -> ResolvedMode:
         """``resolve`` for a chat or agent request: an undecidable mode raises what chat already answers (an outage
@@ -170,7 +177,9 @@ class AiModeResolver:
         overrides = raw.get("overrides")
         return cast("AiMode", mode), overrides if isinstance(overrides, dict) else {}
 
-    async def _from_document(self, org_id: str, document: Mapping[str, Any] | None, started: float) -> ResolvedMode:
+    async def _from_document(
+        self, org_id: str, document: Mapping[str, Any] | None, started: float, fetched_at: float
+    ) -> ResolvedMode:
         stored = self._stored(document)
         source: Source
         if stored is None:
@@ -183,10 +192,12 @@ class AiModeResolver:
                 self._floor_logged.add(org_id)
                 logger.warning("ai_mode.env_floor_applied", extra={"org_id": org_id, "mode": self._env_mode})
             mode, overrides, source = self._env_mode, {}, "env"
-        self._observe(org_id, mode, overrides, started)
+        self._observe(org_id, mode, overrides, started, fetched_at)
         return await self._resolved(mode, overrides, source, degraded=False)
 
-    def _observe(self, org_id: str, mode: AiMode, overrides: Mapping[str, Any], started: float) -> None:
+    def _observe(
+        self, org_id: str, mode: AiMode, overrides: Mapping[str, Any], started: float, fetched_at: float
+    ) -> None:
         with self._lock:
             if self._contract.is_private(mode):
                 self._ever_private.add(org_id)
@@ -195,7 +206,20 @@ class AiModeResolver:
                 return
             previous = self._observations.get(org_id)
             if previous is None or started > previous.read_started:
-                self._observations[org_id] = _Observation(mode, dict(overrides), started)
+                self._observations[org_id] = _Observation(mode, dict(overrides), started, fetched_at)
+
+    def last_private(self, org_id: str) -> bool | None:
+        """Whether the org's last read mode was Private, for code that cannot await a read; None once a change was
+        announced after that read started, or its document is older than a cached document may be."""
+        now = self._clock()
+        with self._lock:
+            observed = self._observations.get(org_id)
+            if observed is None or observed.read_started <= self._invalidated_at:
+                return None
+        max_age = MAX_AGE_WITH_CHANGE_FEED_S if self._change_feed_live(now) else MAX_AGE_WITHOUT_CHANGE_FEED_S
+        if now - observed.fetched_at > max_age:
+            return None
+        return self._contract.is_private(observed.mode)
 
     def _fallback(self, org_id: str, exc: Exception) -> ResolvedMode:
         if isinstance(exc, AiModeUnavailable):

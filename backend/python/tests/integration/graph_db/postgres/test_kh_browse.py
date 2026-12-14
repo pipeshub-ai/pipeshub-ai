@@ -6,10 +6,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
-import sys
-from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
@@ -20,7 +16,7 @@ from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
 from tests.support import plan_gate
 
-from .pg_support import new_org
+from .pg_support import KG_TABLES, new_org, run_kg_analyze
 from .test_kh_listing_flat import (
     _admin,
     _generic_plan,
@@ -32,9 +28,6 @@ from .test_kh_listing_flat import (
     prov,
     seed_folder,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -515,36 +508,6 @@ CUSTOM_ONLY = ("wide ", "children ", "undecided ", "count ", "once ")
 NODE_COND = re.compile(r"\b(parent_sk|sk|child_sk|id|app_sk|group_sk)\b\)?(::text)?\s*>?=")
 
 
-KG_TABLES = ("kg.records", "kg.links", "kg.node_keys")
-
-
-def run_kg_analyze() -> None:
-    """The maintenance worker's analyze job (``python -m db.maintain analyze``) as it runs in a deployment: the migrate login as the owner role, the jobs login for the
-    requests. With no interval between two ANALYZEs, so every run of the test is served (the worker waits 10 minutes)."""
-    need = ("PG_TEST_MIGRATE_URL", "PG_TEST_JOBS_URL")
-    assert all(os.environ.get(k) for k in need), f"set {need} (scripts/prepare_pg_test_db.sh prints them)"
-    env = {**os.environ, "PG_MIGRATE_URL": os.environ["PG_TEST_MIGRATE_URL"], "PG_JOBS_URL": os.environ["PG_TEST_JOBS_URL"], "PG_KG_ANALYZE_EVERY_S": "0"}
-    ran = subprocess.run([os.environ.get("PG_TEST_MAINTAIN_PYTHON") or sys.executable, "-m", "db.maintain", "analyze"], cwd=Path(__file__).parents[5],
-                         env=env, capture_output=True, text=True, timeout=300, check=False)
-    assert ran.returncode == 0, ran.stdout + ran.stderr
-
-
-@pytest.fixture
-async def kg_statistics_held() -> AsyncIterator[None]:
-    """The statistics of the kg tables change only when the test says so. The tables autoanalyze after 200 rows and 2 % of their
-    size, so the rows this test adds could be analyzed by the server at any moment between the insert and the plan check: the
-    ``after_first_load`` case then planned from statistics it had not been told about, and ``after_analyze`` from a second pass."""
-    from asyncpg import connect
-
-    con = await connect(os.environ["PG_ADMIN_URL"])
-    try:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false)")
-        yield
-    finally:
-        for table in KG_TABLES:
-            await con.execute(f"ALTER TABLE {table} RESET (autovacuum_enabled)")
-        await con.close()
 
 
 # after_first_load: the statistics are those the worker took when the connectors' first loads asked for them (kg.analyze_requests), and the org has grown tenfold since.
@@ -573,13 +536,14 @@ async def test_every_browse_statement_reads_by_an_index_and_never_scans_the_orga
         sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 3 AND id = 'fold'", org)
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         g1 = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 2 AND id = 'g1'", org)
-        hide = [await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 3 AND id = 'c0001'", org)]
+        c1 = [await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 3 AND id = 'c0001'", org)]
+        hide = app_sk      # the connector has a group that hides its children: each row's ancestors are read (``kgl.not_hidden``)
         statements = []
         # a node's children, the App's, and a node whose children are all linked; each with and without the filters and the hidden rows a request carries
         for start, key in (("node", sk), ("app", app_sk), ("linked", g1)):
-            linked = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, key, kgl.LINKS_MAX + 1, [])]
-            for shaped, (flt, hid) in (("plain", ({}, [])), ("filtered", ({"search_query": "child", "updated_at": {"gte": 0}}, hide)), ("sidebar", ({"only_containers": True}, hide))):
-                def params(window: int, flt: dict = flt, hid: list = hid, key: int = key, linked: list = linked) -> tuple[kgl.Params, str, str | None]:
+            linked = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, key, kgl.LINKS_MAX + 1, None)]
+            for shaped, (flt, hid) in (("plain", ({}, None)), ("filtered", ({"search_query": "child", "updated_at": {"gte": 0}}, hide)), ("sidebar", ({"only_containers": True}, hide))):
+                def params(window: int, flt: dict = flt, hid: int | None = hid, key: int = key, linked: list = linked) -> tuple[kgl.Params, str, str | None]:
                     base, where = kh_listing.where_of(org, app_sk, {}, flt, hid, browse=True)
                     base.values[1], base.values[2] = key, window
                     return base, where, (base.add(linked) if linked else None)
@@ -615,10 +579,10 @@ async def test_every_browse_statement_reads_by_an_index_and_never_scans_the_orga
         statements += [("children_of", kgl.children_of_sql(""), [org, [sk, g1], 200, hide]), ("children_of_bounded", kgl.children_of_sql(total=True), [org, [sk, g1], 1000, hide, 5000]),
                        ("held", kgl.HELD, [org, [g1], ["c0001", "fold"]]), ("chain_granted", kgl.CHAIN_GRANTED, [org, ["c0001", "fold"], "app1"]), ("chain_order", kgl.CHAIN_ORDER, [org, ["c0001", "fold"], "app1"]),
                        ("chain_rows", kgl.CHAIN_ROWS, [org, ["c0001", "fold"]]), ("chain_by_sk", kgl.CHAIN_BY_SK, [org, [sk, g1]]), ("app_key", kgl.APP_KEY, [org, "app1"]),
-                       ("root_chain", grant_marks.ROOT_CHAIN, [org, [sk, *hide], app_sk]), ("keys_of", kgl.KEYS_OF, [org, [sk, *hide]]),
+                       ("root_chain", grant_marks.ROOT_CHAIN, [org, [sk, *c1], app_sk]), ("keys_of", kgl.KEYS_OF, [org, [sk, *c1]]),
                        ("arrows", arrows, q.values), ("linked_children", kgl.LINKED_CHILDREN, [org, g1, 5001, hide]),
                        ("start", kgl.BROWSE_START, [org, "fold"]), ("start_connector", kh_browse.START_CONNECTOR, [org, "fold"]), ("up", kgl.BROWSE_UP, [org, [sk]]),
-                       ("state", kgl.STATE, [org, "app1"]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hidden", kgl.HIDDEN, [org, app_sk]), ("classes", kg_read.CLASSES_AT, [org, app_sk, 50_001]),
+                       ("state", kgl.STATE, [org, "app1"]), ("hiders", kgl.HAS_HIDER, [org, app_sk]), ("hides", kgl.HIDES, [org, app_sk]), ("hidden of", kgl.HIDDEN_OF, [org, [sk, *c1], app_sk]), ("classes", kg_read.CLASSES_AT, [org, app_sk, 50_001]),
                        ("classes_of", kgl.CLASSES_OF, [org, app_sk, [1, 2, 3]]), ("child_classes", kgl.CHILD_CLASSES, [org, [sk, g1], 20_001, hide]),
                        ("links", kh_listing.LINKS, [org, [sk]]), ("keys", kh_listing.KEYS, [org, [sk]]), ("docs", kh_listing.DOCS, [org, ["records"], ["fold"]]),
                        ("files", kh_listing.FILES, [org, ["fold"]])]
@@ -846,10 +810,10 @@ async def test_a_wide_page_reads_each_linked_child_by_its_key_whatever_the_organ
         assert not await con.fetchval("SELECT most_common_vals::text::text[] @> ARRAY[$1] FROM pg_stats WHERE schemaname = 'kg' AND tablename = 'records' AND attname = 'org_id'", org)
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
         g1 = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 2 AND id = 'g1'", org)
-        linked = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, g1, kgl.LINKS_MAX + 1, [])]
+        linked = [r["child_sk"] for r in await con.fetch(kgl.LINKED_CHILDREN, org, g1, kgl.LINKS_MAX + 1, None)]
         assert len(linked) == 400
         for field in ("name", "updatedAt"):
-            base, where = kh_listing.where_of(org, app_sk, {}, {}, [], browse=True)
+            base, where = kh_listing.where_of(org, app_sk, {}, {}, None, browse=True)
             base.values[1], base.values[2] = g1, 51
             sql = kgl.page_sql(field, "ASC", "next", where, None, None, kgl.browse_scopes(base.add(linked)))
             plan = json.loads(await con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *base.values))
@@ -1448,7 +1412,7 @@ async def test_a_wide_folder_with_more_undecided_children_than_the_classes_count
     try:
         sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 3 AND id = 'fold'", org)
         app_sk = await con.fetchval("SELECT sk FROM kg.node_keys WHERE org_id = $1 AND coll = 1 AND id = 'app1'", org)
-        base, where = kh_listing.where_of(org, app_sk, {}, {}, [], browse=True)
+        base, where = kh_listing.where_of(org, app_sk, {}, {}, None, browse=True)
         base.values[1], base.values[2] = sk, 20
         sql = kgl.browse_once_sql("name", "ASC", "next", where, None, None, (base.add([]), base.add(app_sk), base.add(4)),
                                   (base.add([]), base.add([]), base.add([]), base.add([]), base.add(app_sk), base.add(10_001)))
@@ -1478,8 +1442,8 @@ async def _page_rows_read(org: str, statements: list[tuple[object, str, tuple]],
                 for t, sql, args in statements:
                     if t is not tx:
                         continue
-                    if "set_config(" in sql:      # the prologue, a profile or its restore
-                        await con.fetch(sql, *args)
+                    if "set_config(" in sql:      # the prologue, a profile or its restore; a savepoint's profile comes with its SAVEPOINT, in one string
+                        await (con.fetch(sql, *args) if args else con.execute(sql))
                     elif (site := re.search(r"pipeshub:(\S+)", sql[:80])) and site.group(1) in sites:
                         plan = json.loads(await con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args))
                         assert "JIT" not in plan[0], sql[:80]      # a sort the profile leaves (of the window) is not compiled
@@ -1803,7 +1767,7 @@ async def test_the_arrows_and_the_count_test_large_arrays_as_hashed_sets_with_th
         far = 10**12
         plain, own = sorted([*classes, *range(far, far + 20_000)]), sorted([*classes, *range(2 * far, 2 * far + 5_000)])
         unvouched, granted = list(range(3 * far, 3 * far + 2_000)), sorted([*KIDS[1:6], *(f"x{i}" for i in range(1_000))])
-        hidden = [key["c0007"], *range(4 * far, 4 * far + 40)]
+        hidden = key["app1"]      # the hiding connector: each row is decided by its own ancestors (no array of hidden rows)
         statements = []
         for at, asked in (("page", [key["fold"], key["g1"], *range(5 * far, 5 * far + 40)]), ("wide", [key["c0001"]])):
             q = kgl.Params([org, asked, hidden])
@@ -1818,7 +1782,7 @@ async def test_the_arrows_and_the_count_test_large_arrays_as_hashed_sets_with_th
             statements.append((f"count {start}", sql, c.values))
         for name, sql, args in statements:
             sets = kgl.as_sets(sql, args)
-            assert sets.count("IN (SELECT unnest($") >= 5, f"{name}: {sets}"
+            assert sets.count("IN (SELECT unnest($") >= 4, f"{name}: {sets}"
             got = [sorted(tuple(r) for r in await con.fetch(s, *args)) for s in (sql, sets)]
             assert got[0] == got[1], f"{name}: {got}"
             assert got[0] or name in ("count app1", "count c0001"), name      # none: the App's own children (this seed has none), the wide node's (all denied)

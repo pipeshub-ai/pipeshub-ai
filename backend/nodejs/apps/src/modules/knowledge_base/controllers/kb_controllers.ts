@@ -19,10 +19,6 @@ import {
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
 import {
-  markClientSafe,
-  serverFailureMessage,
-} from '../../../libs/errors/reader-friendly';
-import {
   uploadNextVersionToStorage,
   createPlaceholderDocument,
   processUploadsInBackground,
@@ -50,6 +46,7 @@ import {
 } from '../../tokens_manager/utils/connector.utils';
 import { safeParsePagination } from '../../../utils/safe-integer';
 import {
+  BackendCallOptions,
   KB_BEING_DELETED_MESSAGE,
   unansweredKind,
 } from '../../../libs/errors/backend-error';
@@ -194,7 +191,7 @@ export async function readKnowledgeHub(
  * Supports browsing KBs, apps, folders, record groups, and records
  */
 export const getKnowledgeHubNodes =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, callOptions: BackendCallOptions = {}) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -223,6 +220,7 @@ export const getKnowledgeHubNodes =
         recordTypes: 'record_types',
         origins: 'origins',
         connectorIds: 'connector_ids',
+        authorIds: 'author_ids',
         kbIds: 'kb_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
@@ -269,6 +267,18 @@ export const getKnowledgeHubNodes =
         path,
         req.headers as Record<string, string>, // Forwards auth headers
       );
+      // handleConnectorResponse maps without the call options, so a refused
+      // credential Node minted is mapped here first.
+      if (
+        callOptions.credential !== undefined &&
+        (response.statusCode < 200 || response.statusCode >= 300)
+      ) {
+        throw handleBackendError(
+          response,
+          'get knowledge hub nodes',
+          callOptions,
+        );
+      }
 
       handleConnectorResponse(
         response,
@@ -1390,6 +1400,7 @@ export const updateRecord =
       // receives the update event and tries to download it.
       let fileUploaded = false;
       let storageDocumentId = null;
+      let restorePreviousFile: (() => Promise<void>) | undefined;
 
       if (hasFileBuffer) {
         // Get the existing record's externalRecordId for storage upload
@@ -1466,7 +1477,7 @@ export const updateRecord =
             appConfig.scopedJwtSecret,
             userId,
           );
-          await uploadNextVersionToStorage(
+          const stored = await uploadNextVersionToStorage(
             req,
             fileBuffer,
             storageDocumentId,
@@ -1474,6 +1485,7 @@ export const updateRecord =
             appConfig.storage,
             storageToken,
           );
+          restorePreviousFile = stored.restorePrevious;
 
           logger.debug('File uploaded to storage successfully', {
             storageDocumentId,
@@ -1489,16 +1501,9 @@ export const updateRecord =
               status,
             });
           }
-          // Storage checked our scoped token, not the person's session: its 401 or 403 is our failure.
-          if (status === 401 || status === 403) {
-            throw withCause(
-              markClientSafe(
-                new InternalServerError(serverFailureMessage('save this file')),
-              ),
-              { status },
-            );
-          }
-          throw handleBackendError(storageError, 'save this file');
+          throw handleBackendError(storageError, 'save this file', {
+            credential: 'service',
+          });
         }
       }
 
@@ -1515,8 +1520,21 @@ export const updateRecord =
           fileMetadata: fileMetadata,
         },
       );
-
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        // A file replaced in place has no earlier version to fall back to. The connector answers a 4xx before it
+        // saves anything, so the old bytes go back; after a 5xx or no answer the update may have been saved, so the
+        // new bytes stay with it.
+        if (restorePreviousFile && response.statusCode < 500) {
+          try {
+            await restorePreviousFile();
+          } catch (restoreError) {
+            logger.error('Restoring the replaced file failed', {
+              recordId,
+              storageDocumentId,
+              error: restoreError,
+            });
+          }
+        }
         throw handleBackendError(response, 'update record');
       }
 
@@ -2137,9 +2155,10 @@ export const getRecordBuffer =
     try {
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
-      const { convertTo, version } = req.query as {
+      const { convertTo, version, textLayer } = req.query as {
         convertTo: string;
         version?: string;
+        textLayer?: string;
       };
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -2152,6 +2171,9 @@ export const getRecordBuffer =
       if (version !== undefined) {
         // Already validated as `^\d+$` by getRecordByIdSchema.
         queryParams.append('version', version);
+      }
+      if (textLayer === 'true') {
+        queryParams.append('textLayer', 'true');
       }
       const forwarded: Record<string, string> = {
         Authorization: req.headers.authorization as string,

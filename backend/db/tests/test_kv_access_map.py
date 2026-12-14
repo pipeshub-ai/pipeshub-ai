@@ -57,6 +57,8 @@ _META = "re:^/services/connectors/[^/]+/metadataSchemas/"
 READS = {
     "kv": {
         "/services/aiModels": ("app/embedding_main.py::_local_model_in_use", "config_node_constants.AI_MODELS.value"),         # also utils/llm.py::is_local_cpu_embedding_configured (docling, parsing), extraction/client.py::ExtractionClient._context_length_ceiling
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/secretKeys": ("app/api/middlewares/auth.py::isJwtTokenValid", "config_node_constants.SECRET_KEYS.value"),  # parsing and extraction routes; policy_store.py::IdentityPolicyStore.pseudonym_key (pseudonyms)
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),  # routes/parsing.py::_parse_file, routes/extraction.py::classify
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),  # embedding, docling (pusher bound at start)
@@ -90,6 +92,8 @@ READS = {
         "/services/opensearch": ("app/services/vector_db/opensearch/opensearch.py::OpenSearchService.connect", "config_node_constants.OPENSEARCH.value"),
         "/services/redis-vector": ("app/services/vector_db/redis/redis_vector.py::RedisVectorService._load_config", "config_node_constants.REDIS_VECTOR.value"),
         "/services/aiModels": ("app/modules/transformers/entity_vectorstore.py::EntityVectorStore._load_embedding_configs", "config_node_constants.AI_MODELS.value"),
+        # the AI mode resolver lowers a Private mode to what the probed local endpoints serve (ai_mode/resolver.py, StoredCapsReader)
+        "/services/aiEndpointCaps": ("app/ai_mode/caps.py::CapsStore.all", "get_config(ENDPOINT_CAPS_KEY"),
         "/services/aiGateway/identityPolicy": ("app/services/model_identity/policy_store.py::IdentityPolicyStore._load", "config_node_constants.AI_GATEWAY_IDENTITY_POLICY.value"),
         "/services/namedEntities": ("app/modules/named_entities/domain/config.py::load_named_entity_config", "config_node_constants.NAMED_ENTITIES.value"),
         "/services/metricsCollection": ("app/telemetry/pusher.py::MetricsPusher._load_config", "get_config(METRICS_CONFIG_KEY"),
@@ -108,6 +112,9 @@ READS = {
         # points repair (indexing_main.py runs it per org): its cursor, read and written (platform_0018), and whether the org's erase was asked for
         "/services/indexing/pointsRepair/*": ("app/modules/indexing/points_repair.py::repair_completed_without_points", "get_config(state_key(org_id)"),
         "/services/janitor/orgPurge/requested/*": ("app/services/principal_lifecycle/purge_results.py::org_purge_requested", "get_config(org_requested_key(org_id)"),
+        # a deleteRecord the consumer gave up on records its conversation redaction intent there (platform_0023): the write is an
+        # upsert, which row security checks against the read policy too; the reads are the intent module's own
+        "/services/janitor/conversationRecordRedaction/pending/*": ("app/connectors/services/conversation_redaction_intents.py::due_entries", "DIRECTORY"),
     },
 }
 
@@ -421,10 +428,10 @@ def matrix(cluster):
         bootstrap_roles.bootstrap(a, VETTED, extensions=EXTENSIONS)
     assert run_migrate(cluster.url(name, "pipeshub_migrate")).returncode == 0
     with cluster.admin(name) as a:
-        def may(role: str, key: str) -> bool:
+        def may(role: str, key: str, write: bool = False) -> bool:
             a.execute(f"SET ROLE pipeshub_{role}")
             try:
-                return a.execute(f"SELECT {MATRIX}(%s, false)", (key,)).fetchone()[0]
+                return a.execute(f"SELECT {MATRIX}(%s, %s)", (key, write)).fetchone()[0]
             finally:
                 a.execute("RESET ROLE")
         yield may
@@ -462,3 +469,17 @@ def test_connectors_and_query_read_every_reachable_key_but_the_node_api_own(matr
                if not matrix(role, probe) and not probe.startswith(NODE_ONLY)]
     assert refused == []
     assert [p for p in NODE_ONLY if matrix(role, p + "x" if p.endswith((":", "/")) else p)] == []
+
+
+@pytest.mark.postgres
+def test_the_symbol_unit_kind_backfill_can_read_and_write_its_marker_and_position_in_enforce(matrix):
+    """The back-fill (indexing) reads and writes its marker and its resume position; the readers of the marker (query: chat and search)
+    read it. Without the grant the back-fill could not read its position, and would start from the first org on every pass."""
+    source = (PYTHON / "app/services/vector_db/symbol_unit_kind.py").read_text(encoding="utf-8")
+    prefix = re.search(r'^MARKER_KEY = f"(/services/[^/{]+/)', source, re.M).group(1)      # the namespace the code writes under
+    marker = prefix + "records/symbolUnitKindBackfilled"
+    position = marker + "/position"
+    for key in (marker, position):
+        assert matrix("indexing", key) and matrix("indexing", key, write=True), key
+        assert matrix("query", key), key
+        assert not matrix("kv", key), key           # the configuration-only services never read it

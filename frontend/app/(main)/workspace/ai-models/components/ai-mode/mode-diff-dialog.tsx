@@ -370,17 +370,25 @@ export function ModeDiffDialog({
                   })}
                 </DiffSection>
               ) : null}
-              {diff.unresolved.length > 0 ? (
-                <DiffSection title={t('workspace.aiModels.aiMode.dialog.unresolved')}>
-                  {diff.unresolved.map((row) => (
-                    <li key={`unresolved-${row.modelType}-${row.role ?? ''}`}>
-                      <Text size="2">
-                        {t('workspace.aiModels.aiMode.dialog.unresolvedRow', { name: row.role ?? row.modelType, model: nameOf(row.modelKey) })}
-                      </Text>
-                    </li>
-                  ))}
-                </DiffSection>
-              ) : null}
+              {/* A role falls back to the default chat model; a type's default with nothing local has no fallback. */}
+              {(
+                [
+                  ['unresolved', diff.unresolved.filter((row) => row.role !== null)],
+                  ['unresolvedDefaults', diff.unresolved.filter((row) => row.role === null)],
+                ] as const
+              ).map(([key, rows]) =>
+                rows.length > 0 ? (
+                  <DiffSection key={key} title={t(`workspace.aiModels.aiMode.dialog.${key}`)}>
+                    {rows.map((row) => (
+                      <li key={`${key}-${row.modelType}-${row.role ?? ''}`}>
+                        <Text size="2">
+                          {t('workspace.aiModels.aiMode.dialog.unresolvedRow', { name: row.role ?? row.modelType, model: nameOf(row.modelKey) })}
+                        </Text>
+                      </li>
+                    ))}
+                  </DiffSection>
+                ) : null,
+              )}
               {isAiModeDiffEmpty(diff) ? (
                 <Text size="2" color="gray">{t('workspace.aiModels.aiMode.dialog.noChanges')}</Text>
               ) : null}

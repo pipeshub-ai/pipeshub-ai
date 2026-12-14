@@ -1400,6 +1400,7 @@ describe('OAuthTokenService', () => {
     it('skips the update when lastUsedAt is within the throttle window', async () => {
       const tokenDoc = {
         _id: new Types.ObjectId(),
+        orgId: new Types.ObjectId(),
         isRevoked: false,
         lastUsedAt: new Date(Date.now() - 60 * 1000), // 1 minute ago
       }
@@ -1773,6 +1774,34 @@ describe('OAuthTokenService - branch coverage', () => {
       const result = await service.revokeToken('token', 'client-1')
       expect(result).to.be.true
     })
+
+    it('should revoke a refresh token sent with an access_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'access_token')
+      expect(result).to.be.true
+      expect(accessStub.calledBefore(refreshStub)).to.be.true
+      expect(refreshStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should revoke an access token sent with a refresh_token hint', async () => {
+      const accessStub = sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+      const refreshStub = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.true
+      expect(refreshStub.calledBefore(accessStub)).to.be.true
+      expect(accessStub.firstCall.args[0]).to.deep.include({ clientId: { $eq: 'client-1' } })
+    })
+
+    it('should return false without throwing for an unknown token with a hint', async () => {
+      sinon.stub(OAuthAccessToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+      sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 0 } as any)
+
+      const result = await service.revokeToken('token', 'client-1', 'refresh_token')
+      expect(result).to.be.false
+    })
   })
 
   // =========================================================================
@@ -1842,9 +1871,14 @@ describe('OAuthTokenService - branch coverage', () => {
       }
 
       let rotate: sinon.SinonStub
+      let rotateAs: Array<string | undefined>
 
       beforeEach(() => {
-        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').resolves({ modifiedCount: 1 } as any)
+        rotateAs = []
+        rotate = sinon.stub(OAuthRefreshToken, 'updateOne').callsFake((() => {
+          rotateAs.push(getCurrentOrgId())
+          return Promise.resolve({ modifiedCount: 1 })
+        }) as any)
         stubCurrentApp({ allowedScopes: ['user:read', 'offline_access'] })
       })
 
@@ -1997,6 +2031,8 @@ describe('OAuthTokenService - branch coverage', () => {
         expect(result.refreshToken).to.be.a('string')
         const [filter, update] = rotate.firstCall.args as any[]
         expect(filter).to.deep.equal({ _id: stored._id, isRevoked: false })
+        // as the org the stored token names: the token endpoint binds none of its own
+        expect(rotateAs).to.deep.equal([orgId.toString()])
         expect(update.$set.isRevoked).to.equal(true)
         expect(update.$set.revokedReason).to.equal('rotated')
         expect(accessCreate.calledOnce).to.be.true

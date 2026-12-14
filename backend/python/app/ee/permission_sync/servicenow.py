@@ -814,9 +814,11 @@ class ServiceNowPermissionsMixin:
         """The connector's users, read once per sync run (after the user sync) for groups and grants."""
         if self._app_users is None:
             # Raising: an empty list would write every group with no members.
-            self._app_users = await self.data_entities_processor.get_all_app_users(
+            # Not the users this run listed as unusable (a stored link a failed withdrawal left) or whose lock state
+            # it could not read: neither gets a group or a grant.
+            self._app_users = [u for u in await self.data_entities_processor.get_all_app_users(
                 connector_id=self.connector_id, raise_on_error=True
-            )
+            ) if u.source_user_id not in self._unusable_user_ids | self._lock_unread_ids]
         return self._app_users
 
     async def _emails_by_source_id(self) -> dict[str, str]:
@@ -829,8 +831,9 @@ class ServiceNowPermissionsMixin:
 
     async def _users_to_permissions(self, users: set[str], permission_type: PermissionType) -> list[Permission]:
         email_by_id = await self._emails_by_source_id()
+        # The sys_id lets the processor tell a re-used address's current holder from the earlier account.
         return [
-            Permission(email=email_by_id[u], type=permission_type, entity_type=EntityType.USER)
+            Permission(email=email_by_id[u], external_id=u, type=permission_type, entity_type=EntityType.USER)
             for u in sorted(users) if u in email_by_id
         ]
 

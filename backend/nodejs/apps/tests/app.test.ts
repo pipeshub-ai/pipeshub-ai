@@ -1,6 +1,14 @@
 import { editionBoot } from '../src/config';
+import {
+  resetSessionEndReplay,
+  stopSessionEndReplay,
+} from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
+import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
+import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
+import { installOrgEraseHooks } from '../src/libs/services/org-erase/hooks';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -154,6 +162,7 @@ function createMockAppConfig(): appConfigModule.AppConfig {
     maxAuthRequestsPerMinute: 10,
     trustProxy: { value: false },
     maxOAuthClientRequestsPerMinute: 1000,
+    samlIssuer: 'pipeshub',
     deployment: {
       dataStoreType: 'arangodb',
       messageBrokerType: 'kafka',
@@ -288,15 +297,15 @@ function stubListeners(sandbox: sinon.SinonSandbox, app: Application) {
   const server = (app as any).server as http.Server;
   sandbox
     .stub(server, 'listen')
-    .callsFake((_port: number, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return server;
     });
   const internal = (app as any).internalServer as http.Server;
   sandbox
     .stub(internal, 'listen')
-    .callsFake((_port: number, _host: string, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return internal;
     });
 }
@@ -424,13 +433,23 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
+    // again for each case and is stopped after it.
+    resetSessionEndReplay();
   });
 
   afterEach(() => {
+    stopSessionEndReplay();
     sandbox.restore();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
+    // worker expect none
+    recordOrgHarnessReader(null);
+    installOrgLifecycleService(null);
+    installOrgEraser(null);
+    installOrgEraseHooks(null);
   });
 
   // =========================================================================
@@ -510,7 +529,7 @@ describe('Application', () => {
 
     it('should initialize all containers and configure the app', async () => {
       const app = new Application();
-      const { containers, mockNotificationService } =
+      const { mockNotificationService } =
         stubAllContainers(sandbox);
 
       sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
@@ -1354,6 +1373,32 @@ describe('Application', () => {
       expect(mockLogger.warn.calledWithMatch('Stopped answers still running after the drain', { stopped: 1, drainMs: 30 })).to.be.true;
     });
 
+    it('j16: keeps the answers\' event streams open until each run has finished or been stopped', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '30';
+      const order: string[] = [];
+      (app as any).drains.splice(0, Infinity, {
+        drain: async (_deadlineMs: number, streamsUntil?: Promise<unknown>) => {
+          order.push('listener closed');
+          await streamsUntil;
+          order.push('streams cut');
+        },
+      });
+      const finishes = trackRun(async () => { order.push('stopped early'); });
+      trackRun(async () => { order.push('run stopped'); });
+      sandbox.stub(editionBoot, 'stop').callsFake(async () => { order.push('edition stopped'); });
+      // This one ends within the drain: its last frame is written on a stream still open.
+      setTimeout(() => {
+        order.push('run finished');
+        finishes();
+      }, 5);
+
+      await app.stop();
+
+      // Cutting the streams first would lose both runs' last frames (RUN_FINISHED, and the stopped run's RUN_ERROR).
+      expect(order).to.deep.equal(['listener closed', 'run finished', 'run stopped', 'streams cut', 'edition stopped']);
+    });
+
     it('waits at most 10 s for a schedule-repair pass, however long the drain (Helm drains 240 s of a 300 s grace)', async () => {
       (app as any).notificationContainer = new Container();
       process.env.SHUTDOWN_DRAIN_MS = '240000';
@@ -1366,6 +1411,27 @@ describe('Application', () => {
       await clock.tickAsync(1);
       await stopping;
       expect(done).to.equal(true);
+      expect(isShuttingDown()).to.equal(true);
+    });
+
+    it('waits at most as long for the session-end rewrite still doing I/O, then goes on', async () => {
+      (app as any).notificationContainer = new Container();
+      process.env.SHUTDOWN_DRAIN_MS = '240000';
+      (app as any).sessionEndReplay = new Promise<void>(() => undefined);
+      const clock = sandbox.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      let done = false;
+      const stopping = app.stop().then(() => { done = true; });
+      await clock.tickAsync(9_999);
+      expect(done, 'still waiting for the rewrite').to.equal(false);
+      await clock.tickAsync(1);
+      await stopping;
+      expect(done).to.equal(true);
+    });
+
+    it('does not fail the shutdown when the session-end rewrite rejects', async () => {
+      (app as any).notificationContainer = new Container();
+      (app as any).sessionEndReplay = Promise.reject(new Error('late failure'));
+      await app.stop();
       expect(isShuttingDown()).to.equal(true);
     });
 

@@ -12,6 +12,7 @@ NO_PROJECTION = "no_projection"
 
 _CODE = "code graph and block collections (codeFiles, blocks): not part of the access data"
 _SYNC = "sync points hold a connector's cursor"
+_OWED = "the owed-enrichment markers and due times of a duplicate copy: kg holds no field of them"
 _STATUS = "indexing and extraction status fields: kg.record_state, written by the indexing role"
 _ENTITY = "entity and taxonomy collections and their enrichment edges"
 _NAMED = "entityRelations edges (a record and the people and organizations it names): not part of the access data"
@@ -25,6 +26,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_update_connector_status": (NO_PROJECTION, "isActive and isAgentActive of an app are not projected"),
     "batch_update_nodes": (PROJECTED, ""),
     "batch_upsert_app_users": (PROJECTED, ""),
+    "set_directory_link": (PROJECTED, ""),
     "batch_upsert_node_relations": (NO_PROJECTION, _CODE),
     "batch_upsert_nodes": (PROJECTED, ""),
     "batch_upsert_records": (PROJECTED, ""),
@@ -59,11 +61,15 @@ WRITERS: dict[str, tuple[str, str]] = {
     "remove_authenticated_as": (PROJECTED, ""),
     "remove_listed_authenticator_links": (PROJECTED, ""),
     "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
+    "remove_orphan_owed_markers": (NO_PROJECTION, _OWED),
+    "set_owed_due_time": (NO_PROJECTION, _OWED),
+    "settle_owed_copy": (NO_PROJECTION, _STATUS),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
     "relink_classified_departments": (NO_PROJECTION, _ENTITY),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),
+    "stage_state_followers_cas": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_for_virtual_records": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_unheld_revisions": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "sweep_deleted_connector_writes": (NO_PROJECTION, "blocks, stage states and code links, written after a connector's delete"),

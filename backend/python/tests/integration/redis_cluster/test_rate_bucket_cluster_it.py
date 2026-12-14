@@ -54,5 +54,5 @@ async def test_negative_untagged_keys_are_crossslot(engine) -> None:
 
     _, provider = engine
     client = provider.get_client()
-    with pytest.raises(Exception, match="CROSSSLOT|same slot"):
+    with pytest.raises(Exception, match="CROSSSLOT|same (key )?slot"):
         await client.eval(RATE_BUCKET_LUA, 2, "plain-state-key-a", "plain-member-key-b", "MEMBERS", *["0"] * 15)

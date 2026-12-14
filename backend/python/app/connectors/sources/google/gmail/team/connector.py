@@ -72,18 +72,24 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.google.common.access_problems import (
+    AccessProblem,
     classify_access_problem,
     setup_problem_message,
 )
 from app.connectors.sources.google.common.apps import GmailTeamApp
+from app.connectors.sources.google.common.connector_google_exceptions import (
+    is_missing_scope_error,
+)
 from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
+from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_message_parts import find_message_part, decode_body_data
 from app.connectors.sources.google.common.gmail_notices import GmailNotices
@@ -97,6 +103,10 @@ from app.connectors.sources.google.common.impersonation import (
     resolve_explicit_user,
 )
 from app.connectors.sources.google.common.scopes import GMAIL_WORKSPACE_DELEGATED_SCOPES
+from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    http_error_summary,
+    sharing_refused,
+)
 from app.connectors.sources.google.gmail.talon_utils import quotations
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import (
@@ -307,6 +317,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         # Batch processing configuration
         self.batch_size = 100
         self.max_concurrent_batches = 3
+        # Shared by the mailboxes synced at once: their record writes take turns (see GmailMailboxSync).
+        self._mailbox_write_lock = asyncio.Lock()
 
         self.sync_filters: FilterCollection = FilterCollection()
         self.indexing_filters: FilterCollection = FilterCollection()
@@ -451,16 +463,24 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         if message:
             raise ConnectorInitError(message) from error
 
-    async def _delete_stale_drive_attachment(
+    async def _stale_drive_attachments(
         self, drive_file_id: str, mailbox_email: str, scoped_id: str
-    ) -> None:
-        """Drop records stored under the bare Drive id or the mailbox email prefix."""
+    ) -> list[Record]:
+        """Records of this file stored under the bare Drive id or the mailbox email prefix."""
+        out: list[Record] = []
         for stale_id in (drive_file_id, f"{mailbox_email}:{drive_file_id}"):
             if not stale_id or stale_id == scoped_id:
                 continue
             stale = await self._get_existing_record(stale_id)
-            if stale is None:
-                continue
+            if stale is not None:
+                out.append(stale)
+        return out
+
+    async def _delete_stale_drive_attachment(
+        self, drive_file_id: str, mailbox_email: str, scoped_id: str
+    ) -> None:
+        """Drop records stored under the bare Drive id or the mailbox email prefix."""
+        for stale in await self._stale_drive_attachments(drive_file_id, mailbox_email, scoped_id):
             await self.data_entities_processor.on_record_deleted(record_id=stale.id)
 
     async def _get_existing_record(self, external_record_id: str) -> Optional[Record]:
@@ -838,6 +858,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         attachment_info: Dict,
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail attachment and create a FileRecord.
@@ -848,6 +869,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             attachment_info: Attachment metadata dict with attachmentId, driveFileId, filename, mimeType, size
             parent_mail_permissions: Permissions from parent mail (attachments inherit these)
             external_record_group_id: Mailbox group key from parent message labelIds (matches MailRecord)
+            read_again: Gets the Drive file id when Google did not answer for a linked file just now
+                (`keep_placeholder`): the message is to be read again on a later sync
 
         Returns:
             RecordUpdate object or None
@@ -870,6 +893,8 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 return None
 
             # For Drive files, always fetch metadata from Drive API
+            drive_file_unopenable = False
+            drive_lookup_error: Exception | None = None
             if is_drive_file and drive_file_id:
                 try:
                     # Create Drive client for the user (same pattern as _create_user_gmail_datasource)
@@ -892,14 +917,15 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     # call, so run it off the event loop to avoid blocking other work.
                     metadata_request = drive_service.files().get(
                         fileId=drive_file_id,
-                        fields="id,name,mimeType,size"
+                        fields="id,name,mimeType,size",
+                        supportsAllDrives=True,
                     )
                     drive_data_source = GoogleDriveDataSource(
                         drive_service,
                         executor=self._gmail_executor,
                     )
                     file_metadata = await drive_data_source.execute(
-                        metadata_request.execute
+                        functools.partial(metadata_request.execute, num_retries=GOOGLE_HTTP_NUM_RETRIES)
                     )
 
                     if file_metadata:
@@ -910,16 +936,58 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                             f"✅ Fetched Drive file metadata for {drive_file_id}: {filename} ({size} bytes, {mime_type})"
                         )
                 except Exception as e:
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
-                    )
-                    # Continue with existing values from attachment_info
+                    if is_missing_scope_error(e) or classify_access_problem(
+                        e, personal=False, impersonating_admin=False
+                    ) is AccessProblem.DELEGATION:
+                        # A record here could never be downloaded, so it would only
+                        # sit in the index as a failed file. A delegation grant without the
+                        # Drive scope fails here while minting the token (unauthorized_client),
+                        # not on the call: this client asks for the Drive scope alone, and the
+                        # mailbox it was built for has just been read with the Gmail scope.
+                        self.logger.info(
+                            f"Skipping the Google Drive file {drive_file_id} linked from message "
+                            f"{message_id}: this Gmail connection is allowed to read mail but "
+                            "not Google Drive, so the file can't be opened. The email itself "
+                            f"is still indexed. ({http_error_summary(e)})"
+                        )
+                        drive_file_unopenable = True
+                    elif sharing_refused(e):
+                        # A 404, or a 403 whose every reason is a permission refusal of this file: the
+                        # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
+                        # other refusal (a quota, domainPolicy, no reason) keeps the record below.
+                        self.logger.info(
+                            f"Skipping the Google Drive file {drive_file_id} linked from message "
+                            f"{message_id}: the mailbox owner cannot open it. The email itself is "
+                            f"still indexed. ({http_error_summary(e)})"
+                        )
+                        drive_file_unopenable = True
+                    else:
+                        drive_lookup_error = e
 
+            older: list[Record] = []
             if is_drive_file and drive_file_id and stable_attachment_id != drive_file_id:
-                await self._delete_stale_drive_attachment(drive_file_id, user_email, stable_attachment_id)
+                if drive_lookup_error is None:
+                    # Before a skip too: a record under an older id keeps the content and access it had
+                    # when the file could still be opened.
+                    await self._delete_stale_drive_attachment(drive_file_id, user_email, stable_attachment_id)
+                else:
+                    # A failed read keeps it: it moves to the scoped id on a read that describes the file.
+                    older = await self._stale_drive_attachments(drive_file_id, user_email, stable_attachment_id)
+            if drive_file_unopenable:
+                return None
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
+            if drive_lookup_error is not None:
+                stored = [r for r in (existing_record, *older) if r is not None]
+                if not keep_placeholder(
+                    self.logger, drive_file_id, message_id, drive_lookup_error, stored[0] if stored else None,
+                    read_again, scoped_missing=existing_record is None,
+                ):
+                    if stored:
+                        # Not written, so a full sync in progress would unlink them afterwards.
+                        self.data_entities_processor.note_kept_records(self.connector_id, [r.id for r in stored])
+                    return None
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -999,6 +1067,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
         attachment_infos: List[Dict],
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> AsyncGenerator[Optional[RecordUpdate], None]:
         """
         Process Gmail attachments and yield RecordUpdate objects.
@@ -1019,6 +1088,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     attach_info,
                     parent_mail_permissions,
                     external_record_group_id,
+                    read_again,
                 )
 
                 if attach_update:
@@ -1064,6 +1134,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             logger=self.logger,
             window=window,
             batch_size=self.batch_size,
+            write_lock=self._mailbox_write_lock,
         )
         await mailbox.run()
         self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")
@@ -1073,6 +1144,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
     ) -> list[tuple[Record, list[Permission]]]:
         """A message's record followed by its attachments' records, with the indexing filters applied."""
         out: list[tuple[Record, list[Permission]]] = []
+        read_again: list[str] = []
         async for mail_update in self._process_gmail_message_generator([message], user_email, thread_id):
             if not mail_update or not mail_update.record:
                 continue
@@ -1087,9 +1159,12 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     attachment_infos,
                     mail_update.new_permissions or [],
                     mail_record.external_record_group_id,
+                    read_again,
                 )
                 if attach_update and attach_update.record
             ])
+        if read_again:
+            raise RecordsIncomplete(out)
         return out
 
     async def _find_previous_message_in_thread(
@@ -1822,7 +1897,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                     # Download from Drive to temp file
                     with open(temp_file_path, "wb") as f:
                         request = drive_service.files().get_media(
-                            fileId=drive_file_id
+                            fileId=drive_file_id, supportsAllDrives=True
                         )
                         downloader = MediaIoBaseDownload(f, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
 
@@ -1856,7 +1931,7 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 total_bytes = 0
                 try:
                     request = drive_service.files().get_media(
-                        fileId=drive_file_id
+                        fileId=drive_file_id, supportsAllDrives=True
                     )
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False

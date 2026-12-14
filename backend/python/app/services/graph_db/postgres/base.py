@@ -58,6 +58,14 @@ def _arango(doc: dict, coll: str) -> dict:
     return d
 
 
+def _check_type_edge(collection: str, from_coll: str) -> None:
+    """An ``isOfType`` edge starts at a record. The record listings probe these edges by (org, collection, record key, ``from_coll = 'records'``) so that
+    the primary key bounds the probe on a store with no statistics; an edge from another collection would not be found by them. The schema pins it too (graph_0028: a
+    CHECK, NOT VALID, so it judges the rows written from now on); the writers refuse first, with a message that names the cause."""
+    if collection == "isOfType" and from_coll != "records":
+        raise ValueError(f"an isOfType edge starts at a record, not at a {from_coll!r}")
+
+
 def _edge(e: dict) -> tuple[str, str, str, str, dict]:
     """(from_coll, from_id, to_coll, to_id, props) of an edge in either shape."""
     if "_from" in e and "_to" in e:
@@ -78,14 +86,19 @@ def _target_columns(grants: Sequence[tuple[str, str, str, str]]) -> list[list[st
     return [[c for c, _ in targets], [k for _, k in targets]]      # parallel: the statement takes the exact pairs
 
 
+def _timeout_ms(timeout: float | None) -> int | None:
+    """A per-statement limit in seconds (``check_access``, a gauge's count), in the milliseconds a unit of work takes."""
+    return max(1, int(timeout * 1000)) if timeout is not None else None
+
+
 def _ekey(coll: str, props: dict) -> str:
     """What tells parallel edges of one pair apart: a link's relation type, a grant's type (a user's own grant and the organization's grant to
     the same record are two edges), an authenticated-as link's connector (one link per connector, as on the other stores), an entity relation's type (a record
     created by and assigned to one user holds two edges, as ``batch_create_entity_relations`` merges on Neo4j); empty for the rest, one edge per pair."""
     if coll == "permission":
         return str(props.get("type") or "")
-    if coll == CollectionNames.AUTHENTICATED_AS.value:
-        return str(props.get("connectorId") or "")
+    if coll == CollectionNames.AUTHENTICATED_AS.value:      # a directory link and an authenticator link of one pair are two edges
+        return str(props.get("connectorId") or "") + (f"\x1f{props['via']}" if props.get("via") else "")
     if coll == CollectionNames.ENTITY_RELATIONS.value:
         return str(props.get("edgeType") or "")
     rt = props.get("relationshipType")

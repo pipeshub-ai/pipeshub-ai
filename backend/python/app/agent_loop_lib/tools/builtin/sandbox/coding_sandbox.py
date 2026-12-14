@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import logging
 import math
 import os
 import re
 import time
+import weakref
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from app.agent_loop_lib.sandbox.coding.base import (
@@ -367,6 +369,32 @@ _NO_PARENT_RESULTS_NOTE = (
 )
 
 
+# Skill files already in a sandbox, by backend: `{path: sha256}`. A skill's files are staged for the whole run, and
+# a template can be tens of MB, so each is uploaded to a sandbox once, not on every call.
+_skill_files_in_sandbox: weakref.WeakKeyDictionary[Any, dict[str, str]] = weakref.WeakKeyDictionary()
+
+
+def _skill_files_seen(backend: Any) -> dict[str, str] | None:
+    try:
+        return _skill_files_in_sandbox.setdefault(backend, {})
+    except TypeError:  # a backend that takes no weak reference: upload every time, as before
+        return None
+
+
+async def _still_in_sandbox(backend: Any, path: str) -> bool:
+    """Whether the sandbox still has a file at ``path``, whatever its size: once there, the run's code may have written
+    it (its own edit wins for the rest of the run). A backend torn down and provisioned again (the same object, an
+    empty sandbox) has none; a backend that cannot tell gets the file again."""
+    file_size = getattr(backend, "file_size", None)
+    if file_size is None:
+        return False
+    try:
+        size = await file_size(path)
+    except Exception:  # missing (a recycled sandbox), or the backend cannot tell: upload it
+        return False
+    return isinstance(size, int) and not isinstance(size, bool)
+
+
 async def _upload_staged_files(backend: Any) -> list[str]:
     """Upload every currently-staged input file and skill resource.
 
@@ -411,7 +439,25 @@ async def _upload_staged_files(backend: Any) -> list[str]:
     to_upload: dict[str, bytes] = {}
     to_upload.update(staged_workspace or {})
     to_upload.update(staged_input or {})
-    to_upload.update(staged_skill or {})
+    seen = _skill_files_seen(backend)
+    # A skill file uploaded before with the same bytes is skipped while the sandbox still holds a file at its path:
+    # a recycled sandbox, or code that deleted it, gets it again. One the run's code overwrote is not put back, at
+    # any size: the run's own writes win within the run (the skills say to write output elsewhere anyway). New
+    # bytes for the path (another pin, a changed file) are uploaded.
+    fresh_skill: dict[str, str] = {}
+    kept: list[tuple[str, bytes, str]] = []
+    for rel_path, content in (staged_skill or {}).items():
+        digest = hashlib.sha256(content).hexdigest()
+        if seen is not None and seen.get(rel_path) == digest and rel_path not in to_upload:
+            kept.append((rel_path, content, digest))
+            continue
+        to_upload[rel_path] = content
+        fresh_skill[rel_path] = digest
+    present = await asyncio.gather(*(_still_in_sandbox(backend, p) for p, _, _ in kept))
+    for (rel_path, content, digest), there in zip(kept, present, strict=True):
+        if not there:
+            to_upload[rel_path] = content
+            fresh_skill[rel_path] = digest
     uploaded: list[str] = []
     for rel_path, content in to_upload.items():
         _logger.info(
@@ -420,8 +466,13 @@ async def _upload_staged_files(backend: Any) -> list[str]:
         )
         await backend.upload_file(rel_path, content)
         uploaded.append(rel_path)
+        if seen is not None and rel_path in fresh_skill:
+            seen[rel_path] = fresh_skill[rel_path]
     if not uploaded:
-        _logger.info("_upload_staged_files: nothing to upload (no staged files in context)")
+        _logger.info(
+            "_upload_staged_files: nothing to upload (%d staged skill file(s) already in the sandbox)",
+            len(staged_skill or {}),
+        )
     return uploaded
 
 
@@ -791,7 +842,11 @@ class CodingSandboxTool(Tool):
             saved = await _save_artifacts(backend, resolved_id, result.artifacts, self._artifact_output_dir)
             data["saved_artifacts"] = saved
 
-        return ToolOutput(success=True, data=data)
+        # The call worked even when the program failed: the model reads the failure from the data. `tool_call.end`
+        # still says the program failed (`status=code_error`, `code_timeout`, ...), so failed runs can be counted.
+        run_outcome = _run_outcome(result)
+        end_fields = {"status": f"code_{run_outcome}"} if run_outcome != "ok" else {}
+        return ToolOutput(success=True, data=data, end_fields=end_fields)
 
 
 class InstallPackagesTool(Tool):

@@ -29,13 +29,6 @@
       "modelInfo": {
         "chatMode": "quick"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 1,
@@ -60,13 +53,6 @@
       "modelInfo": {
         "chatMode": "quick"
       },
-      "appliedFilters": {
-        "apps": [],
-        "kb": [],
-        "recordGroups": [],
-        "records": [],
-        "recordsExact": []
-      },
       "sessionId": "oid-3",
       "orgId": "oid-2",
       "seq": 2,
@@ -76,6 +62,7 @@
       "messageType": "bot_response",
       "content": "The Q3 launch moves to May [1](/record/live:00000000000000000000000000000001/preview#blockIndex=0) and the budget is unchanged [2](/record/live:00000000000000000000000000000001/preview#blockIndex=1).",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [
         {
           "citationId": "oid-5"

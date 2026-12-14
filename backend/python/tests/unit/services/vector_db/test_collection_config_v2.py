@@ -1,5 +1,6 @@
 """CollectionConfig v2: quantization encodings, memory tiers, the operator knobs, and how each store maps or refuses them."""
 
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -46,6 +47,8 @@ from app.services.vector_db.qdrant.utils import (
     QDRANT_OVERSAMPLING_ENV,
     dense_search_params,
 )
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged
 
 if TYPE_CHECKING:
     from app.services.vector_db.opensearch.opensearch import OpenSearchService
@@ -55,6 +58,7 @@ if TYPE_CHECKING:
 _ALL_ENVS = (
     sl.PRESET_ENV, sl.QUANTIZATION_ENV, sl.BINARY_ENCODING_ENV, sl.BINARY_QUERY_ENCODING_ENV,
     sl.TURBO_BITS_ENV, *sl.TIER_ENVS.values(), QDRANT_OVERSAMPLING_ENV, q.QDRANT_DENSE_DATATYPE_ENV,
+    q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV,
 )
 
 
@@ -174,6 +178,7 @@ def _qdrant(version: str | None = "1.20.2") -> q.QdrantService:
         client.info = AsyncMock(return_value=SimpleNamespace(version=version))
     svc._client_override = client
     svc._client_kwargs = None
+    svc._reconcile_deferred_logged = set()
     return svc
 
 
@@ -303,6 +308,8 @@ class TestQdrantCreate:
 
     def test_payload_index_params(self) -> None:
         assert q.payload_index_params({"type": "keyword"}) == KeywordIndexParams(type="keyword")
+        # A new collection's keyword index without a tier is asked for on disk (CollectionRegistry).
+        assert q.payload_index_params({"type": "keyword", "on_disk": True}) == KeywordIndexParams(type="keyword", on_disk=True)
         assert q.payload_index_params({"type": "integer"}) == PayloadSchemaType.INTEGER
         cold = q.payload_index_params({"type": "keyword", "memory": "cold"})
         assert cold.memory == Memory.COLD and cold.on_disk is True
@@ -313,7 +320,10 @@ class TestQdrantCreate:
 # ---- Qdrant: reconcile -------------------------------------------------------------------------------------------------------
 
 
-def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1) -> SimpleNamespace:
+def _info(
+    quantization=None, *, hnsw=None, dense=None, sparse_index=None, payload=None, threads=1,
+    segment_cap=q.DEFAULT_MAX_SEGMENT_SIZE_KB,
+) -> SimpleNamespace:
     return SimpleNamespace(
         status="green",
         optimizer_status="ok",
@@ -324,7 +334,7 @@ def _info(quantization=None, *, hnsw=None, dense=None, sparse_index=None, payloa
                 payload=payload,
             ),
             hnsw_config=hnsw or HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=True),
-            optimizer_config=SimpleNamespace(max_optimization_threads=threads),
+            optimizer_config=SimpleNamespace(max_optimization_threads=threads, max_segment_size=segment_cap),
             quantization_config=quantization,
         ),
     )
@@ -451,8 +461,25 @@ class TestQdrantReconcile:
 
     def test_threads_come_first(self, monkeypatch) -> None:
         monkeypatch.setenv(sl.PRESET_ENV, "low_memory")
-        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None), _low_memory())]
-        assert fields == ["optimizers.max_optimization_threads", "quantization", "hnsw.memory"]
+        fields = [p.field for p in q._pending_storage_patches(_info(_int8(), threads=None, segment_cap=None), _low_memory())]
+        assert fields == [
+            "optimizers.max_optimization_threads", "optimizers.max_segment_size", "quantization", "hnsw.memory",
+        ]
+
+    def test_an_uncapped_collection_gets_the_segment_cap(self) -> None:
+        (patch,) = q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig())
+        assert patch.field == "optimizers.max_segment_size"
+        assert patch.kwargs["optimizers_config"].model_dump(exclude_none=True) == {"max_segment_size": 300_000}
+
+    def test_the_operator_cap_replaces_another(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "1000000")
+        (patch,) = q._pending_storage_patches(_info(_int8()), CollectionConfig())
+        assert patch.kwargs["optimizers_config"].max_segment_size == 1_000_000
+
+    def test_a_cap_left_to_qdrant_moves_nothing(self, monkeypatch) -> None:
+        monkeypatch.setenv(q.QDRANT_MAX_SEGMENT_SIZE_KB_ENV, "0")
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=None), CollectionConfig()) == []
+        assert q._pending_storage_patches(_info(_int8(), segment_cap=123_456), CollectionConfig()) == []
 
     async def test_a_live_float32_collection_is_left_alone(self) -> None:
         # The float16 default applies at creation only: reconcile neither patches the datatype nor recreates.
@@ -469,6 +496,41 @@ class TestQdrantReconcile:
         with pytest.raises(UnsupportedStorageLayout):
             await svc.reconcile_storage_layout("c", CollectionConfig(tiers=StorageTiers(hnsw=MemoryTier.CACHED)))
         svc.client.update_collection.assert_not_awaited()
+
+    async def test_a_deferral_with_pending_changes_is_logged_once_at_info(self, caplog) -> None:
+        svc = _qdrant()
+        busy = _info(_int8(), hnsw=HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=False))
+        busy.optimizer_status = "indexing"
+        svc.client.get_collection = AsyncMock(return_value=busy)
+        with caplog.at_level(logging.INFO, logger="qdrant_service"):
+            for _ in range(3):
+                assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        deferred = [r for r in caplog.records if r.getMessage() == "vector_db.storage_reconcile.deferred"]
+        assert len(deferred) == 1 and deferred[0].levelno == logging.INFO
+        assert log_record_fields(deferred[0]) == {"collection": "c", "pending": "hnsw.on_disk"}
+        svc.client.update_collection.assert_not_awaited()
+
+    async def test_nothing_pending_logs_no_deferral_and_rearms_it(self, caplog) -> None:
+        svc = _qdrant()
+        svc._reconcile_deferred_logged.add("c")
+        settled = _info(_int8())
+        settled.optimizer_status = "indexing"
+        svc.client.get_collection = AsyncMock(return_value=settled)
+        with caplog.at_level(logging.DEBUG, logger="qdrant_service"):
+            logging.getLogger("qdrant_service").debug("test.control")  # a capture that sees nothing would pass assert_not_logged by accident
+            assert await svc.reconcile_storage_layout("c", CollectionConfig()) is None
+        assert_not_logged(caplog.records, "vector_db.storage_reconcile")
+        assert "c" not in svc._reconcile_deferred_logged
+
+    async def test_an_applied_change_is_logged_at_info(self, caplog) -> None:
+        svc = _qdrant()
+        info = _info(_int8(), hnsw=HnswConfig(m=16, ef_construct=256, full_scan_threshold=10000, on_disk=False))
+        svc.client.get_collection = AsyncMock(return_value=info)
+        with caplog.at_level(logging.INFO, logger="qdrant_service"):
+            assert await svc.reconcile_storage_layout("c", CollectionConfig()) == "hnsw.on_disk"
+        (applied,) = [r for r in caplog.records if r.getMessage() == "vector_db.storage_reconcile.applied"]
+        assert applied.levelno == logging.INFO
+        assert log_record_fields(applied) == {"collection": "c", "field": "hnsw.on_disk", "remaining": 0}
 
 
 # ---- Qdrant: search ----------------------------------------------------------------------------------------------------------

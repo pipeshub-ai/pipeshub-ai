@@ -1,8 +1,10 @@
 """The worker's side of durable engine runs (E1): the engine kernel, its tool gateway and what they share.
 
 A worker runs engine runs only when ``HARNESS_ENGINE_RUNS`` is on and the
-sandbox broker answers at start; otherwise it advertises no ``executor_engine``
-and Node never hands it one (CC-5). The worker serves its runs' tool endpoints
+sandbox broker answers; until then it advertises no ``executor_engine`` and
+Node never hands it one (CC-5). Its chat runs never wait for the broker: the
+worker claims them from the start, and its engines join when the broker
+answers (``PendingEngineKernel``). The worker serves its runs' tool endpoints
 (``ToolGatewayApp``) on ``HARNESS_TOOL_GATEWAY_PORT``; the egress proxy reaches
 them at ``HARNESS_TOOL_GATEWAY_URL``, else at this worker's own address on its
 network (a sandbox's upstream names the worker that holds its run).
@@ -37,8 +39,9 @@ from app.harness.telemetry import harness_tracer
 from app.services.artifact_registry.limits import input_max_bytes
 from app.telemetry.modules.harness_gateway_metrics import BackendGatewayMetrics
 from app.utils.env_flags import HARNESS_ENGINE_RUNS, HARNESS_ENGINE_SNAPSHOTS, env_flag
+from harness_core.driver.kernels import ExecutorUnavailable
 from harness_core.engines.controller import EngineControllerConfig, KeptSandboxWatches
-from harness_core.engines.durable.kernel import EngineKernel
+from harness_core.engines.durable.kernel import ENGINE, EngineKernel
 from harness_core.engines.ports import EngineSuccessors
 from harness_core.engines.signin import KEEP_IDLE_S, KEEP_MAX_S, SignInHosts, SignInKeep
 from harness_core.http_limits import ReadLimits, guarded_uvicorn_protocol
@@ -75,7 +78,8 @@ if TYPE_CHECKING:
     from harness_core.gateway.priority_gate import ProviderAdmission
     from harness_core.interactions.ports import InteractionWakeup
     from harness_core.journal.ports import LiveSinkPort
-    from harness_core.journal.types import AttemptToken
+    from harness_core.journal.types import AttemptToken, Claim
+    from harness_core.kernel.durable.driver import Disposition
     from harness_core.priority import PreemptRequests
     from harness_core.sandbox.ports import SandboxBroker
     from harness_core.telemetry.exposition import MetricsExposition
@@ -202,8 +206,9 @@ async def plan_engines(
 ) -> EnginePlan | None:
     """``None``: this worker runs no engine runs (switched off, nothing released, or no broker).
 
-    The advertisement is decided once, here, so a broker that is still starting is waited for (E2E2 FB-1): in
-    Compose the worker starts with the app container and the broker answers only once Node wrote its credential.
+    A broker that is still starting is waited for (E2E2 FB-1): in Compose the worker starts with the app container
+    and the broker answers only once Node wrote its credential. The worker waits beside its chat runs, never before
+    them: it claims them meanwhile and advertises ``executor_engine`` once this returns a plan.
     """
     if not engine_runs_enabled():
         return None
@@ -232,6 +237,38 @@ async def plan_engines(
             await sleep(delay)
             delay = min(delay * 2, BROKER_RETRY_MAX_S)
     return EnginePlan(broker, releases, int(os.getenv(GATEWAY_PORT_ENV) or DEFAULT_GATEWAY_PORT))
+
+
+class PendingEngineKernel:
+    """The driver's ``engine`` kernel on a worker whose sandbox broker has not answered yet (``plan_engines``).
+
+    Until ``attach`` it is not ``available``: the driver refuses an engine claim as a worker without engines does
+    (``executor_unavailable``). The worker does not advertise ``executor_engine`` meanwhile, so Node hands it no
+    engine run, and answers a coding-engine request ``ENGINE_RUNS_OFF`` while no live worker runs engines."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._kernel: EngineKernel | None = None
+        self._draining = False
+
+    @property
+    def available(self) -> bool:
+        return self._kernel is not None
+
+    def attach(self, kernel: EngineKernel) -> None:
+        self._kernel = kernel
+        if self._draining:
+            kernel.request_drain()
+
+    async def run_claimed(self, claim: Claim, *, claim_sent_at: float) -> Disposition:
+        if self._kernel is None:
+            raise ExecutorUnavailable(ENGINE)
+        return await self._kernel.run_claimed(claim, claim_sent_at=claim_sent_at)
+
+    def request_drain(self) -> None:
+        self._draining = True
+        if self._kernel is not None:
+            self._kernel.request_drain()
 
 
 def references_job(plan: EnginePlan, journal: NodeJournal, worker_id: str, clock: Clock) -> BackgroundJob | None:
@@ -406,6 +443,7 @@ __all__ = [
     "engine_services",
     "engine_worker",
     "gateway_base_url",
+    "PendingEngineKernel",
     "plan_engines",
     "sign_in_hosts",
     "tool_gateway_api",

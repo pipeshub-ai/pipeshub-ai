@@ -170,3 +170,24 @@ async def test_a_flagged_narrowing_whose_first_alternative_names_nothing_never_s
     assert len(calls) == 1, "the empty first alternative runs no query; the second still runs"
     assert calls[0].kwargs["must"]["virtualRecordId"] == ["v1", "v2"]
     assert out.get("narrowingIncomplete") is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first_stage", "kept"), [(None, 20), (50, 30)], ids=["no evidence plan", "evidence plan"])
+async def test_merged_chunks_keep_the_evidence_plans_first_stage_not_the_callers_limit(service, first_stage, kept) -> None:
+    from app.modules.retrieval.context.evidence import EvidencePlan
+
+    plan = VectorNarrowing(key="connectorIds", values=["c1"], chunks=[["c1"], ["c2"]])
+    extra = {} if first_stage is None else {"evidencePlan": EvidencePlan(
+        query="q", language="en", first_stage=first_stage, rerank_top_n=None, keep_max=None, evidence_tokens=None,
+    )}
+
+    async def once(*a: object, _narrowing: VectorNarrowing | None = None, _chunk_sink: dict | None = None, **k: object) -> dict:
+        if _chunk_sink is not None:
+            _chunk_sink["narrowing"] = plan
+        chunk = "c1" if _narrowing is None else _narrowing.values[0]
+        return _answer([_hit(f"{chunk}-p{i}", 1.0 - i / 100, f"{chunk}-r{i}") for i in range(15)], **extra)
+
+    service._search_with_filters_once = once
+    out = await service.search_with_filters(queries=["q"], user_id="u1", org_id="o1", limit=20)
+    assert len(out["searchResults"]) == kept

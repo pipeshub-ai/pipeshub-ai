@@ -305,23 +305,29 @@ class Tx:
             raise
 
     @asynccontextmanager
-    async def savepoint(self, name: str) -> AsyncIterator[None]:
+    async def savepoint(self, name: str, *, prelude: str | None = None) -> AsyncIterator[None]:
         """Recover from a statement error inside the unit: the only way to continue after one.
 
         The body's exception is re-raised after ``ROLLBACK TO``; the unit stays usable and no longer counts as failed.
         Swallowing the error inside the block (instead of letting it leave) leaves the unit failed.
+        ``prelude``: a statement with no parameters run first inside the savepoint, sent with ``SAVEPOINT`` in one round trip.
         """
         if not _IDENT.fullmatch(name):
             raise ValueError(f"invalid savepoint name {name!r}")
-        await self._run("execute", f"/* pipeshub:kernel.savepoint */ SAVEPOINT {name}", internal=True)
+        if prelude is None:
+            await self._run("execute", f"/* pipeshub:kernel.savepoint */ SAVEPOINT {name}", internal=True)
+        else:
+            self._check_usage(prelude)
         mark = len(self.before_commit)
         try:
+            if prelude is not None:      # inside the block: a prelude that fails is rolled back to the savepoint, as a statement of the body is
+                await self._run("execute", f"/* pipeshub:kernel.savepoint */ SAVEPOINT {name}; {prelude}", internal=True)
             yield
         except Exception:
             t0 = time.perf_counter()
             try:
-                await self._con.execute(f"ROLLBACK TO SAVEPOINT {name}")
-                await self._con.execute(f"RELEASE SAVEPOINT {name}")
+                # one round trip: in a multi-statement string a failed ROLLBACK TO skips the RELEASE, as two calls would
+                await self._con.execute(f"ROLLBACK TO SAVEPOINT {name}; RELEASE SAVEPOINT {name}")
             except Exception as e:
                 self.failed = True
                 mapped = self._db.map_error(e, self)

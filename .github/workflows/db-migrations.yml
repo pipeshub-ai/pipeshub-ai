@@ -56,7 +56,7 @@ jobs:
           - shard: rls
             files: tests/test_rls.py tests/test_roles.py tests/test_managed_admin.py tests/test_unit.py tests/test_wait_schema.py
           - shard: integration
-            files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py tests/test_reset_link_sweep.py tests/test_conversation_chain.py
+            files: tests/test_integration.py tests/test_import_role.py tests/test_restore_window.py tests/test_kv_access_map.py tests/test_identity_slugs.py tests/test_identity_removed_users_by_time.py tests/test_reset_link_sweep.py tests/test_conversation_chain.py
           - shard: graph
             files: tests/test_graph.py tests/test_graph_chain_order.py tests/test_retrieval.py tests/test_graph_waiting_page.py tests/test_graph_waiting_split.py tests/test_graph_stage_unheld.py tests/test_online_columns.py
           - shard: vetted

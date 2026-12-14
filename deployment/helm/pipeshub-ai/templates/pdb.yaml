@@ -6,11 +6,13 @@ metadata:
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
 spec:
-  {{- if .Values.podDisruptionBudget.minAvailable }}
-  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
-  {{- else if .Values.podDisruptionBudget.maxUnavailable }}
-  maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable }}
-  {{- end }}
+  {{- include "pipeshub-ai.pdbSpec" (dict
+        "pdb" .Values.podDisruptionBudget
+        "floor" (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))
+        "path" "podDisruptionBudget"
+        "floorText" "autoscaling.minReplicas when autoscaling is on, otherwise replicaCount"
+        "advice" "Set podDisruptionBudget.maxUnavailable to 1 (and podDisruptionBudget.minAvailable to null), or lower podDisruptionBudget.minAvailable below the replica count, or raise autoscaling.minReplicas (replicaCount without autoscaling), or set podDisruptionBudget.enabled=false."
+        "hint" "On helm upgrade, add --set podDisruptionBudget.minAvailable=null; with --reuse-values use --reset-then-reuse-values instead, because --reuse-values puts an explicit minAvailable back.") | nindent 2 }}
   selector:
     matchLabels:
       {{- include "pipeshub-ai.selectorLabels" . | nindent 6 }}

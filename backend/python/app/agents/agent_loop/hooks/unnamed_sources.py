@@ -45,8 +45,10 @@ def keep_unnamed_sources_out(context: AgentContext) -> Middleware[ToolResultCont
         response = ctx.tool_response
         data = _rewritten(response.data, nameable)
         error = without_unnamed_sources(response.error, nameable) if isinstance(response.error, str) else response.error
-        if data != response.data or error != response.error:
-            ctx.tool_response = replace(response, data=data, error=error)
+        reason = response.public_reason
+        reason = without_unnamed_sources(reason, nameable) if isinstance(reason, str) else reason
+        if data != response.data or error != response.error or reason != response.public_reason:
+            ctx.tool_response = replace(response, data=data, error=error, public_reason=reason)
         await next_fn()
 
     return _middleware

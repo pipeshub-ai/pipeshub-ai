@@ -8,6 +8,7 @@ import { ConflictError } from '../../../libs/errors/http.errors';
 import { licenseBindingProblem } from './license-binding';
 import { checkLicense, LicenseError } from './license-codec';
 import {
+  CLOCK_ROLLBACK_TOLERANCE_MS,
   grantedFeatures,
   LICENSE_ENFORCED,
   licenseGrants,
@@ -41,8 +42,9 @@ export const INSTALL_AFFECTED_KEY = '/services/licence/affected';
 export const INSTALL_ID_KEY = '/services/licence/installId';
 /**
  * The last periodic check: the licence time it ran at and the server clock then, `{ at: string, clock: string }`.
- * After a clock read far ahead, removing it starts licence time again from the clock. With several replicas, stop
- * them all, remove it, then start them: a replica still running keeps the time it already gave out.
+ * A running process caps licence time by what it measured (licenseNow), but one started while the clock read far
+ * ahead saves that time here; removing it starts licence time again from the clock. With several replicas, stop them
+ * all, remove it, then start them: a replica still running keeps the time it already gave out.
  */
 export const CLOCK_KEY = '/services/licence/clock';
 
@@ -107,6 +109,10 @@ export interface LicenseStatusView {
   permissionSync: PermissionSyncAnswer | null;
   /** Installed files that do not count here: the signature, the trusted key, the install or the web address does not match. */
   ignored: number;
+  /** Whether any installed key that runs here, ended or not yet started included, is a development key: billing gives one only once. */
+  hadDevelopmentKey: boolean;
+  /** Whether any installed key that runs here, ended included, was bought: a paid install gets no development key. */
+  hadPurchasedKey: boolean;
   /** Set once enforcement is on: when the upgrade grace ends (null when none is given), and whether the install needed it. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
 }
@@ -145,16 +151,24 @@ function markOf(value: unknown): LicenseClockMark | null {
 }
 
 /** This process's running clock (it never moves with the system clock), and the mark it last saved with its reading. */
-let runningClock: () => number = () => performance.now();
+let runningClock: (wall: Date) => number = () => performance.now();
 let saved: { at: number; running: number; highest: number } | null = null;
+/** This process's first licence time and the running clock's reading then: what later licence time is capped from. */
+let origin: { at: number; running: number } | null = null;
 
-/** Test seam: use this running clock, as a freshly started process that has saved no mark, until restore runs. */
-export function useRunningClockForTesting(clock: () => number): () => void {
-  const previous = { runningClock, saved };
+/**
+ * Test seam: use this running clock, as a freshly started process that has saved no mark, until restore runs. It is
+ * handed the wall clock of the check, for tests where time passes as the wall clock says.
+ */
+export function useRunningClockForTesting(
+  clock: (wall: Date) => number,
+): () => void {
+  const previous = { runningClock, saved, origin };
   runningClock = clock;
   saved = null;
+  origin = null;
   return () => {
-    ({ runningClock, saved } = previous);
+    ({ runningClock, saved, origin } = previous);
   };
 }
 
@@ -174,12 +188,31 @@ export async function licenseNow(
   const last = saved;
   const running =
     mark?.at && last?.at === mark.at.getTime()
-      ? runningClock() - last.running
+      ? runningClock(clock) - last.running
       : null;
-  const time = licenseTime(clock, mark, [], running);
+  const uncapped = licenseTime(clock, mark, [], running);
   // A removed mark starts licence time again from the clock (how an operator recovers from a clock read far ahead),
-  // so this process forgets the floor it held as well.
-  if (mark === null) saved = null;
+  // so this process forgets the floor and the cap it held as well.
+  if (mark === null) {
+    saved = null;
+    origin = null;
+  }
+  // While running, licence time moves on only by what this process measured, plus the tolerance: a clock read far
+  // ahead for one check would otherwise be saved as the mark and end every key once the clock is put right. A process
+  // starts from the clock, having nothing else to go on; a suspended VM's running clock stops, so licence time then
+  // lags by the time it was suspended.
+  const measuredNow = runningClock(clock);
+  origin ??= { at: uncapped.getTime(), running: measuredNow };
+  let cap =
+    origin.at + (measuredNow - origin.running) + CLOCK_ROLLBACK_TOLERANCE_MS;
+  // Never below the stored mark, which another replica may have saved: the cap moves up to it and measures on from
+  // there, with no tolerance added on top.
+  const floor = mark?.at?.getTime();
+  if (floor !== undefined && floor > cap) {
+    origin = { at: floor - CLOCK_ROLLBACK_TOLERANCE_MS, running: measuredNow };
+    cap = floor;
+  }
+  const time = new Date(Math.min(uncapped.getTime(), cap));
   if (last === null || mark === null) return time;
   // While a mark is stored, never earlier than any time this process already gave out, even once another replica
   // has saved a newer mark: a clock read ahead and then set back within reach of the mark would otherwise move
@@ -198,7 +231,7 @@ async function saveMark(
   clock: Date,
 ): Promise<boolean> {
   // Read with `at`, before the write: time spent saving still counts towards the next check.
-  const running = runningClock();
+  const running = runningClock(clock);
   const outcome = { wrote: false, first: false };
   await updateLicenseKey(store, CLOCK_KEY, (current) => {
     const stored = markOf(current)?.at?.getTime();
@@ -294,6 +327,21 @@ export async function featureLicensed(
   const now = await licenseNow(store, clock);
   const { valid } = await loadLicenses(store, now);
   const license = evaluate(valid, now).effective;
+  return license !== null && licenseGrants(license.payload, feature);
+}
+
+/**
+ * Whether, of the keys installed at `now`, one in force at the later moment `at` turns on `feature`: an installed
+ * key, dated ahead or issued earlier and still running, takes over by itself.
+ */
+export async function featureLicensedAt(
+  store: LicenseStore,
+  feature: string,
+  now: Date,
+  at: Date,
+): Promise<boolean> {
+  const { valid } = await loadLicenses(store, now);
+  const license = evaluate(valid, at).effective;
   return license !== null && licenseGrants(license.payload, feature);
 }
 
@@ -454,6 +502,8 @@ export async function licenseStatus(
       now,
     ),
     ignored: files.length - valid.length,
+    hadDevelopmentKey: valid.some((l) => l.payload.type === 'development'),
+    hadPurchasedKey: valid.some((l) => l.payload.type === 'pro'),
     upgradeGrace: upgrade && {
       endsAt: upgradeGraceEnd(upgrade)?.toISOString() ?? null,
       affected: upgrade.affected,

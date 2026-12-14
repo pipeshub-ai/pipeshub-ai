@@ -14,6 +14,42 @@ const rejectedFileSchema = z.object({
 });
 
 
+/** Most author ids one Knowledge listing may filter by; the Python route refuses more too. */
+export const MAX_KNOWLEDGE_HUB_AUTHOR_IDS = 20;
+// A user or person node id as the graph stores write them.
+const KNOWLEDGE_HUB_AUTHOR_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+/**
+ * The Knowledge listing's query. Only `authorIds` is checked here: the other
+ * parameters pass through to the connectors service, which validates them.
+ * The message never repeats the ids sent.
+ */
+export const knowledgeHubNodesSchema = z.object({
+  query: z
+    .object({
+      authorIds: z
+        .string()
+        .optional()
+        .refine(
+          (value) => {
+            if (value === undefined) return true;
+            const ids = value
+              .split(',')
+              .map((id) => id.trim())
+              .filter((id) => id.length > 0);
+            return (
+              new Set(ids).size <= MAX_KNOWLEDGE_HUB_AUTHOR_IDS &&
+              ids.every((id) => KNOWLEDGE_HUB_AUTHOR_ID.test(id))
+            );
+          },
+          {
+            message: `authorIds takes at most ${MAX_KNOWLEDGE_HUB_AUTHOR_IDS} comma-separated user or person ids`,
+          },
+        ),
+    })
+    .loose(),
+});
+
 export const getRecordByIdSchema = z.object({
   params: z.object({ recordId: z.string().min(1) }),
   query: z.object({
@@ -22,6 +58,8 @@ export const getRecordByIdSchema = z.object({
     // storage-layer version index further downstream. Validated as a
     // plain non-negative integer string; never passed through unchecked.
     version: z.string().regex(/^\d+$/).optional(),
+    // For viewing: a scanned PDF with its OCR text layer, when one is kept. Downloads leave it out.
+    textLayer: z.enum(['true', 'false']).optional(),
   }),
 });
 
@@ -58,7 +96,7 @@ export const restoreRecordsSchema = z.object({
   }),
 });
 
-// Matches MAX_TRASH_PAGE_SIZE in the connector service.
+// The largest trash page a request may ask for.
 export const MAX_TRASH_PAGE_SIZE = 100;
 // Matches MAX_TRASH_CURSOR_LENGTH in the connector service.
 export const MAX_TRASH_CURSOR_LENGTH = 1024;

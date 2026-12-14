@@ -6,6 +6,7 @@ from app.config.ai_models.types import AIModelField, ModelCapability
 from .common_fields import (
     AWS_ACCESS_KEY_ID,
     AWS_SECRET_KEY,
+    BEDROCK_ENDPOINT_URL,
     BEDROCK_PROVIDER,
     BEDROCK_PROVIDER_EMBEDDING,
     CUSTOM_PROVIDER,
@@ -47,6 +48,7 @@ BEDROCK_LLM_MODEL = AIModelField(
     .add_field(AWS_ACCESS_KEY_ID, ModelCapability.TEXT_GENERATION) \
     .add_field(AWS_SECRET_KEY, ModelCapability.TEXT_GENERATION) \
     .add_field(REGION, ModelCapability.TEXT_GENERATION) \
+    .add_field(BEDROCK_ENDPOINT_URL, ModelCapability.TEXT_GENERATION) \
     .add_field(BEDROCK_LLM_MODEL, ModelCapability.TEXT_GENERATION) \
     .add_field(LLM_COMMON_TAIL[0], ModelCapability.TEXT_GENERATION) \
     .add_field(BEDROCK_PROVIDER, ModelCapability.TEXT_GENERATION) \
@@ -57,6 +59,7 @@ BEDROCK_LLM_MODEL = AIModelField(
     .add_field(AWS_ACCESS_KEY_ID, ModelCapability.EMBEDDING) \
     .add_field(AWS_SECRET_KEY, ModelCapability.EMBEDDING) \
     .add_field(REGION, ModelCapability.EMBEDDING) \
+    .add_field(BEDROCK_ENDPOINT_URL, ModelCapability.EMBEDDING) \
     .add_field(model_field("e.g. cohere2.embed-multilingual-v3"), ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \
     .add_field(BEDROCK_PROVIDER_EMBEDDING, ModelCapability.EMBEDDING) \

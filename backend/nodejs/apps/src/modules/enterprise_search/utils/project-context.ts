@@ -115,15 +115,26 @@ export async function resolveProjectLink(
     caller ? await caller.resolveTeamIds() : [],
   );
   ProjectService.assertNotArchived(project);
-  const requestedVisibility = body.projectVisibility;
-  const projectVisibility: 'private' | 'project' =
-    requestedVisibility === 'project' || requestedVisibility === 'private'
-      ? requestedVisibility
-      : project.chatSharing === 'members'
-        ? 'project'
-        : 'private';
+  const projectVisibility = newChatProjectVisibility(
+    body.projectVisibility,
+    project.chatSharing,
+  );
   return { projectId, projectVisibility, project };
 }
+
+/**
+ * Who a chat a first send starts in a project is visible to: the visibility the send asks for, else the project's
+ * default (`chatSharing: 'members'` shows its new chats to the project).
+ */
+export const newChatProjectVisibility = (
+  requested: unknown,
+  chatSharing: unknown,
+): 'private' | 'project' =>
+  requested === 'project' || requested === 'private'
+    ? requested
+    : chatSharing === 'members'
+      ? 'project'
+      : 'private';
 
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {

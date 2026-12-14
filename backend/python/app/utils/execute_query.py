@@ -7,6 +7,7 @@ results as markdown.
 """
 from __future__ import annotations
 
+import hashlib
 import time
 from decimal import Decimal
 from typing import Any, Callable, Collection, Dict, List, Optional, TYPE_CHECKING
@@ -35,6 +36,18 @@ from app.core.org_context import spawn_in_request
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = create_logger("execute_query")
+
+
+def query_log_ref(query: str | None) -> str:
+    """How a query appears in logs: a short hash and its length, never its text.
+
+    A query can carry anything the user typed, secrets included, and logs are kept
+    longer and read more widely than the chat. The hash still ties the log lines of
+    one query together.
+    """
+    text = query or ""
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"sha256={digest} len={len(text)}"
 
 _SQL_CONNECTOR_TYPES = {Connectors.POSTGRESQL.value, Connectors.SNOWFLAKE.value, Connectors.MARIADB.value}
 async def has_sql_connector_configured(
@@ -388,7 +401,6 @@ async def _execute_postgres_query(
         Dict with 'ok', 'columns', 'rows' or 'error'
     """
     logger.info(f"🔍 [_execute_postgres_query] Starting execution with connector_id={connector_instance_id}")
-    logger.debug(f"🔍 [_execute_postgres_query] Query: {query}")
     
     try:
         from app.sources.client.postgres.postgres import PostgreSQLClientBuilder
@@ -410,7 +422,10 @@ async def _execute_postgres_query(
 
         connection_info = client.get_connection_info()
         logger.debug(f"🔍 [_execute_postgres_query] Connecting to PostgreSQL: host={connection_info.get('host')}, port={connection_info.get('port')}, database={connection_info.get('database')}, user={connection_info.get('user')}")
-        logger.info(f"🔍 [_execute_postgres_query] Executing query: {query}")
+        logger.info(
+            f"🔍 [_execute_postgres_query] Executing query {query_log_ref(query)} "
+            f"connector_id={connector_instance_id}"
+        )
         query_to_execute = _last_sql_statement(query)
         if query_to_execute != query.strip():
             logger.warning(
@@ -426,15 +441,14 @@ async def _execute_postgres_query(
             await client.close()
 
         logger.info(f"🔍 [_execute_postgres_query] Query returned {len(columns)} columns, {len(rows)} rows")
-        logger.debug(f"🔍 [_execute_postgres_query] Columns: {columns}")
 
         if rows:
-            logger.debug(f"🔍 [_execute_postgres_query] First row: {rows[0]}")
             logger.debug(f"🔍 [_execute_postgres_query] Row types: {[type(cell).__name__ for cell in rows[0]]}")
         else:
-            logger.warning(f"🔍 [_execute_postgres_query] ⚠️ QUERY RETURNED NO ROWS!")
-            logger.warning(f"🔍 [_execute_postgres_query] Query was: {query}")
-            logger.warning(f"🔍 [_execute_postgres_query] Database: {connection_info.get('database')} on {connection_info.get('host')}")
+            logger.warning(
+                f"🔍 [_execute_postgres_query] ⚠️ Query {query_log_ref(query)} returned no rows "
+                f"(database {connection_info.get('database')} on {connection_info.get('host')})"
+            )
 
         result = {
             "ok": True,
@@ -540,7 +554,10 @@ async def _execute_mariadb_query(
             f"database={connection_info.get('database')}, "
             f"user={connection_info.get('user')}"
         )
-        logger.info(f"🔍 [_execute_mariadb_query] Executing query: {query}")
+        logger.info(
+            f"🔍 [_execute_mariadb_query] Executing query {query_log_ref(query)} "
+            f"connector_id={connector_instance_id}"
+        )
 
         async with client:
             columns, rows = await client.execute_query_raw(
@@ -661,7 +678,9 @@ async def _execute_query_impl(
             source_type,
         )
     
-    logger.info(f"Executing {source_type} query: {query[:100]}...")
+    logger.info(
+        f"Executing {source_type} query {query_log_ref(query)} connector_id={connector_instance_id}"
+    )
     
     # Execute query based on source type
     if source_type == "postgres":
@@ -697,13 +716,10 @@ async def _execute_query_impl(
         rows, rows_cut = cap_rows(result.get("rows", []))
         
         logger.info(f"🔍 [_execute_query_impl] Converting to markdown: {len(columns)} cols, {len(rows)} rows")
-        logger.debug(f"🔍 [_execute_query_impl] Columns: {columns}")
-        logger.debug(f"🔍 [_execute_query_impl] Rows: {rows}")
-        
+
         markdown = _results_to_markdown(columns, rows)
-        
+
         logger.info(f"🔍 [_execute_query_impl] Markdown generated (length={len(markdown)})")
-        logger.debug(f"🔍 [_execute_query_impl] Markdown content:\n{markdown}")
         
         final_result = {
             "ok": True,
@@ -887,7 +903,7 @@ def create_execute_query_tool(
             source_name,
             connector_id,
         )
-        logger.debug(f"🔍 [execute_sql_query_tool] Query: {query}")
+        logger.debug(f"🔍 [execute_sql_query_tool] Query {query_log_ref(query)}")
 
         connector_id = (connector_id or "").strip()
         if not connector_id:
@@ -925,9 +941,7 @@ def create_execute_query_tool(
             )
             
             logger.info(f"🔍 [execute_sql_query_tool] Got result: ok={result.get('ok')}, row_count={result.get('row_count')}, column_count={result.get('column_count')}")
-            if result.get('ok'):
-                logger.debug(f"🔍 [execute_sql_query_tool] Result markdown (first 500 chars): {result.get('markdown_result', '')[:500]}")
-            else:
+            if not result.get('ok'):
                 logger.warning(f"🔍 [execute_sql_query_tool] Error in result: {result.get('error')}")
 
             raw_columns = result.pop("raw_columns", None)

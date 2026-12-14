@@ -10,7 +10,8 @@ It removes:
 
 The status of a connector comes from ``live_app_status`` (a graph read with ``raise_on_error``): None means gone, an
 exception means unknown, and unknown connectors are skipped whole. ``EBUSY``/``ENOTEMPTY`` on removal is a retry on
-the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts).
+the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts), nor a
+live connector's ``history.git`` (the commit-date backfill removes it once it is no longer needed).
 """
 
 from __future__ import annotations
@@ -149,13 +150,14 @@ class Sweeper:
             self._sweep_listing(repo / "listing", now, report)
 
     def _idle(self, repo: Path, now: float, report: SweepReport) -> bool:
-        """Removes a repository's whole cache (listing, staging, ``content.git``) when nothing in it has been touched for the
+        """Removes a repository's whole cache (listing, staging, ``content.git``, ``history.git``) when nothing in it has been touched for the
         age budget and no live owner uses it: a repository taken out of scope, or no longer synced, does not keep its private
         source code on the disk for ever. True when it was removed."""
         if self.idle_repo_s is None:
             return False
         newest = 0.0
-        for path in (repo, repo / "listing", repo / "content.git", repo / "content.git" / "objects" / "pack"):
+        history = repo / "history.git"
+        for path in (repo, repo / "listing", repo / "content.git", repo / "content.git" / "objects" / "pack", history, history / "objects" / "pack"):
             try:
                 newest = max(newest, path.stat().st_mtime)
             except OSError:
@@ -165,7 +167,7 @@ class Sweeper:
             newest = max(newest, pointer.stat().st_mtime)
         if newest == 0.0 or now - newest <= self.idle_repo_s:
             return False
-        if any(self._in_use(d, report) for d in [repo, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
+        if any(self._in_use(d, report) for d in [repo, history, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
             return False
         self._rmtree(repo, report)
         return not repo.exists()  # busy (EBUSY): the rest of its cleanup still runs, the next sweep retries the removal
@@ -310,6 +312,7 @@ def _working_dirs(connector_dir: Path) -> list[Path]:
     for repo in _children(connector_dir):
         dirs += [d for d in _children(repo / "staging") if d.is_dir()]
         dirs += [d for d in _children(repo / "listing") if d.is_dir()]
+        dirs.append(repo / "history.git")
         dirs.append(repo)
     return dirs
 

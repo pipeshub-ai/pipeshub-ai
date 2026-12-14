@@ -94,9 +94,8 @@ class Harness:
         self.graph.update_node.return_value = True
         self.logger = MagicMock()
         self.pipeline = MagicMock()
-        self.pipeline.rewrite_or_delete_vector_membership = AsyncMock()
+        self.pipeline.release_abandoned_virtual_record = AsyncMock()
         self.sink = MagicMock()
-        self.sink.blob_storage.delete_storage_docs_for_vrid = AsyncMock()
 
         parsers = {
             ExtensionTypes.MD.value: self.md,
@@ -307,19 +306,16 @@ async def test_a_skipped_file_loses_the_content_it_had_indexed(harness: Harness)
     harness.graph.update_node.side_effect = lambda *a: calls.append(
         "status" if "indexingStatus" in a[2] else f"detach={a[2]['virtualRecordId']}"
     ) or True
-    harness.pipeline.rewrite_or_delete_vector_membership.side_effect = lambda v: calls.append(f"vectors={v}")
-    harness.sink.blob_storage.delete_storage_docs_for_vrid.side_effect = (
-        lambda o, v: calls.append(f"blob={o}/{v}")
-    )
+    harness.pipeline.release_abandoned_virtual_record.side_effect = lambda o, v: calls.append(f"release={o}/{v}")
 
     assert await harness.run("package-lock.json", b"{}") == DONE
 
     # Detached before the purges, which keep anything a record still references.
-    assert calls == ["detach=None", "vectors=vr-1", "blob=org-1/vr-1", "status"]
+    assert calls == ["detach=None", "release=org-1/vr-1", "status"]
 
 
 async def test_a_failed_purge_of_a_skipped_file_propagates(harness: Harness) -> None:
-    harness.pipeline.rewrite_or_delete_vector_membership.side_effect = RuntimeError("qdrant down")
+    harness.pipeline.release_abandoned_virtual_record.side_effect = RuntimeError("qdrant down")
 
     with pytest.raises(Exception, match="qdrant down"):
         await harness.run("package-lock.json", b"{}")

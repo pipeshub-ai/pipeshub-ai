@@ -209,18 +209,24 @@ class OneDrivePermissionsMixin:
             self._queue_unknown_inheritance(drive_id, item.id)
         return inherits
 
+    def _names_current_account(self, user: object) -> bool:
+        """Whether a Graph identity is the account that holds its address now (see SourceAccounts)."""
+        email = (getattr(user, 'additional_data', None) or {}).get("email")
+        return not isinstance(email, str) or self.source_accounts.may_grant(email, getattr(user, 'id', None))
+
     async def _convert_to_permissions(self, msgraph_permissions: list) -> list[Permission]:
         """
         Convert Microsoft Graph permissions to our Permission model.
         Handles both user and group permissions.
         """
+        await self.source_accounts.ensure_loaded()     # a reindex or a webhook reaches here before any user sync
         permissions = []
 
         for perm in msgraph_permissions:
             try:
                 # Handle user permissions
                 if hasattr(perm, 'granted_to_v2') and perm.granted_to_v2:
-                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user:
+                    if hasattr(perm.granted_to_v2, 'user') and perm.granted_to_v2.user and self._names_current_account(perm.granted_to_v2.user):
                         user = perm.granted_to_v2.user
                         permissions.append(Permission(
                             external_id=user.id,
@@ -249,7 +255,7 @@ class OneDrivePermissionsMixin:
                                 type=map_msgraph_roles_to_permission_type(perm.roles),
                                 entity_type=EntityType.GROUP
                             ))
-                        elif hasattr(identity, 'user') and identity.user:
+                        elif hasattr(identity, 'user') and identity.user and self._names_current_account(identity.user):
                             user = identity.user
                             permissions.append(Permission(
                                 external_id=user.id,

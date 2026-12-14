@@ -94,6 +94,7 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     read_user_status,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.common.msgraph_client import list_deleted_users
 from app.connectors.sources.microsoft.common.outlook_constants import (
     MessagesDeltaResult,
     OutlookAPIFields,
@@ -185,6 +186,8 @@ class OutlookUserListing(UserListing):
 
     listed_ids: frozenset[str] | set[str] = frozenset()
     disabled_ids: frozenset[str] | set[str] = frozenset()
+    # Filled on every read: an account a page reports disabled is disabled, whether or not the read was complete.
+    reported_disabled_ids: frozenset[str] | set[str] = frozenset()
 
 
 @ConnectorBuilder(OutlookConnectorNames.TEAM)\
@@ -367,6 +370,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         self._user_email_by_id: dict[str, str] = {}  # source_user_id -> email, enabled non-guest users of the listing
         self._shared_mailbox_ids: set[str] = set()
         self._exchange: ExchangeAdminClient | None = None  # open during a sync that lists shared mailboxes
+        self._exchange_access = False  # the app may read Exchange (mailbox and folder permissions) this sync
+        # Who has a mailbox, so may be granted someone else's mail; None when that could not be read this sync.
+        self._user_mailbox_ids: set[str] | None = set()
+        self._member_ids: dict[str, set[str]] = {}  # group id -> member ids, read once per sync
+        self._delegate_ids: set[str] | None = None  # see _delegates, worked out once per sync
         self._user_cache_ttl: int = 3600  # 1 hour TTL in seconds
 
         # Group cache for web URL construction
@@ -384,6 +392,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             org_id=self.data_entities_processor.org_id,
             sync_data_point_type=SyncDataPointType.RECORDS,
             data_store_provider=self.data_store_provider
+        )
+        self.source_accounts = self.data_entities_processor.source_accounts(
+            self.connector_id, deleted_users=lambda: list_deleted_users(self.external_users_client.client)
         )
 
         self.sync_filters: FilterCollection = FilterCollection()
@@ -583,7 +594,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
 
     async def run_sync(self) -> None:
         """Run full Outlook sync - users, groups, emails and attachments."""
-        self._exchange = None
+        self._exchange, self._exchange_access, self._user_mailbox_ids = None, False, set()
+        self._member_ids, self._delegate_ids = {}, None
         try:
             org_id = self.data_entities_processor.org_id
             self.logger.info("Starting Outlook sync...")
@@ -667,13 +679,23 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             if not await exchange.has_app_access():
                 self.logger.info("Shared mailboxes are not synced: the app has no Exchange.ManageAsApp permission")
                 return None
+            self._exchange_access = True
             mailboxes = await exchange.shared_mailboxes()
         except Exception as e:
             self.logger.error(f"Could not list shared mailboxes; none are synced this run: {e}", exc_info=True)
             self._skipped["shared mailboxes"] += 1
             self._full_sync_incomplete = True
+            # Exchange may still be granted: every mailbox keeps its stored access rather than dropping to its owner.
+            self._exchange_access, self._user_mailbox_ids = True, None
             return None
         self.logger.info(f"Found {len(mailboxes)} shared mailboxes")
+        try:
+            self._user_mailbox_ids = await exchange.user_mailbox_ids()
+        except Exception as e:
+            # Unknown who has a mailbox: every mailbox keeps its stored access this run.
+            self.logger.error(f"Could not list user mailboxes; mailboxes keep their stored access this run: {e}")
+            self._user_mailbox_ids = None
+            self._full_sync_incomplete = True
         return mailboxes
 
     async def _known_shared_mailbox_ids(self, mailboxes: list[SharedMailbox] | None) -> set[str]:
@@ -713,15 +735,15 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.info(f"Shared Mailboxes filter applied: {len(mailboxes)} of {total} selected")
         if not mailboxes:
             return
-        if not self._users_trusted:
-            # Grants name only listed accounts, so a listing that may be cut would drop people's access.
-            self.logger.warning("User listing is not trusted; shared mailboxes keep their stored access this run")
+        if self._keeps_stored_access():
+            # Grants name only listed accounts with a mailbox, so a listing that may be cut would drop people's access.
+            self.logger.warning("User or mailbox listing is not trusted; shared mailboxes keep their stored access this run")
             self._skipped["shared mailboxes"] += len(mailboxes)
             self._full_sync_incomplete = True
             return
         for i, mailbox in enumerate(mailboxes):
             try:
-                grants = await self._shared_mailbox_grants(self._exchange, mailbox)
+                grants, denied = await self._shared_mailbox_grants(self._exchange, mailbox.object_id)
                 owner = AppUser(
                     app_name=Connectors.OUTLOOK,
                     connector_id=self.connector_id,
@@ -729,7 +751,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     email=mailbox.address,
                     full_name=mailbox.name,
                 )
-                result = await self._process_user_emails(org_id, owner, grants=grants)
+                result = await self._process_user_emails(org_id, owner, grants=grants, denied=denied)
                 self.logger.info(f"Shared mailbox {i+1}/{len(mailboxes)} ({mailbox.object_id}): {result}")
             except Exception as e:
                 self.logger.error(f"Shared mailbox {mailbox.object_id} was not synced: {e}", exc_info=True)
@@ -793,7 +815,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             # Sync all enterprise users to database
             await self.data_entities_processor.on_new_app_users(all_enterprise_users)
             self._user_email_by_id = {u.source_user_id: u.email for u in all_enterprise_users if u.email}
+            self._delegate_ids = None
             self._users_trusted = await self._withdraw_disabled_app_users(all_enterprise_users)
+            if not getattr(all_enterprise_users, "complete", True):
+                await self.data_entities_processor.withdraw_reported_unusable(
+                    self.connector_id, set(getattr(all_enterprise_users, "reported_disabled_ids", ())))
             if self._users_trusted:
                 await self._populate_user_cache(all_enterprise_users)
 
@@ -937,6 +963,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             listing.complete = complete
             listing.listed_ids = listed_ids if complete else set()
             listing.disabled_ids = disabled_ids if complete else set()
+            listing.reported_disabled_ids = disabled_ids
 
             self.logger.info(f"Retrieved {len(all_users)} total users across {page_num} page(s) (complete: {complete})")
             return listing
@@ -1039,6 +1066,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     # Fetch members for this group. Unknown is not empty: a failed read keeps
                     # the stored members, while the mailbox and its conversations sync as usual.
                     try:
+                        # who holds each address now must be known before a member is written by address
+                        await self.source_accounts.ensure_loaded()
                         members = await self._get_group_members(group_id)
                     except Exception as e:
                         self.logger.error(f"Keeping stored members of group {group_id}: {e}")
@@ -1055,7 +1084,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                         if member_email:
                             # Look up existing user from cache
                             user_id = self._user_cache.get(member_email.lower())
-                            if user_id:
+                            # The cache may be refreshed meanwhile: write only the account the check judged.
+                            if user_id and user_id == getattr(member, "id", None) \
+                                    and self.source_accounts.may_grant(member_email, user_id):
                                 app_user = AppUser(
                                     app_name=Connectors.OUTLOOK,
                                     connector_id=self.connector_id,
@@ -1836,8 +1867,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         for i, user in enumerate(users):
             self.logger.info(f"Processing user {i+1}/{len(users)}: {user.email}")
             try:
+                grants, denied = await self._user_mailbox_access(user)
                 # Process emails from all folders (includes folder discovery)
-                email_result = await self._process_user_emails(org_id, user)
+                email_result = await self._process_user_emails(
+                    org_id, user, grants=grants, denied=denied, keep_access=grants is None,
+                )
                 yield f"User {i+1}/{len(users)}: {email_result}"
             except Exception as e:
                 self.logger.error(f"Error processing user {user.email}: {e}")
@@ -1845,13 +1879,42 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 self._skipped["mailboxes"] += 1
                 yield f"User {i+1}/{len(users)}: Failed - {str(e)}"
 
-    async def _process_user_emails(self, org_id: str, user: AppUser, grants: list[Permission] | None = None) -> str:
-        """Process emails from all folders sequentially. ``grants`` is a shared mailbox's audience; a user's own
-        mailbox (None) is granted to its owner."""
+    def _keeps_stored_access(self) -> bool:
+        """Whether mailboxes keep their stored grants this run: Exchange can be read, but the user listing may be
+        cut or the list of who has a mailbox is unknown, so grants worked out now could drop people."""
+        return self._exchange_access and (not self._users_trusted or self._user_mailbox_ids is None)
+
+    async def _user_mailbox_access(self, user: AppUser) -> tuple[list[Permission] | None, set[str] | None]:
+        """A user mailbox's audience (its owner and Full Access holders) and the ids with a Full Access Deny.
+        (None, None) keeps the stored access: when ``_keeps_stored_access``, or when its Full Access can't be read
+        (the run is then marked incomplete). Without Exchange, only the owner. A user without a mailbox has nothing
+        to share: only the owner, nothing read."""
+        if self._keeps_stored_access():
+            return None, None
+        exchange = self._exchange if self._exchange_access else None
+        if exchange is not None and user.source_user_id not in (self._user_mailbox_ids or set()):
+            owner, _ = await self._user_mailbox_grants(None, user.source_user_id, user.email)
+            return owner, None
+        try:
+            return await self._user_mailbox_grants(exchange, user.source_user_id, user.email)
+        except Exception as e:
+            self.logger.error(
+                f"Could not read who else may open mailbox {user.source_user_id}; it keeps its stored access: {e}"
+            )
+            self._full_sync_incomplete = True
+            return None, None
+
+    async def _process_user_emails(
+        self, org_id: str, user: AppUser, grants: list[Permission] | None = None, denied: set[str] | None = None,
+        *, keep_access: bool = False,
+    ) -> str:
+        """Process emails from all folders sequentially. ``grants`` is the mailbox's audience (None: its owner);
+        ``denied`` the ids with a Full Access Deny, given when folder permissions are read; ``keep_access`` keeps
+        the mailbox's and its folders' stored grants."""
         try:
             incomplete_before, self._full_sync_incomplete = self._full_sync_incomplete, False
             # Sync folders as RecordGroups and get folder data for email processing
-            folders = await self._sync_user_folders(user, grants)
+            folders = await self._sync_user_folders(user, grants, denied, keep_access=keep_access)
 
             if not folders:
                 self._full_sync_incomplete = incomplete_before or self._full_sync_incomplete
@@ -2299,10 +2362,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
     def _transform_to_mailbox_record_group(self, user: AppUser) -> RecordGroup:
         """The permission root for one user mailbox.
 
-        Exchange can grant another person a single folder, but Graph mail does
-        not return those ACLs and this connector does not read them. The owner
-        is the only audience, so the grant sits on this group and every folder,
-        mail and attachment inherits it.
+        Its audience can read every folder: the owner and the Full Access holders
+        (or a shared mailbox's holders). Each folder carries them again, with the
+        people its own folder permissions let in (``_sync_user_folders``).
         """
         label = user.email or user.full_name or "Mailbox"
         return RecordGroup(
@@ -2325,6 +2387,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         user: AppUser,
         is_top_level: bool = False,
         mailbox_external_id: str | None = None,
+        *,
+        own_readers: bool = False,
     ) -> RecordGroup | None:
         """
         Transform Outlook mail folder to RecordGroup entity.
@@ -2333,6 +2397,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             folder: MailFolder Pydantic object from Microsoft Graph API
             user: AppUser who owns this mailbox
             is_top_level: Whether this folder hangs directly under the mailbox
+            own_readers: Whether its folder permissions let in people beyond the mailbox's audience
 
         Returns:
             RecordGroup object or None if transformation fails
@@ -2362,8 +2427,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 connector_name=Connectors.OUTLOOK,
                 connector_id=self.connector_id,
                 group_type=RecordGroupType.MAILBOX,
-                permission_model=PermissionModel.RECORD_GROUP_LEVEL,
-                inherit_permissions=True,
+                # A folder carries its own grants and inherits none: its parent folder's readers may not read it.
+                # Search trusts a RECORD_GROUP_LEVEL group for every folder below it, so one with readers of its
+                # own is checked per record instead.
+                permission_model=None if own_readers else PermissionModel.RECORD_GROUP_LEVEL,
+                inherit_permissions=False,
                 web_url=None,
                 source_created_at=None,
                 source_updated_at=None,
@@ -2373,13 +2441,18 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             self.logger.error(f"Error transforming folder to RecordGroup: {e}")
             return None
 
-    async def _sync_user_folders(self, user: AppUser, grants: list[Permission] | None = None) -> list[MailFolder]:
+    async def _sync_user_folders(
+        self, user: AppUser, grants: list[Permission] | None = None, denied: set[str] | None = None,
+        *, keep_access: bool = False,
+    ) -> list[MailFolder]:
         """
         Sync mail folders for a user as RecordGroup entities and return folder data.
 
         Args:
             user: AppUser whose folders to sync
-            grants: the mailbox's audience when it is a shared mailbox; None grants it to its owner
+            grants: the mailbox's audience; None grants it to its owner
+            denied: ids with a Full Access Deny, when the folder permissions are to be read
+            keep_access: keep the stored grants of the mailbox and its folders (they could not be read)
 
         Returns:
             List of MailFolder Pydantic objects (for email processing)
@@ -2410,33 +2483,47 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 return []
 
             mailbox_external_id = self._mailbox_external_id(user)
-            # The list replaces the stored grants, so a mailbox converted between a user's and a shared one
-            # loses its old audience.
+            # The object id lets a re-used address's new holder keep their own mailbox (see SourceAccounts). The list replaces the
+            # stored grants, so a mailbox converted between a user's and a shared one loses its old audience.
             mailbox_grants = grants if grants is not None else [Permission(
                 email=user.email,
+                external_id=user_id,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER,
             )]
 
-            # Transform folders to RecordGroups. They inherit the mailbox grant.
+            # None: the folder permissions could not be read, so every folder keeps its stored grants.
+            folder_readers = None if keep_access else await self._read_folder_readers(user, folders, denied)
+            keep_folders = folder_readers is None
+            audience = {(p.email or "").lower() for p in mailbox_grants}
+            opened: set[str] = set()  # folders that may have readers of their own
+
+            # Transform folders to RecordGroups, each granted the mailbox's audience and its own readers. Kept
+            # grants may include a folder's own readers, so such a folder does not open the folders below it.
             record_groups = []
             for folder in folders:
                 is_top_level = folder.id in top_level_folder_ids
+                own = None if keep_folders else folder_readers.get(folder.id, {})
+                extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
+                if folder.id and (own is None or extra):
+                    opened.add(folder.id)
                 record_group = self._transform_folder_to_record_group(
-                    folder, user, is_top_level, mailbox_external_id
+                    folder, user, is_top_level, mailbox_external_id, own_readers=own is None or bool(extra)
                 )
                 if record_group:
-                    record_groups.append(record_group)
+                    record_groups.append((record_group, None if own is None else [*mailbox_grants, *(
+                        Permission(email=email, external_id=own[email], type=PermissionType.READ, entity_type=EntityType.USER)
+                        for email in extra
+                    )]))
 
             self.logger.info(f"Syncing {len(record_groups)} folders for user {user.email}")
 
             if record_groups:
-                # The mailbox is written first so a top-level folder's parent exists
-                # in the same call. [] on a folder drops a grant an older sync stored.
+                # The mailbox is written first so a top-level folder's parent exists in the same call.
                 await self.data_entities_processor.on_new_record_groups(
-                    [(self._transform_to_mailbox_record_group(user), mailbox_grants)]
-                    + [(rg, []) for rg in record_groups]
+                    [(self._transform_to_mailbox_record_group(user), None if keep_access else mailbox_grants), *record_groups]
                 )
+                await self._stop_unlisted_folders_inheriting(opened, {f.id for f in folders if f.id})
 
             # After the upsert: a subfolder moved out of a deleted folder has its new parent
             # stored by then, so the delete does not take it along.
@@ -2448,6 +2535,56 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             self.logger.error(f"Error syncing folders for user {user.email}: {e}")
             raise
+
+    async def _read_folder_readers(
+        self, user: AppUser, folders: list[MailFolder], denied: set[str] | None,
+    ) -> dict[str, dict[str, str] | None] | None:
+        """The people each folder's own permissions let read it, by folder id. Read only when Exchange can be
+        and the mailbox's Full Access was read (``denied`` given). None when the read fails: every folder then
+        keeps its stored grants, and the run is marked incomplete so it is read again."""
+        if denied is None or not self._exchange_access:
+            return {}
+        try:
+            readers = await self._folder_readers(
+                self._exchange, user.source_user_id, [f.id for f in folders if f.id], denied,
+            )
+        except Exception as e:
+            self.logger.error(
+                f"Could not read the folder permissions of mailbox {user.source_user_id}; its folders keep their "
+                f"stored access: {e}"
+            )
+            self._full_sync_incomplete = True
+            return None
+        if None in readers.values():
+            self.logger.warning(
+                f"Some folders of mailbox {user.source_user_id} were not matched to Exchange folders; they keep their stored access"
+            )
+            self._full_sync_incomplete = True
+        return readers
+
+    async def _stop_unlisted_folders_inheriting(self, opened: set[str], listed: set[str]) -> None:
+        """A stored folder this run did not list (filtered out, or a listing cut short) may still inherit from a
+        folder that may now have readers of its own, and would let them in: its inherit edges are removed. Only the
+        edges: written as a group, it would count as seen by a full sync and be kept. Until a run lists it again,
+        it is reached through the mailbox's grant only."""
+        processor = self.data_entities_processor
+        for folder_id in sorted(opened):
+            children = await processor.get_nodes_by_filters(
+                CollectionNames.RECORD_GROUPS.value,
+                {"connectorId": self.connector_id, "parentExternalGroupId": folder_id},
+                return_fields=["externalGroupId"],
+                raise_on_error=True,
+            )
+            for child in children:
+                child_id = child.get("externalGroupId")
+                if not child_id or child_id in listed:
+                    continue
+                group = await processor.get_record_group_by_external_id(self.connector_id, child_id)
+                if group is not None and group.id:
+                    await processor.delete_edges_between_collections(
+                        group.id, CollectionNames.RECORD_GROUPS.value, CollectionNames.INHERIT_PERMISSIONS.value,
+                        CollectionNames.RECORD_GROUPS.value, connector_id=self.connector_id,
+                    )
 
     async def _process_single_folder_messages(
         self, org_id: str, user: AppUser, folder: MailFolder

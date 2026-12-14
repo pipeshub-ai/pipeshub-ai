@@ -881,6 +881,43 @@ export class MongoUserRepository implements UserRepository {
     return dto(user);
   }
 
+  async listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }> {
+    if (
+      !mongoose.Types.ObjectId.isValid(orgId) ||
+      (after !== null && !mongoose.Types.ObjectId.isValid(after))
+    ) {
+      return { rows: [], next: null };
+    }
+    // This organisation's rows only: the orgId prefix of the existing index finds them, and the few that match are sorted by id
+    // in memory (removed accounts are few).
+    const rows = await Users.find({
+      orgId,
+      isDeleted: true,
+      updatedAt: { $gte: since },
+      ...(after === null ? {} : { _id: { $gt: after } }),
+    })
+      .select('_id updatedAt')
+      .sort({ _id: 1 })
+      .limit(limit)
+      .lean<Array<{ _id: unknown; updatedAt: Date }>>()
+      .exec();
+    return {
+      rows: rows.map((r) => ({
+        id: String(r._id),
+        removedAt: r.updatedAt,
+      })),
+      next: rows.length === limit ? String(rows[rows.length - 1]?._id) : null,
+    };
+  }
+
   async markDeleted(
     orgId: string,
     id: string,

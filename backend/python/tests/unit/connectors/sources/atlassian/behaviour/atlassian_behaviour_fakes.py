@@ -9,6 +9,7 @@ first one wrote).
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -436,6 +437,18 @@ class FakeConfigService:
 
     async def set_config(self, path: str, value: object, **_: object) -> bool:
         self.saved[path] = value
+        return True
+
+    async def compare_and_set_config(self, path: str, expected: object, new: object) -> bool:
+        if await self.get_config(path) != expected:
+            return False
+        return await self.set_config(path, new)
+
+    async def update_config(
+        self, path: str, mutate: Callable[[object], object], *, default: object = None, **_: object,
+    ) -> bool:
+        updated = mutate(self.saved.get(path, default))
+        self.saved[path] = await updated if inspect.isawaitable(updated) else updated
         return True
 
     async def list_keys_in_directory(self, directory: str) -> list[str]:

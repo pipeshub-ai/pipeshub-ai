@@ -396,8 +396,22 @@ def _make_fake_request(authorization=None):
     request = MagicMock()
     request.headers = headers
     request.app.container.logger.return_value = MagicMock()
+    request.app.container.config_service.return_value = _node_records_complete()
     request.state = MagicMock()
     return request
+
+
+def _node_records_complete() -> MagicMock:
+    """A config service whose session-end store says Node's records are complete, so Node's answers may be reused."""
+
+    async def get_config(key: str, **_kwargs: object) -> object:
+        if key == auth_module.REPLAY_STATE_KEY:
+            return {"state": "done", "at": 1, "instance": "node-1"}
+        return None
+
+    service = MagicMock()
+    service.get_config = get_config
+    return service
 
 
 # ---------------------------------------------------------------------------

@@ -171,11 +171,22 @@ async def test_a_read_that_saw_a_later_write_is_used_but_never_kept(seen) -> Non
     assert kg_read.CLASSES_KEPT.at(("o1", 7), 1) is None and kg_read.CLASSES_KEPT.at(("o1", 7), 2) is None
 
 
-async def test_a_connector_over_the_bound_is_never_kept_and_a_kept_one_is_bounded_per_caller() -> None:
+async def test_a_connector_over_the_bound_is_counted_once_per_epoch_and_a_kept_one_is_bounded_per_caller() -> None:
     tx = _Tx(CLASSES)
-    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and kg_read.CLASSES_KEPT.by_key == {}
-    assert await kg_read.connector_classes(tx, "o1", 7, 100) is not None
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 1      # the count over the bound is kept for the epoch
+    assert await kg_read.connector_classes(tx, "o1", 7, 2) is None and tx.reads == 1      # and answers a lower bound too
+    assert await kg_read.connector_classes(tx, "o1", 7, 100) is not None and tx.reads == 2      # a higher bound: the kept count says nothing of it
     assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 2      # kept, but a caller with a lower bound decides none by class
+    tx.epoch = tx.classes_epoch = tx.literals_epoch = 2
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 3      # a write: counted again
+
+
+async def test_a_count_over_the_bound_that_saw_a_later_write_is_never_kept() -> None:
+    tx = _Tx(CLASSES, epoch=1, classes_epoch=2)
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None
+    assert kg_read.CLASSES_KEPT.by_key == {}
+    assert await kg_read.connector_classes(tx, "o1", 7, 3) is None and tx.reads == 2
 
 
 async def test_a_large_class_document_is_parsed_off_the_event_loop_with_the_callers_context(monkeypatch) -> None:

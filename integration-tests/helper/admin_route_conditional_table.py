@@ -100,7 +100,7 @@ WORLD_GROUPS: dict[str, tuple[str, ...]] = {
     # the organisation's All team, which it joins on the way in.
     "service_accounts": ("service_account", "service_account_email", "all_team"),
     # A team the creator made and owns; the other member has no role on it.
-    "teams": ("creator_team",),
+    "teams": ("creator_team", "creator_team_name"),
     # A team connector of the admin's, limited to its creator (the admin) by the
     # backend's own `set_access_limit`, since no route sets a limit; and an agent
     # shared with the whole org that searches it.
@@ -122,6 +122,8 @@ FRESH_KEYS = frozenset({
     # The admin's own /command, one the admin shared with the org, and a publication of the
     # creator's knowledge base, for a case that changes or revokes it.
     "fresh_admin_command", "fresh_org_command", "fresh_publication",
+    # An org /command the admin changed once after sharing it, so it has a past version.
+    "fresh_edited_org_command",
 })
 DERIVED_KEYS = frozenset({"target", "target_name", "target_state"})
 
@@ -155,6 +157,8 @@ class ConditionalRoute:
     cases: tuple[Case, ...]
     params: dict[str, str] = field(default_factory=dict)
     body: Any = None
+    # A multipart upload, as `requests` takes it ({field: (filename, bytes, content type)}).
+    files: dict[str, tuple[str, bytes, str]] | None = None
     service: str = GATEWAY
     # Filled in when the handler asks who is calling but answers everyone the
     # same way. Such a route needs a member case and an admin case that match.
@@ -196,6 +200,8 @@ def fill(value: Any, lookup: Callable[[str], str]) -> Any:
 # answers the same way for a connector that is not there and one that is not yours.
 NOT_YOURS = "This connector was removed, or you no longer have access"
 _CONNECTORS = "/api/v1/connectors"
+_NO_GRAPH_NODE = "No readable node matches the request."
+_NO_GRAPH_PATHS = "Paths are not available for the knowledge graph."
 _ROUTER = "connectors/api/router.py"
 
 
@@ -961,6 +967,31 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
              None, {"path": "it-cond-absent.md"}),
         )
     ),
+    ConditionalRoute(
+        "api/routes/skills.py::upload_resource", "PUT", f"{_SKILLS}/{{target}}/resource/file",
+        cases=(
+            Case("fresh_org_command", MEMBER, False, 403, _SHARED_ORG_COMMAND),
+            Case("fresh_org_command", ADMIN, True, 200, '"status":"success"', absent=(_SHARED_ORG_COMMAND,)),
+        ),
+        params={"path": "notes.md"},
+        files={"file": ("notes.md", b"Made by the conditional-admin tests.", "text/plain")},
+    ),
+    # A skill's past versions are read by those who work on it. A member who only uses the org
+    # command gets its current version alone; its first version answers as one that is not there.
+    ConditionalRoute(
+        "api/routes/skills.py::list_versions", "GET", f"{_SKILLS}/{{target}}/versions",
+        cases=(
+            Case("fresh_edited_org_command", MEMBER, False, 200, '"current":true', absent=('"version":"1.0.0"',)),
+            Case("fresh_edited_org_command", ADMIN, True, 200, '"version":"1.0.0"'),
+        ),
+    ),
+    ConditionalRoute(
+        "api/routes/skills.py::get_version", "GET", f"{_SKILLS}/{{target}}/versions/1.0.0",
+        cases=(
+            Case("fresh_edited_org_command", MEMBER, False, 404, "Skill version not found."),
+            Case("fresh_edited_org_command", ADMIN, True, 200, '"version":"1.0.0"'),
+        ),
+    ),
     # Only an org admin shares a /command with the whole org. The creator's own command is
     # refused; the admin's is shared.
     ConditionalRoute(
@@ -1070,6 +1101,58 @@ CONDITIONAL_ROUTES: tuple[ConditionalRoute, ...] = (
             Case("fresh_publication", ADMIN, True, 200, "{target}"),
         ),
         forwards_to=f"{_KNOWLEDGE_PUBLICATIONS}/{{target}}", needs_harness=True,
+    ),
+    # The knowledge graph's team nodes: a member opens only their own teams, an admin any.
+    ConditionalRoute(
+        "api/routes/graph_view.py::expand", "POST", "/api/v1/graph/expand",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::revalidate", "POST", "/api/v1/graph/revalidate",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"visible"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeIds": ["team:{target}"]},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::access_path", "POST", "/api/v1/graph/access-path",
+        cases=(
+            Case("creator_team", MEMBER, False, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "nodeId": "team:{target}"},
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::search", "POST", "/api/v1/graph/search",
+        cases=(
+            Case("creator_team", MEMBER, False, 200, '"nodes"', absent=("team:{target}",)),
+            Case("creator_team", ADMIN, True, 200, "team:{target}"),
+        ),
+        body={"source": "knowledge", "query": "{target_name}"},
+    ),
+    # A team's id is no record's, and the knowledge graph has no paths.
+    ConditionalRoute(
+        "api/routes/graph_view.py::resolve", "POST", "/api/v1/graph/resolve",
+        cases=(
+            Case("creator_team", MEMBER, True, 404, _NO_GRAPH_NODE),
+            Case("creator_team", ADMIN, True, 404, _NO_GRAPH_NODE),
+        ),
+        body={"source": "knowledge", "recordId": "{target}"},
+        same_for_everyone="no role reaches a record it holds no permission on",
+    ),
+    ConditionalRoute(
+        "api/routes/graph_view.py::path", "POST", "/api/v1/graph/path",
+        cases=(
+            Case("creator_team", MEMBER, True, 400, _NO_GRAPH_PATHS),
+            Case("creator_team", ADMIN, True, 400, _NO_GRAPH_PATHS),
+        ),
+        body={"source": "knowledge", "fromId": "team:{target}", "toId": "team:{target}"},
+        same_for_everyone="refused for every caller",
     ),
 )
 
