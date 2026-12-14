@@ -423,8 +423,8 @@ def test_a_quarter_outweighs_one_title_word_but_not_two(
 
 
 @pytest.mark.parametrize(("request_text", "titles"), [
-    # The first record's title has no word of its own (its words all sit in the other's), so it is never named, and a
-    # join to it cannot be seen word by word: a request that joins anything does not move the read off the ranking.
+    # The first record's title has no word of its own (its words all sit in the other's), so it is never named; the
+    # join is still seen on the titles' whole words, and the read does not move off the ranking.
     ("Summarize Third Quarter Results and Q3 Results Board Pack.",
      {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}),
     ("Summarize Q3 Results and Third Quarter Results Board Pack.",
@@ -440,9 +440,24 @@ def test_two_documents_asked_for_together_never_move_the_read_off_the_first(
     assert _whole_read_target(request_text, _order("9A1B"), titles) is None
 
 
-def test_one_document_named_alone_moves_the_read_off_the_first() -> None:
+@pytest.mark.parametrize("request_text", [
+    "Summarize Q3 Results Board Pack.",
+    # A joiner that does not stand between two titles does not make two documents.
+    "Please also summarize the Q3 Results Board Pack.",
+    "Summarize the Q3 Results Board Pack, please.",
+    "Summarize the Q3 Results Board Pack and note the dates.",
+])
+def test_one_document_named_alone_moves_the_read_off_the_first(request_text: str) -> None:
     titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
-    assert _whole_read_target("Summarize Q3 Results Board Pack.", _order("9A1B"), titles) == "b"
+    assert _whole_read_target(request_text, _order("9A1B"), titles) == "b"
+
+
+def test_a_joiner_word_inside_a_request_about_one_document_moves_nothing() -> None:
+    live = {"a": QUARTER_PRESS, "b": SOC_REPORT}
+    assert _whole_read_target("Summarize the SOC 3 report as well", ["a"] + ["b"] * 11 + ["a"] * 4, live) == "b"
+    assert _whole_read_target("Please also summarize Asana Q3 report", ["b", "a"] + ["b"] * 7, live) == "a"
+    titles = {"a": "Harbourline Services Overview", "b": "Well-being Policy"}
+    assert _whole_read_target("Summarize the well-being policy", _order("9A1B"), titles) == "b"
 
 
 @pytest.mark.parametrize("request_text", ["Summarize Q3", "Summarize the third quarter", "Summarize the 3rd quarter"])

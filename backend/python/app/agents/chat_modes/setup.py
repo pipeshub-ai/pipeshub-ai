@@ -870,11 +870,6 @@ def _request_pieces(request: str) -> list[str]:
     return regex.findall(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+|[,&+/;]", request.casefold())
 
 
-def _has_joiner(request: str) -> bool:
-    """Whether the request joins anything as two things asked for ("and", "or", a comma, ...)."""
-    return any(p in _JOINERS or _JOINER_MARK_RE.fullmatch(p) for p in _request_pieces(request))
-
-
 def _joined(request: str, first: set[str], second: set[str]) -> bool:
     """Whether the request joins a word of ``first`` and a word of ``second`` as two things ("the plan and the
     report"), not one inside the other's phrase ("the leave section of the employee handbook")."""
@@ -933,10 +928,13 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
             # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
             return None
-        if target != top and _has_joiner(request):
-            # Off the ranking only for a request about one thing: a title whose words all sit in another's ("Employee
-            # Handbook" in "Employee Handbook 2024 Benefits Addendum") is never named, so a join to it cannot be seen.
-            return None
+        if target != top:
+            # Off the ranking only for a request about one record. A title whose words all sit in another's
+            # ("Employee Handbook" in "Employee Handbook 2024 Benefits Addendum") is never named, so the join is
+            # judged on every retrieved title's whole words, shared ones included.
+            whole = {record: _title_tokens(title) for record, title in (titles or {}).items()}
+            if any(_joined(request, whole[target], words) for other, words in whole.items() if other != target):
+                return None
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.
             return None
