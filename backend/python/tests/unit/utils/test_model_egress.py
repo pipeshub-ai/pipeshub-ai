@@ -45,6 +45,7 @@ from app.utils.model_egress import (
     guarded_async_client,
 )
 from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
+from tests.support.log_capture import assert_not_logged_mock
 
 METADATA = "169.254.169.254"
 PUBLIC = "93.184.216.34"
@@ -308,6 +309,24 @@ def test_bedrock_endpoint_client_is_guarded_and_proxies_keep_their_own_pools() -
 def test_a_client_without_botocores_session_is_refused_not_left_unguarded() -> None:
     with pytest.raises(TypeError, match="unexpected HTTP session"):
         guard_botocore_client(MagicMock(), BEDROCK_ENDPOINT)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://user:pw-in-url@models.example/v1?api_key=k-in-url",
+        "user:pw-in-url@models.example:8000",
+        "https://models.example/v1/k-in-url/chat",
+    ],
+)
+def test_an_unguardable_client_logs_the_endpoint_without_its_credentials(monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
+    from app.utils import model_egress
+
+    log = MagicMock()
+    monkeypatch.setattr(model_egress, "logger", log)
+    guard_httpx_client(object(), endpoint)  # type: ignore[arg-type]
+    assert "models.example" in repr(log.error.call_args)
+    assert_not_logged_mock(log, "pw-in-url", "k-in-url")
 
 
 async def test_name_is_looked_up_once_per_connection(dns: dict, connects: list) -> None:
