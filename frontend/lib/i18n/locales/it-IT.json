@@ -434,8 +434,7 @@
     "inboxUnread": "Posta in arrivo, {{count}} non letti",
     "inboxTooltip": "Posta in arrivo: cosa è successo e cosa richiede la tua attenzione",
     "home": "Home",
-    "needsYou": "Richiede te",
-    "jobs": "Job",
+    "tasks": "Attività",
     "jobsWorkingAria_one": "{{count}} job in corso",
     "jobsWorkingAria_other": "{{count}} job in corso",
     "jobsWorkingAria_many": "{{count}} job in corso"
