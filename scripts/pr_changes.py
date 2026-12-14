@@ -134,6 +134,18 @@ CHECKS: dict[str, tuple[str, ...]] = {
         ".github/workflows/unit-test.yml",
     ),
     # main.yml
+    # The load-test harness's own tests (loadtest-tests job). scripts/assert_no_skips.py is the guard it runs under.
+    "loadtest": (
+        "loadtest/**",
+        "scripts/assert_no_skips.py",
+        "backend/python/requirements/install.sh",
+        "backend/python/requirements/tools.in",
+        # What `install.sh tools` installs, and the supervisor whose spawn lines the process classifier is tested against.
+        "backend/python/requirements/tools.lock",
+        "backend/python/requirements/build.lock",
+        "deployment/process_monitor.sh",
+        ".github/workflows/main.yml",
+    ),
     "frontend": ("frontend/**", ".github/workflows/main.yml"),
     "node_build": ("backend/nodejs/**", ".github/workflows/main.yml"),
     # codeql.yml, one per language it analyses
