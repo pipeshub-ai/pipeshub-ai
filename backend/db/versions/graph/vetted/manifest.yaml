@@ -687,7 +687,9 @@ functions:
         ORDER BY x.doc->'updatedAtMs' LIMIT p_limit;      -- the status in the order: without it the planner sorts every state of the status
 
   # The stage states, with their update time as text (the caller casts it: a cast here could raise on a document's data), of the given virtual records and revisions that no
-  # record holds as its content revision (indexes nodes_stage_revision, nodes_record_virtual_rev); up to 100,000.
+  # record holds as its content revision (indexes nodes_stage_revision, nodes_record_virtual_rev); up to 100,000. graph_0036: the stage states are read first, so the
+  # planner counts them exactly (it overestimates the index read many times over), and each record test is a probe of nodes_record_virtual_rev per stage state: as a
+  # NOT EXISTS it was planned as an anti join that sorted every record of the org, wide documents and all, to disk.
   - name: graph.stage_states_unheld
     class: read
     scope: org
@@ -699,12 +701,21 @@ functions:
     content_ok: true
     custom_plan: true
     body: |
-      RETURN QUERY SELECT s.doc->>'virtualRecordId', s.doc->>'rev', s.doc->>'updatedAtMs' FROM graph.nodes s
-        WHERE s.org_id = v_org AND s.coll = 'stageStates' AND s.doc->>'virtualRecordId' = ANY(p_virtual_record_ids) AND s.doc->>'rev' IS NOT NULL
-          AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = s.doc->>'virtualRecordId' AND r.doc->>'contentRev' = s.doc->>'rev')
-          AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = s.doc->>'virtualRecordId'
-            AND r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true')
-        LIMIT 100000;
+      DECLARE v_vrids text[]; v_revs text[]; v_at text[];
+      BEGIN
+        -- one index read per virtual record: as one = ANY read the planner takes most of the org's stage states to match and may scan them all. The
+        -- grouping on the key (one row per state) keeps the read from being merged into a join without capping it: the bound applies after the record tests,
+        -- so an answer of 100,000 still tells the caller it may be partial.
+        SELECT array_agg(x.v), array_agg(x.rev), array_agg(x.at) INTO v_vrids, v_revs, v_at FROM (SELECT DISTINCT e FROM unnest(p_virtual_record_ids) e) i
+          CROSS JOIN LATERAL (SELECT s.doc->>'virtualRecordId' AS v, s.doc->>'rev' AS rev, s.doc->>'updatedAtMs' AS at FROM graph.nodes s
+            WHERE s.org_id = v_org AND s.coll = 'stageStates' AND s.doc->>'virtualRecordId' = i.e AND s.doc->>'rev' IS NOT NULL GROUP BY s.org_id, s.coll, s.id) x;
+        -- a scalar subquery is never turned into a join: each test stays one probe per stage state
+        RETURN QUERY SELECT u.v, u.rev, u.at FROM unnest(v_vrids, v_revs, v_at) AS u(v, rev, at)
+          WHERE (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = u.v AND r.doc->>'contentRev' = u.rev LIMIT 1) IS NULL
+            AND (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = u.v
+              AND r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true' LIMIT 1) IS NULL
+          LIMIT 100000;
+      END;
 
   # One page of a connector's live records at FILE_TYPE_NOT_SUPPORTED after an id (byte order, as records_page_by_connector), for the file-type re-queue
   # (partial index nodes_record_unsupported).
@@ -725,6 +736,137 @@ functions:
         WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = 'FILE_TYPE_NOT_SUPPORTED' AND n.doc->>'connectorId' = p_connector_id
           AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic) AND coalesce(n.doc->>'isDeleted', '') <> 'true'
         ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector: under row-level security the planner would sort the whole connector
+
+# ---- the property projection sweep (graph_0038) -------------------------------------------------------------------------------------------
+# The sweep reads, per connector, the live records whose projected property values are out of date for (set hash, generation): a record with a usable
+# stamp (its source's modified time, else the platform write time; a number above 0) that was projected for another set (propsSet), an older generation
+# (propsGen) or an older stamp (propsSrc); a control that is not a number counts as missing. The test is on jsonb values, with no cast (check 67), and
+# is the reference the sweep tests state (tests/unit/modules/indexing/sweep_world.py: stale).
+
+  # The stale records of a connector whose platform write time (updatedAtTimestamp) is after the cursor (p_since, p_after_id), in (time, id) order, up to p_limit
+  # (index nodes_record_change); the time in the order, so that a page is read from the index past its cursor.
+  - name: graph.records_updated_since
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_since, type: numeric}
+      - {name: p_props_hash, type: text, length: [1, 200]}
+      - {name: p_props_gen, type: bigint, range: [0, 2147483647]}
+      - {name: p_after_id, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "500", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(n.doc->'sourceLastModifiedTimestamp') IS NULL OR jsonb_typeof(n.doc->'sourceLastModifiedTimestamp') = 'null'
+            THEN n.doc->'updatedAtTimestamp' ELSE n.doc->'sourceLastModifiedTimestamp' END AS s) st
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id
+          AND jsonb_typeof(n.doc->'updatedAtTimestamp') = 'number'
+          AND (n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic) > (to_jsonb(p_since), p_after_id COLLATE ucs_basic)
+          AND n.doc->'isDeleted' IS DISTINCT FROM to_jsonb(true)
+          AND jsonb_typeof(st.s) = 'number' AND st.s > to_jsonb(0)
+          AND (n.doc->'propsSet' IS DISTINCT FROM to_jsonb(p_props_hash)
+               OR jsonb_typeof(n.doc->'propsGen') IS DISTINCT FROM 'number' OR n.doc->'propsGen' < to_jsonb(p_props_gen)
+               OR jsonb_typeof(n.doc->'propsSrc') IS DISTINCT FROM 'number' OR n.doc->'propsSrc' < st.s)
+        ORDER BY n.doc->>'connectorId', n.doc->'updatedAtTimestamp', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector and time in the order: under row-level security the planner would sort the whole connector
+
+  # The stale records of a connector, in byte order of the id after p_after, up to p_limit (index nodes_record_connector_c, as records_page_by_connector).
+  - name: graph.records_needing_projection
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_props_hash, type: text, length: [1, 200]}
+      - {name: p_props_gen, type: bigint, range: [0, 2147483647]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "500", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(n.doc->'sourceLastModifiedTimestamp') IS NULL OR jsonb_typeof(n.doc->'sourceLastModifiedTimestamp') = 'null'
+            THEN n.doc->'updatedAtTimestamp' ELSE n.doc->'sourceLastModifiedTimestamp' END AS s) st
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'connectorId' = p_connector_id
+          AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+          AND n.doc->'isDeleted' IS DISTINCT FROM to_jsonb(true)
+          AND jsonb_typeof(st.s) = 'number' AND st.s > to_jsonb(0)
+          AND (n.doc->'propsSet' IS DISTINCT FROM to_jsonb(p_props_hash)
+               OR jsonb_typeof(n.doc->'propsGen') IS DISTINCT FROM 'number' OR n.doc->'propsGen' < to_jsonb(p_props_gen)
+               OR jsonb_typeof(n.doc->'propsSrc') IS DISTINCT FROM 'number' OR n.doc->'propsSrc' < st.s)
+        ORDER BY n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- the connector in the order, as records_page_by_connector
+
+  # One page of a connector's records at QUEUED or NOT_STARTED after an id (byte order, as records_page_by_connector), for the recovery pass's stranded-record sweep
+  # (partial index nodes_record_waiting, which holds only the waiting records: its size follows the backlog, not the store).
+  - name: graph.records_waiting_page
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_connector_id, type: text, length: [1, 200]}
+      - {name: p_status, type: text, length: [1, 20]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_status NOT IN ('QUEUED', 'NOT_STARTED') THEN RAISE EXCEPTION 'records_waiting_page: p_status must be QUEUED or NOT_STARTED' USING ERRCODE = '22023'; END IF;
+      RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+        WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
+          AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+        ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.id COLLATE ucs_basic LIMIT p_limit;      -- status and connector in the order, as records_unsupported_page: under row-level security the planner would sort every waiting record of the org
+
+  # The stranded-record sweep's seeks of the three kinds of waiting record, each of a partial index of graph_0035: p_kind 'due' (a connector's records with a numeric queue time at or
+  # before p_bound, in (queue time, id) order after (p_after_clock, p_after)), 'deferral' (the records whose rate-limit wait is pending and ends at or before p_bound, by when it
+  # ends), 'upload' (a connector's uploads the sweep may re-send, by id after p_after). The cursor is the last row's clock and id; the first page passes p_after_clock 0.
+  - name: graph.records_waiting_split
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_kind, type: text, length: [1, 20]}
+      - {name: p_connector_id, type: text, length: [0, 200]}
+      - {name: p_status, type: text, length: [1, 20]}
+      - {name: p_bound, type: numeric, default: "0", range: [0, 9999999999999999]}
+      - {name: p_after_clock, type: numeric, default: "0", range: [0, 9999999999999999]}
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "1000", range: [1, 1000]}
+    returns: "TABLE (node_id text, doc jsonb)"
+    reads: [graph.nodes]
+    content_ok: true
+    custom_plan: true
+    body: |
+      IF p_status NOT IN ('QUEUED', 'NOT_STARTED') THEN RAISE EXCEPTION 'records_waiting_split: p_status must be QUEUED or NOT_STARTED' USING ERRCODE = '22023'; END IF;
+      IF p_kind = 'due' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id
+            AND jsonb_typeof(n.doc->'queuedAtTimestamp') = 'number' AND n.doc->'queuedAtTimestamp' <= to_jsonb(p_bound)
+            AND n.doc->'queuedAtTimestamp' >= to_jsonb(p_after_clock)       -- a lower bound at the cursor's clock: the index starts there, so a page costs a page at any depth
+            AND (n.doc->'queuedAtTimestamp' > to_jsonb(p_after_clock) OR (n.doc->'queuedAtTimestamp' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
+          ORDER BY n.doc->>'indexingStatus', n.doc->>'connectorId', n.doc->'queuedAtTimestamp', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSIF p_kind = 'deferral' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'deferralPending' = 'true'
+            AND jsonb_typeof(n.doc->'retryNotBefore') = 'number' AND n.doc->'retryNotBefore' <= to_jsonb(p_bound)
+            AND n.doc->'retryNotBefore' >= to_jsonb(p_after_clock)
+            AND (n.doc->'retryNotBefore' > to_jsonb(p_after_clock) OR (n.doc->'retryNotBefore' = to_jsonb(p_after_clock) AND n.id COLLATE ucs_basic > p_after COLLATE ucs_basic))
+          ORDER BY n.doc->>'indexingStatus', n.doc->'retryNotBefore', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSIF p_kind = 'upload' THEN
+        RETURN QUERY SELECT n.id, n.doc FROM graph.nodes n
+          WHERE n.org_id = v_org AND n.coll = 'records' AND n.doc->>'indexingStatus' = p_status AND n.doc->>'connectorId' = p_connector_id AND n.doc->>'strandRepublish' = 'true'
+            AND (p_after = '' OR n.id COLLATE ucs_basic > p_after COLLATE ucs_basic)
+          ORDER BY n.doc->>'connectorId', n.doc->>'indexingStatus', n.id COLLATE ucs_basic LIMIT p_limit;
+      ELSE
+        RAISE EXCEPTION 'records_waiting_split: p_kind must be due, deferral or upload' USING ERRCODE = '22023';
+      END IF;
 
   # How many of one record group's live-or-trashed records are at one of some statuses (or any), for the count of work a sync still owes (partial index
   # nodes_record_group_status). p_stamp, when given, must also be the orgId the record document carries, as the filter of count_nodes_by_filters says.

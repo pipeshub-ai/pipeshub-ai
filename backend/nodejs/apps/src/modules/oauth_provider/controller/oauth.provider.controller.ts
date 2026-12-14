@@ -663,11 +663,16 @@ export class OAuthProviderController {
         throw new InvalidClientError('client_id is required');
       }
 
-      // RFC 7662: Verify client credentials
-      await this.oauthAppService.verifyClientCredentials(
-        client_id,
-        client_secret as string,
-      );
+      // RFC 7662: authenticate the client. A public client (the first-party
+      // agent app) has no secret and is identified by client_id alone, as in
+      // revoke; introspectToken still answers only for its own tokens.
+      const app = await this.oauthAppService.getAppByClientId(client_id);
+      if (app.isConfidential) {
+        await this.oauthAppService.verifyClientCredentials(
+          client_id,
+          client_secret as string,
+        );
+      }
 
       // RFC 7662: Introspect token with ownership verification
       // The introspectToken method now validates the token was issued to this client

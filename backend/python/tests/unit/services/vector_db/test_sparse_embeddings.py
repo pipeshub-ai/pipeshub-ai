@@ -84,6 +84,30 @@ async def test_embed_documents_batches_in_one_call():
 
 
 @pytest.mark.asyncio
+async def test_embed_documents_runs_on_the_executor_it_is_given() -> None:
+    """A caller with many batches in flight (indexing) bounds their threads; the others (entity index) keep the
+    loop's default executor."""
+    import concurrent.futures
+    import threading
+
+    seen: list[str] = []
+    fake_model = MagicMock()
+    fake_model.embed.side_effect = lambda texts: seen.append(threading.current_thread().name) or iter(
+        [_make_raw_sparse() for _ in texts]
+    )
+    embedder = SparseEmbedder()
+    embedder._model = fake_model
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="given") as given:
+        given_result = await embedder.embed_documents(["a", "b"], executor=given)
+    default_result = await embedder.embed_documents(["a"])
+
+    assert len(given_result) == 2 and len(default_result) == 1
+    assert seen[0].startswith("given")
+    assert not seen[1].startswith("given")
+
+
+@pytest.mark.asyncio
 async def test_lazy_init_thread_safe():
     """Concurrent embed_query calls must initialise the model exactly once."""
     build_call_count = 0

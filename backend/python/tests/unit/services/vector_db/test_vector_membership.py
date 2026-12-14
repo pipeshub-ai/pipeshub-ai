@@ -17,10 +17,12 @@ from app.services.vector_db.membership import (
     remaining_record_keys,
     reset_membership_context,
     resolve_vector_membership,
-    rewrite_or_delete_virtual_record,
     set_membership_context,
     sync_vector_membership,
     vector_point_payload,
+)
+from app.services.vector_db.membership import (
+    rewrite_or_delete_virtual_record as _membership_rewrite,
 )
 from app.services.vector_db.models import ScrollResult
 from tests.support.vector_db import (
@@ -29,6 +31,15 @@ from tests.support.vector_db import (
 
 if TYPE_CHECKING:
     from app.modules.transformers.vectorstore import VectorStore
+
+async def rewrite_or_delete_virtual_record(vector_db, locator, graph, vrid, logger, release_mapping=None):  # noqa: ANN201
+    """The release runs the way the pipeline wires it: the mapping row is dropped after the points."""
+
+    async def drop_row(ids):  # noqa: ANN202
+        await graph.delete_nodes(keys=ids, collection="virtualRecordToDocIdMapping")
+
+    return await _membership_rewrite(vector_db, locator, graph, vrid, logger, release_mapping or drop_row)
+
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -323,6 +334,9 @@ class TestBulkDeleteMembership:
             collection_registry=_make_collection_registry(),
             vector_db_service=AsyncMock(),
         )
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=[]
         )
@@ -352,6 +366,9 @@ class TestBulkDeleteMembership:
             collection_registry=_make_collection_registry(),
             vector_db_service=AsyncMock(),
         )
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         pipeline.graph_provider.get_records_by_virtual_record_id = AsyncMock(
             return_value=["rec-2"]
         )
@@ -740,20 +757,23 @@ class TestSyncAndRewriteMembership:
         gp.delete_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_mapping_delete_failure_still_deletes_points(self):
+    async def test_the_points_go_before_the_release_of_the_mapping(self):
         gp = _graph(keys=[])
-        gp.delete_nodes = AsyncMock(side_effect=RuntimeError("arango down"))
+        release = AsyncMock(return_value=[])
         vdb = AsyncMock()
         vdb.filter_collection = AsyncMock(return_value=MagicMock())
         vdb.other_orgs_hold_virtual_record = AsyncMock(return_value=False)
+        order: list[str] = []
+        vdb.delete_points = AsyncMock(side_effect=lambda **_k: order.append("points"))
+        release.side_effect = lambda ids: order.append("release") or []
 
         result = await rewrite_or_delete_virtual_record(
-            vdb, _loc(), gp, "vr-1", MagicMock()
+            vdb, _loc(), gp, "vr-1", MagicMock(), release_mapping=release
         )
 
         assert result == "deleted"
-        vdb.delete_points.assert_awaited_once()
-        gp.delete_nodes.assert_awaited_once()          # the mapping delete was tried, and its failure did not undo the points delete
+        assert order == ["points", "release"]
+        release.assert_awaited_once_with(["vr-1"])
 
 
 class TestVectorStoreBindMembership:
@@ -1177,7 +1197,7 @@ class TestDeleteConfirmation:
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            result = await m.rewrite_or_delete_virtual_record(
+            result = await rewrite_or_delete_virtual_record(
                 vdb, _loc(), gp, "vr-lag", MagicMock()
             )
         finally:
@@ -1199,7 +1219,7 @@ class TestDeleteConfirmation:
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            result = await m.rewrite_or_delete_virtual_record(
+            result = await rewrite_or_delete_virtual_record(
                 vdb, _loc(), gp, "vr-gone", None
             )
         finally:
@@ -1227,7 +1247,7 @@ class TestDeleteConfirmation:
         original = m.EMPTY_CONFIRM_DELAY_SECONDS
         m.EMPTY_CONFIRM_DELAY_SECONDS = 0
         try:
-            await m.rewrite_or_delete_virtual_record(vdb, _loc(), gp, "vr-x", None)
+            await rewrite_or_delete_virtual_record(vdb, _loc(), gp, "vr-x", None)
         finally:
             m.EMPTY_CONFIRM_DELAY_SECONDS = original
 
@@ -1484,6 +1504,10 @@ class TestDeleteDuringIndexLeavesNoOrphans:
             # record_id is required: the delete branch is entered only after
             # positively confirming *that* record is gone, never inferred from
             # an empty VRID lookup.
+            async def release(_org, vrid) -> None:
+                await m.rewrite_or_delete_virtual_record(vdb, vs.collection_locator, gp, vrid, MagicMock(), AsyncMock(return_value=[]))
+
+            vs.release_abandoned_virtual_record = release
             await vs._resync_membership_after_write("vr-gone", "rec-gone")
         finally:
             m.EMPTY_CONFIRM_DELAY_SECONDS = original

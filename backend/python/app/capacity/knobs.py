@@ -91,6 +91,8 @@ KNOBS: tuple[Knob, ...] = (
     _k("PARSE_POOL_WORKERS", int, None, "cpu", "Worker processes for large text, code and CSV parses."),
     _k("QUERY_UVICORN_WORKERS", int, None, "cpu", "Query service worker processes."),
     _k("INDEXING_UVICORN_WORKERS", int, 1, "cpu", "Indexing worker processes (cells).", frozenset({COMPOSE}), "1"),
+    # Read by app.capacity.kh_read only (blank: by the container's size).
+    Knob("KH_READ_WORKERS", int, None, "cpu", "Knowledge Hub read worker processes.", frozenset()),
     _k("EMBEDDING_SERVER_MAX_CONCURRENCY", int, None, "cpu", "Embedding server encode slots."),
     _k("EMBEDDING_SERVER_QUERY_RESERVED_SLOTS", int, None, "cpu", "Encode slots kept for search queries."),
     _k("EMBEDDING_BATCH_CONCURRENCY", int, None, "downstream", "Embedding requests in flight per batch."),

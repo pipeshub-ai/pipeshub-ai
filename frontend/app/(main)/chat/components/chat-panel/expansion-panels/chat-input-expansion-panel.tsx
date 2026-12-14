@@ -69,7 +69,8 @@ export function ChatInputExpansionPanel({
       style={{
         height,
         minHeight,
-        maxHeight,
+        // A host page may cap it to the room it has (the embed's frame sets the variable).
+        maxHeight: maxHeight ?? 'var(--chat-input-panel-max-height, none)',
         overflow: 'hidden',
       }}
     >

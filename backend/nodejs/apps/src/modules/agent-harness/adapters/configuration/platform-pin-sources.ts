@@ -14,7 +14,10 @@ import {
   type LabsRegistry,
   type RolloutStages,
 } from '../../domain/labs-stages';
+import { aiModeSection, type AiModeSection } from '../../domain/ai-mode-pin';
+import { deploymentFloor } from '../../../ai_mode/release-switch';
 import type {
+  AiModePinSource,
   ConfiguredLlmSource,
   LabsStagesSource,
 } from '../../ports/pin-sources';
@@ -48,6 +51,23 @@ export class PlatformLabsStages implements LabsStagesSource {
     return labsStages(
       await readStoredPlatformSettings(this.settings.of(orgId)),
       PLATFORM_LABS_REGISTRY,
+    );
+  }
+}
+
+/** The org's stored AI mode, with the deployment's Private floor, as the `aiMode` section runs are pinned and narrowed by. */
+export class StoredAiModePolicy implements AiModePinSource {
+  constructor(
+    private readonly settings: OrgSettings,
+    private readonly floor: () => ReturnType<
+      typeof deploymentFloor
+    > = deploymentFloor,
+  ) {}
+
+  async read(orgId: string): Promise<AiModeSection | null> {
+    return aiModeSection(
+      await readStoredAiModelsConfig(this.settings.of(orgId)),
+      this.floor(),
     );
   }
 }

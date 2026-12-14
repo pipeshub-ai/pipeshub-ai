@@ -4119,7 +4119,7 @@ describe('UserAccountController', () => {
 
     it('should update email successfully when new email is not in use', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = {
@@ -4131,7 +4131,11 @@ describe('UserAccountController', () => {
 
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Email updated successfully')
-      expect((Users.findByIdAndUpdate as any).calledWith('u1', sinon.match({ email: 'new@example.com' }))).to.be.true
+      // only a live account is written
+      expect((Users.findOneAndUpdate as any).calledWith(
+        sinon.match({ _id: 'u1', isDeleted: { $ne: true } }),
+        sinon.match({ email: 'new@example.com' }),
+      )).to.be.true
       expect((controller as any).syncVerifiedEmailToGraph.calledOnce).to.be.true
       expect((controller as any).syncVerifiedEmailToGraph.firstCall.args).to.deep.equal([
         'u1',
@@ -4159,7 +4163,7 @@ describe('UserAccountController', () => {
 
     it('does not sync the graph when Mongo has no user for the token', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(null)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(null)
 
       const req: any = {
         tokenPayload: { userId: 'u1', newEmail: 'new@example.com', orgId: 'org1' },
@@ -4189,7 +4193,7 @@ describe('UserAccountController', () => {
 
     it('tells the graph about the new address once the change is verified', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = { tokenPayload: { userId: 'u1', newEmail: 'New@Example.com', orgId: 'org1' }, ip: '127.0.0.1' }
@@ -4204,7 +4208,7 @@ describe('UserAccountController', () => {
 
     it('fails when the event cannot be recorded, and opening the link again records it', async () => {
       const findOne = sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
       mockEventService.publishEvent.onFirstCall().rejects(new Error('outbox write failed'))
       mockEventService.publishEvent.onSecondCall().resolves()
@@ -4227,7 +4231,7 @@ describe('UserAccountController', () => {
 
     it('should log activity with PASSWORD_CHANGED type', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves(verifiedUser as any)
+      sinon.stub(Users, 'findOneAndUpdate').resolves(verifiedUser as any)
       const createStub = sinon.stub(UserActivities, 'create').resolves({} as any)
 
       const req: any = {
@@ -4330,7 +4334,7 @@ describe('UserAccountController', () => {
 
     it('verify returns the graph error to the caller and Mongo keeps the new email', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      const update = sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      const update = sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4349,7 +4353,7 @@ describe('UserAccountController', () => {
 
     it('does not publish the user event when the graph refuses the address', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4369,7 +4373,7 @@ describe('UserAccountController', () => {
     for (const response of [{ statusCode: 500, data: { detail: 'graph down' } }, undefined]) {
       it(`publishes the user event and still fails the request when the graph answers ${response ? response.statusCode : 'nothing'}`, async () => {
         sinon.stub(Users, 'findOne').resolves(null)
-        sinon.stub(Users, 'findByIdAndUpdate').resolves({
+        sinon.stub(Users, 'findOneAndUpdate').resolves({
           _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
         } as any)
         sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4387,7 +4391,7 @@ describe('UserAccountController', () => {
 
     it('fails with the event error, not the graph one, when both fail', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4403,7 +4407,7 @@ describe('UserAccountController', () => {
 
     it('still publishes the user event when the graph has no login node (404)', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4418,7 +4422,7 @@ describe('UserAccountController', () => {
 
     it('records the activity before the graph call so a refused sync still ends old sessions', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       const activity = sinon.stub(UserActivities, 'create').resolves({} as any)
@@ -4433,7 +4437,7 @@ describe('UserAccountController', () => {
 
     it('verify skips the graph call when the token has no orgId', async () => {
       sinon.stub(Users, 'findOne').resolves(null)
-      sinon.stub(Users, 'findByIdAndUpdate').resolves({
+      sinon.stub(Users, 'findOneAndUpdate').resolves({
         _id: 'u1', orgId: 'org1', fullName: 'Ada', email: 'new@email.com',
       } as any)
       sinon.stub(UserActivities, 'create').resolves({} as any)

@@ -1018,7 +1018,11 @@ export function createAGUIEventHandler(
           callbacks.onRunCost?.(value);
         } else if (name === 'interaction_waiting' && value && typeof value === 'object') {
           const waiting = value as Partial<SSEInteractionWaitingEvent>;
-          callbacks.onInteractionWaiting?.({ count: Number(waiting.count) || 0, paused: waiting.paused === true });
+          callbacks.onInteractionWaiting?.({
+            count: Number(waiting.count) || 0,
+            paused: waiting.paused === true,
+            ...(typeof waiting.childRunId === 'string' ? { childRunId: waiting.childRunId } : {}),
+          });
         } else if (name === 'unknown_effect' && value && typeof value === 'object') {
           // An action that may or may not have happened holds the run for a person (UX3).
           requested({

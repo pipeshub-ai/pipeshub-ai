@@ -122,6 +122,11 @@ class GLProject:
     commits: list[Commit] = field(default_factory=list)
     compare_overflow: bool = False
     report_renames: bool = True
+    # As /milestones?include_ancestors=true answers: the project's own and its groups'.
+    milestones: list[dict[str, Any]] = field(default_factory=list)
+    iterations: list[dict[str, Any]] = field(default_factory=list)
+    # 403 is what a GitLab without iterations (no Premium) answers.
+    iterations_status: int = 200
 
     @property
     def namespace_path(self) -> str:
@@ -542,6 +547,12 @@ class FakeGitLab:
             return self._offset_page(self._member_rows(self.project_members_all(project)), req, raw_path)
         if tail[0] in ("issues", "merge_requests"):
             return self._work_items(req, project, tail, raw_path)
+        if tail == ["milestones"]:
+            return self._offset_page(list(project.milestones), req, raw_path)
+        if tail == ["iterations"]:
+            if project.iterations_status != 200:
+                return _json({"message": "403 Forbidden"}, status=project.iterations_status)
+            return self._offset_page(list(project.iterations), req, raw_path)
         if tail[0] == "repository":
             return self._repository(req, project, tail[1:], raw_path)
         if tail[0] == "uploads" and len(tail) >= 3:

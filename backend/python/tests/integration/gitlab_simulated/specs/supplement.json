@@ -145,6 +145,181 @@
           }
         }
       }
+    },
+    "/api/v4/projects/{id}/milestones": {
+      "get": {
+        "x-source": "docs/milestones.md 'List all project milestones' (a group's milestones carry group_id: docs/group_milestones.md)",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "description": "The ID or URL-encoded path of the project",
+            "type": "string",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "type": "string",
+            "enum": [
+              "active",
+              "closed"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "include_ancestors",
+            "type": "boolean"
+          },
+          {
+            "in": "query",
+            "name": "include_parent_milestones",
+            "type": "boolean"
+          },
+          {
+            "in": "query",
+            "name": "title",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "search_title",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "updated_before",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "updated_after",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "containing_date",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "start_date",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "end_date",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "type": "string",
+            "enum": [
+              "due_date_asc",
+              "due_date_desc",
+              "start_date_asc",
+              "start_date_desc",
+              "name_asc",
+              "name_desc",
+              "created_asc",
+              "created_desc",
+              "updated_asc",
+              "updated_desc"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "type": "integer"
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "type": "integer"
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "$ref": "#/definitions/API_Entities_Milestone"
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{id}/iterations": {
+      "get": {
+        "x-source": "docs/iterations.md 'List all project iterations' (Premium; the iterations of the project's groups)",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "description": "The ID or URL-encoded path of the project",
+            "type": "string",
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "type": "string",
+            "enum": [
+              "opened",
+              "upcoming",
+              "current",
+              "closed",
+              "all"
+            ]
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "include_ancestors",
+            "type": "boolean"
+          },
+          {
+            "in": "query",
+            "name": "include_descendants",
+            "type": "boolean"
+          },
+          {
+            "in": "query",
+            "name": "updated_before",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "updated_after",
+            "type": "string"
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "type": "integer"
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "type": "integer"
+          }
+        ],
+        "responses": {
+          "200": {
+            "schema": {
+              "$ref": "#/definitions/API_Entities_Iteration"
+            }
+          }
+        }
+      }
     }
   },
   "extra_query_params": {
@@ -229,6 +404,12 @@
           "$ref": "#/definitions/API_Entities_UserBasic"
         },
         "x-source": "docs/merge_requests.md examples (arrays of users)"
+      }
+    },
+    "API_Entities_Milestone": {
+      "group_id": {
+        "type": "integer",
+        "x-source": "docs/group_milestones.md example (\"group_id\": 16)"
       }
     }
   }

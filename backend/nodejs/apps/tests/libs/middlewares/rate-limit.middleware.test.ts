@@ -685,6 +685,8 @@ describe('Rate Limit Middleware', () => {
       async get<T>(): Promise<T | null> { return null }
       async set(): Promise<void> {}
       async delete(key: string): Promise<void> { this.counts.delete(key) }
+      async take<T>(): Promise<T | null> { return null }
+      async setIfAbsent(): Promise<boolean> { return true }
       async increment(key: string, options?: { ttl?: number }): Promise<number> {
         if (this.fail) throw new Error('redis down')
         const next = (this.counts.get(key) ?? 0) + 1
@@ -706,7 +708,25 @@ describe('Rate Limit Middleware', () => {
     const build = (prefix: string, max: number) =>
       createKeyedRateLimiter(loggerStub as unknown as Logger, { prefix, maxRequestsPerMinute: max, message: 'Slow down', code: 'RATE_LIMITED', shared: true })
 
-    afterEach(() => useRateLimitCache(undefined))
+    // The store counts in fixed windows named by the wall clock, so a run that straddled a minute boundary counted its
+    // last request in a new window (the 11th sign-in answered 200). Every case here runs at the middle of a window.
+    let clock: sinon.SinonFakeTimers
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({ now: Date.UTC(2026, 0, 1, 0, 0, 30), toFake: ['Date'] })
+    })
+    afterEach(() => {
+      clock.restore()
+      useRateLimitCache(undefined)
+    })
+
+    it('a run that crosses into the next window counts its last request there: why the cases here pin the clock', async () => {
+      useRateLimitCache(new FakeCache())
+      const limiter = build('crossing', 2)
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+      clock.tick(31_000) // past the window's end
+      expect(await hit(limiter, 'u-1')).to.equal(200)
+    })
 
     it('21 PUTs split across two instances give exactly one 429', async () => {
       useRateLimitCache(new FakeCache())

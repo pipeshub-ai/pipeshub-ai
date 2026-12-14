@@ -226,7 +226,7 @@ CLASSIFICATION: dict[str, str] = {
     # ---- node replace (SET n = $node, full validation)
     "update_node_if_match": _R,
     # ---- targeted raw writes of one schema'd field
-    "compare_and_set_indexing_status": _T, "transition_unsupported": _T, "compare_and_set_record_fields": _T, "stamp_external_org_parents": _T,
+    "compare_and_set_indexing_status": _T, "transition_unsupported": _T, "mark_waiting_records": _T, "compare_and_set_record_fields": _T, "stamp_external_org_parents": _T,
     "update_indexing_status_for_record_ids": _T, "update_record_fields_for_ids": _T, "reset_indexing_status_for_connector": _T,
     "batch_update_connector_status": _T, "update_drive_sync_state": _T, "update_user_sync_state": _T,
     "update_queued_duplicates_status": _T, "claim_push_record": _T, "retag_push_record": _T,
@@ -234,7 +234,7 @@ CLASSIFICATION: dict[str, str] = {
     # ---- edges
     "batch_create_edges": _E, "create_edges_if_absent": _E, "batch_create_entity_relations": _E, "replace_record_entity_relations": _E,
     "batch_upsert_node_relations": _E, "batch_create_user_app_edges": _E, "update_edge": _E,
-    "upsert_authenticated_as": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
+    "upsert_authenticated_as": _E, "set_directory_link": _E, "ensure_app_membership": _E, "ensure_taxonomy_hierarchy_edge": _E,
     "ensure_team_app_edge": _E, "create_record_relation": _E, "create_record_group_relation": _E,
     "create_record_groups_relation": _E, "create_inherit_permissions_relation_record_group": _E,
     "create_kb_permissions": _E, "batch_upsert_record_permissions": _E, "replace_edges_to": _E,
@@ -243,7 +243,7 @@ CLASSIFICATION: dict[str, str] = {
     "copy_named_entity_mentions": _E, "add_user_to_all_team": _E, "ensure_all_team_with_users": _E,
     "move_taxonomy_edges": _E, "migrate_legacy_relation_edge": _E, "split_link_edges": _E,
     # ---- exempt
-    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl",
+    "execute_query": "passthrough", "ensure_schema": "ddl", "ensure_record_group_walk_index": "ddl", "ensure_pipeline_schema": "ddl", "ensure_record_change_index": "ddl",
     "is_trash_walk_index_ready": "ddl",
     # a property set and removed on existing edges: a lock, nothing kept
     "lock_external_app_memberships": _I,
@@ -665,6 +665,14 @@ async def test_transition_unsupported_accepts_the_statuses_it_moves_to(status: s
     assert len(_writes(p)) == 1
 
 
+async def test_mark_waiting_records_validates_the_queue_time_it_writes() -> None:
+    p = _provider()
+    await p.mark_waiting_records("org-1", [("r1", 1700000000000.0)])
+    assert len(_writes(p)) == 1
+    q = _provider()
+    await _rejected(q, q.mark_waiting_records("org-1", [("r1", "not a number")]))  # type: ignore[list-item]
+
+
 async def test_transition_unsupported_rejects_a_bogus_status() -> None:
     p = _provider()
     await _rejected(p, p.transition_unsupported(["r1"], BOGUS))
@@ -1006,7 +1014,7 @@ async def test_switch_values_other_than_off_keep_validation_on(monkeypatch: pyte
 COVERED = (
     set(NODE_DRIVERS) | set(EDGE_DRIVERS)
     | {
-        "set_record_properties", "compare_and_set_indexing_status", "transition_unsupported", "compare_and_set_record_fields",
+        "set_record_properties", "compare_and_set_indexing_status", "transition_unsupported", "mark_waiting_records", "compare_and_set_record_fields",
         "update_indexing_status_for_record_ids", "update_record_fields_for_ids", "reset_indexing_status_for_connector",
         "batch_update_connector_status", "update_drive_sync_state", "update_user_sync_state", "update_edge",
         "create_organization_if_absent", "clone_agent_template",
@@ -1051,7 +1059,7 @@ COVERAGE_GAPS: dict[str, str] = {
          "taxonomy / entity helpers, multi-statement"),
         (("update_queued_duplicates_status", "claim_push_record", "retag_push_record", "record_purge_failure",
           "increment_node_field", "take_back_kept_record_group"), "values are computed by the provider, not supplied"),
-        (("batch_create_user_app_edges", "upsert_authenticated_as", "ensure_app_membership",
+        (("batch_create_user_app_edges", "upsert_authenticated_as", "set_directory_link", "ensure_app_membership",
           "ensure_taxonomy_hierarchy_edge", "ensure_team_app_edge", "create_record_relation",
           "create_record_group_relation", "create_record_groups_relation",
           "create_inherit_permissions_relation_record_group", "create_kb_permissions",

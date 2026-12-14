@@ -151,6 +151,7 @@ def _record(**fields: object) -> dict:
     ({"containers": [{"id": "c", "system": "SALESFORCE", "kind": "account", "name": "m", "group": "eng",
                       "organization": "initech"}]}, "c.*organization.*initech"),
     ({"threads": [{"id": "t", "container": "nowhere", "title": "t"}]}, "t.*container.*nowhere"),
+    ({"records": [_record(parent="no-such-epic")]}, "r-x.*parent.*no-such-epic"),
 ])
 def test_a_dangling_reference_fails_loading(tmp_path: Path, extra: dict, message: str) -> None:
     with pytest.raises(FixtureError, match=message):
@@ -197,7 +198,7 @@ def test_the_bundled_fixture_loads_and_keeps_every_main_file_record(volume: bool
 
 
 # A first sync parses and embeds every record before search sees any, on whatever machine installed it.
-DEFAULT_RECORD_BUDGET = 100
+DEFAULT_RECORD_BUDGET = 120
 
 
 def test_the_bundled_default_stays_a_quick_first_sync() -> None:

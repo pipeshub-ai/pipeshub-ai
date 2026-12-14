@@ -49,6 +49,7 @@ from app.services.notification.notification_service import (
     NotificationService,
 )
 from app.telemetry.modules.activity_metrics import record_service_activity
+from app.utils import error_class
 from app.utils.logger import create_logger
 
 # Startup tries of ensure_schema, a second apart and then two, for a store that is briefly unavailable.
@@ -275,13 +276,11 @@ async def _kh_listing_background(
 async def _kh_plan_keeper(
     graph_provider: "IGraphDBProvider", config_service: ConfigurationService, logger: logging.Logger,
 ) -> None:
-    """Keep the knowledge hub's browse statements planned (see ``warm_browse_plans``), and the plans of the listing
-    statements in use young (``kh_refresh_plans``): once at start, then every KH_PLAN_KEEPER_SECONDS (0 turns it off)."""
+    """Keep what each org's listings keep between requests built (``kh_warm_classes``), the knowledge hub's browse statements
+    planned (see ``warm_browse_plans``), and the plans of the listing statements in use young (``kh_refresh_plans``): once at
+    start, then every KH_PLAN_KEEPER_SECONDS (0 turns it off)."""
     from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
         KnowledgeHubService,
-    )
-    from app.services.graph_db.interface.graph_db_provider import (
-        IGraphDBProvider as _Provider,
     )
 
     try:
@@ -289,13 +288,24 @@ async def _kh_plan_keeper(
     except ValueError:
         logger.warning("KH_PLAN_KEEPER_SECONDS is not a number; the knowledge hub plan keeper is off")
         return
-    # Nothing to keep for a backend that offers no sample (the interface's default).
-    if every <= 0 or type(graph_provider).get_knowledge_hub_warm_samples is _Provider.get_knowledge_hub_warm_samples:
+    # Nothing to keep for a backend that offers neither (the interface's defaults).
+    warm_classes = type(graph_provider).kh_warm_classes is not IGraphDBProvider.kh_warm_classes
+    warm_plans = type(graph_provider).get_knowledge_hub_warm_samples is not IGraphDBProvider.get_knowledge_hub_warm_samples
+    if every <= 0 or not (warm_classes or warm_plans):
         return
     service = KnowledgeHubService(logger=logger, graph_provider=graph_provider, config_service=config_service)
+
+    async def classes(_org_id: str) -> None:
+        await graph_provider.kh_warm_classes()
     while True:
+        if warm_classes:
+            try:
+                await for_each_org(graph_provider, "kh_plan_keeper", classes, logger)
+            except Exception as e:
+                error_class.log_failure(logger, "kh_plan_keeper.classes_failed", e, level=logging.WARNING, include_error_text=False)
         try:
-            await service.warm_browse_plans()
+            if warm_plans:
+                await service.warm_browse_plans()
         except Exception as e:
             logger.warning(f"Knowledge hub plan keeper failed: {e}")
         try:

@@ -9,6 +9,7 @@ Covers:
   data store, schema, run_all_team_migration, non-arangodb early return
 """
 
+import asyncio
 import os
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -670,3 +671,51 @@ class TestBackgroundGraphMigrations:
         assert callable(seen["publish_membership"])
         await seen["publish_membership"]([{"eventType": "x"}])
         container.kafka_service.return_value.publish_events.assert_awaited_once_with(Topic.RECORD_EVENTS.value, [{"eventType": "x"}])
+
+
+class TestKhPlanKeeper:
+    """The keeper builds, for each org, what the listings keep per connector between requests (``kh_warm_classes``), on a backend that keeps it, at start and on
+    each pass; a backend that offers neither that nor plan samples starts no keeper."""
+
+    @staticmethod
+    def _store(*, classes: bool) -> object:
+        from app.core.org_context import current_org_id
+        from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+        orgs: list[str] = []
+
+        async def warm(self: object) -> int:
+            orgs.append(current_org_id())
+            return 1
+
+        attrs = {"get_knowledge_hub_warm_samples": IGraphDBProvider.get_knowledge_hub_warm_samples, "kh_refresh_plans": AsyncMock(return_value=0),
+                 "get_all_orgs": AsyncMock(return_value=[{"_key": "a" * 24}, {"_key": "b" * 24}]),
+                 "kh_warm_classes": warm if classes else IGraphDBProvider.kh_warm_classes}
+        store = type("Store", (), attrs)()
+        store.orgs = orgs
+        return store
+
+    @pytest.mark.asyncio
+    async def test_each_pass_warms_every_org_s_listing_classes(self, monkeypatch) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=True)
+        passes = []
+
+        async def sleep(_s: float) -> None:
+            passes.append(list(store.orgs))
+            if len(passes) == 2:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr(module.asyncio, "sleep", sleep)
+        with pytest.raises(asyncio.CancelledError):
+            await module._kh_plan_keeper(store, MagicMock(), MagicMock())
+        assert passes == [["a" * 24, "b" * 24], ["a" * 24, "b" * 24] * 2]
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_keeps_nothing_starts_no_keeper(self) -> None:
+        import app.containers.connector as module
+
+        store = self._store(classes=False)
+        await asyncio.wait_for(module._kh_plan_keeper(store, MagicMock(), MagicMock()), timeout=5)
+        store.get_all_orgs.assert_not_called()

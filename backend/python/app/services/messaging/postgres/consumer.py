@@ -79,6 +79,7 @@ from app.services.messaging.message_log import bound_message
 from app.services.messaging.postgres.queue import Delivery, PgQueue
 from app.services.messaging.storage_protocol import tagged
 from app.services.pg_runtime import QUEUE_CHANNEL, PgListener, listen_dsn
+from app.services.resource_governor.signals import LeaseWaitMeter
 from app.utils import error_class
 from app.utils import indexing_timing as timing
 from app.utils.logging_fields import log_fields, log_once
@@ -229,6 +230,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         self.governor = None  # no resource governor (see the module docstring); consumer_concurrency reads it and falls back to MAX_CONCURRENT_INDEXING
         self.concurrency_manager = concurrency_manager  # cluster-wide cap on records indexing at once, across worker processes
         self._leases: set[tuple[str, str]] = set()
+        self.lease_meter = LeaseWaitMeter()  # how long a delivery waits for its cluster slot (this broker has no admission backlog to hold one)
         # A delivery's record lease -> the task driving it, and the record leases the manager reported lost: the driver is cancelled
         # when its lease is not renewed, so a delivery whose lease lapsed stops writing (as on the other indexing consumers).
         self._lease_tasks: dict[tuple[str, str], asyncio.Task] = {}
@@ -1169,11 +1171,20 @@ class PgMessagingConsumer(IMessagingConsumer):
         elif self.priority_lane is not None:    # the priority topic's own pool, so the backlog's claims cannot hold it up
             pool, limit = self.priority_lane.index_lease_pool, self.priority_lane.index_lease_limit
         slot = (pool, f"{self.config.client_id}:{uuid.uuid4().hex}")
-        while self.running:
-            if await self.concurrency_manager.try_acquire(slot[0], slot[1], limit, self._visibility_s):
-                self._leases.add(slot)
-                return slot
-            await asyncio.sleep(0.5)
+        waiting: int | None = None  # the lease meter's token once the first try has not been granted
+        try:
+            while self.running:
+                if await self.concurrency_manager.try_acquire(slot[0], slot[1], limit, self._visibility_s):
+                    self._leases.add(slot)
+                    if waiting is None:
+                        self.lease_meter.immediate(pool)
+                    return slot
+                if waiting is None:
+                    waiting = self.lease_meter.entered(pool)
+                await asyncio.sleep(0.5)
+        finally:
+            if waiting is not None:
+                self.lease_meter.left(waiting)  # granted, stopped or cancelled: the wait is over
         raise asyncio.CancelledError  # stopping: stop() gives the claim back, it is handed out again
 
     async def _take_record_lease(self, parsed: StreamMessage, fallback_key: str) -> tuple[str, str] | None:

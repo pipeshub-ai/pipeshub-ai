@@ -25,6 +25,9 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
   pptm: 'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
   xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  // A coding engine's fix written as a .patch/.diff artifact: stored as text instead of refused.
+  diff: 'text/plain',
+  patch: 'text/plain',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped

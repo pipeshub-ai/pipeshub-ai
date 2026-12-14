@@ -413,7 +413,7 @@ describe('whom a share covers', () => {
       stop(carols)
       const { rows } = await readerView({ userId: PRIYA, orgId: ORG, member: true }, room, [copy], { deps: w.deps, member: true, perRecordView })
       const shown = rows[0] as Record<string, unknown>
-      expect(shown).to.deep.include({ messageType: 'shared_answer', sharedQuestion: '', authorUserId: DANA, content: 'This answer used content you can no longer access.' })
+      expect(shown).to.deep.include({ messageType: 'shared_answer', sharedQuestion: '', authorUserId: DANA, content: "This answer is hidden because it used a source you don't have access to, for example a connector or file whose sharing was changed. Ask your admin if you need it." })
       expect(shown.answerHidden).to.deep.include({ redacted: true })
       expect(shown.sharedFrom).to.have.all.keys('sharedBy', 'sharedAt')
       expect(JSON.stringify(shown)).to.not.match(new RegExp(`CANARY|What does R|${String(original._id)}|${String(carols._id)}`))

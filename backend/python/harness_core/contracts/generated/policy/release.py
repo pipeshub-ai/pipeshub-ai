@@ -299,7 +299,8 @@ class EngineIsolation(BaseModel):
         Field(
             alias='installGuide',
             description="Where an admin reads how to install the floor's runtime (gVisor's runsc on Docker Compose).",
-            pattern='^https://[^\\s]{1,500}$',
+            max_length=508,
+            pattern='^https://[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
 

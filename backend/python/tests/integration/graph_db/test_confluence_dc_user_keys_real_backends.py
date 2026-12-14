@@ -44,6 +44,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -108,7 +109,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                   "to_collection": CollectionNames.ORGS.value, "entityType": "ORGANIZATION",
                   "createdAtTimestamp": now, "updatedAtTimestamp": now}], collection=CollectionNames.BELONGS_TO.value)
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
         processor.messaging_producer = AsyncMock()
         processor.messaging_producer.send_messages.side_effect = lambda _topic, messages, **_: [True] * len(messages)
@@ -116,6 +117,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         config.get_config = AsyncMock(return_value=None)
         connector = ConfluenceDataCenterConnector(
             logger, processor, GraphDataStore(logger, graph), config, connector_id, "team", "it-admin")
+        connector._server_version = (9, 1, 0)  # before the active list: the listings below are /user/list pages
         yield {"graph": graph, "processor": processor, "connector": connector, "run": run, "org_id": org_id,
                "connector_id": connector_id, "user_ids": user_ids, "user_keys": user_keys, "pages": {}}
 

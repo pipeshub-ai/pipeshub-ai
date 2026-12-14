@@ -117,6 +117,7 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
 
     if backend == "neo4j":
         grants = re.findall(r"-\[\w*:PERMISSION\]->\((\w+)(:\w+)?\)\s+(?:WHERE|RETURN)", query)
+        grants = [g for g in grants if g[0] != "gatedApp"]  # the connector gate's reads of App grants seed nothing
         assert grants == [("granted", "")] * 4, grants
         assert "(granted:Record OR granted:RecordGroup) AND granted.connectorId = $connectorId" in query
         assert "RETURN collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time

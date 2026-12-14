@@ -100,6 +100,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.errors import (
@@ -415,6 +416,12 @@ class RedisVectorService(IVectorDBService):
     # ------------------------------------------------------------------
     # Capabilities and health
     # ------------------------------------------------------------------
+
+    def wire_costs(self) -> WireCosts:
+        # a raw blob (2 B per dimension at FLOAT16); arrays go comma-joined, at most their JSON; per_key covers each field's
+        # `metadata_` prefix and RESP framing, per_point the key with a 64-character collection name and HSET framing
+        per_dim = 2 if self._dense_dtype.upper() == "FLOAT16" else 4
+        return WireCosts(per_point=320, dense_per_dim=per_dim, sparse_per_nnz=0, payload_factor=1.0, per_key=24, text_escaped=False, per_flush=0)
 
     def get_capabilities(self) -> VectorDBCapabilities:
         return _REDIS_CAPABILITIES

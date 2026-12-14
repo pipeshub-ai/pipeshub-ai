@@ -85,6 +85,7 @@
       "messageType": "error",
       "content": "No AI model is set up for this workspace yet. An admin can add one in Workspace → AI Models, then you can send your message again.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "labelVer": "oid-6",
       "_id": "oid-7",

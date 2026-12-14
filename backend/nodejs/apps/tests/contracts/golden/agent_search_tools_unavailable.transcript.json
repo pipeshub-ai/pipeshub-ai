@@ -76,6 +76,7 @@
       "messageType": "bot_response",
       "content": "I can't close deals here: the CRM toolset is not attached to this agent.",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "citations": [],
       "confidence": null,
       "followUpQuestions": [],

@@ -91,6 +91,7 @@ from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
+    packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
 from app.modules.pipeline.fingerprint import content_revision
@@ -201,6 +202,10 @@ class Processor:
         self.document_extraction = document_extractor
         self.sink_orchestrator = sink_orchestrator
         self.stage_ingress = stage_ingress
+        # The sink releases abandoned copies (a swap that failed, an orphaned write) through the pipeline's one release owner.
+        release = getattr(indexing_pipeline, "release_abandoned_virtual_record", None)
+        if release is not None:
+            sink_orchestrator.bind_release_owner(release)
 
         # Initialize Docling client for external service
         self.docling_client = DoclingClient()
@@ -1986,9 +1991,14 @@ class Processor:
 
     async def process_plain_text_document(
         self, recordName: str, recordId: str, text_binary: bytes | str, virtual_record_id: str,
-        event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        event_type: str | None = None, prev_virtual_record_id: str | None = None, *, source_lines: bool = False,
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks."""
+        """A log or configuration file, already capped and decoded to UTF-8, as plain text blocks.
+
+        ``source_lines``: a repository data file read as its own lines (``packs_source_lines``). Its blocks are marked as code
+        text, so the vector store packs whole lines into pieces; as prose, every line would be a sentence point of its own.
+        """
+        data_format = DataFormat.CODE if source_lines else DataFormat.TXT
         try:
             text = text_binary.decode("utf-8") if isinstance(text_binary, (bytes, bytearray)) else str(text_binary)
             text_binary = None
@@ -2001,10 +2011,10 @@ class Processor:
                 return
             if parse_pool.should_offload(len(text)):
                 block_containers = await parse_pool.submit(
-                    plain_text_to_blocks, text, label=recordName, size=len(text), kind=ParseKind.TEXT,
+                    plain_text_to_blocks, text, data_format, label=recordName, size=len(text), kind=ParseKind.TEXT,
                 )
             else:
-                block_containers = await asyncio.to_thread(plain_text_to_blocks, text)
+                block_containers = await asyncio.to_thread(plain_text_to_blocks, text, data_format)
             text = None
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2241,12 +2251,8 @@ class Processor:
                 )
             if write:
                 await write.renew()
-            await self.indexing_pipeline.rewrite_or_delete_vector_membership(virtual_record_id)
-            if write:
-                await write.renew()
-            await self.sink_orchestrator.blob_storage.delete_storage_docs_for_vrid(
-                org_id, virtual_record_id
-            )
+            # One awaited release under the copy's guard: points, stored content, then the mapping row.
+            await self.indexing_pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
 
     async def _drop_code_blocks(self, record_id: str) -> None:
         """Remove a code file's previous blocks when it no longer has any.
@@ -2403,7 +2409,7 @@ class Processor:
                 self.logger.debug(f"{recordId} is a repository file with no code grammar; indexing its lines")
                 async for event in self.process_plain_text_document(
                     recordName, recordId, decode_text(code_binary), virtual_record_id,
-                    event_type, prev_virtual_record_id,
+                    event_type, prev_virtual_record_id, source_lines=packs_source_lines(recordName),
                 ):
                     yield event
                 return

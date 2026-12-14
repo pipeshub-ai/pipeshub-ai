@@ -36,8 +36,10 @@ from app.services.llm_gateway.fleet_redis import bind_fleet_redis, bind_service_
 from app.services.llm_gateway.gateway import get_llm_gateway
 from app.services.llm_gateway.wire import hook_status as wire_hook_status
 from app.utils.env_utils import bind_host, bind_port, env_int
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.process_hardening import mark_process_non_dumpable
+from harness_core.logs import HarnessLog
 
 logger = logging.getLogger("extraction_main")
 
@@ -83,6 +85,9 @@ class _NoOpGraphProvider:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     app_container = await _get_initialized_container()
     app.container = app_container  # type: ignore[attr-defined]
 

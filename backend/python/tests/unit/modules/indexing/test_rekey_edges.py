@@ -91,6 +91,13 @@ async def test_a_record_deleted_during_the_move_leaves_no_orphan_points(db) -> N
     store.graph_provider = graph
     store.collection_locator = StaticCollectionLocator([COLL])
     store._cleanup_orphaned_embeddings_if_needed = VectorStore._cleanup_orphaned_embeddings_if_needed.__get__(store)
+
+    async def release(_org: str, vrid: str) -> None:  # the release owner the sink binds: points first, then the stored content and the mapping row
+        from app.services.vector_db.membership import rewrite_or_delete_virtual_record
+
+        await rewrite_or_delete_virtual_record(db, store.collection_locator, graph, vrid, store.logger, AsyncMock(return_value=[]))
+
+    store.release_abandoned_virtual_record = release
     with patch("app.services.vector_db.membership.EMPTY_CONFIRM_DELAY_SECONDS", 0), org_context.for_org(ORG, job="test"):
         await run(store, blob, _text_container(paras))
     assert db.collections[COLL] == {}, "the moved points of a deleted record are released, not left behind"

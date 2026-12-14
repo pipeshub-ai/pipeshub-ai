@@ -106,6 +106,60 @@ async def test_an_unreadable_repo_reads_as_absent() -> None:
         await resolve_code_repo(Repos(deny={"rec-admin"}), ORG, USER, "acme/admin")
 
 
+def _named(graph: Repos, **names: str) -> Repos:
+    """Renames repos the way a Local Repository connector names them, e.g. acme__shop."""
+    for g in graph.groups:
+        g["groupName"] = names.get(g["groupName"], g["groupName"])
+    return graph
+
+
+async def test_a_github_style_name_suggests_the_readable_repo_it_means() -> None:
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "acme/shop")
+    assert "Did you mean 'acme__shop'?" in str(exc.value)
+
+
+async def test_an_unreadable_repo_is_never_suggested() -> None:
+    graph = _named(Repos(deny={"rec-admin"}), **{"acme/admin": "acme__admin"})
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(graph, ORG, USER, "acme/admin")
+    assert "acme__admin" not in str(exc.value)
+    assert "Did you mean" not in str(exc.value)
+
+
+async def test_a_connector_qualified_name_suggests_like_the_bare_name() -> None:
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(_named(Repos(), **{"acme/shop": "acme__shop"}), ORG, USER, "GitHub:acme/shop")
+    assert "Did you mean 'acme__shop'?" in str(exc.value)
+
+
+async def test_suggestions_check_access_on_a_bounded_number_of_repos() -> None:
+    """One close name synced by many connectors still pays for at most the pool's access checks."""
+    from app.agents.actions.code_graph import repos
+
+    graph = _named(Repos(), **{"acme/shop": "acme__shop"})
+    shop = next(g for g in graph.groups if g["_key"] == "g-shop-code")
+    for i in range(repos._SUGGESTION_POOL + 4):
+        graph.groups.append({**shop, "_key": f"copy-{i}"})
+    checked: list[str] = []
+    sample = graph.sample_record_ids_in_group
+
+    async def counting(record_group_id, *a, **k) -> list[str]:
+        checked.append(record_group_id)
+        return await sample(record_group_id, *a, **k)
+
+    graph.sample_record_ids_in_group = counting
+    with pytest.raises(RepoNotFoundError):
+        await resolve_code_repo(graph, ORG, USER, "acme/shop")
+    assert len(checked) <= repos._SUGGESTION_POOL
+
+
+async def test_nothing_close_suggests_nothing() -> None:
+    with pytest.raises(RepoNotFoundError) as exc:
+        await resolve_code_repo(Repos(), ORG, USER, "zeta/quux")
+    assert "Did you mean" not in str(exc.value)
+
+
 async def test_one_repo_synced_twice_is_told_apart_by_connector() -> None:
     graph = Repos(mirror=True)
     with pytest.raises(AmbiguousRepoNameError) as exc:
@@ -412,6 +466,18 @@ async def test_a_connected_apps_limit_hides_every_repo_outside_it(monkeypatch, b
     assert mixed.json()["error"] == "record_id 'rec-admin' is not an indexed code file you can read."
     inside = client.post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})
     assert inside.status_code == 200, inside.text
+
+
+async def test_the_route_suggests_only_readable_repos_inside_the_limit(monkeypatch, blobs) -> None:
+    graph = _named(Repos(), **{"acme/shop": "acme__shop", "acme/admin": "acme__admin"})
+    res = _client(graph).post("/api/v1/code-graph/read", json={"repo": "acme/shop", "file_path": MAIN})
+    assert res.status_code == 404
+    assert "Did you mean 'acme__shop'?" in res.json()["error"]
+    _limit_admits(monkeypatch, "g-shop-code")
+    hidden = _client(graph, user=LIMITED).post(
+        "/api/v1/code-graph/read", json={"repo": "acme/admin", "file_path": MAIN})
+    assert hidden.status_code == 404
+    assert "acme__admin" not in hidden.json()["error"]
 
 
 async def test_a_limit_too_large_to_check_is_a_422_not_an_outage(monkeypatch) -> None:

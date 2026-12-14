@@ -412,6 +412,64 @@ class TestWhoTheSweepAsks:
         connector._linked_users.pop("u-dee")
         assert await connector._grantees_of("file-f") == ["u-bob"]
 
+    async def test_unlicensed_a_group_held_record_is_held_not_taken_as_unseen(self, box_api, db, checkpoints) -> None:
+        """Unlicensed, no group's members are read, so who holds f.txt through g-team is unknown: the sweep's lookup
+        puts it in ``held`` (kept by the full sync, uncounted, unless someone shows it) and still names bob to ask."""
+        box_api.resolves_groups = True
+        grantee_world(box_api, db)
+        add(box_api, db, "u-dee")
+        box_api.add_group("g-team", "Team readers", ("u-dee",))
+        box_api.collaborate("file-f", "g-team", kind="group")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+        connector._group_members = {}  # as the unlicensed group refresh leaves it
+
+        held: set[str] = set()
+        assert await connector._grantees_of("file-f", held=held) == ["u-bob"] and held == {"file-f"}
+        assert await connector._grantees_of("file-f") is not None, "walks and events keep their answer"
+
+    async def test_unlicensed_a_held_record_a_grantee_shows_keeps_its_stored_folder(self, box_api, db, checkpoints) -> None:
+        """f.txt moves with no event into the folder of cat, whom the app cannot act as, where bob still sees it; Team, where it was stored, is shared with
+        g-team, whose members an unlicensed run does not read. The sweep writes it from bob's read, at its stored
+        place: written at the top, it would leave Team and lose the group's access a licensed run has not settled."""
+        box_api.resolves_groups = True
+        grantee_world(box_api, db)
+        add(box_api, db, "u-dee")
+        box_api.add_group("g-team", "Team readers", ("u-dee",))
+        box_api.collaborate("fold-t", "g-team", kind="group")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert db.records["file-f"].parent_external_record_id == "fold-t"
+        move_across_owners(box_api, "file-f", "fold-c")
+        box_api.set_status("u-cat", "inactive", keep_available=True)  # the app cannot act as cat; bob still sees it
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+
+        await platform_full_sync(connector, checkpoints, db)
+
+        assert db.live("file-f") and db.records["file-f"].parent_external_record_id == "fold-t"
+
+    async def test_unlicensed_a_held_record_whose_asks_fail_is_kept_and_not_counted(self, box_api, db, checkpoints) -> None:
+        """As above, but every read of f.txt fails with a 503: it is held for g-team, so it is kept and its failed asks
+        take no slot and no strike towards the unlink."""
+        box_api.resolves_groups = True
+        grantee_world(box_api, db)
+        add(box_api, db, "u-dee")
+        box_api.add_group("g-team", "Team readers", ("u-dee",))
+        box_api.collaborate("fold-t", "g-team", kind="group")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        move_across_owners(box_api, "file-f", "fold-c")
+        box_api.set_status("u-cat", "inactive", keep_available=True)
+        box_api.fail("GET", "/2.0/files/file-f", 503, times=100_000)
+        db.skips_permission_writes = AsyncMock(return_value=True)  # unlicensed
+
+        await platform_full_sync(connector, checkpoints, db)
+
+        assert db.live("file-f")
+        asks = [v for k, v in checkpoints.sync_points.items() if k.endswith("/sweep_asks")]
+        assert "file-f" not in json.loads((asks[0] if asks else {}).get("failures") or "{}")
+
     async def test_the_sweep_writes_what_a_pipeshub_user_inactive_in_pipeshub_reads(self, box_api, db, checkpoints) -> None:
         """zed (a Box account outside PipesHub) shares f.txt with bob, who is then inactive in PipesHub: no walk reads
         bob's root, and none reads zed's. The sweep asks zed, who sees f.txt where it was. Every PipesHub user, active or

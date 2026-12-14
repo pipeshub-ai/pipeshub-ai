@@ -15,6 +15,7 @@ import asyncpg
 import pytest
 
 from app.connectors.sources.localKB.handlers.kh_merge import key_for
+from app.core.db.uow import reads_only
 from app.core.org_context import OrgContext, bind
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingNotReady
 from app.services.graph_db.postgres import kh_browse, kh_listing
@@ -178,9 +179,10 @@ async def check(layer: KhPgLayer, world, scenario: str) -> list[KhFinding]:
     """``check_world`` as the product runs a request: under the world's own org."""
     with bind(OrgContext((await layer._ns(world)).org, None, "job", "job:test", "t")):
         try:
-            found = await check_world(layer, world, scenario, browse_apps=True)
-            for viewer in world.users():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
-                keys = [key_for(r, descending=False) for r in (await listing(layer, world, viewer)).rows]
+            listed: dict[str, list[dict[str, Any]]] = {}
+            found = await check_world(layer, world, scenario, browse_apps=True, listed=listed)
+            for viewer, rows in listed.items():      # the order of the whole listing is the merge's (a string by UTF-16 code unit): what pages and cursors are cut by
+                keys = [key_for(r, descending=False) for r in rows]
                 if keys != sorted(keys):
                     found.append(KhFinding(scenario, viewer, "order", f"rows out of the merge's order: {[k.value for k in keys][:8]}"))
             return found
@@ -357,7 +359,8 @@ async def _root_rows(layer: KhPgLayer, world, viewer: str) -> list[str] | None:
     rows: list[str] = []
     cursor = None
     for _ in range(200):
-        page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
+        with reads_only():
+            page = await service.get_nodes(user_id=ns.id(viewer), org_id=ns.org, flattened=True, limit=BIG_PAGE, sort_by="name", sort_order="asc", cursor=cursor)
         if not rows and not cursor:      # the first page: a stranger (no node in the world's org) is answered 404 "User not found", and nobody else is
             refused = not page.success and (page.errorCode, page.error) == (404, "User not found")
             if refused != is_stranger(world, viewer):
@@ -441,7 +444,7 @@ async def test_a_connector_with_no_copy_is_refused_not_listed_as_empty(pg_provid
         await PgLayer.preload(lay, [world])      # stored, never copied
         ns = await lay._ns(world)
         viewer = world.users()[0]
-        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), pytest.raises(KnowledgeHubListingNotReady):
+        with bind(OrgContext(ns.org, None, "job", "job:test", "t")), reads_only(), pytest.raises(KnowledgeHubListingNotReady):
             await search_page(pg_provider, user_key=ns.id(viewer), user_id=ns.id(viewer), org_id=ns.org, limit=5, secret=None)
     finally:
         await lay.release(list(lay._prefix))
@@ -526,7 +529,8 @@ async def _flat_pages(layer: KhPgLayer, world, viewer: str, node: str, parent_ty
     for _ in range(100):
         args = {"user_id": ns.id(viewer), "org_id": ns.org, "parent_id": ns.id(node), "parent_type": parent_type, "limit": 50, "sort_by": "name", "sort_order": "asc",
                 "flattened": True, "depth": depth}
-        page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
+        with reads_only():
+            page = await service.get_nodes(**args, **({"cursor": cursor} if cursor else {}))
         if not page.success:
             return None
         rows |= {ns.local(i.id): i for i in page.items}
@@ -628,6 +632,26 @@ async def test_a_chain_top_nothing_else_lists_is_listed_under_the_app(kh_layer) 
         assert await children_of(kh_layer, UNPLACED, "u", "open", "recordGroup") == {"r2": False}, kh_layer.name
     bad = _bad(await check(kh_layer, UNPLACED, "unplaced"))
     assert not bad, _describe(bad)
+
+
+@pytest.mark.parametrize("variant", ["accounts", "withdrawn"])
+async def test_linked_source_accounts_list_what_the_viewer_may_read(kh_layer, monkeypatch, variant: str) -> None:
+    """The worlds that link a user to a source account, the account stored as a SourceAccount node (listed, or withdrawn: it gives nothing): the
+    rows, totals, counts, facets and arrows are still the oracle's, from kg and from the walk."""
+    from tests.permissions.gen import adversarial
+    monkeypatch.setattr(adversarial, "RULES", [r for r in adversarial.RULES if r != "INHERITED"])      # as test_generated_worlds_list_what_the_viewer_may_read
+    kh_layer.variant = variant
+    worlds = [*dict.fromkeys(w for w in (*(s.final_world() for s in load_all()), *KH_WORLDS) if w.links), *(w for _, w in gen.linked_cover())]
+    assert worlds
+    bad: list[KhFinding] = []
+    for start in range(0, len(worlds), CHUNK):
+        chunk = worlds[start:start + CHUNK]
+        await kh_layer.preload(chunk)
+        for offset, world in enumerate(chunk):
+            bad += _bad(await check(kh_layer, world, f"linked-{start + offset}"))
+        await kh_layer.release(chunk)
+    assert not bad, f"{kh_layer.name}+{variant}\n{_describe(bad)}"
+    assert kh_layer.not_ready * 10 <= len(worlds), f"{kh_layer.not_ready} of {len(worlds)} worlds were refused as not copied"
 
 
 async def test_a_group_that_carries_access_only_is_no_row_and_each_record_under_it_is_listed_once(kh_layer) -> None:

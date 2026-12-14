@@ -53,8 +53,9 @@ from app.exceptions.indexing_exceptions import (
     ProviderRateLimitedTooLongError,
 )
 from app.models.blocks import BlocksContainer, SemanticMetadata
-from app.models.entities import EntityType
+from app.models.entities import FIELDS_ONLY_RECORD_TYPES, EntityType
 from app.models.record_convert import convert_record_dict_to_record
+from app.modules.authz.chat_content_access import is_chat_content
 from app.modules.code_graph import deleted_files, edge_build_trigger
 from app.modules.code_graph import enabled as code_graph_switch
 from app.modules.code_graph.build_state import (
@@ -214,6 +215,7 @@ from app.utils.user_errors import (
     ENRICHMENT_FAILED,
     ENRICHMENT_STOPPED_CONNECTOR_OFF,
     ENRICHMENT_STOPPED_CONNECTOR_REMOVED,
+    FIELDS_ONLY_NOTHING_TO_INDEX,
     FOLDER_NOTHING_TO_INDEX,
     RETRIES_EXHAUSTED,
     STORED_CONTENT_DAMAGED,
@@ -604,6 +606,7 @@ class RecordEventHandler(BaseEventService):
         *,
         reason: str,
         attempts: int,
+        user_reason: str | None = None,
     ) -> None:
         """Put a record into a terminal state when its message is discarded.
 
@@ -613,8 +616,11 @@ class RecordEventHandler(BaseEventService):
         for ever.
 
         Never raises: the caller is on its way to an acknowledgement that has to
-        happen either way.
+        happen either way. The record keeps ``user_reason`` when the consumer
+        gave one (a refusal that names the file's size and the memory limit),
+        else the generic retries-exhausted text: ``reason`` is only logged.
         """
+        stored_reason = user_reason or RETRIES_EXHAUSTED
         if message is None:
             self.logger.log(
                 # In a delivery's run (PostgreSQL decodes inside it) its index.end already says unparseable.
@@ -681,7 +687,7 @@ class RecordEventHandler(BaseEventService):
             if is_parse_now(message.eventType, payload):
                 # The reader waits on the marker; the record's own status is not touched.
                 if _event_org(record, payload):
-                    await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=RETRIES_EXHAUSTED)
+                    await self._mark_parse_now(record_id, record, ParseNowStatus.FAILED, reason=stored_reason)
                 return
 
             current_status = record.get("indexingStatus")
@@ -741,7 +747,7 @@ class RecordEventHandler(BaseEventService):
                 record_id=record_id,
                 indexing_status=ProgressStatus.FAILED.value,
                 extraction_status=ProgressStatus.FAILED.value,
-                reason=RETRIES_EXHAUSTED,
+                reason=stored_reason,
             )
             if updated is None:
                 # The status write is the only trace this record will ever get,
@@ -957,6 +963,8 @@ class RecordEventHandler(BaseEventService):
             return "the record's content is already stored at its current revision", True
         if is_folder_record(record, payload.get("mimeType")):
             return "a folder has no content to parse", False
+        if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+            return "a release or iteration has no content to parse", False
         user_id = payload.get("requestedByUserId")
         if not user_id:
             return "the event names no requesting user", False
@@ -2873,6 +2881,17 @@ class RecordEventHandler(BaseEventService):
                 )
                 return
 
+            if is_chat_content(record):
+                # A chat attachment or agent artifact is read where it was made and never indexed. Its
+                # per-org connector id names no app, so a run could only fail it as a deleted connector.
+                note(outcome="skipped", reason="not_indexed")
+                self.logger.info("Record %s is chat content, which is not indexed; dropping its %s event", record_id, event_type)
+                in_trash = True
+                record = None
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
+
             if await org_deleted(self.event_processor.graph_provider, str(record.get("orgId") or ""), cached=True):
                 # The org is deleted and its erase is waiting: a run would only spend for it. Drained like a record in
                 # the trash; stale-record recovery marks the record not indexed.
@@ -3267,6 +3286,19 @@ class RecordEventHandler(BaseEventService):
                     data=PipelineEventData(record_id=record_id),
                 )
                 return
+            if record.get("recordType") in FIELDS_ONLY_RECORD_TYPES:
+                # Marked done as a folder is, so a reindex of one is a no-op too.
+                self.logger.debug(f"Skipping indexing for {record.get('recordType')} record {record_id}: fields only")
+                await self.__update_document_status(
+                    record_id=record_id,
+                    indexing_status=ProgressStatus.COMPLETED.value,
+                    extraction_status=ProgressStatus.COMPLETED.value,
+                    reason=FIELDS_ONLY_NOTHING_TO_INDEX,
+                )
+                note(outcome="skipped", reason="fields_only")
+                yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                return
 
             if vector_db_only and event_type == EventTypes.REINDEX_RECORD.value:
                 async for event in self._index_from_blob(
@@ -3342,6 +3374,13 @@ class RecordEventHandler(BaseEventService):
                 data=PipelineEventData(
                     record_id=record_id,
                     size_bytes=known_size if isinstance(known_size, int) and known_size > 0 else None,
+                    # The reader the gate's judgement selects: the code-file dispatch, else the type that decides how
+                    # the file is read (None when neither names one: the consumer then reads it from the labels).
+                    reader=(
+                        decision.route.route.value if decision.route is not None
+                        else decision.file_type.route.value if decision.file_type is not None and decision.file_type.route is not None
+                        else None
+                    ),
                 ),
             )
 

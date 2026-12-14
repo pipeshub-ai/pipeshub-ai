@@ -33,6 +33,7 @@ from app.services.vector_db.filters import (
     is_missing,
     keep_org_in_overwrite,
     require_filter_org,
+    split_metadata_keys,
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
@@ -276,7 +277,9 @@ class InMemoryVectorDBService(IVectorDBService):
                     if int(points[point_id].payload.get(SCOPE_FENCE_FIELD) or 0) > fence:
                         continue  # a later reader's point: refused, as the real stores refuse it
                     payload = {**payload, SCOPE_FENCE_FIELD: fence}
-                points[point_id].payload.update(copy.deepcopy(payload))
+                top, nested = split_metadata_keys(copy.deepcopy(payload))
+                points[point_id].payload.update(top)
+                points[point_id].payload.setdefault("metadata", {}).update(nested)
 
     async def count_points(self, collection_name: str, count_filter: FilterExpression) -> int:
         return sum(_passes(p.payload, count_filter) for p in self._points(collection_name).values())

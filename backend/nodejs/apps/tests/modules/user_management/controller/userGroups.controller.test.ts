@@ -152,6 +152,20 @@ describe('UserGroupController', () => {
       }
     });
 
+    for (const name of ['Admin', 'EVERYONE', ' Standard ']) {
+      it(`refuses the reserved name ${JSON.stringify(name)} in any case`, async () => {
+        req.body = { name, type: 'custom' };
+
+        try {
+          await controller.createUserGroup(req, res);
+          expect.fail('Should have thrown an error');
+        } catch (error: any) {
+          expect(error).to.be.instanceOf(BadRequestError);
+          expect(error.message).to.equal('Group name or type "admin", "everyone", or "standard" cannot be created');
+        }
+      });
+    }
+
     it('should throw BadRequestError for unknown group type', async () => {
       req.body = { name: 'MyGroup', type: 'unknownType' };
 
@@ -451,10 +465,10 @@ describe('UserGroupController', () => {
     };
     let stored: StoredGroup[];
 
-    const group = (id: string, name: string, org: string): StoredGroup => ({
+    const group = (id: string, name: string, org: string, type = 'custom'): StoredGroup => ({
       _id: id,
       name,
-      type: 'custom',
+      type,
       orgId: new mongoose.Types.ObjectId(org),
       isDeleted: false,
       save: sinon.stub().resolves(),
@@ -535,6 +549,44 @@ describe('UserGroupController', () => {
         expect(error.statusCode).to.equal(400);
       }
       expect(stored[0]!.name).to.equal('Design');
+    });
+    it('refuses a rename to a reserved group name in another case', async () => {
+      stored.push(group('g1', 'Design', orgId));
+      req.params.groupId = 'g1';
+      req.body = { name: 'Everyone' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Design');
+    });
+
+    it('lets a renamed standard group take back its own name', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'standard' };
+
+      await controller.updateGroup(req, res);
+
+      expect(stored[0]!.name).to.equal('standard');
+      expect(res.status.calledWith(200)).to.be.true;
+    });
+
+    it('still refuses another reserved name for a standard group', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'admin' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Members');
     });
   });
 
@@ -775,7 +827,7 @@ describe('UserGroupController', () => {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
 
@@ -792,7 +844,7 @@ describe('UserGroupController', () => {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
   });

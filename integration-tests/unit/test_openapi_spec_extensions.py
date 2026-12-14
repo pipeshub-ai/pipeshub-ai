@@ -132,6 +132,32 @@ def test_an_extension_may_not_reopen_a_closed_object(tmp_path: Path, value: str)
         validator.merged_spec(_shared_spec(), [fragment], [])
 
 
+@pytest.mark.parametrize("closed, ok", [(True, True), (False, False)], ids=["to_a_closed_schema", "to_an_open_schema"])
+def test_a_closed_object_may_become_a_reference_only_to_a_closed_schema(tmp_path: Path, closed: bool, ok: bool) -> None:
+    """A fragment that replaces a closed object with a ``$ref`` keeps it closed when the schema it names is closed."""
+    closing = "additionalProperties: false" if closed else ""
+    fragment = _fragment(tmp_path, f"""
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/AgentCreateResponseAgentWider'
+              type: null
+              additionalProperties: null
+              properties: null
+            AgentCreateResponseAgentWider:
+              type: object
+              {closing}
+              properties:
+                nickname:
+                  type: string
+    """)
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
 def test_overlays_and_fragments_merge_as_the_app_merges_them() -> None:
     target: dict[str, Any] = {"a": {"list": [1, 2], "keep": "x"}, "s": "old"}
     validator.merge_overlay(target, {"a": {"list": [2, 3]}, "s": "new"})

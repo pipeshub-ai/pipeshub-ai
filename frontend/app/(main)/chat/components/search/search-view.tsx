@@ -94,6 +94,8 @@ function isAbortOrCancelError(err: unknown): boolean {
 interface ChatSearchProps {
   open: boolean;
   onClose: () => void;
+  /** Opens a picked chat in place, instead of going to its page (the embedded chat has no pages to go to). */
+  onSelectConversation?: (conversationId: string) => void;
   /** The text the search opens with (`/resume text`); empty by default. */
   initialQuery?: string;
 }
@@ -105,7 +107,7 @@ interface ChatSearchProps {
  * A Radix dialog: it traps focus, closes on Escape and on the scrim, and hands
  * focus back to whatever opened it.
  */
-export function ChatSearch({ open, onClose, initialQuery = '' }: ChatSearchProps) {
+export function ChatSearch({ open, onClose, initialQuery = '', onSelectConversation }: ChatSearchProps) {
   const isMobile = useIsMobile();
   const { t } = useTranslation();
   const router = useRouter();
@@ -229,6 +231,10 @@ export function ChatSearch({ open, onClose, initialQuery = '' }: ChatSearchProps
   const handleSelectConversation = useCallback(
     (id: string) => {
       onClose();
+      if (onSelectConversation) {
+        onSelectConversation(id);
+        return;
+      }
       router.push(
         buildChatHref({
           agentId: agentId || undefined,
@@ -236,7 +242,7 @@ export function ChatSearch({ open, onClose, initialQuery = '' }: ChatSearchProps
         })
       );
     },
-    [onClose, router, agentId]
+    [onClose, router, agentId, onSelectConversation]
   );
 
   const handleSearchSubmit = useCallback((e: React.FormEvent) => {

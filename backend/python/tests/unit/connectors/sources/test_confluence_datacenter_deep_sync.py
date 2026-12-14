@@ -183,9 +183,11 @@ class TestSyncUsers:
     async def test_single_page_users(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {
             "results": [
-                {"userKey": "u1", "displayName": "User1", "email": "u1@x.com"},
+                {"type": "known", "userKey": "u1", "displayName": "User1", "email": "u1@x.com"},
             ],
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -205,16 +207,18 @@ class TestSyncUsers:
             if call_count == 1:
                 return _resp(200, {
                     "results": [
-                        {"userKey": f"u{i}", "displayName": f"U{i}", "email": f"u{i}@x.com"}
+                        {"type": "known", "userKey": f"u{i}", "displayName": f"U{i}", "email": f"u{i}@x.com"}
                         for i in range(200)
                     ],
                 })
             return _resp(200, {
-                "results": [{"userKey": "u200", "displayName": "U200", "email": "u200@x.com"}],
+                "results": [{"type": "known", "userKey": "u200", "displayName": "U200", "email": "u200@x.com"}],
             })
 
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(side_effect=mock_user_list)
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(side_effect=mock_user_list)
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
 
         await connector._sync_users()
@@ -224,10 +228,12 @@ class TestSyncUsers:
     async def test_skips_users_without_email(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(200, {
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {
             "results": [
-                {"userKey": "u1", "displayName": "NoEmail", "email": ""},
-                {"userKey": "u2", "displayName": "HasEmail", "email": "u2@x.com"},
+                {"type": "known", "userKey": "u1", "displayName": "NoEmail", "email": ""},
+                {"type": "known", "userKey": "u2", "displayName": "HasEmail", "email": "u2@x.com"},
             ],
         }))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -241,7 +247,9 @@ class TestSyncUsers:
     async def test_api_failure_breaks_loop(self):
         connector = _make_connector()
         ds = MagicMock()
-        ds.get_user_list_v1 = AsyncMock(return_value=_resp(500, {}))
+        connector._server_version = (10, 2, 0)
+        connector.data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(500, {}))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)
 
         # Should not raise but break the loop
@@ -297,6 +305,7 @@ class TestAnAddressGivenToANewAccount:
     @staticmethod
     def _connector(links: _Links, ds: MagicMock) -> tuple[ConfluenceDataCenterConnector, list[tuple]]:
         connector = _make_connector()
+        connector._server_version = (9, 1, 0)  # before the active list: these listings are /user/list pages
         calls: list[tuple] = []
         dep = connector.data_entities_processor
 
@@ -500,6 +509,28 @@ class TestAnAddressGivenToANewAccount:
             await connector._sync_users()
             assert len(self._withdrawals(calls)) == (1 if n == 0 else 0)
             assert links.keys("new-c@x.com") == ["k-c"]
+
+    @pytest.mark.asyncio
+    async def test_an_address_change_on_the_active_list_withdraws_the_old_address_and_the_unlisted_key(self) -> None:
+        """From 9.3 the active list also withdraws keys it no longer shows; both withdrawals run on one listing."""
+        links = _Links(_linked("k-c", "c@x.com", "node-c"), _linked("k-a", "a@x.com", "node-a"),
+                       _linked("k-gone", "g@x.com", "node-g"))
+        ds = MagicMock()
+        ds.get_active_users_v1 = AsyncMock(return_value=_resp(200, {"results": [
+            {"type": "known", "userKey": k, "displayName": k, "email": e}
+            for k, e in [("k-a", "a@x.com"), ("k-c", "new-c@x.com")]]}))
+        connector, calls = self._connector(links, ds)
+        connector._server_version = (10, 2, 0)
+        dep = connector.data_entities_processor
+        dep.withdraw_app_user_access = AsyncMock()
+
+        await connector._sync_users()
+
+        assert self._withdrawals(calls) == [("withdraw", "node-c")]
+        assert links.keys("c@x.com") == [] and links.keys("new-c@x.com") == ["k-c"]
+        assert links.keys("a@x.com") == ["k-a"]
+        dep.withdraw_app_user_access.assert_awaited_once()
+        assert [u.source_user_id for u in dep.withdraw_app_user_access.call_args[0][1]] == ["k-gone"]
 
     # Shapes where the old address is still someone's, or the key is not on exactly one address: left as on main.
     KEPT = {
