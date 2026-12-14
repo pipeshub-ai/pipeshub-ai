@@ -195,6 +195,8 @@ jobs:
         env:
           SMOKE_VARIANT: ${{ matrix.variant }}
           SMOKE_DIAG: ${{ runner.temp }}/diag
+          # One variant also scales the app to two replicas and upgrades it, asserting a Ready pod throughout.
+          SMOKE_ROLLOUT: ${{ matrix.variant == 'arangodb-redis' && '1' || '' }}
         run: bash deployment/helm/tests/kind_smoke.sh
 
       - name: Upload diagnostics

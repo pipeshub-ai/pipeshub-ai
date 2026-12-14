@@ -30,6 +30,8 @@
 #   KIND_CLUSTER    cluster name (default pipeshub-helm-smoke-<pid>)
 #   SMOKE_PORT      local port for the port-forward (default 13001)
 #   HELM_TIMEOUT    how long helm waits for every pod to be Ready (default 30m)
+#   SMOKE_ROLLOUT   1 runs the rolling-update availability step on any variant; it runs by default on eks (the
+#                   variant with several nodes), where the app is scaled to two replicas and upgraded
 #   SMOKE_KEEP=1    leave the cluster running
 #   SMOKE_DIAG      directory to write pod state and logs to on failure
 # ==============================================================================
@@ -465,5 +467,41 @@ parsing_liveness() {
   echo "${LOG_PREFIX}: parsing_liveness ok (path ${path}, Ready, 0 restarts)"
 }
 if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
+
+# rollout_keeps_ready: a rolling update must never leave the app with no Ready pod. A starting app pod holds
+# its node's CPU at the limit for about two minutes; placed beside a serving pod it used to starve that pod's probes
+# until both were restarted. Scales the app to two replicas, then upgrades it with a changed pod template and samples
+# the Ready app pods every 2 s the whole way. A restart of any pod the upgrade created also fails.
+rollout_keeps_ready() {
+  local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" samples="$WORK/rollout.samples"
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    --set replicaCount=2 --set autoscaling.enabled=false \
+    --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
+  : >"$samples"
+  (
+    while :; do
+      ready="$(kubectl get pods -n "$NAMESPACE" -l "$label" \
+        -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}{"|"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+        2>/dev/null | grep -c '^|True$' || true)"
+      echo "$(date +%s) ${ready}" >>"$samples"
+      sleep 2
+    done
+  ) &
+  local sampler=$!
+  local rc=0
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    --set-string "podAnnotations.rollout-check=$(date +%s)" \
+    --wait --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
+  kill "$sampler" >/dev/null 2>&1 || true
+  wait "$sampler" 2>/dev/null || true
+  [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: helm upgrade failed (${rc})"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py" "$samples" || die "rollout_keeps_ready: the app had no Ready pod during the rollout"
+  local restarts_after
+  restarts_after="$(kubectl get pods -n "$NAMESPACE" -l "$label" \
+    -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | awk '{n += $1} END {print n + 0}')"
+  [[ "${restarts_after:-0}" -le 0 ]] || die "rollout_keeps_ready: a rolled-out app pod restarted (${restarts_after} restarts since the upgrade)"
+  echo "${LOG_PREFIX}: rollout_keeps_ready ok"
+}
+if [[ "$VARIANT" == "eks" || "${SMOKE_ROLLOUT:-}" == "1" ]]; then rollout_keeps_ready; fi
 
 echo "${LOG_PREFIX}: ok (variant=${VARIANT}, core services healthy, UI 200)"
