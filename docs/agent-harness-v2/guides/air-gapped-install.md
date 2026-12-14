@@ -273,7 +273,7 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 - **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
   (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
   installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself
-  with `sudo`, so keep it in `deployment/docker-compose/.env`:
+  with `sudo`, so keep it in the `.env` file the installer writes next to the Compose files:
   - At install time, put `SKILL_IMPORT_FROM_INTERNET=false` in a file and pass it as `PIPESHUB_ENV_EXTRA=<file>`;
     the installer appends that file to the `.env` it writes, and later runs keep the line.
   - On a running install, add the line to `.env` and recreate the app:
