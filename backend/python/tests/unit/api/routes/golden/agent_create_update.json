@@ -8077,6 +8077,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8211,6 +8222,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8294,6 +8316,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8362,6 +8395,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -8572,6 +8616,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -9078,6 +9123,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -9228,6 +9284,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -9401,6 +9458,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -9690,6 +9758,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -10023,6 +10102,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -10232,6 +10322,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -10426,6 +10517,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -10584,6 +10686,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -10757,6 +10860,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -11100,6 +11214,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -11601,6 +11726,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -11844,6 +11980,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -14817,6 +14954,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -15021,6 +15169,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -15178,6 +15327,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -15320,6 +15480,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -15464,6 +15625,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -15988,6 +16160,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -16159,6 +16342,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -16325,6 +16509,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -16669,6 +16864,17 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -16983,6 +17189,17 @@
     "begin_transaction",
     [
      "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
     ],
     {}
    ],
@@ -17308,6 +17525,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
