@@ -259,6 +259,10 @@ def _published_wins(found: set[LabelSource]) -> set[LabelSource]:
 
 # The model-facing name of the knowledge graph's record lookup (``KnowledgeGraph.lookup_record``).
 LOOKUP_RECORD_TOOL_NAME: Final = "knowledgegraph__lookup_record"
+# The model-facing names of the listings: the knowledge graph's and the knowledge hub's.
+LISTING_TOOL_NAMES: Final = frozenset(
+    {"knowledgegraph__navigate", "knowledgegraph__list_files", "knowledgehub__list_files"}
+)
 
 
 @cache
@@ -287,12 +291,13 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # The delegate is a child run: its own label is joined by Node.
     # The quarantined summary (G-58) is drawn only from the records its search put in the citation state.
     # A record lookup lists only the records it resolved, each a surfaced id (``knownRecordIds``), as the chat loop's
-    # label names them. The other listings (navigate, list_files) also name folders, record groups and apps, which no
-    # kind of this label holds: they stay unknown.
+    # label names them. The other listings (navigate, list_files) also name folders, record groups and apps by name:
+    # each is a surfaced id too (``note_named``), which the reader's access check reads as it reads a record's.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,
         LOOKUP_RECORD_TOOL_NAME,
+        *LISTING_TOOL_NAMES,
     }
     # ``remember`` answers with an id and a status, never record content (P7.3); ``recall_memories`` hands over memories,
     # whose own labels ride the call's ``skillLabels`` (ADR-MEM-03 D3); the schedule tools with the person's

@@ -180,13 +180,14 @@ def test_lb2_a_record_lookup_that_named_nothing_checkable_is_incomplete() -> Non
 
 
 @pytest.mark.parametrize("name", ["knowledgegraph__navigate", "knowledgegraph__list_files", "knowledgehub__list_files"])
-def test_lb2_a_listing_that_shows_folders_and_apps_stays_incomplete(name: str) -> None:
-    """A listing also shows containers (folders, record groups, apps) by name, which the chat loop's label names as
-    nodes and this one has no kind for: it stays unknown."""
+def test_lb2_a_listing_names_the_records_and_containers_it_showed(name: str) -> None:
+    """A listing also shows containers (folders, record groups, apps) by name: each rides the call's surfaced ids
+    (``note_named``), as the chat loop's label names them, so a viewer must open every one of them."""
     run = _Run()
     run.calls(name)
-    run.cited(knownRecordIds=["rec-1"])
-    assert run.label() == unknown_label()
+    run.cited(knownRecordIds=["rec-1", "folder-1"])
+    assert run.label() == label_of({INDEXED, LabelSource("indexed", record_id="folder-1")})
+    assert tool_kind(name) == "records"
 
 
 @pytest.mark.parametrize("name", ["internaltools__ask_user_question", "create_plan", "search_tools", "fetch_tools"])
