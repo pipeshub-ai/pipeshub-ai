@@ -368,3 +368,27 @@ def test_two_titles_joined_in_devanagari_are_two_documents() -> None:
 
     assert _joined("travel policy और expenses handbook का सारांश", {"travel", "policy"}, {"expenses", "handbook"})
     assert _joined("travel policy या expenses handbook", {"travel", "policy"}, {"expenses", "handbook"})
+
+
+QUARTER_PRESS = "Asana Announces Record Third Quarter Fiscal 2023 Revenues.pdf"
+SOC_REPORT = "Asana - SOC 3 Report 01-31-24.pdf"
+
+
+@pytest.mark.parametrize("request_text", [
+    "Summarize Asana Q3 report", "Summarize the Asana 3rd quarter report", "Summarize the Asana third quarter report",
+])
+def test_a_short_quarter_names_the_title_that_spells_it_out(request_text: str) -> None:
+    # "report" alone names the SOC 3 report; the quarter names the press release by two words of its own, so the
+    # request is about the press release and it is read whole.
+    titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
+    assert _whole_read_target(request_text, _order("9A1B"), titles) == "a"
+
+
+def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
+    titles = {"a": "Board Pack Q2", "b": "Board Pack Q4"}
+    assert _named_records("Summarize the second quarter board pack", titles) == {"a"}
+
+
+def test_a_short_quarter_joined_to_another_title_is_two_documents() -> None:
+    titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
+    assert _whole_read_target("Summarize the Q3 results and the SOC report", _order("9A1B"), titles) is None
