@@ -183,7 +183,10 @@ advisory to the same gap.
 - **Reuse.** Replacing `runsc` on disk leaves a running sandbox on the Sentry it started with. Each gVisor sandbox
   carries the release it started under (a container label), and the broker neither adopts nor hands out from its warm
   pool one whose label differs from the release recorded now (or that has none): it is removed and the run gets a new
-  sandbox on the current release.
+  sandbox on the current release. Without volume subpaths its writable folders live in the container, so they are
+  copied out first: by the acquire that finds it, or by the run's reap before its next attempt acquires (the mounts
+  are a container label, so a recreated broker can too). Until the copy succeeds the sandbox is kept and the run
+  waits (`sandbox_wait`); no new sandbox starts over those folders.
 - **Installer order and `--skip-gvisor`.** The installer reads the release whenever the daemon registers `runsc`,
   including under `--skip-gvisor` (which skips only its own gVisor steps; the broker still offers a registered
   `runsc`), and clears a recorded release once `runsc` is gone. A refusal it can already see (a `runsc` it will not

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import io
+import json
 import posixpath
 import signal as signals
 import tarfile
@@ -47,6 +48,7 @@ from app.harness.sandbox.docker_policy import (
 )
 from app.harness.sandbox.image_binaries import TMPFS, DockerImageBinaryReader
 from harness_core.archive_reader import COMPRESSED_TAR_MAGIC
+from harness_core.engines.attempt_labels import RUN_LABEL
 from harness_core.engines.binary import ImageBinaryVerifier, vouched_binaries
 from harness_core.engines.isolation import normal_gvisor_release
 from harness_core.failpoints import afailpoint
@@ -354,6 +356,12 @@ class _Labels:
         """The runsc release a gVisor sandbox started under. Replacing runsc on disk leaves a running Sentry on the
         release it started with, so a sandbox of another release than the one recorded now is never reused."""
         return f"{self.namespace}.runscRelease"
+
+    @property
+    def copied(self) -> str:
+        """Without volume subpaths: the writable persistent mounts copied into the sandbox, ``[[source, target]]`` as
+        JSON, so a broker that did not start it (a recreate) can still save them before removing it."""
+        return f"{self.namespace}.copied"
 
     @property
     def seeds(self) -> str:
@@ -1197,6 +1205,31 @@ class DockerSandboxBroker:
     def _copied_mounts(self, spec: SandboxSpec) -> tuple[tuple[str, str], ...]:
         return tuple((m.source, m.target) for m in spec.mounts if m.source is not None) if self._copy_mounts else ()
 
+    def _copied_label(self, spec: SandboxSpec) -> dict[str, str]:
+        writable = [[m.source, m.target] for m in spec.mounts if m.source is not None and not m.read_only]
+        return {self._labels.copied: json.dumps(writable)} if self._copy_mounts and writable else {}
+
+    async def _saved_stale(self, info: Mapping[str, Any], labels: Mapping[str, str]) -> bool:
+        """A run's sandbox of another runsc release is never adopted again: its next attempt starts another over the
+        same persistent folders. So the run's reap, which comes before that acquire, copies its changes out first;
+        False when that failed and it is kept."""
+        copied = labels.get(self._labels.copied)
+        if not copied or self._on_current_runsc(labels):
+            return True
+        try:
+            for source, target in cast("list[list[str]]", json.loads(copied)):
+                await self._copy_out(cast("str", info["Id"]), cast("str", info.get("Image", "")), source, target)
+        except Exception as exc:
+            self._log.error(
+                "sandbox.copy_out_failed",
+                exc=exc,
+                sandboxId=labels.get(self._labels.sandbox_id, ""),
+                errorType=type(exc).__name__,
+                kept=True,
+            )
+            return False
+        return True
+
     async def _bound_warm(self, key: str) -> list[tuple[dict[str, Any], dict[str, str]]]:
         """Warm-bound sandboxes of ``key``: their container, with the run's labels from the binding marker."""
         found: list[tuple[dict[str, Any], dict[str, str]]] = []
@@ -1230,6 +1263,7 @@ class DockerSandboxBroker:
             self._labels.fence: str(lease.fence),
             self._labels.memory: str(spec.resources.memory_mb),
             **self._release_label(spec.mode),
+            **self._copied_label(spec),
         }
         container_id: str | None = None
         try:
@@ -1698,8 +1732,8 @@ class DockerSandboxBroker:
 
         await self._with_helper(sandbox.spec.image_digest, pull)
 
-    async def _copy_out(self, sandbox: _Sandbox, source: str, target: str) -> None:
-        stream, _ = await self._blocking(self._client().api.get_archive, sandbox.container_id, target)
+    async def _copy_out(self, container_id: str, image: str, source: str, target: str) -> None:
+        stream, _ = await self._blocking(self._client().api.get_archive, container_id, target)
         with tempfile.SpooledTemporaryFile(max_size=_ARCHIVE_SPOOL_BYTES) as data:
             await self._blocking(_strip_top, stream, data)
 
@@ -1710,7 +1744,7 @@ class DockerSandboxBroker:
                 if not ok:
                     raise SandboxError(f"could not copy {target} back to its persistent folder")
 
-            await self._with_helper(sandbox.spec.image_digest, push)
+            await self._with_helper(image, push)
 
     def _volume_key(self, source: str) -> str:
         return f"{self._install}/{source}" if self._install is not None else source
@@ -1914,7 +1948,7 @@ class DockerSandboxBroker:
     async def _copy_back(self, sandbox: _Sandbox) -> None:
         for source, target in sandbox.copied:
             if not any(m.target == target and m.read_only for m in sandbox.spec.mounts):
-                await self._copy_out(sandbox, source, target)
+                await self._copy_out(sandbox.container_id, sandbox.spec.image_digest, source, target)
 
     async def _remove(self, sandbox_id: str, container_id: str | None) -> None:
         # A create that timed out client-side may still have made the container: find it by label.
@@ -1980,11 +2014,15 @@ class DockerSandboxBroker:
             filters={"label": [f"{self._labels.managed}=1", f"{self._labels.role}=sandbox", *filters]},
         )
         reaped = 0
+        kept: list[str] = []
         for info in cast("list[dict[str, Any]]", found):
             container_labels = cast("dict[str, str]", info.get("Labels") or {})
             if not old(container_labels):
                 continue
             sandbox_id = container_labels.get(self._labels.sandbox_id, "")
+            if RUN_LABEL in labels and not await self._saved_stale(info, container_labels):
+                kept.append(sandbox_id)
+                continue
             # A lifetime past or a crash loop's reap: whoever held it is gone, so the broker says its farewell (GAPS-2).
             await self._farewell(sandbox_id, cast("str", info["Id"]), container_labels, reason="reaped")
             await self._forget_and_remove(sandbox_id, cast("str", info["Id"]))
@@ -2011,6 +2049,8 @@ class DockerSandboxBroker:
                 olderThanS=older_than_s,
             ),
         )
+        if kept:
+            raise SandboxReleaseIncomplete(f"sandboxes {', '.join(kept)} are kept: their changes could not be copied out yet")
         return reaped
 
     async def reap_expired(self) -> int:

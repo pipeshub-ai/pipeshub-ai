@@ -357,7 +357,7 @@ async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it
     broker._copy_override = True
     steps: list[str] = []
 
-    async def _copy_out(sandbox: Any, source: str, target: str) -> None:  # noqa: ANN401
+    async def _copy_out(_container: str, _image: str, source: str, target: str) -> None:
         steps.append(f"copy {source}->{target}")
 
     async def _farewell(*_: Any, **__: Any) -> None:  # noqa: ANN401
@@ -366,7 +366,7 @@ async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it
     broker._copy_out = _copy_out  # type: ignore[method-assign]
     broker._farewell = _farewell  # type: ignore[method-assign]
     mount = dataclasses.make_dataclass("Mount", ["source", "target", "read_only"])("vol-ws", "/workspace", False)
-    spec = type("Spec", (), {"mounts": (mount,)})()
+    spec = type("Spec", (), {"mounts": (mount,), "image_digest": "engine@sha256:aa"})()
     api.listed = [_running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "k"})]
     assert await broker._adopt("k", spec) is None  # type: ignore[arg-type]
     assert steps == ["copy vol-ws->/workspace", "farewell"]
@@ -384,19 +384,21 @@ async def test_gv15_a_stale_sandbox_s_copied_in_changes_are_copied_out_before_it
     assert not broker.holds("sbx-old")
 
 
-async def test_gv15_a_kept_stale_sandbox_is_retried_under_its_own_key_and_never_copied_over_a_newer_turn() -> None:
-    """A kept sign-in sandbox (stable key, no run id) is not touched by a run's reap: the next acquire under the same
-    key copies it out. A turn's sandbox is keyed by its attempt: after a yield the run's reap removes it unsaved, as
-    for every dead attempt (the next attempt re-drives from its checkpoint), and never copies it over a newer turn."""
+
+async def test_gv16_a_run_s_reap_copies_a_stale_sandbox_out_before_removing_it_and_keeps_it_when_it_cannot() -> None:
+    """A run's sandbox of another runsc release is never adopted again: its next attempt (a new key) starts another
+    over the same folders. The run's reap, before that acquire, copies the old one's changes out first, from the
+    mounts its label recorded (a recreated broker has no other record); when it cannot, the sandbox stays and the reap
+    raises, so the kernel waits. A reap not scoped to a run (an org erase) and a current-release sandbox copy nothing."""
     broker, api = await _gvisor_broker([], FIXED)
     broker._copy_override = True
     copies: list[str] = []
     copy_ok = False
 
-    async def _copy_out(sandbox: Any, source: str, target: str) -> None:  # noqa: ANN401
+    async def _copy_out(container: str, image: str, source: str, target: str) -> None:
         if not copy_ok:
             raise OSError("daemon gone")
-        copies.append(f"{source}->{target}")
+        copies.append(f"{container}:{image}:{source}->{target}")
 
     async def _none(*_: Any, **__: Any) -> Any:  # noqa: ANN401
         return 0
@@ -407,33 +409,33 @@ async def test_gv15_a_kept_stale_sandbox_is_retried_under_its_own_key_and_never_
     async def _no_ids() -> set[str]:
         return set()
 
-    def _containers(*, filters: dict[str, list[str]], **_: Any) -> list[dict[str, Any]]:  # noqa: ANN401
-        role = {broker._labels.managed, broker._labels.role}
-        wanted = [f for f in filters["label"] if "=" in f and f.split("=", 1)[0] not in role]
-        return [c for c in api.listed if all(c["Labels"].get(k) == v for k, v in (f.split("=", 1) for f in wanted))]
-
-    api.containers = _containers  # type: ignore[method-assign]
     for name in ("_farewell", "_reap_warm", "_reap_orphan_seeders", "_reap_orphan_volumes"):
         setattr(broker, name, _none)
     broker._markers = _no_markers  # type: ignore[method-assign]
     broker._live_sandbox_ids = _no_ids  # type: ignore[method-assign]
     broker._copy_out = _copy_out  # type: ignore[method-assign]
-    mount = dataclasses.make_dataclass("Mount", ["source", "target", "read_only"])("vol-ws", "/workspace", False)
-    spec = type("Spec", (), {"mounts": (mount,)})()
+    mounts = dataclasses.make_dataclass("Mount", ["source", "target", "read_only"])
+    spec = type("Spec", (), {"mounts": (mounts("o/s/ws", "/workspace", False), mounts("o/s/ro", "/ro", True))})()
+    recorded = broker._copied_label(spec)  # type: ignore[arg-type]
+    assert recorded == {broker._labels.copied: '[["o/s/ws", "/workspace"]]'}
     run = {"orgId": "org-1", "runId": "run-1"}
-    kept = _running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "signin-k", "orgId": "org-1"})
-    turn = _running(broker, RuntimeMode.GVISOR, "20261109.0", **{broker._labels.key: "attempt-1", **run})
-    turn.update(Id="c-turn")
-    turn["Labels"][broker._labels.sandbox_id] = "sbx-turn"
-    api.listed = [kept, turn]
-    for key in ("signin-k", "attempt-1"):
-        with pytest.raises(SandboxReleaseIncomplete):
-            await broker._adopt(key, spec)  # type: ignore[arg-type]
+    stale = _running(broker, RuntimeMode.GVISOR, "20261109.0", **run, **recorded)
+    stale["Image"] = "engine@sha256:aa"
+    api.listed = [stale]
 
-    assert await broker.reap(labels=run, older_than_s=0) == 1
-    assert api.removed == ["c-turn"] and copies == []
-    api.listed = [kept]
+    with pytest.raises(SandboxReleaseIncomplete):
+        await broker.reap(labels=run, older_than_s=0)
+    assert api.removed == [] and copies == []
 
     copy_ok = True
-    assert await broker._adopt("signin-k", spec) is None  # type: ignore[arg-type]
-    assert copies == ["vol-ws->/workspace"] and api.removed == ["c-turn", "c-old"]
+    assert await broker.reap(labels=run, older_than_s=0) == 1
+    assert copies == ["c-old:engine@sha256:aa:o/s/ws->/workspace"] and api.removed == ["c-old"]
+
+    copies.clear()
+    api.removed.clear()
+    copy_ok = False
+    current = _running(broker, RuntimeMode.GVISOR, FIXED, **run, **recorded)
+    for listed, labels in (([current], run), ([stale], {"orgId": "org-1"})):
+        api.listed = listed
+        assert await broker.reap(labels=labels, older_than_s=0) == 1
+    assert copies == [] and api.removed == ["c-old", "c-old"]
