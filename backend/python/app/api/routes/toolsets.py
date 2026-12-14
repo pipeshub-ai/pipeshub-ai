@@ -616,8 +616,8 @@ def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: objec
 
 def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str, settings: object) -> None:
     """Refuse an instance without the required address of its server (a Data Center base URL): saved without it, the
-    action exists and can never run. Only URL fields: a database's host and port have client defaults (a port left out
-    means 3306 or 5439). Credentials (usage AUTHENTICATE) are each person's to add later, and OAuth apps carry their
+    action exists and can never run. Only URL fields: a database's port left out means its client default (3306 or
+    5439), so it may not be refused here. Credentials (usage AUTHENTICATE) are each person's to add later, and OAuth apps carry their
     own settings, so neither is checked here."""
     if (auth_type or "").upper() == "OAUTH" or not isinstance(settings, dict):
         return
