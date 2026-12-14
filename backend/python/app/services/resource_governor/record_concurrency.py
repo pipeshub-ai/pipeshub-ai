@@ -182,6 +182,12 @@ class RecordConcurrencyController(Protocol):
     def commit(self, applied: int) -> None:
         """The limit that was actually written (never above ``limit``)."""
 
+    def snapshot(self) -> object:
+        """Everything ``step`` and the other calls can change, copied: what ``restore`` puts back."""
+
+    def restore(self, state: object) -> None:
+        """Put back what ``snapshot`` returned, so a tick that failed part-way leaves no trace."""
+
 
 # Sizes a growth step in records from the dynamic memory headroom.
 MemorySizer = Callable[["PoolSignals", int], int]
@@ -300,6 +306,16 @@ class _Engine:
 
     def growth_threshold(self) -> int | None:
         return self._threshold
+
+    def snapshot(self) -> dict[str, object]:
+        state = dict(vars(self))
+        state["_lead_samples"] = list(self._lead_samples)  # the only container the engine mutates in place
+        return state
+
+    def restore(self, state: dict[str, object]) -> None:
+        vars(self).clear()
+        vars(self).update(state)
+        self._lead_samples = list(self._lead_samples)
 
     def on_policy_shrink(self, now: float, before: int, after: int) -> None:
         self._limit = min(self._limit, max(self._floor, after))
@@ -572,6 +588,8 @@ class PoolController:
         "_limit",
         "_on_policy_shrink",
         "_reason",
+        "_restore",
+        "_snapshot",
         "_step",
     )
 
@@ -590,6 +608,8 @@ class PoolController:
             now, before, after
         )
         self._commit = lambda applied: engine.commit(applied)
+        self._snapshot = lambda: engine.snapshot()
+        self._restore = lambda state: engine.restore(state)
 
     @property
     def limit(self) -> int:
@@ -611,3 +631,9 @@ class PoolController:
 
     def commit(self, applied: int) -> None:
         self._commit(applied)
+
+    def snapshot(self) -> object:
+        return self._snapshot()
+
+    def restore(self, state: object) -> None:
+        self._restore(state)

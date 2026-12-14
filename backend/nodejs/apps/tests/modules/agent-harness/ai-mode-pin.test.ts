@@ -58,13 +58,13 @@ describe('AI mode in the pin and the live layer', () => {
     it("a stored mode is the profile's locality and built agents", () => {
       expect(aiModeSection({ aiMode: { mode: 'cloud' } }, null)).to.deep.equal(CLOUD);
       expect(aiModeSection({ aiMode: { mode: 'cpu' } }, null)).to.deep.equal(LOCAL);
-      expect(aiModeSection({ aiMode: { mode: 'gpu_small' } }, null)).to.deep.equal(LOCAL_AGENTS);
+      expect(aiModeSection({ aiMode: { mode: 'gpu_small' } }, null)).to.deep.equal(LOCAL);
       expect(aiModeSection({ aiMode: { mode: 'gpu_large' } }, null)).to.deep.equal(LOCAL_AGENTS);
     });
 
     it('a floor beats a stored cloud mode and applies where nothing is stored; a stored Private mode is kept', () => {
       expect(aiModeSection({ aiMode: { mode: 'cloud' } }, 'cpu')).to.deep.equal(LOCAL);
-      expect(aiModeSection(null, 'gpu_small')).to.deep.equal(LOCAL_AGENTS);
+      expect(aiModeSection(null, 'gpu_small')).to.deep.equal(LOCAL);
       expect(aiModeSection({ aiMode: { mode: 'gpu_large' } }, 'cpu')).to.deep.equal(LOCAL_AGENTS);
     });
 

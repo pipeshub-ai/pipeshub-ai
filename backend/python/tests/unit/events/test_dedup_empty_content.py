@@ -108,6 +108,7 @@ def _dedup_graph() -> MagicMock:
     graph = MagicMock()
     graph.find_duplicate_records = AsyncMock(return_value=[{"_key": "twin", "virtualRecordId": "vr-shared"}])
     graph.update_node = AsyncMock(return_value=True)
+    graph.accepts_owed_copy_fields = AsyncMock(return_value=True)
     return graph
 
 
@@ -234,6 +235,7 @@ class Records:
 
     def graph(self) -> MagicMock:
         graph = MagicMock()
+        graph.accepts_owed_copy_fields = AsyncMock(return_value=True)
         graph.get_document = AsyncMock(side_effect=self.get_document)
         graph.update_node = AsyncMock(side_effect=self.update_node)
         graph.find_duplicate_records = AsyncMock(side_effect=self.find_duplicate_records)

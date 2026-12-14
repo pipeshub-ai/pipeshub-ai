@@ -7,6 +7,9 @@ import type { NodeType } from '@/app/(main)/knowledge-base/types';
 import type { AppliedFilterNode, AppliedFilters as AppliedFiltersData } from '../types';
 import { useTranslation } from 'react-i18next';
 import { BELOW_APP_KEYS, selectedNodeKind, type SelectedNodeKind } from '../utils/tree-selection';
+import { composerFilterCount, fromAppliedFilters } from '../stores/composer-filters-store';
+import { SentComposerFilters } from './composer-filters/composer-filters-row';
+import { useChatStore } from '../store';
 
 interface ResolvedFilterNode {
   id: string;
@@ -29,20 +32,24 @@ interface AppliedFiltersProps {
   onOpenNode?: (node: AppliedFilterNode) => void;
 }
 
-function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) => string): ResolvedFilterNode[] {
+function toResolvedNodes(
+  data: AppliedFiltersData,
+  aloneLabel: (name: string) => string,
+  nameOf: (item: AppliedFilterNode) => string
+): ResolvedFilterNode[] {
   const nodes: ResolvedFilterNode[] = [];
   for (const item of data.apps ?? []) {
-    nodes.push({ id: item.id, name: item.name, kind: item.nodeType === 'app' ? 'connector' : 'collection', node: item });
+    nodes.push({ id: item.id, name: nameOf(item), kind: item.nodeType === 'app' ? 'connector' : 'collection', node: item });
   }
   // `kb` holds collections only: an agent's own may be stored with its record group's type, which draws a folder.
   for (const item of data.kb ?? []) {
-    nodes.push({ id: item.id, name: item.name, kind: 'collection', node: { ...item, nodeType: 'app', connector: 'KB' } });
+    nodes.push({ id: item.id, name: nameOf(item), kind: 'collection', node: { ...item, nodeType: 'app', connector: 'KB' } });
   }
   for (const bucket of BELOW_APP_KEYS) {
     for (const item of data[bucket] ?? []) {
       nodes.push({
         id: item.id,
-        name: bucket === 'recordsExact' ? aloneLabel(item.name) : item.name,
+        name: bucket === 'recordsExact' ? aloneLabel(nameOf(item)) : nameOf(item),
         kind: selectedNodeKind(bucket, item.nodeType),
         node: item,
       });
@@ -53,12 +60,19 @@ function toResolvedNodes(data: AppliedFiltersData, aloneLabel: (name: string) =>
 
 export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersProps) {
   const { t } = useTranslation();
-  const resolvedNodes = useMemo(
-    () => toResolvedNodes(appliedFilters, (name) => t('chat.selectedAlone', { name })),
-    [appliedFilters, t]
-  );
+  const knownNames = useChatStore((s) => s.collectionNamesCache);
+  const connectors = useChatStore((s) => s.agentChatConnectors);
+  const resolvedNodes = useMemo(() => {
+    // A scope an API caller sent is stored by id alone: the name this session knows, else the id.
+    const nameOf = (item: AppliedFilterNode) =>
+      item.name || knownNames[item.id] || connectors.find((c) => c.id === item.id)?.label || item.id;
+    return toResolvedNodes(appliedFilters, (name) => t('chat.selectedAlone', { name }), nameOf);
+  }, [appliedFilters, t, knownNames, connectors]);
 
-  if (resolvedNodes.length === 0) return null;
+  const composer = useMemo(() => fromAppliedFilters(appliedFilters), [appliedFilters]);
+  const hasComposer = composerFilterCount(composer) > 0;
+
+  if (resolvedNodes.length === 0 && !hasComposer) return null;
 
   return (
     <Flex align="center" gap="2" wrap="wrap" style={{ marginTop: 'var(--space-2)' }}>
@@ -73,7 +87,7 @@ export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersPro
           {...(open && {
             role: 'button',
             tabIndex: 0,
-            title: node.node.name,
+            title: node.name,
             className: 'chat-file-chip',
             onClick: open,
             onKeyDown: (e: React.KeyboardEvent) => {
@@ -116,6 +130,7 @@ export function AppliedFilters({ appliedFilters, onOpenNode }: AppliedFiltersPro
         </Flex>
         );
       })}
+      {hasComposer && <SentComposerFilters filters={composer} />}
     </Flex>
   );
 }

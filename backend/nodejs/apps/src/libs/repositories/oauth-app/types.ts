@@ -149,7 +149,18 @@ export interface UpdateOwnedOptions {
    * since the caller read it, nothing is saved and a ConflictError is thrown.
    */
   overKnowledgeLimit?: KnowledgeLimit | null;
-  /** With `overKnowledgeLimit`: a stale save is skipped silently (a rollback must not overwrite a later edit). */
+  /**
+   * Save only while the stored app does (`true`) or does not (`false`) allow `client_credentials`; otherwise, as with
+   * `overKnowledgeLimit`, nothing is saved and a ConflictError is thrown.
+   */
+  overClientCredentials?: boolean;
+  /** Save only while the stored scopes are exactly these, in this order; otherwise as with `overKnowledgeLimit`. */
+  overAllowedScopes?: string[];
+  /** Save only while the stored grant types are exactly these, in this order; otherwise as with `overKnowledgeLimit`. */
+  overAllowedGrantTypes?: string[];
+  /** Save only while the app acts as this user (`null` for none); otherwise as with `overKnowledgeLimit`. */
+  overTokenIdentityUserId?: string | null;
+  /** With any `over…` option: a stale save is skipped silently (a rollback must not overwrite a later edit). */
   ignoreStale?: boolean;
 }
 

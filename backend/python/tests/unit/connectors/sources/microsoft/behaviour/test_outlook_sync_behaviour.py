@@ -455,8 +455,9 @@ class TestMailDelta:
             (ANA, "u-ana", PermissionType.OWNER)]
         assert db.record_groups[INBOX].parent_external_group_id == mailbox_id
         assert db.record_groups[INBOX].permission_model == PermissionModel.RECORD_GROUP_LEVEL
-        assert db.record_groups[INBOX].inherit_permissions is True
-        assert db.record_group_permissions[INBOX] == []
+        # A folder inherits nothing (its parent folder's readers may not read it) and carries the mailbox's grant.
+        assert db.record_groups[INBOX].inherit_permissions is False
+        assert [(p.email, p.type) for p in db.record_group_permissions[INBOX]] == [(ANA, PermissionType.OWNER)]
         assert api.calls("GET", "/v1.0/users/u-bo/mailFolders") == [], "only users active in PipesHub are synced"
 
     async def test_next_sync_uses_the_saved_link_and_applies_deletes_edits_and_moves(

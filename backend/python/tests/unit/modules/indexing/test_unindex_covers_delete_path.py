@@ -27,6 +27,7 @@ EXCLUDED = {
     "schedule_paid_repurge": "the same stored model outputs; nothing to purge while the record exists",
     "self._request_code_edge_build_for_deleted": "a PDF has no code graph",
     "self._hand_over_shared_copy": "the record is not deleted, and the release keeps what a twin still references",
+    "self._redact_conversations": "the record still exists, so answers that cite it keep its text for readers who may open it",
 }
 
 

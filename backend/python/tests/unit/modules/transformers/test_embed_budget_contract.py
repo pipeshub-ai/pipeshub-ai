@@ -33,6 +33,7 @@ from app.services.spend_guard.retry_policy import RetryBudget
 from tests.support.eventually import until
 from tests.support.settle import settle
 from tests.support.vectorstore_world import make_vectorstore as _make_vectorstore
+from tests.support.write_batch import write_batch
 
 pytestmark = pytest.mark.usefixtures("bound_org")
 
@@ -63,10 +64,16 @@ class FakeBucket:
         self.throttles: list[float | None] = []
         self.held_at_admit: list[int] = []
         self.pause_confirmed = True  # whether the store confirmed the fleet pause
+        self.pause_s = 0.0  # the confirmed pause the next admission waits out, as the real bucket parks it
+        self.left_at_admit: list[float] = []  # what each admission's allowance still let it spend on a pause
 
     async def admit(self, cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
         self.events.append("admit")
         self.held_at_admit.append(vector_budget().held)
+        if allowance is not None:
+            self.left_at_admit.append(allowance.limit_s - allowance.slept_s)
+            allowance.paused_s += self.pause_s
+        self.pause_s = 0.0
         if self.admit_error is not None:
             raise self.admit_error
         self.admitted.append(cost)
@@ -79,6 +86,8 @@ class FakeBucket:
     async def throttled(self, ticket: Ticket | None, hint_s: float | None) -> bool:
         self.events.append("throttled")
         self.throttles.append(hint_s)
+        if self.pause_confirmed:
+            self.pause_s = max(self.pause_s, hint_s or 1.0)
         return self.pause_confirmed
 
 
@@ -175,7 +184,8 @@ async def test_each_attempt_reserves_admits_and_settles_and_releases_before_the_
     # at each admit nothing else was held: one live reservation per batch, a retry never waits on its own earlier one
     one = batch_bytes(1, DIMS, text_reserve("abc"))
     assert bucket.held_at_admit == [one, one, one]
-    assert bucket.settled[0] == (None, False) or bucket.settled[0][1] is False
+    # nothing reached the wire on either failed attempt (this fake never counts a send), so each refunds its whole charge
+    assert bucket.settled[:2] == [(None, False), (None, False)]
     hold.release()
 
 
@@ -245,8 +255,14 @@ def test_no_reservation_contextvar_and_no_top_up_anywhere_in_app() -> None:
 # -- re-packing and the record path ----------------------------------------------------------------------------------
 
 
-async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_with_its_own_reservation() -> None:
+async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_with_its_own_reservation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from langchain_core.documents import Document
+
+    from app.modules.transformers import vectorstore as vsmod
+
+    monkeypatch.setattr(vsmod, "_WRITE_LINGER_S", 0.0)  # no timer may flush between the parts: the one flush comes at the drain
 
     events: list[str] = []
     bucket = FakeBucket(events)
@@ -277,9 +293,10 @@ async def test_a_batch_over_the_limit_is_repacked_into_sequential_parts_each_wit
             patch.object(type(vs), "_precision_guard"), \
             patch("app.modules.transformers.vectorstore._RecordPresence"):
         fence = type("F", (), {"token": "t", "point_id": staticmethod(lambda base: base)})()
-        await vs._embed_and_upsert_documents(docs, "rec-1", "col", _Present(), fence)
-    assert sent_batches == [2, 2, 1]
-    assert max(held_at_upsert) <= batch_bytes(2, DIMS, sum(text_reserve(d.page_content) for d in docs[:2])) + 1
+        await write_batch(vs, docs, "rec-1", "col", _Present(), fence)
+    # The three parts were embedded one after the other, each under its own reservation; their points leave in one flush.
+    assert sent_batches == [5]
+    assert max(held_at_upsert) <= batch_bytes(5, DIMS, sum(text_reserve(d.page_content) for d in docs)) + 1
     assert vector_budget().held == 0
 
 
@@ -322,6 +339,29 @@ async def test_repeated_throttle_waits_past_the_allowance_hand_the_batch_back() 
     with pytest.raises(EmbeddingRateLimited) as caught:
         await _run(vs, FakeAdapter(bucket), ["abc"], hold=ReservationHold())
     assert caught.value.retry_after == 40.0 and events.count("send") == 2
+
+
+async def test_the_pause_each_admission_waited_out_is_charged_across_the_retries() -> None:
+    """The fleet pause can be longer than the Retry-After this batch was given (another process's 429 set it): the second admission
+    waits 30 s, the third 10 s, and each is spent from the call's allowance. Mutation: only the gateway's own delay (1 s a retry) is
+    charged, so the admissions can wait far past the allowance between them."""
+    from app.services.spend_guard.retry_policy import MAX_TOTAL_SLEEP_S
+
+    events: list[str] = []
+    bucket = FakeBucket(events)
+    fleet = iter([0.0, 30.0, 10.0])
+    real = bucket.admit
+
+    async def admit(cost: Cost, *, allowance: Any = None) -> Ticket:  # noqa: ANN401
+        bucket.pause_s = next(fleet)
+        return await real(cost, allowance=allowance)
+
+    bucket.admit = admit  # type: ignore[method-assign]
+    vs = _store(events, _error(429, retry_after="1"), _error(429, retry_after="1"), None)
+    hold = ReservationHold()
+    await _run(vs, FakeAdapter(bucket), ["abc"], hold=hold)
+    assert bucket.left_at_admit == [MAX_TOTAL_SLEEP_S, MAX_TOTAL_SLEEP_S, MAX_TOTAL_SLEEP_S - 30.0]
+    hold.release()
 
 
 async def test_an_admission_wait_longer_than_the_attempt_timeout_succeeds_and_the_stall_clock_is_paused() -> None:
@@ -440,7 +480,9 @@ def _written_points() -> tuple[Any, list[Any]]:
     from langchain_core.documents import Document
 
     vs = _store([], None)
-    vs.vector_db_service = AsyncMock()
+    from tests.support.write_batch import with_write_path_defaults
+
+    vs.vector_db_service = with_write_path_defaults(AsyncMock())
     docs = [Document(page_content="alpha beta", metadata={"virtualRecordId": "r"}), Document(page_content="gamma", metadata={"virtualRecordId": "r"})]
     return vs, docs
 
@@ -448,17 +490,28 @@ def _written_points() -> tuple[Any, list[Any]]:
 async def _write(vs: Any, docs: list[Any], reservation: Any) -> None:  # noqa: ANN401
     from app.services.vector_db.collection_epoch import Fence
 
-    await vs._write_embedded_batch(docs, [None] * len(docs), [[0.1] * DIMS for _ in docs], [], reservation, "rec-1", "c", None, Fence("c", "t0"))
+    fence = Fence("c", "t0")
+    async with vs._point_writer("c", fence) as writer:
+        await vs._write_embedded_batch(docs, [None] * len(docs), [[0.1] * DIMS for _ in docs], [], reservation, "rec-1", fence, writer)
+        await writer.drain()
 
 
 async def test_the_hand_over_shrinks_the_reservation_to_exactly_what_the_points_hold() -> None:
     vs, docs = _written_points()
+    held_at_write: list[int] = []
+
+    charged: list[int] = []
+
+    async def upsert(collection_name: str, points: list[Any]) -> None:
+        held_at_write.append(vector_budget().held)
+        charged.append(sum(point_charge(p) for p in points))
+
+    vs.vector_db_service.upsert_points = upsert
     reservation = await vector_budget().reserve(1_000_000)
     await _write(vs, docs, reservation)
-    points = vs.vector_db_service.upsert_points.await_args.kwargs["points"]
-    assert reservation.nbytes == sum(point_charge(p) for p in points) < 1_000_000
-    assert vector_budget().held == reservation.nbytes
-    reservation.release()
+    # The writer owns the reservation from the push and holds exactly the points' charge until their flush ends, then gives it back.
+    assert held_at_write == charged and charged[0] < 1_000_000
+    assert reservation.released and vector_budget().held == 0
 
 
 async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped() -> None:
@@ -468,8 +521,7 @@ async def test_a_reservation_below_what_the_points_hold_is_refused_not_clamped()
     with pytest.raises(ValueError, match="only shrink"):
         await _write(vs, docs, reservation)
     vs.vector_db_service.upsert_points.assert_not_awaited()
-    assert reservation.nbytes == 8
-    reservation.release()
+    assert reservation.released and vector_budget().held == 0, "the batch gives back what it was handed when it cannot push it"
 
 
 async def test_the_one_by_one_recovery_of_a_short_answer_is_admitted_and_settled_per_text() -> None:

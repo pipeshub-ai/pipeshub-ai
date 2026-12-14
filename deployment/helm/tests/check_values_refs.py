@@ -23,7 +23,6 @@ import yaml
 OPTIONAL = {
     "autoscaling.behavior",
     "mongodb.auth.rootPassword",
-    "podDisruptionBudget.maxUnavailable",
     "redis.auth.password",
 }
 

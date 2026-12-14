@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Materialize a runnable Omnigent agent with secrets resolved.
 
-Omnigent 0.7.0 expands ``${VAR}`` in ``tools/mcp/*.yaml`` headers, but NOT in
-inline MCP headers under ``tools.<name>.headers`` in ``config.yaml``. The
-tool allowlist requires the inline form, so this helper writes a temporary
-agent directory with the Bearer token already substituted.
+Omnigent before 0.17.0 does not expand ``${VAR}`` in inline MCP headers under
+``tools.<name>.headers`` in ``config.yaml`` when ``omnigent run`` uploads the
+agent. This helper writes a temporary agent directory with the Bearer token
+already substituted, so the kit also works on those releases. The token is
+read from ``$PIPESHUB_MCP_TOKEN`` so it never appears in the process list.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -51,10 +53,12 @@ def materialize(agent_dir: Path, token: str, mcp_url: str | None = None) -> Path
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent-dir", required=True, type=Path)
-    parser.add_argument("--token", required=True)
     parser.add_argument("--mcp-url")
     args = parser.parse_args()
-    path = materialize(args.agent_dir.resolve(), args.token, args.mcp_url)
+    token = os.environ.get("PIPESHUB_MCP_TOKEN", "")
+    if not token:
+        parser.error("PIPESHUB_MCP_TOKEN is not set")
+    path = materialize(args.agent_dir.resolve(), token, args.mcp_url)
     print(path)
     return 0
 

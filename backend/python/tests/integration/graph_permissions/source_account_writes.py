@@ -310,3 +310,185 @@ async def an_address_change_moves_the_directory_link(provider: Any, config_servi
         assert directory(await links_of(provider, users["cal"])) == set(), "no account holds the new address: the old link goes"
         assert await service.process_event("userUpdated", {"userId": user_id, "orgId": org_id, "email": emails["cal"]})
         assert directory(await links_of(provider, users["cal"])) == {old}, "back at its address: the one live account there is linked again"
+
+
+async def two_live_accounts_of_one_address_keep_their_grants(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                                                            emails: dict[str, str], users: dict[str, str],
+                                                            allowed: Callable[[str, str], Awaitable[bool]]) -> None:
+    """dup and dup-twin are two PipesHub users whose addresses differ only in case, and the source lists two live accounts with that
+    address. Listed together, run after run, they are no change of hands: nothing is removed, and every grant stays exactly where it
+    was. A new account listed alone with the address afterwards is one, and takes the address's grants away."""
+    removed = _spy_removals(processor)
+    pair = [account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})]
+    await processor.on_new_app_users(pair)
+    # Each of the two users is linked to its own account: a grant naming the address reaches whichever the store resolves.
+    await _link_twin(provider, connector_id, users, "s-d2")
+    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id")}
+    await processor.on_new_records([
+        (records["by-address"], [grant(emails["dup"], None)]),
+        (records["by-id"], [grant(emails["dup"].upper(), "s-d2")]),
+    ])
+    people = {p: users[p] for p in ("dup", "dup-twin")}
+    first = await readers(records, people, allowed)
+    held = (await state(provider, connector_id, people, records))[2]
+    assert first["by-address"], "the address's user reads its grant"
+
+    for _ in range(3):
+        await processor.on_new_app_users(pair)
+        await processor.on_new_app_users(list(reversed(pair)))
+    assert removed == [], "two live accounts listed together are no change of hands"
+    assert await readers(records, people, allowed) == first, "nobody lost a grant"
+    assert (await state(provider, connector_id, people, records))[2] == held, "every grant is held where it was"
+
+    await processor.on_new_app_users([account(connector_id, emails, "s-d3", "dup")])
+    assert removed == [emails["dup"].lower()], "a new account listed alone with the address takes it over"
+    assert (await readers(records, people, allowed))["by-address"] == set(), "the earlier accounts' address grant is gone"
+
+
+async def _link_twin(provider: Any, connector_id: str, users: dict[str, str], source_id: str) -> None:  # noqa: ANN401
+    """dup-twin's own link to the connector, naming ``source_id``: each of the two users is linked to its own account."""
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    now = get_epoch_timestamp_in_ms()
+    assert await provider.batch_create_edges(
+        [{"from_id": users["dup-twin"], "from_collection": CollectionNames.USERS.value, "to_id": connector_id,
+          "to_collection": CollectionNames.APPS.value, "sourceUserId": source_id, "syncState": "NOT_STARTED",
+          "lastSyncUpdate": now, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+        collection=CollectionNames.USER_APP_RELATION.value)
+
+
+def _spy_removals(processor: Any) -> list[str]:  # noqa: ANN401
+    """The addresses ``remove_user_access_to_connector`` is called for, in order; the call still runs."""
+    from unittest.mock import AsyncMock
+
+    remove, removed = processor.remove_user_access_to_connector, []
+
+    async def spy(connector: str, email: str, **kw: Any) -> int:  # noqa: ANN401
+        removed.append(email.lower())
+        return await remove(connector, email, **kw)
+
+    processor.remove_user_access_to_connector = AsyncMock(side_effect=spy)
+    return removed
+
+
+def _record(connector_id: str, org_id: str, name: str) -> FileRecord:
+    return FileRecord(
+        id=str(uuid.uuid4()), org_id=org_id, record_name=name, record_type=RecordType.FILE, external_record_id=f"{name}-{uuid.uuid4().hex[:8]}",
+        version=0, origin=OriginTypes.CONNECTOR.value, connector_name=APP, connector_id=connector_id, is_file=True, extension="pdf",
+        mime_type="application/pdf", inherit_permissions=False, rewrite_permissions=True,
+    )
+
+
+async def _holders(provider: Any, records: dict[str, FileRecord]) -> dict[str, set[str]]:  # noqa: ANN401
+    """Who holds a grant on each record (``collection/key``)."""
+    return {name: {e.get("_from") or f"{e.get('from_collection')}/{e.get('from_id')}"
+                   for e in await provider.get_edges_to_node(f"{CollectionNames.RECORDS.value}/{r.id}", CollectionNames.PERMISSION.value,
+                                                             raise_on_error=True)}
+            for name, r in records.items()}
+
+
+async def an_old_account_gone_with_two_live_accounts_listed(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                                                           emails: dict[str, str], users: dict[str, str],
+                                                           allowed: Callable[[str, str], Awaitable[bool]]) -> None:
+    """dup's account is gone and two live accounts are listed with dup's address (one in other case): a change of hands. The old
+    account's grants reach nobody, grants naming either live account are written, one naming only the address is refused, and later
+    listings remove nothing more and change no grant."""
+    removed = _spy_removals(processor)
+    await processor.on_new_app_users([account(connector_id, emails, "s-d1")])
+    await _link_twin(provider, connector_id, users, "s-d1")    # both users were linked to the account the address had
+    records = {name: _record(connector_id, org_id, name) for name in ("old-by-address", "old-by-id", "by-b", "by-c", "new-by-address")}
+    await processor.on_new_records([(records["old-by-address"], [grant(emails["dup"], None)]),
+                                    (records["old-by-id"], [grant(emails["dup"], "s-d1")])])
+    people = {p: users[p] for p in ("dup", "dup-twin")}
+    assert (await readers({"old": records["old-by-address"]}, people, allowed))["old"], "the old account's address grant is read"
+
+    pair = [account(connector_id, emails, "s-b", "dup"), account(connector_id, emails, "s-c", "dup").model_copy(update={"email": emails["dup"].upper()})]
+    await processor.on_new_app_users(pair)
+    assert removed == [emails["dup"].lower()], "the old account's address changed hands"
+    await processor.on_new_records([(records["by-b"], [grant(emails["dup"], "s-b")]),
+                                    (records["by-c"], [grant(emails["dup"].upper(), "s-c")]),
+                                    (records["new-by-address"], [grant(emails["dup"], None)])])
+    read = await readers(records, people, allowed)
+    assert read["old-by-address"] == set() and read["old-by-id"] == set(), f"the old account's grants reach nobody: {read}"
+    held = await _holders(provider, records)
+    assert held["by-b"] and held["by-c"], f"grants naming a live account are written: {held}"
+    assert held["new-by-address"] == set(), "a grant naming only a re-used address is refused"
+
+    for listing in (pair, list(reversed(pair))):
+        await processor.on_new_app_users(listing)
+    assert removed == [emails["dup"].lower()], "the live accounts listed again are no change of hands"
+    assert await _holders(provider, records) == held and await readers(records, people, allowed) == read
+
+
+async def a_shared_address_split_over_pages_is_no_change_of_hands(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                                                                   emails: dict[str, str], users: dict[str, str],
+                                                                   allowed: Callable[[str, str], Awaitable[bool]]) -> None:
+    """A connector that lists its users a page per call, judged over the whole listing:
+    - dup's two live accounts (one in other case) on different pages, in either order, run after run: nothing is removed and every
+      grant stays where it was;
+    - ana's account on a later page than a new account with ana's address, with a sync point saved between the pages:
+      nothing is removed either;
+    - ana2's account withdrawn and a new account with its address in an incremental listing: a change of hands at once;
+    - cal's account gone and two new accounts with cal's address on two pages: an incremental listing judges nothing (it may just
+      not have listed cal's account); a full one is a change of hands, judged once the listing is whole (before the run's next
+      grant write), so cal's earlier grant reaches nobody."""
+    from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
+
+    removed = _spy_removals(processor)
+    first, second = account(connector_id, emails, "s-d1"), account(connector_id, emails, "s-d2").model_copy(update={"email": emails["dup"].upper()})
+
+    async def run(*pages: list[AppUser], checkpoint: bool = False, full: bool = True) -> None:
+        from app.connectors.core.base.sync_point.sync_point import (
+            SyncDataPointType,
+            SyncPoint,
+        )
+
+        token = set_run_sync_id(str(uuid.uuid4()))
+        seen = processor.begin_full_sync_run(connector_id) if full else None
+        try:
+            for n, page in enumerate(pages):
+                await processor.on_new_app_users(page)
+                if checkpoint:      # the connector saves its user sync point after each page
+                    await SyncPoint(connector_id, org_id, SyncDataPointType.USERS, processor.data_store_provider).update_sync_point(
+                        "users", {"page": n})
+        finally:
+            if seen is not None:
+                processor.end_full_sync_run(connector_id, seen)
+            reset_run_sync_id(token)
+
+    await run([first, account(connector_id, emails, "s-ana"), account(connector_id, emails, "s-ana2", "ana2")],
+              [second, account(connector_id, emails, "s-cal")])
+    await _link_twin(provider, connector_id, users, "s-d2")
+    records = {name: _record(connector_id, org_id, name) for name in ("by-address", "by-id", "ana", "cal")}
+    await processor.on_new_records([(records["by-address"], [grant(emails["dup"], None)]),
+                                    (records["by-id"], [grant(emails["dup"].upper(), "s-d2")]),
+                                    (records["ana"], [grant(emails["ana"], None)]),
+                                    (records["cal"], [grant(emails["cal"], None)])])
+    people = {p: users[p] for p in ("dup", "dup-twin", "ana", "cal")}
+    read, held = await readers(records, people, allowed), await _holders(provider, records)
+    assert read["by-address"] and read["ana"] == {"ana"} and read["cal"] == {"cal"}, f"each address's user reads its grant: {read}"
+    assert held["by-id"], "the grant naming a live account is written"
+
+    for pages in (([second], [first]), ([first], [second]), ([second], [first])):
+        await run(*pages)
+    await run([account(connector_id, emails, "s-ana-new", "ana")], [account(connector_id, emails, "s-ana")], checkpoint=True)
+    await processor.on_new_records([(_record(connector_id, org_id, "after"), [grant(emails["ben"], None)])])   # the run's next grant write
+    assert removed == [], "accounts of one address on different pages of one run are no change of hands"
+    assert await _holders(provider, records) == held and await readers(records, people, allowed) == read
+
+    await run([account(connector_id, emails, "s-cal2", "cal")], [account(connector_id, emails, "s-cal3", "cal")], full=False)
+    await processor.on_new_records([(_record(connector_id, org_id, "after1"), [grant(emails["ben"], None)])])
+    assert removed == [], "an incremental listing judges nothing it did not list: cal's account may still be there"
+    assert (await readers(records, people, allowed))["cal"] == {"cal"}
+
+    await run([account(connector_id, emails, "s-cal2", "cal")], [account(connector_id, emails, "s-cal3", "cal")])
+    assert removed == [], "nothing is removed while the listing may go on"
+    await processor.on_new_records([(_record(connector_id, org_id, "after2"), [grant(emails["ben"], None)])])
+    assert removed == [emails["cal"].lower()], "cal's account was on no page: a change of hands, once"
+    assert (await readers(records, people, allowed))["cal"] == set(), "cal's earlier grant reaches nobody"
+
+    # Positive evidence needs no full listing: ana2's account is withdrawn, then an incremental listing names a new one.
+    await processor.withdraw_app_user_access(connector_id, [account(connector_id, emails, "s-ana2", "ana2").model_copy(update={"id": users["ana2"]})])
+    await run([account(connector_id, emails, "s-ana2-new", "ana2")], full=False)
+    await processor.on_new_records([(_record(connector_id, org_id, "after3"), [grant(emails["ben"], None)])])
+    assert removed == [emails["cal"].lower(), emails["ana2"].lower()], "a withdrawn account's address changes hands at once"

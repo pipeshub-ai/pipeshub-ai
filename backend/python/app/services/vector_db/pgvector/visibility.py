@@ -159,8 +159,8 @@ def scope_of(expr: FilterExpression, scope_filter: ScopeFilter | None = None) ->
             extra_must.append(cond)
         else:
             raise PgVectorUnsupportedError(f"a vector search cannot filter on '{cond.key}' in MUST")
-    if any(c.key not in PROMOTED or c.values_count_lte is not None for c in expr.must_not):
-        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns only")
+    if any((c.key not in PROMOTED and c.key not in PROBED) or c.values_count_lte is not None for c in expr.must_not):
+        raise PgVectorUnsupportedError("a vector search takes must_not conditions on point columns and probed keys only")
     arms: dict[str, list[str]] = {}
     for cond in expr.should:
         vals = values_of(cond)

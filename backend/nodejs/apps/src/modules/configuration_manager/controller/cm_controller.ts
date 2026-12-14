@@ -21,7 +21,11 @@ import {
   GatewayTimeoutError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import { handleBackendError, safeCause } from '../../../libs/errors/backend-error';
+import {
+  REASON_CODE_PATTERN,
+  handleBackendError,
+  safeCause,
+} from '../../../libs/errors/backend-error';
 import { withCause } from '../../../libs/errors/base.error';
 import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import {
@@ -38,6 +42,11 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import {
+  embeddingServerKey,
+  secretKeyConfigured,
+  secretKeyRing,
+} from '../../../libs/encryptor/secret-key-ring';
 import {
   COLLECTION_NEEDS_CONSENT,
   RENAMED_SIGN_IN_METHODS,
@@ -3590,6 +3599,8 @@ export const getAvailableModelsByType =
               modelFriendlyName: modelDisplayName(config, modelName),
             }),
             ...(defaultReasoningEffort && { defaultReasoningEffort }),
+            // A model the admin declared local: the chat says thinking is off by default and slower there.
+            ...(config.locality === 'local' && { locality: 'local' as const }),
           };
           markDefault = false; // Only mark first model as default
           flattenedModels.push(flattenedModel);
@@ -3611,6 +3622,13 @@ export const getAvailableModelsByType =
 // id) that the embedding server accepts, so a malformed value fails fast in
 // Node.js instead of reaching the Python service or the filesystem cache.
 const MODEL_NAME_PATTERN = /^[\w.-]+(\/[\w.-]+)?$/;
+
+// The embedding server takes only the key every process derives from SECRET_KEY; without one, it refuses the call.
+function embeddingServerHeaders(): Record<string, string> {
+  return secretKeyConfigured()
+    ? { Authorization: `Bearer ${embeddingServerKey(secretKeyRing().current)}` }
+    : {};
+}
 
 function resolveEmbeddingServerUrl(): string {
   return (process.env.EMBEDDING_SERVER_URL || 'http://localhost:8002').replace(
@@ -3642,13 +3660,23 @@ export const prepareEmbeddingModel =
       const response = await axios.post(
         `${embeddingServerUrl}/prepare-model`,
         { model, trust_remote_code: Boolean(trustRemoteCode) },
-        { timeout: 5000 },
+        { timeout: 5000, headers: embeddingServerHeaders() },
       );
 
       res.status(response.status).json(response.data);
     } catch (error: any) {
       // The embedding server's refusal in the error envelope, like every other relayed failure.
-      next(handleBackendError(error, 'prepare the embedding model'));
+      // Only the server's key check answers 401, and it refuses the key Node derives, not the admin's session: our
+      // 502. A 403 is the server's own model policy (allowlist, remote code) and stays the admin's answer.
+      const refusedKey =
+        axios.isAxiosError(error) && error.response?.status === 401;
+      next(
+        handleBackendError(
+          error,
+          'prepare the embedding model',
+          refusedKey ? { credential: 'service' } : {},
+        ),
+      );
     }
   };
 
@@ -3686,7 +3714,7 @@ export const streamEmbeddingDownloadProgress =
       try {
         const response = await axios.get(
           `${embeddingServerUrl}/download-progress/${encodedModel}`,
-          { timeout: 5000 },
+          { timeout: 5000, headers: embeddingServerHeaders() },
         );
         const payload = { ...response.data, timestamp: Date.now() };
         if (!closed) {
@@ -3844,6 +3872,18 @@ const healthCheckFailureMessage = (data: unknown, fallback: string): string => {
   );
 };
 
+/**
+ * The health check's own machine code (`details.error_code`, e.g. `AI_MODE_MODEL_NOT_LOCAL`), as the
+ * `reasonCode` the error middleware relays elsewhere; nothing when the check sent none or not a code.
+ */
+const healthCheckReasonCode = (data: unknown): { reasonCode?: string } => {
+  const code = (data as { details?: { error_code?: unknown } } | null)?.details
+    ?.error_code;
+  return typeof code === 'string' && REASON_CODE_PATTERN.test(code)
+    ? { reasonCode: code }
+    : {};
+};
+
 export const addAIModelProvider =
   (
     keyValueStoreService: KeyValueStoreService,
@@ -3937,6 +3977,7 @@ export const addAIModelProvider =
           error: {
             status: 'error',
             message: reasonMessage,
+            ...healthCheckReasonCode(errData),
           },
         });
         return;
@@ -4271,6 +4312,7 @@ export const updateAIModelProvider =
             error: {
               status: 'error',
               message: reasonMessage,
+              ...healthCheckReasonCode(errData),
             },
           });
           return;
@@ -4401,10 +4443,20 @@ export const updateAIModelProvider =
           return;
         }
         if (error instanceof AiModelsWriteAborted && activeChangedDuringSave) {
-          // Through the error middleware, so the refusal is logged once with the request's fields.
-          throw new ConflictError(
-            'The embedding model changed while this was being saved. Reload it and try again.',
-          );
+          // Answered here in the documented {status, message} shape, so this branch does what the error
+          // middleware would: classify the access line (even if the response is cut off) and log the refusal.
+          markRequestError(res, 'conflict');
+          logger.warn('ai_model.rate_limit_save.conflict', {
+            model_type: targetModelType,
+            provider: targetModel.provider,
+            reason: 'active_embedding_changed',
+          });
+          res.status(409).json({
+            status: 'error',
+            message:
+              'The embedding model changed while this was being saved. Reload it and try again.',
+          });
+          return;
         }
         if (error instanceof AiModelsWriteAborted) {
           res.status(404).json({

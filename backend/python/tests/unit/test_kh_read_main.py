@@ -49,12 +49,18 @@ async def test_the_lifespan_refuses_writes_first_and_starts_nothing_but_the_plan
     monkeypatch.setattr(kh, "check_main_redis_eviction_policy", AsyncMock(side_effect=lambda *_: calls.append("eviction")))
     keeper_started = asyncio.Event()
 
+    async def warm(provider, _logger) -> None:
+        assert provider is graph
+        calls.append("warm")
+
     async def keeper(provider, config_service, _logger) -> None:
         assert (provider, config_service) == (graph, config)
+        calls.append("keeper")
         keeper_started.set()
         await asyncio.Event().wait()
 
     monkeypatch.setattr(kh, "_kh_plan_keeper", keeper)
+    monkeypatch.setattr(kh, "kh_warm_before_serving", warm)
     spawned: list[str] = []
     real_spawn = kh.spawn_detached
 
@@ -72,6 +78,7 @@ async def test_the_lifespan_refuses_writes_first_and_starts_nothing_but_the_plan
         assert app.state.graph_provider is graph and app.container is container
         assert len(asyncio.all_tasks() - tasks_before) == 1  # the plan keeper, and nothing started without spawn_detached
         assert {"viewer_scope", "epochs", "eviction"} <= set(calls)
+        assert calls[-2:] == ["warm", "keeper"]  # the class indexes are built before the worker takes a request
         assert vars(app.state).keys() == {"config_service", "graph_provider"}
     config.close.assert_awaited_once()
     assert asyncio.all_tasks() - tasks_before == set()
@@ -90,6 +97,31 @@ async def test_a_failed_config_close_is_logged_without_its_text(monkeypatch, cap
         async with kh.lifespan(SimpleNamespace(state=SimpleNamespace())):
             pass
     failure_line(caplog.records, "kh_read.config_close_failed", "internal", logging.WARNING, "SECRET-close-text")
+
+
+async def test_a_failed_warm_up_still_lets_the_worker_serve(monkeypatch, caplog) -> None:
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+    class Store:
+        get_all_orgs = AsyncMock(side_effect=RuntimeError("SECRET-driver-text"))
+        kh_warm_classes = AsyncMock(return_value=1)
+        get_knowledge_hub_warm_samples = IGraphDBProvider.get_knowledge_hub_warm_samples
+
+    graph = Store()
+    container = MagicMock()
+    container.data_store = AsyncMock(return_value=SimpleNamespace(graph_provider=graph))
+    container.config_service.return_value = SimpleNamespace(close=AsyncMock())
+    container.logger.return_value = logging.getLogger("test.kh_read")
+    monkeypatch.setattr(kh, "container", container)
+    for name in ("refuse_writes", "register_viewer_scope_version", "register_permission_epochs", "check_main_redis_eviction_policy"):
+        monkeypatch.setattr(kh, name, AsyncMock() if name != "refuse_writes" else MagicMock())
+    monkeypatch.setattr(kh, "_kh_plan_keeper", AsyncMock())
+    app = SimpleNamespace(state=SimpleNamespace())
+    with caplog.at_level("WARNING"):
+        async with kh.lifespan(app):
+            assert app.state.graph_provider is graph
+    graph.kh_warm_classes.assert_not_called()
+    failure_line(caplog.records, "graph.provider.step_failed", "internal", logging.WARNING, "SECRET-driver-text")
 
 
 def test_the_module_runs_no_setup_step_of_the_connectors_service() -> None:

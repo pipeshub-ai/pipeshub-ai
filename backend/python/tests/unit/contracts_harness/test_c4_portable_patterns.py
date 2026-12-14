@@ -5,7 +5,7 @@
 U+001C-U+001F). A pattern written with them accepted a path in one validator that another refused, and the
 generative test (``test_c4_generative``) saw it only when hypothesis happened to draw such a character.
 
-The gateway matches with pydantic's own engine (``rust_patterns.matches``). Both halves here are deterministic and do not depend on any draw:
+The gateway matches with Python's ``re`` (stock jsonschema), so the contracts' own patterns are what keeps the three engines in step: they are spelled portably, and this test holds them to it. Both halves here are deterministic and do not depend on any draw:
 
 * ``test_c4_every_pattern_reads_the_same_in_the_gateway_pydantic_and_zod`` takes every ``pattern`` / ``patternProperties``
   key in every contract schema, builds strings from it (the simplest few matches, with a probe character inserted
@@ -31,7 +31,6 @@ from pydantic import ValidationError
 from pydantic_core import SchemaValidator, core_schema
 
 from harness_core.contracts import validate_contract
-from harness_core.gateway.rust_patterns import matches
 
 from .support import (
     CONTRACTS_ROOT,
@@ -46,6 +45,11 @@ from .support import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+# Instances, not schema: a field called ``pattern`` in an example or a default is data.
+SCHEMA_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
+# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field.
+SCHEMA_NAME_MAPS = frozenset({"properties", "$defs", "definitions", "dependentSchemas", "dependencies"})
 
 # The union of every engine's whitespace: Python str.isspace, Rust White_Space, ECMAScript WhiteSpace + LineTerminator.
 # Spelled with \x / \u escapes, which all three engines read the same inside a character class. Every constant here
@@ -85,14 +89,6 @@ def _engine_defined(pattern: str) -> bool:
 
 
 _BMP = tuple(chr(c) for c in range(0x10000) if not 0xD800 <= c < 0xE000)
-
-
-# Instances, not schema: a field called ``pattern`` in an example or a default is data.
-SCHEMA_DATA_KEYWORDS = frozenset({"examples", "default", "const", "enum"})
-# Keywords whose value maps a name the author chose to a subschema: ``pattern`` there is a field.
-SCHEMA_NAME_MAPS = frozenset(
-    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies"}
-)
 
 
 def _pattern_keywords(
@@ -235,18 +231,22 @@ def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod() -> None:
     disagreements = []
     accepted: set[str] = set()
     for (pattern, strings), js_verdicts in zip(jobs, js, strict=True):
-        # What the Tool Gateway runs: pydantic's engine, through `rust_patterns.matches`.
+        # What the Tool Gateway runs: Python's `re`, through jsonschema.
         rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
         for text, in_js in zip(strings, js_verdicts, strict=True):
-            in_gateway = matches(pattern, text)
+            in_gateway = re.search(pattern, text) is not None
+            if text.endswith("\n") and "$" in pattern:
+                # The one documented gap (`arguments.py`): Python's `$` also matches before a final newline, which
+                # pydantic and zod refuse. Not read as a disagreement here; the other two engines must still agree.
+                in_gateway = None
             try:
                 rust.validate_python(text)
                 in_pydantic = True
             except ValidationError:
                 in_pydantic = False
-            if in_gateway and in_pydantic and in_js:
+            if in_gateway is not False and in_pydantic and in_js:
                 accepted.add(pattern)
-            if not in_gateway == in_pydantic == in_js:
+            if in_gateway not in (None, in_pydantic) or in_pydantic != in_js:
                 disagreements.append(
                     (
                         patterns[pattern],

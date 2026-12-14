@@ -60,7 +60,7 @@ async def test_an_indexing_role_refuses_a_cloud_default() -> None:
 
 
 async def test_page_ocr_with_a_multimodal_model_refuses_a_cloud_model() -> None:
-    """``ocr_textless_pages`` hands textless pages to the VLM OCR strategy, which builds its model here."""
+    """``plan_page_ocr`` hands textless pages to the VLM OCR strategy, which builds its model here."""
     from app.modules.parsers.pdf.vlm_ocr_strategy import VLMOCRStrategy
 
     config = _world()

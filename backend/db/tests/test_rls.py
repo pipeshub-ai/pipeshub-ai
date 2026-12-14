@@ -39,7 +39,8 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
     with org_db.admin() as c:
         rows = dict(c.execute("SELECT rel::text, class FROM kernel.rls_registry"))
         conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members",
-                                                             "answer_closures")}      # conversation_0011
+                                                             "answer_closures",       # conversation_0011
+                                                             "redacted_records")}     # conversation_0014
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
                                                        "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
@@ -60,7 +61,7 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}

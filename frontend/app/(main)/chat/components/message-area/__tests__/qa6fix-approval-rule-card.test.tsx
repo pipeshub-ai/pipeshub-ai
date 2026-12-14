@@ -77,7 +77,8 @@ describe('ApprovalCard for a layer\'s own approval rule (QA6-F6)', () => {
 
   it('F6-9: with the run\'s context it says what would be sent and where, under the same sentence', () => {
     renderCard({ ...ORG_RULE, sensitivity: 'private', sources: [{ title: 'Q3 plan', recordId: 'rec-1' }], destination: 'OPS' });
-    expect(screen.getByRole('region', { name: 'Create issue to OPS in Jira?' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Create issue in Jira?' })).toBeTruthy();
+    expect(screen.getByTestId('approval-goes-to').textContent).toBe('Goes toOPS');
     expect(screen.getByTestId('approval-why').textContent).toBe(ORG_SENTENCE);
     expect(screen.getByTestId('approval-preview').textContent).toContain('Rotate the key');
     expect(screen.getByRole('link', { name: 'Q3 plan' })).toBeTruthy();

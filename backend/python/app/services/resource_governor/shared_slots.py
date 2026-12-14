@@ -47,7 +47,7 @@ except ImportError:  # pragma: no cover - not POSIX
     fcntl = None  # type: ignore[assignment]
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,10 @@ _MUTEX_FILE = "mutex"
 # A tagged slot file holds its holder's tag, space-padded to this many bytes,
 # then a newline.
 _TAG_BYTES = 16
+# A noted slot file holds its holder's note after the tag, space-padded to this
+# many bytes (``try_acquire_noted``).
+_NOTE_AT = _TAG_BYTES + 1
+_NOTE_BYTES = 64
 
 
 class SlotHold:
@@ -71,6 +75,11 @@ class SlotHold:
         # Slots held by anyone when these were taken, counted under the same
         # mutex: lets a caller tell "mine is the only one" without a second look.
         self.held_before = held_before
+
+    @property
+    def indices(self) -> list[int]:
+        """The slots this hold has (none once given back)."""
+        return list(self._indices)
 
     def release(self) -> None:
         indices, self._indices = self._indices, []
@@ -94,6 +103,12 @@ class SlotDenied:
 
 def _pad_tag(tag: bytes) -> bytes:
     return tag[:_TAG_BYTES].ljust(_TAG_BYTES) + b"\n"
+
+
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    """``data`` at *offset*, whole: a short write (a file-size limit) is a failure, never a partial note."""
+    if os.pwrite(fd, data, offset) != len(data):
+        raise OSError(errno.EIO, "short write of a shared slot note")
 
 
 def _try_lock(fd: int) -> bool:
@@ -240,6 +255,49 @@ class SharedSlots:
                 self._tags[free] = tag
                 taken = True
                 return SlotHold(self, [free], held)
+            finally:
+                if free is not None and not taken:
+                    _unlock(self._slot_fds[free])
+                _unlock(self._mutex_fd)
+
+    def try_acquire_noted(
+        self, limit: int, note_for: Callable[[dict[int, bytes]], bytes | None],
+    ) -> SlotHold | None:
+        """Take one slot if fewer than *limit* are held and ``note_for``, given
+        the note of every held slot (every process's) by slot, returns a note
+        for it, which is written into the slot. Both happen under the mutex, so
+        two processes cannot decide on the same notes. A note lives with its
+        slot: it is given back with the slot, and a holder that died has no
+        lock, so its note is no longer read.
+
+        Never blocks: ``None`` when there is no room, ``note_for`` says no, or
+        another process is counting at this instant; the caller polls.
+        """
+        with self._lock:
+            if self._closed:
+                raise OSError("shared slots are closed")
+            if not _try_lock(self._mutex_fd):
+                return None
+            free: int | None = None
+            taken = False
+            try:
+                notes: dict[int, bytes] = {}
+                for index, fd in enumerate(self._slot_fds):
+                    if index in self._held_here or not _try_lock(fd):
+                        notes[index] = os.pread(fd, _NOTE_BYTES, _NOTE_AT).strip()
+                    elif free is None:
+                        free = index
+                    else:
+                        _unlock(fd)
+                if free is None or len(notes) >= limit:
+                    return None
+                note = note_for(notes)
+                if note is None:
+                    return None
+                _pwrite_all(self._slot_fds[free], note[:_NOTE_BYTES].strip().ljust(_NOTE_BYTES), _NOTE_AT)
+                self._held_here.add(free)
+                taken = True
+                return SlotHold(self, [free], len(notes))
             finally:
                 if free is not None and not taken:
                     _unlock(self._slot_fds[free])

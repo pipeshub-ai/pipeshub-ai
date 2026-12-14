@@ -584,14 +584,17 @@ export const AgentsApi = {
     return data.admission;
   },
 
+  /** `quiet`: a background read whose caller shows its own state when it fails (a run past retention is no error). */
   async getAgentRun(
     agentId: string,
     sessionId: string,
     runId: string,
+    { quiet = false }: { quiet?: boolean } = {},
   ): Promise<AgentHarnessRun> {
-    const { data } = await apiClient.get<{ run: AgentHarnessRun }>(
-      `${durableSessionUrl(agentId, sessionId)}/runs/${encodeURIComponent(runId)}`,
-    );
+    const url = `${durableSessionUrl(agentId, sessionId)}/runs/${encodeURIComponent(runId)}`;
+    const { data } = quiet
+      ? await apiClient.get<{ run: AgentHarnessRun }>(url, { suppressErrorToast: true })
+      : await apiClient.get<{ run: AgentHarnessRun }>(url);
     return data.run;
   },
 

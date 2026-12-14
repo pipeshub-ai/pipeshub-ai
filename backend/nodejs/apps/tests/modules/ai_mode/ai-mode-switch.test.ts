@@ -207,7 +207,7 @@ describe('GET and refusals of the AI mode, by deployment setting', function () {
     // The preview starts from that profile too, so it names what gpu_large changes.
     const preview = await call(s, 'POST', '/ai-mode/preview', { mode: 'gpu_large', overrides: {}, contractVersion: 1 })
     expect(preview.status, preview.text).to.equal(200)
-    expect(preview.json.diff.policy).to.deep.include({ key: 'retrieval.rerankTopN', from: 24, to: 100, liveness: 'live' })
+    expect(preview.json.diff.policy).to.deep.include({ key: 'retrieval.rerankTopN', from: 16, to: 100, liveness: 'live' })
   })
 
   it("starts a preview from the floor's own profile, without the stored cloud mode's overrides", async () => {

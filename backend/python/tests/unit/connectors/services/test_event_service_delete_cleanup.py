@@ -172,6 +172,52 @@ class TestPaidResultsGoWithTheConnector:
         assert purge.await_args.args[2:] == ("o1", ["r1"])
 
 
+class TestConversationTextGoesWithTheConnector:
+    @pytest.mark.parametrize(
+        "result", [{"success": True}, {"success": False, "partial": True, "error": "server gone"}],
+    )
+    @pytest.mark.asyncio
+    async def test_the_listed_records_are_recorded_before_the_graph_delete_and_settled_after_whatever_the_outcome(
+        self, result: dict,
+    ) -> None:
+        from types import SimpleNamespace
+
+        svc = _service(result)
+        order: list[str] = []
+        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")])
+        svc.graph_provider.get_existing_keys = AsyncMock(return_value=set())
+        delete = svc.graph_provider.delete_connector_instance
+        svc.graph_provider.delete_connector_instance = AsyncMock(side_effect=lambda **k: order.append("graph") or delete.return_value)
+        record = AsyncMock(side_effect=lambda *_a, **k: order.append("record") or ["k1"])
+        settle = AsyncMock(side_effect=lambda *_a, **_k: order.append("settle"))
+
+        with patch(f"{MODULE}.record_redaction_intent", record), patch(f"{MODULE}.settle_after_delete", settle):
+            await _delete(svc, None)
+
+        assert order == ["record", "graph", "settle"]
+        assert record.await_args.kwargs == {"org_id": "o1", "connector_id": "c1", "record_ids": ["r1", "r2"]}
+        assert settle.await_args.args[3] == ["k1"]
+
+    @pytest.mark.asyncio
+    async def test_a_delete_whose_records_cannot_be_listed_or_recorded_does_not_start(self) -> None:
+        from types import SimpleNamespace
+
+        from app.connectors.services.conversation_redaction_intents import (
+            RedactionIntentError,
+        )
+
+        svc = _service({"success": True})
+        svc.graph_provider.get_records_by_status = AsyncMock(side_effect=ConnectionError("graph down"))
+        assert await _delete(svc, None) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+
+        svc = _service({"success": True})
+        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1")])
+        with patch(f"{MODULE}.record_redaction_intent", AsyncMock(side_effect=RedactionIntentError("kv down"))):
+            assert await _delete(svc, None) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+
+
 class TestReplaySetGoesWithTheConnector:
     @pytest.mark.asyncio
     async def test_the_records_replay_sets_are_gone_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:

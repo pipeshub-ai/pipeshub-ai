@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AI_MODEL_TYPES,
+  HEALTH_CHECKED_MODEL_TYPES,
   googleWorkspaceTypes,
   storageTypes,
 } from '../constants/constants';
@@ -12,6 +13,10 @@ import {
 import { canSearch } from '../types/web-search.types';
 import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
 import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
+import {
+  LOCAL_MOUNT_NAME_RULE,
+  isValidLocalMountName,
+} from '../../storage/utils/local-mount-name';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -130,8 +135,12 @@ export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
-  // You can add local storage specific fields here if needed
-  mountName: z.string().optional(),
+  mountName: z
+    .string()
+    .refine((name) => isValidLocalMountName(name), {
+      error: LOCAL_MOUNT_NAME_RULE,
+    })
+    .optional(),
   baseUrl: z.string().check(urlCheck()).optional(),
 });
 
@@ -612,6 +621,15 @@ export const modelType = z.enum(
 
 type AIModelTypeName = (typeof AI_MODEL_TYPES)[number];
 
+// Stored models of the other types stay readable and deletable; adding or
+// editing one would only reach a health check that refuses the type.
+const savableModelType = z.enum(
+  HEALTH_CHECKED_MODEL_TYPES as unknown as [
+    AIModelTypeName,
+    ...AIModelTypeName[],
+  ],
+);
+
 // Provider validation is now dynamic — the Python backend registry is the
 // source of truth.  We only enforce that a non-empty string is provided.
 export const providerType = z.string().min(1, 'Provider is required');
@@ -708,6 +726,8 @@ export const configurationSchema = z.object({
     deploymentName: z.string().optional().describe('Azure deployment name'),
     provider: z.string().optional().describe('Provider name'),
     awsAccessKeyId: z.string().optional().describe('AWS access key ID'),
+    // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
+    endpoint_url: z.string().trim().nullable().optional().describe('Private endpoint for Bedrock runtime (for example an interface VPC endpoint); empty or null uses the regional endpoint'),
   awsAccessSecretKey: z.string().optional().describe("AWS secret access key"),
   region: z.string().trim().regex(PROVIDER_REGION_PATTERN, { message: 'Region cannot contain dots, slashes, colons, @, #, ?, % or spaces' }).optional().describe("AWS region"),
     // eslint-disable-next-line prettier/prettier -- matches the unformatted schema around it; formatting it alone would mis-indent the block
@@ -776,7 +796,7 @@ const nonEmbeddingModelConfigurationSchema =
 export const updateProviderRequestSchema = z
   .object({
     params: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     modelKey: z.string().min(1, { message: 'Model key is required' }),
   }),
   body: z.object({
@@ -864,7 +884,7 @@ const batchSharedConfigurationSchema = z.preprocess((value) => {
 
 export const batchAddModelsRequestSchema = z.object({
   body: z.object({
-    modelType: modelType,
+    modelType: savableModelType,
     provider: providerType,
     configuration: batchSharedConfigurationSchema,
     models: z.array(batchModelSchema).min(1).max(25),
@@ -915,7 +935,7 @@ export const rotateConnectionCredentialsSchema = z.object({
 export const addProviderRequestSchema = z.object({
   body: z
     .object({
-      modelType: modelType,
+      modelType: savableModelType,
       provider: providerType,
       configuration: configurationSchema,
       isMultimodal: z

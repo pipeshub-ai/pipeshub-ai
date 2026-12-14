@@ -255,7 +255,9 @@ def record_row(k: Key, doc: dict, snap: Snapshot) -> dict:
         "updated_ms": listing_ts(doc, "sourceLastModifiedTimestamp", "updatedAtTimestamp"),
         "created_ms": listing_ts(doc, "sourceCreatedAtTimestamp", "createdAtTimestamp"),
         "size_bytes": _ms(doc.get("sizeInBytes")), "record_type": _s(doc.get("recordType")), "origin": _s(doc.get("origin")),
-        "external_id": _s(doc.get("externalRecordId")), "deleted": flag(doc.get("isDeleted")), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
+        "external_id": _s(doc.get("externalRecordId")),
+        # a group the source deleted, kept only while trashed records belong to it, is no row of a listing and opens nothing, as a deleted node
+        "deleted": flag(doc.get("isDeleted")) or (coll == "recordGroups" and flag(doc.get("isDeletedAtSource"))), "placeholder": flag(doc.get("isPlaceholder")), "granted": granted,
         # a node of another organisation is no row of a listing (the walk reads its nodes by the viewer's orgId), nor is a group that carries access only
         # (neo4j_provider._cypher_read_by_app): what hangs under it is listed under its other parents
         "alien": _stored_org(doc) != snap.org or (coll == "recordGroups" and flag(doc.get("accessOnly"))),

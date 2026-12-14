@@ -94,7 +94,8 @@ describe('HarnessConversationWriter', () => {
     expect(row).to.deep.include({ messageType: 'user_query', content: 'what changed?', seq: 4, changeRev: 8 });
     expect(String(row!.sessionId)).to.equal(run.sessionId);
     expect(String(row!.senderId)).to.equal(sender);
-    expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
+    // The session's update names its org, as on PostgreSQL.
+    expect(update.firstCall.args).to.deep.equal([{ _id: run.sessionId, orgId: run.orgId }, { $inc: { nextSeq: 1, rev: 1 } }, { session: tx }]);
   });
 
   it('stores an answer as the legacy row writer does: each row stamped from the session, the answer sealed', async () => {

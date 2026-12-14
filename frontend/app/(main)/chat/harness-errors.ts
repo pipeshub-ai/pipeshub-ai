@@ -220,6 +220,11 @@ export function runErrorText(
       return i18n.t('chatStream.runError.modelNoLongerConfigured');
     case 'mcp_unavailable':
       return i18n.t('chatStream.runError.mcpUnavailable');
+    // A Private AI mode turns built agents off: Node relays the refusal's code with general words, so it is worded here.
+    case 'AI_MODE_AGENTS_OFF':
+      return i18n.t('chatStream.runError.aiModeAgentsOff');
+    case 'AI_MODE_PLACEMENT_REFUSED':
+      return i18n.t('chatStream.runError.aiModePlacementRefused');
     // WP-79/WP-84: a server that answers without a tool the run was using will not bring it back by waiting.
     case 'mcp_tool_withdrawn': {
       const named = (servers ?? []).filter((label) => typeof label === 'string' && label.trim() !== '');
@@ -370,7 +375,22 @@ const ANSWER_ERRORS: Readonly<Partial<Record<AnswerErrorCode, () => string>>> = 
   approval_expired: () => i18n.t('chatStream.answerError.approvalExpired'),
   budget_exhausted: () => i18n.t('chatStream.answerError.budgetExhausted'),
   budget_insufficient: () => i18n.t('chatStream.answerError.budgetInsufficient'),
+  model_timeout: () => i18n.t('chatStream.answerError.modelTimeout'),
+  model_timeout_cpu: () => i18n.t('chatStream.answerError.modelTimeoutCpu'),
+  answer_cut_off: () => i18n.t('chatStream.answerError.answerCutOff'),
+  answer_cut_off_cpu: () => i18n.t('chatStream.answerError.answerCutOffCpu'),
+  model_busy: () => i18n.t('chatStream.answerError.modelBusy'),
+  model_busy_cpu: () => i18n.t('chatStream.answerError.modelBusyCpu'),
+  model_unreachable: () => i18n.t('chatStream.answerError.modelUnreachable'),
 };
+
+/**
+ * An error answer whose model stopped mid-answer: its saved text is what the model had shown, and the code's words
+ * are a notice under it, not the answer.
+ */
+export function isCutOffAnswer(code: unknown): boolean {
+  return code === 'answer_cut_off' || code === 'answer_cut_off_cpu';
+}
 
 /** The reader's words for an error answer's code; null for an answer that is not one or a code we do not know. */
 export function answerErrorText(code: unknown): string | null {
@@ -444,6 +464,13 @@ const ANSWER_ERROR_NEXT: Readonly<Partial<Record<AnswerErrorCode, NextActionKind
   approval_expired: 'retry',
   budget_exhausted: 'ask_admin',
   budget_insufficient: 'ask_admin',
+  model_timeout: 'retry',
+  model_timeout_cpu: 'retry',
+  answer_cut_off: 'retry',
+  answer_cut_off_cpu: 'retry',
+  model_busy: 'wait_then_retry',
+  model_busy_cpu: 'wait_then_retry',
+  model_unreachable: 'wait_then_retry',
 };
 
 export const NEXT_ACTION_TABLES = { runErrors: RUN_ERROR_NEXT, answerErrors: ANSWER_ERROR_NEXT } as const;

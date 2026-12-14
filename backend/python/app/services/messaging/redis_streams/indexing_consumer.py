@@ -50,6 +50,7 @@ from app.services.messaging.connector_off import (
     describe_connector_off,
     settle_connector_off,
 )
+from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
@@ -386,6 +387,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         self.stage_admission = stage_admission
         if priority_lane is not None and stage_admission is not None:
             raise ValueError("a consumer is a pipeline stage or the priority lane, not both")
+        # How long this consumer's records wait for the cluster lease, as the governor's record tick reads it; stopped in ``stop``.
+        self._unwatch_lease_wait = governor.watch_lease_wait(concurrency.HostLeaseWait(self)) if governor is not None else (lambda: None)
         # The consumer of the priority topic: reads past the backlog, on caps of its own.
         self.priority_lane = priority_lane
         # Shared by every indexing consumer in the process (see WorkerLoop); None runs a loop of
@@ -861,6 +864,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     ) -> None:
         self.logger.info("Stopping Redis Streams consumer...")
         self.running = False
+        self._unwatch_lease_wait()
 
         if self._retention_task:
             self._retention_task.cancel()
@@ -4183,6 +4187,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         delay_s: float | None = None,
         parse_enqueued_at_ms: int | None = None,
         extra_payload: dict | None = None,
+        *,
+        drop_outage: bool = False,
     ) -> None:
         """Re-publish a failed message for retry.
 
@@ -4211,6 +4217,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise RuntimeError("No producer available for re-queue")
 
         payload = dict(message.payload)
+        # An outage's start survives every hand-back made before a parse returned (an admission wait, a precision flip: none of them says
+        # the dependency answered, and each must not restart its bound). It is dropped by a counted failure, and by a hand-back after a
+        # parse returned (``drop_outage``), unless that hand-back is itself an outage's (``extra_payload`` sets it again).
+        if retry_count > 0 or drop_outage:
+            for outage_field in OUTAGE_FIELDS:
+                payload.pop(outage_field, None)
         payload.update(extra_payload or {})
         payload["_retry_tracking_id"] = stable_message_id
         backoff = delay_s if delay_s is not None else compute_retry_backoff_seconds(retry_count)
@@ -4334,12 +4346,14 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         """
         record_claim_held = False
         suspect_held = False
+        attempt_token = ""
         attempt_started = False
         abandoned = False
         parsing_held = False
         indexing_held = False
         indexing_complete = False
         shutting_down = False
+        parse_returned = False  # the parse answered: an outage that preceded it is over
         acked = False
         parse_lease_pool = "parsing"
         index_lease_pool = "indexing"
@@ -4466,8 +4480,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             # Taken before any permit, so suspects queue here without holding
             # one; one that will be given up on below does not need it.
-            unfinished = await concurrency.unfinished_attempts(self, record_lock_id)
-            if 0 < unfinished < concurrency.MAX_UNFINISHED_ATTEMPTS:
+            suspect_score = await concurrency.unfinished_score(self, record_lock_id)
+            if 0 < suspect_score < concurrency.UNFINISHED_LIMIT:
                 self._suspects_waiting += 1
                 try:
                     await self._suspects.acquire()
@@ -4482,7 +4496,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token, concurrency.acquire_index_slot(self, index_tier, **concurrency.class_kwargs(class_ctx))
             )
             indexing_held = True
-            timeline.mark(timing.ADMITTED)
+            timeline.admit(index_admission.permit)  # the record's identity at the gate, landed when it sends its first embedding batch
             if self._slot_share is not None:
                 self._slot_share.admitted((stream_name, message_id))
             if waiter_token is not None:
@@ -4538,14 +4552,19 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
             # Counted only now that the record is ours: a crash while it waited
             # for a permit or for its lease was not its doing.
-            unfinished = await concurrency.start_attempt(self, record_lock_id)
+            # What a crash charges it is settled when the next process meets the attempt: by who this process was running
+            # when it died, not by who was running when this record started.
+            attempt_token = concurrency.new_attempt_token()
+            unfinished = await concurrency.start_charged_attempt(self, record_lock_id, attempt_token)
             attempt_started = True
-            if unfinished >= concurrency.MAX_UNFINISHED_ATTEMPTS:
+            if unfinished >= concurrency.UNFINISHED_LIMIT:
                 timing.note(reason="unfinished_attempts")
+                # Before this attempt was counted: the unfinished attempts the record really had, not the score divided into units.
+                earlier = max(1, await concurrency.unfinished_attempts(self, record_lock_id) - 1)
                 await give_up(
-                    f"{unfinished} earlier attempts never finished; it is likely "
+                    f"{earlier} earlier attempts never finished; it is likely "
                     "taking the indexing service down",
-                    unfinished,
+                    earlier,
                 )
                 return False
 
@@ -4573,7 +4592,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 processing_budget: record_budget.RecordBudget | None = None
 
                 async def consume_handler_events() -> None:
-                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, indexing_complete, shutting_down, parsing_admission, parse_lease_pool, class_ctx, processing_budget
+                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, indexing_complete, shutting_down, parse_returned, parsing_admission, parse_lease_pool, class_ctx, processing_budget
                     event_gen = self.message_handler(parsed_message)
                     try:
                         async with (
@@ -4583,6 +4602,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                             processing_budget = armed
                             progress.attach(budget)
                             async for event in event_gen:
+                                if event.event == IndexingEvent.PARSING_COMPLETE:
+                                    parse_returned = True  # the dependency answered: an outage that preceded it is over
                                 if (
                                     event.event == IndexingEvent.START_DOWNLOAD
                                     and memory_admission is None
@@ -4828,7 +4849,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 if not e.counts_toward_backstop:
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
-                    await concurrency.clear_delivery_count(self, stable_message_id)
+                    if not e.keeps_delivery_count:
+                        await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # Each re-queue is a fresh stream entry with a failure count of
                     # zero; only this counter stops it coming back for ever.
@@ -4845,7 +4867,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 try:
                     await self._requeue_message(
                         stream_name, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e),
+                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
                     )
                     await self._ack_message(stream_name, message_id)
                     acked = True
@@ -4972,8 +4994,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # Any exit this process lives through finishes the attempt; only
                 # a crash leaves it counted.
                 if attempt_started:
-                    await concurrency.finish_attempt(
-                        self, record_lock_id, settled=indexing_complete or abandoned
+                    await concurrency.finish_charged_attempt(
+                        self, record_lock_id, settled=indexing_complete or abandoned, token=attempt_token
                     )
                 # Leases lost to the renewal deadline are gone from Redis
                 # already; releasing them is doomed traffic against a Redis that

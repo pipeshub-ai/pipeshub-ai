@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 # app.api.routes.search import each other, so importing a router first would fail.
 import app.edition_config  # noqa: F401
 from app.api.middlewares.auth import AUTH_POLICY_ATTR, AuthPolicy
+from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 
 # Routers mounted by query_main and connectors_main. EE routers are None in CE;
 # the EE build must run these tests against its own routers too.
@@ -102,6 +103,14 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     ("extraction", "POST", "/api/v1/extract/entities"): {"document:classify"},
 }
+# The knowledge hub's two browse routes admit the edition's browse scopes; none here (app/edition.py).
+_SERVICE_TOKEN_ROUTES.update(
+    {
+        ("knowledge_hub", "GET", path): set(KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES)
+        for path in ("/api/v1/knowledge-hub/nodes", "/api/v1/knowledge-hub/nodes/{parent_type}/{parent_id}")
+        if KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
+    }
+)
 
 
 def _mounted_routes() -> list[tuple[str, APIRoute]]:

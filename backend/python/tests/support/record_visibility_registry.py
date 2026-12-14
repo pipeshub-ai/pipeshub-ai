@@ -67,6 +67,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "check_record_access_with_details": (Rule.LIVE, "the access check: trashed means no access"),
     "get_organization_record_reach": (Rule.LIVE, "a trashed record does not make an extracted organisation searchable"),
     "get_accessible_virtual_record_ids": (Rule.LIVE, "the search permission map"),
+    "get_accessible_virtual_record_copies": (Rule.LIVE, "the search permission map, every copy kept"),
     "filter_accessible_virtual_record_ids": (Rule.LIVE, "search permission check"),
     "filter_accessible_record_ids": (Rule.LIVE, "search permission check"),
     "get_stage_states_with_records": (
@@ -95,7 +96,10 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_entity_candidate_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
     "page_record_ids_by_type": (Rule.LIVE, "the record-people backfill links live records only"),
     "get_permitted_entity_records": (Rule.LIVE, "knowledge-graph entity tools list these records to users"),
+    "get_record_ids_matching": (Rule.LIVE, "callers list these records to users"),
+    "record_filter_page": (Rule.LIVE, "a filtered search's candidates; the access check then decides what is shown"),
     "get_record_query_candidates": (Rule.LIVE, "record queries count and list these records to users"),
+    "get_recent_record_keys": (Rule.LIVE, "the empty-name people list reads the authors of these records, after the access check"),
     "get_record_query_rows": (Rule.LIVE, "record queries show these rows to users"),
     "get_records_for_named_entities": (Rule.LIVE, "entity filters and find_records_by_value list these records to users"),
     "filter_nodes_with_permission_role": (
@@ -138,6 +142,9 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_records_by_record_type": (Rule.ALL, _SYNC_LOOKUP),
     "get_existing_record_keys": (Rule.ALL, "upsert pre-check by key"),
     "page_records_for_vector_membership_backfill": (Rule.ALL, "backfill walks every stored record"),
+    "count_records_by_indexing_status": (
+        Rule.ALL, "the gauge counts every record from the status index alone; an isDeleted filter would read every record",
+    ),
     "get_virtual_record_ids_for_record_ids": (Rule.ALL, _BY_KEY),
     "get_virtual_record_holders": (
         Rule.ALL,
@@ -148,6 +155,11 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "get_parent_record_ids_by_relation_type": (Rule.ALL, _FK_NEIGHBOURS),
     # The people a record names; returns no record.
     "get_record_people": (Rule.ALL, _STRUCTURE),
+    "find_people_linked_to_records": (
+        Rule.ALL, "people of records the caller already checked the reader may read (the access check is LIVE)",
+    ),
+    # The Author and Last modified by of records the caller already resolved; returns no record.
+    "get_records_people_summary": (Rule.ALL, _STRUCTURE),
     # The CRM accounts a record belongs to (KG-13); returns no record.
     "get_record_organizations": (Rule.ALL, _STRUCTURE),
     "get_record_parent_adjacency": (
@@ -214,6 +226,15 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     ),
     # Writes.
     "records_accept_indexed_copy": (Rule.ALL, "reads the records collection's schema, never a record"),
+    "record_filter_indexes_ready": (Rule.ALL, "reads the store's index state, never a record"),
+    "record_filter_access": (Rule.ALL, "reads the reader's grants on one connector, never a record"),
+    "record_filter_estimate": (
+        Rule.ALL, "a bounded count that only picks which filter drives a search; it returns no record",
+    ),
+    "record_filter_readable": (Rule.LIVE, "the reader's readable records, the record-filter engine's other driver"),
+    "record_filter_matching": (
+        Rule.ALL, "tests the live copies get_vrid_copies returned against a filter; it adds no record",
+    ),
     "reindex_single_record": (Rule.WRITE, "refuses a deleted record"),
     "reindex_record_group_records": (Rule.WRITE, "walks with get_records_by_record_group"),
     "update_indexing_status_for_record_ids": (Rule.WRITE, ""),

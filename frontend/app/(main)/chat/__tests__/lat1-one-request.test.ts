@@ -114,6 +114,18 @@ describe('LAT1: one request per chat turn', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('FE-2: today’s loop under a lease names its run in its first frame but writes no SSE ids: it stays today’s loop', async () => {
+    serve(asOwner(legacyTurn()));
+    const onDurableRunAccepted = vi.fn();
+    const onLegacyTurn = vi.fn();
+    const onComplete = vi.fn();
+    await ChatApi.streamMessage(request({ conversationId: 'c-1' }), { onDurableRunAccepted, onLegacyTurn, onComplete });
+
+    expect(onDurableRunAccepted, 'Stop must use today’s cancel, not …/runs/:runId/cancel').not.toHaveBeenCalled();
+    expect(onLegacyTurn).toHaveBeenCalledOnce();
+    expect(onComplete).toHaveBeenCalledOnce();
+  });
+
   it('FE-3: a dropped response is followed on the run stream after its last frame, by the same handler', async () => {
     const frames = ownerTurn();
     const cut = 8;

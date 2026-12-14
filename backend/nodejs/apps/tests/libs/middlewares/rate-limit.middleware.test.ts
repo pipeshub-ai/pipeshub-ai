@@ -13,6 +13,8 @@ import {
   createInitAuthRateLimiter,
   createKeyedRateLimiter,
   createOAuthClientRateLimiter,
+  createSkillCreateWithFilesRateLimiter,
+  createSkillFileUploadRateLimiter,
   createSkillsImportRateLimiter,
   createSlackEventsRateLimiter,
 } from '../../../src/libs/middlewares/rate-limit.middleware'
@@ -386,6 +388,73 @@ describe('Rate Limit Middleware', () => {
       })
 
       limiter(req1, res1, next1)
+    })
+
+    it('keeps skill file uploads in a bucket of their own, apart from imports', (done) => {
+      const imports = createSkillsImportRateLimiter(loggerStub as unknown as Logger, 1)
+      const uploads = createSkillFileUploadRateLimiter(loggerStub as unknown as Logger, 2)
+      const user = { userId: 'skills-file-upload-own-bucket-user' }
+      const request = (path: string) => createMockRequest({ ip: '10.0.5.8', user, path })
+
+      // The import allowance is used up; uploads still have theirs, until it is used up too.
+      void imports(request('/skills/import/npm/save'), createMockResponse(), createMockNext())
+      const allowed = [createMockNext(), createMockNext()]
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[0])
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), allowed[1])
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        expect(refused.json.firstCall.args[0].error.message).to.include('skill file uploads')
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void uploads(request('/skills/a/resource/file'), refused, createMockNext())
+      }, 20)
+    })
+
+    it('keeps skill creates with files in a bucket of their own, apart from file uploads', (done) => {
+      const uploads = createSkillFileUploadRateLimiter(loggerStub as unknown as Logger, 1)
+      const creates = createSkillCreateWithFilesRateLimiter(loggerStub as unknown as Logger, 2)
+      const user = { userId: 'skills-create-files-own-bucket-user' }
+      const request = (path: string) => createMockRequest({ ip: '10.0.5.9', user, path })
+
+      // The upload allowance is used up; creates still have theirs, until it is used up too.
+      void uploads(request('/skills/a/resource/file'), createMockResponse(), createMockNext())
+      const allowed = [createMockNext(), createMockNext()]
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[0])
+      void creates(request('/skills/with-files'), createMockResponse(), allowed[1])
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        expect(refused.json.firstCall.args[0].error.message).to.include('skills created with files')
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void creates(request('/skills/with-files'), refused, createMockNext())
+      }, 20)
+    })
+
+    it('admits 10 skill creates with files a minute per user by default', (done) => {
+      const creates = createSkillCreateWithFilesRateLimiter(loggerStub as unknown as Logger)
+      const user = { userId: 'skills-create-files-default-limit-user' }
+      const allowed = Array.from({ length: 10 }, () => createMockNext())
+      for (const next of allowed) {
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), createMockResponse(), next)
+      }
+      const refused = createMockResponse()
+      refused.json.callsFake(() => {
+        expect(allowed.every((next) => next.calledOnce)).to.be.true
+        expect(refused.statusCode).to.equal(429)
+        done()
+        return refused
+      })
+      setTimeout(() => {
+        void creates(createMockRequest({ ip: '10.0.5.10', user, path: '/skills/with-files' }), refused, createMockNext())
+      }, 20)
     })
 
     it('should return 429 when authenticated user exceeds the default 10/min skills import limit', (done) => {
@@ -1043,6 +1112,26 @@ describe('Rate Limit Middleware', () => {
 
       expect(seen.slice(0, LIMIT).every((status) => status === 200)).to.be.true
       expect(seen[LIMIT]).to.equal(429)
+    })
+
+    it('skips a verified service call on a service namespace only, not on a public route whose id reads internal', async () => {
+      const limiter = createGlobalRateLimiter(loggerStub as unknown as Logger, 1, SCOPED_SECRET)
+      const token = serviceToken([TokenScopes.FETCH_CONFIG])
+      const call = (path: string, ip: string) =>
+        lookup(undefined, { path, ip, socket: { remoteAddress: ip }, headers: { authorization: `Bearer ${token}` } })
+
+      const internal = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users/internal/admin-users', '10.9.2.1')))
+      const publicRoute = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills/internal', '10.9.2.2')))
+      // Express routes /users//internal/... to the users router's /internal route: runs of slashes and case are one.
+      const doubled = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users//internal/admin-users', '10.9.2.3')))
+      const mixed = await statuses(limiter, [1, 2, 3].map(() => call('/API/v1//Users///INTERNAL/admin-users', '10.9.2.4')))
+      const publicDoubled = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills//internal', '10.9.2.5')))
+
+      expect(internal).to.deep.equal([200, 200, 200])
+      expect(publicRoute).to.deep.equal([200, 429])
+      expect(doubled).to.deep.equal([200, 200, 200])
+      expect(mixed).to.deep.equal([200, 200, 200])
+      expect(publicDoubled).to.deep.equal([200, 429])
     })
 
     it('counts a lookup whose service token is forged, mis-scoped, expired or aimed elsewhere', async () => {

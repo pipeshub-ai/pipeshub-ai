@@ -12,7 +12,7 @@ import re
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
@@ -897,7 +897,9 @@ class CodeGraphMixin(PgBase):
         return pending
 
     # ---- records: revision-guarded write -------------------------------------------------------------------------
-    async def compare_and_set_record_fields(self, record_ids: list[str], content_rev: str, fields: dict[str, Any]) -> list[str]:
+    async def compare_and_set_record_fields(
+        self, record_ids: list[str], content_rev: str, fields: dict[str, Any], *, if_searchable: dict[str, Any] | None = None
+    ) -> list[str]:
         org = current_org_id()
         keys = sorted({r for r in record_ids if r})
         if not keys:
@@ -905,13 +907,18 @@ class CodeGraphMixin(PgBase):
         if "indexingStatus" in fields:
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
         _VALIDATOR.validate_node_update("records", fields)
+        if_searchable = if_searchable or {}
+        if if_searchable:
+            _VALIDATOR.validate_node_update("records", if_searchable)
         # The run rule reads the stored document in this statement; with no status in the fields the status is null and the patch is empty.
         run = sql_patch("n.doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$5::text")
         # Locks are taken in id order, and the revision is read after the lock.
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.compare_and_set_record_fields */ WITH l AS (SELECT id FROM graph.nodes
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) AND doc->>'contentRev' = $3 ORDER BY id FOR UPDATE)
-            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
-                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms()), None, write=True)
+            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb
+                || CASE WHEN n.doc->>'indexingStatus' = $8 THEN $7::jsonb ELSE '{}'::jsonb END) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
+                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms(),
+                                                  _j(if_searchable), ProgressStatus.COMPLETED.value), None, write=True)
         return [r["id"] for r in rows]
 
     # ---- stage states --------------------------------------------------------------------------------------------
@@ -947,6 +954,34 @@ class CodeGraphMixin(PgBase):
             SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || $5::jsonb || jsonb_build_object('status', $4::text)) AS _nv WHERE _nv.value <> 'null'::jsonb)
             WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND n.doc->>'status' = $6 AND ($7::bigint IS NULL OR (n.doc->>'attempt')::bigint = $7)
             RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, new, _j(fields), expected, expected_attempt), None, write=True))
+
+    async def stage_state_followers_cas(self, key: str, *, expected_attempt: int, expected_after_key: str | None, after_key: str | None, clear_due: bool) -> bool:
+        """Follower progress on a stage state, in one statement fenced on the run's ``attempt`` and on the ``followersAfterKey`` the caller read
+        (absent reads as None); not on ``updatedAtMs``, which every page of a chain moves. A page moves ``updatedAtMs`` too, so the coordinator
+        sweep sees a live chain as recent. ``clear_due`` removes ``followersDue`` and ``followersAfterKey``."""
+        org = current_org_id()
+        patch = {} if clear_due or after_key is None else {"followersAfterKey": after_key}
+        _VALIDATOR.validate_node_update(_STAGES, patch)
+        return bool(await self._q(lambda tx: tx.fetchval("""/* pipeshub:graph.stage_state_followers_cas */ WITH u AS (UPDATE graph.nodes n
+            SET doc = CASE WHEN $6::boolean THEN n.doc - 'followersDue' - 'followersAfterKey'
+                           ELSE n.doc || $5::jsonb || jsonb_build_object('updatedAtMs', (extract(epoch FROM clock_timestamp()) * 1000)::bigint) END
+            WHERE n.org_id = $1 AND n.coll = $2 AND n.id = $3 AND (n.doc->>'attempt')::bigint = $4
+              AND n.doc->>'followersAfterKey' IS NOT DISTINCT FROM $7::text
+            RETURNING 1) SELECT count(*) FROM u""", org, _STAGES, key, expected_attempt, _j(patch), clear_due, expected_after_key), None, write=True))
+
+    async def stage_states_followers_due(self, updated_before_ms: int, limit: int) -> list[dict[str, Any]]:
+        current_or_system()
+        out: list[dict[str, Any]] = []
+        errors: list[tuple[str, Exception]] = []
+        for org_id in await self._sweep_orgs():
+            with self._sweep(org_id, errors):
+                org = current_org_id()
+                rows = await self._q(lambda tx, org=org: tx.fetch("""/* pipeshub:graph.stage_states_followers_due */ SELECT doc FROM graph.nodes
+                    WHERE org_id = $1 AND coll = 'stageStates' AND doc->>'followersDue' = 'true' AND (doc->>'updatedAtMs')::bigint < $2
+                    ORDER BY (doc->>'updatedAtMs')::bigint, id LIMIT $3""", org, updated_before_ms, limit), None)
+                out += [{**_doc(r["doc"]), "orgId": org} for r in rows]
+        self._raise_failed(errors)
+        return sorted(out, key=lambda d: d.get("updatedAtMs") or 0)[:limit]
 
     async def get_stage_states_with_records(self, org_id: str, connector_id: str, stage: str, status: str, *, limit: int, after_key: str | None = None,
                                             exclude_indexing_statuses: list[str] | None = None) -> list[tuple[str, list[str]]]:
