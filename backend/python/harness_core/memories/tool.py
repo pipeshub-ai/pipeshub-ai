@@ -36,13 +36,10 @@ if TYPE_CHECKING:
     from harness_core.memories.ports import MemorySource
 
 REMEMBER_TOOL = "remember"
-PARTLY_KEPT_UNAVAILABLE = (
-    "Memory could not be checked part way through: the memories listed with an id were proposed for review, the "
-    "ones marked not confirmed were not kept. Tell the user only what was proposed."
-)
-NOT_KEPT_UNAVAILABLE = (
-    "Memory could not be checked right now, so nothing was kept. Do not tell the user it was remembered; if it matters, "
-    "say it could not be saved and they can ask again later."
+UNCONFIRMED_UNAVAILABLE = (
+    "Memory could not be checked part way through. Memories listed with an id were proposed for review. The one "
+    "marked unconfirmed may or may not have been saved (it would appear on the user's Memories page). The rest "
+    "were not saved. Tell the user only what was proposed, and that they can check their Memories page."
 )
 # One call's items; Node keeps at most this many proposals per run anyway (MAX_PROPOSALS_PER_RUN).
 MAX_MEMORIES_PER_CALL = 10
@@ -173,12 +170,11 @@ class RememberTool(Tool):
                 results.append(_not_kept(item, f"Not kept ({exc.detail})."))
                 continue
             except MemoryUnavailable:
-                # The ones proposed before the outage stay proposed: they are listed as such, the rest as not kept.
-                if not any("memoryId" in r for r in results):
-                    return ToolOutput(success=True, data=check_unavailable(NOT_KEPT_UNAVAILABLE))
+                # The host may have stored this proposal and lost the answer: it is unconfirmed, never "not kept".
+                # Those proposed before stay proposed; those after were never sent.
                 return ToolOutput(
                     success=True,
-                    data={**check_unavailable(PARTLY_KEPT_UNAVAILABLE), "items": results + _rest_unconfirmed(items, item)},
+                    data={**check_unavailable(UNCONFIRMED_UNAVAILABLE), "items": results + _after_outage(items, item)},
                 )
             results.append({"memoryId": proposed.memory_id, "status": "proposed for review"})
         if not any("memoryId" in r for r in results):
@@ -201,12 +197,18 @@ def _invalid(items: object) -> str | None:
     return None
 
 
-def _rest_unconfirmed(items: object, failed: dict[str, Any]) -> list[dict[str, Any]]:
-    """The item whose proposal met the outage and every item after it: none of them was kept."""
+def _after_outage(items: object, failed: dict[str, Any]) -> list[dict[str, Any]]:
+    """The item whose proposal met the outage (unconfirmed) and every item after it (not sent), each masked as the
+    normal path masks it: they never reached the secret check."""
     listed = cast("list[dict[str, Any]]", items)
+    at = next(i for i, x in enumerate(listed) if x is failed)
     return [
-        _not_kept(item, "Not confirmed: memory could not be checked.")
-        for item in listed[next(i for i, x in enumerate(listed) if x is failed) :]
+        {
+            "content": redact_tokens(str(item["content"])),
+            "kept": None if index == at else False,
+            "reason": "Unconfirmed: memory could not be checked." if index == at else "Not saved: memory could not be checked.",
+        }
+        for index, item in enumerate(listed[at:], start=at)
     ]
 
 

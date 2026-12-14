@@ -187,9 +187,9 @@ async def test_py6_remember_proposes_in_a_granted_scope_only_and_never_asks_appr
     assert list(source.proposed) == [done.data["memories"][0]["memoryId"]]
     source.down = True
     unavailable = await tool.execute(memories=[{"content": "y", "kind": "fact", "scope": "session"}])
-    # Never "kept": the call is incomplete because memory could not be checked.
+    # Never "kept", and never "not kept" either: the host may have stored it and lost the answer.
     assert unavailable.data["outcome"] == "incomplete" and unavailable.data["reasons"] == ["check_unavailable"]
-    assert "nothing was kept" in unavailable.data["note"]
+    assert unavailable.data["items"] == [{"content": "y", "kept": None, "reason": "Unconfirmed: memory could not be checked."}]
 
 
 async def test_evalfix_f2_each_fact_in_one_call_is_its_own_memory() -> None:
@@ -331,14 +331,13 @@ async def test_b3_a_batch_cut_short_by_an_outage_lists_what_was_proposed_and_wha
         memories=[
             {"content": "Meets on Mondays.", "kind": "fact", "scope": "session"},
             {"content": "Prefers tea.", "kind": "preference", "scope": "session"},
-            {"content": "Lives in Pune.", "kind": "fact", "scope": "session"},
+            {"content": "Token is Bearer abcdefghijkl", "kind": "fact", "scope": "session"},
         ]
     )
     assert out.data["outcome"] == "incomplete" and out.data["reasons"] == ["check_unavailable"]
     items = out.data["items"]
-    assert [("memoryId" in i, i.get("content")) for i in items] == [
-        (True, None),
-        (False, "Prefers tea."),
-        (False, "Lives in Pune."),
-    ]
-    assert "nothing was kept" not in out.data["note"]
+    # Proposed, then unconfirmed (it may have been stored), then never sent.
+    assert [("memoryId" in i, i.get("kept", "-")) for i in items] == [(True, "-"), (False, None), (False, False)]
+    assert items[1]["content"] == "Prefers tea."
+    # An item never sent did not reach the secret check: it is masked here, as the normal path masks it.
+    assert "abcdefghijkl" not in items[2]["content"]
