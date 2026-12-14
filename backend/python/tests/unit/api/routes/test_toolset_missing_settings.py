@@ -30,9 +30,23 @@ def test_a_base_url_without_credentials_is_kept(fields) -> None:
     toolsets._refuse_missing_settings(None, "jiradatacenter", "API_TOKEN", {"baseUrl": "https://jira.example.com"})
 
 
-def test_a_database_left_on_its_default_port_is_kept(fields) -> None:
-    fields[:] = [{"name": "port", "displayName": "Port", "fieldType": "TEXT", "required": True, "usage": "CONFIGURE"}]
-    toolsets._refuse_missing_settings(None, "mariadb", "BASIC_AUTH", {"host": "db.example.com"})
+DATABASE_FIELDS = [
+    {"name": "host", "displayName": "Host", "fieldType": "TEXT", "required": True, "usage": "CONFIGURE"},
+    {"name": "port", "displayName": "Port", "fieldType": "TEXT", "required": True, "usage": "CONFIGURE"},
+]
+
+
+def test_a_database_without_a_host_is_refused(fields) -> None:
+    fields[:] = DATABASE_FIELDS
+    with pytest.raises(HTTPException) as caught:
+        toolsets._refuse_missing_settings(None, "redshift", "BASIC_AUTH", {"port": "5439"})
+    assert caught.value.detail == "Missing required settings: Host."
+
+
+@pytest.mark.parametrize("settings", [{"host": "db.example.com"}, {"hostname": "db.example.com"}, {"endpoint": "db.example.com"}])
+def test_a_database_left_on_its_default_port_is_kept(fields, settings) -> None:
+    fields[:] = DATABASE_FIELDS
+    toolsets._refuse_missing_settings(None, "mariadb", "BASIC_AUTH", settings)
 
 
 def test_oauth_and_defaulted_fields_are_not_checked(fields) -> None:

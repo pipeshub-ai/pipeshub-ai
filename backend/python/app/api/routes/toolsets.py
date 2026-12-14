@@ -614,11 +614,16 @@ def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: objec
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message, by the factory
 
 
+# Other names the database clients read a setting under (`pick_value` in their `build_from_toolset`).
+_SETTING_ALIASES: dict[str, tuple[str, ...]] = {"host": ("hostname", "endpoint"), "database": ("db", "databaseName")}
+# Left out, the client uses its own default (3306 for MariaDB, 5439 for Redshift), so it is never refused.
+_CLIENT_DEFAULTED_SETTINGS = frozenset({"port"})
+
+
 def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str, settings: object) -> None:
-    """Refuse an instance without the required address of its server (a Data Center base URL): saved without it, the
-    action exists and can never run. Only URL fields: a database's port left out means its client default (3306 or
-    5439), so it may not be refused here. Credentials (usage AUTHENTICATE) are each person's to add later, and OAuth apps carry their
-    own settings, so neither is checked here."""
+    """Refuse an instance without a required setting that says which server to use (a Data Center base URL, a
+    database host): saved without it, the action exists and can never run. Credentials (usage AUTHENTICATE) are
+    each person's to add later, and OAuth apps carry their own settings, so neither is checked here."""
     if (auth_type or "").upper() == "OAUTH" or not isinstance(settings, dict):
         return
     missing = [
@@ -626,9 +631,12 @@ def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str
         for field in _declared_schema_fields(request, toolset_type, auth_type)
         if field.get("required") is True
         and str(field.get("usage") or "").upper() == "CONFIGURE"
-        and str(field.get("fieldType") or "").upper() == "URL"
+        and field["name"] not in _CLIENT_DEFAULTED_SETTINGS
         and field.get("defaultValue") in (None, "")
-        and not str(settings.get(field["name"]) or "").strip()
+        and not any(
+            str(settings.get(key) or "").strip()
+            for key in (field["name"], *_SETTING_ALIASES.get(field["name"], ()))
+        )
     ]
     if missing:
         raise HTTPException(
