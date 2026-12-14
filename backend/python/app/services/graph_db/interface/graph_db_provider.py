@@ -3696,10 +3696,18 @@ class IGraphDBProvider(ABC):
 
     @abstractmethod
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         """Write ``fields`` on each record whose ``contentRev`` equals ``content_rev``, in one statement.
 
+        ``if_searchable`` is written in the same statement, but only on a record whose
+        ``indexingStatus`` is COMPLETED: an enrichment outcome's ``reason`` must not replace
+        the reason a record could not be indexed.
         Returns the ids updated; a record that moved to another revision is left alone.
         Raises on infrastructure errors.
         """

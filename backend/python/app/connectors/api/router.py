@@ -224,6 +224,7 @@ from app.edition_config import (
     forbid_inherited_oauth_mutation,
     mask_oauth_config_for_response,
     oauth_create_extra_fields,
+    prepare_oauth_app_delete,
     resolve_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,
@@ -4405,11 +4406,14 @@ def _app_org(doc: dict[str, Any] | None, fallback_org_id: str | None) -> str | N
 async def _connector_schedule_state(
     connector_id: str,
     graph_provider: IGraphDBProvider,
-    config_service: ConfigurationService,
+    config_for_org: Callable[[str | None], Any],
     fallback_org_id: str | None,
     logger: logging.Logger,
 ) -> dict[str, Any]:
     """What decides one connector's schedule, for a caller that must not read a gap as "sync is off".
+
+    ``config_for_org`` gives the settings store as the connector's own org sees it: the caller is a
+    cross-org service whose token names no real org.
 
     ``missing``: no such connector. ``deleting``: it is being deleted. ``unreadable``: its settings
     could not be read, so the caller keeps the schedule it has and asks again later.
@@ -4430,17 +4434,18 @@ async def _connector_schedule_state(
         except Exception as e:
             log_failure(logger, "connector.route.failed", e, include_error_text=False, op="schedule_state_org", connector_id=connector_id)
             return {"connectorId": connector_id, "unreadable": True}
+    org_id = org_id or fallback_org_id
     item: dict[str, Any] = {
         "connectorId": connector_id,
         "type": doc.get("type"),
-        "orgId": org_id or fallback_org_id,
+        "orgId": org_id,
         "ownerUserId": doc.get("createdBy"),
         "isActive": bool(doc.get("isActive")),
         "deleting": doc.get("status") == APP_STATUS_DELETING,
     }
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
-        config = await config_service.get_config(
+        config = await config_for_org(org_id).get_config(
             _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
         )
     except Exception as e:
@@ -4571,7 +4576,10 @@ async def get_all_scheduled_connector_instances_internal(
     container = request.app.container
     logger = container.logger()
     graph_provider = request.app.state.graph_provider
-    config_service = container.config_service()
+
+    def config_for_org(org_id: str | None) -> Any:  # noqa: ANN401
+        # Settings are stored per org; the caller's token names none, so each connector is read in its own.
+        return resolve_config_service(container, org_id)
 
     try:
         if isinstance(connector_ids, str):
@@ -4583,7 +4591,7 @@ async def get_all_scheduled_connector_instances_internal(
                 # Only for app docs written before orgId was stored on them.
                 fallback_org_id = (organisation[0].get("_key") or organisation[0].get("id")) if organisation else None
                 items = [
-                    await _connector_schedule_state(cid, graph_provider, config_service, fallback_org_id, logger)
+                    await _connector_schedule_state(cid, graph_provider, config_for_org, fallback_org_id, logger)
                     for cid in ids
                 ]
             return {"success": True, "items": items, "hasMore": False}
@@ -4601,15 +4609,16 @@ async def get_all_scheduled_connector_instances_internal(
         config_batch_size = _INTERNAL_ALL_SCHEDULED_BATCH_SIZE
         for batch_start in range(0, len(candidates), config_batch_size):
             batch = candidates[batch_start:batch_start + config_batch_size]
+            orgs = [c["orgId"] for c in batch]
             sync_blocks = await asyncio.gather(
                 *(
                     _fetch_connector_sync_block(
-                        c["connectorId"], config_service, logger,
+                        c["connectorId"], config_for_org(org), logger,
                     )
-                    for c in batch
+                    for c, org in zip(batch, orgs)
                 ),
             )
-            for candidate, (sync, read_failed) in zip(batch, sync_blocks):
+            for candidate, org, (sync, read_failed) in zip(batch, orgs, sync_blocks):
                 cid = candidate["connectorId"]
                 if read_failed:
                     partial = True
@@ -4630,7 +4639,7 @@ async def get_all_scheduled_connector_instances_internal(
                 items.append({
                     "connectorId": candidate["connectorId"],
                     "type": candidate["connectorType"],
-                    "orgId": candidate["orgId"],
+                    "orgId": org,
                     "ownerUserId": candidate["createdBy"],
                     "isActive": True,
                     "sync": sync,
@@ -7743,6 +7752,20 @@ async def _find_oauth_config_in_list(
     return None, None
 
 
+def _own_oauth_app_index(
+    oauth_configs: list[dict[str, Any]],
+    config_id: str,
+    org_id: str,
+    user_id: str | None,
+) -> int | None:
+    """Where the caller's own personal app with this id is in the list; None when it is not theirs."""
+    for idx, config in enumerate(oauth_configs):
+        owner = oauth_app_owner(config)
+        if config.get("_id") == config_id and config.get("orgId") == org_id and owner is not None and owner == user_id:
+            return idx
+    return None
+
+
 def _check_oauth_name_conflict(
     oauth_configs: list[dict[str, Any]],
     name: str,
@@ -10734,10 +10757,16 @@ async def get_all_oauth_configs(
                 logger.warning(f"Error fetching OAuth configs for {connector_type}: {e}")
                 return []
 
+        # Types whose names differ only in case or spaces (a connector's "Github", an action's "GitHub")
+        # share one stored list: read each list once, or its apps are listed once per type.
+        types_by_path: dict[str, str] = {}
+        for connector_type in oauth_connector_names:
+            types_by_path.setdefault(_get_oauth_config_path(connector_type), connector_type)
+
         # Execute all etcd fetches in parallel
         results = await asyncio.gather(*[
             fetch_configs_for_type(connector_type)
-            for connector_type in oauth_connector_names
+            for connector_type in types_by_path.values()
         ], return_exceptions=True)
 
         # Flatten results efficiently - filter out exceptions and extend in one pass
@@ -11759,17 +11788,19 @@ async def delete_oauth_config(
     logger = container.logger()
 
     try:
-        # Get and validate user context (admin only)
+        # The org's apps are an admin's to delete; a person's own app (from a personal connector) is theirs.
         user_context = _get_user_context(request)
-        _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
 
         # Get OAuth configs for this connector type
         oauth_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
 
-        # Find and remove the config with matching ID (admin can delete any config in their org)
-        oauth_config, config_index = await _find_oauth_config_in_list(
-            oauth_configs, config_id, user_context["org_id"], logger
-        )
+        config_index = _own_oauth_app_index(oauth_configs, config_id, user_context["org_id"], user_context["user_id"])
+        oauth_config = oauth_configs[config_index] if config_index is not None else None
+        if oauth_config is None:
+            _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
+            oauth_config, config_index = await _find_oauth_config_in_list(
+                oauth_configs, config_id, user_context["org_id"], logger
+            )
 
         if not oauth_config or config_index is None:
             await forbid_inherited_oauth_mutation(
@@ -11784,6 +11815,9 @@ async def delete_oauth_config(
                 detail="OAuth config not found or access denied"
             )
 
+        # May refuse while connectors use the app; what it returns runs once the app is gone.
+        after_delete = await prepare_oauth_app_delete(container, request, user_context["org_id"], config_id)
+
         # Remove from array
         oauth_configs.pop(config_index)
 
@@ -11797,6 +11831,9 @@ async def delete_oauth_config(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to delete OAuth configuration"
             )
+
+        if after_delete is not None:
+            await after_delete()
 
         logger.info(f"Deleted OAuth config {config_id} for {connector_type}")
 

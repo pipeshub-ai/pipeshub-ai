@@ -27,6 +27,7 @@ import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { useCoarsePointer } from '../selected-collections';
 import { toastApiFailure } from '@/lib/api/error-toast';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 
 // ========================================
 // Types & Constants
@@ -134,9 +135,10 @@ function resolveMarkdownCitations(text: string, citationMaps?: CitationMaps): st
     const citationId = citationMaps.citationsOrder[chunkIndex];
     const citation = citationId ? citationMaps.citations[citationId] : undefined;
     if (!citation) return '';
-    if (citation.webUrl && !citation.hideWeburl) {
+    const link = citation.hideWeburl ? undefined : safeRecordUrl(citation.webUrl);
+    if (link) {
       const name = citation.recordName.replace(/\.[^/.]+$/, '');
-      return `[${name}](${citation.webUrl})`;
+      return `[${name}](${link})`;
     }
     return '';
   });

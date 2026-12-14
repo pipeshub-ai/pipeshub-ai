@@ -822,6 +822,11 @@ describe('R38IDENT-FU-12: a managed Redis that refuses ACL SETUSER', () => {
     expect(componentAclLines({}, false)).to.deep.equal([]);
   });
 
+  it('the operator script refuses a key namespace with a curly brace, as the backend does', () => {
+    const env = { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY, REDIS_KEY_NAMESPACE: '{ns1}' };
+    expect(() => componentAclLines(env, false)).to.throw(/REDIS_KEY_NAMESPACE=.*curly brace/);
+  });
+
   it("while a key is rotated, the script names the old key's user, so the operator deletes only this install's", () => {
     const rotated = crypto.createHash('sha256').update('broker key, rotated for the script').digest('base64');
     const env = { SANDBOX_BROKER_COMPONENT_KEY: rotated, SANDBOX_BROKER_COMPONENT_KEY_PREVIOUS: BROKER_KEY };

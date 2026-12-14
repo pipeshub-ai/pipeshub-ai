@@ -1,5 +1,6 @@
 /**
- * Journeys J-K1 (All records) and J-K2 (Collections): the Author chip and column on Knowledge.
+ * Journeys J-K1 (All records) and J-K2 (Collections): the Author chip and column on Knowledge. Collections show
+ * neither: an uploaded file has no author edge, so there they could only list nothing.
  *
  * The browser talks only to the route mocks below: the listing answers with fixed records and the people lookup
  * (`GET /search/people`) with fixed people, so the spec pins what the page does with the lookup, `author`,
@@ -254,27 +255,23 @@ test.describe('Knowledge Author filter', () => {
     expect(serious).toEqual([]);
   });
 
-  test('J-K2: Collections, Author after Status, and inside one collection', async ({ page }) => {
+  test('J-K2: Collections show no Author chip or column, and a link with authorIds still lists the files', async ({ page }) => {
     const mock = await mockApp(page);
     await page.goto(`/knowledge-base/?nodeType=app&nodeId=${COLLECTION.id}`);
     await expect(page.getByRole('row', { name: UPLOAD.name })).toBeVisible();
 
-    expect(await chipLabels(page)).toEqual(['Type', 'Status', 'Author', 'Size']);
-    if (!PHONE) {
-      await expect(page.getByRole('row', { name: UPLOAD.name }).getByText(/^[A-Z]{1,2}$/)).toHaveCount(0);
-    }
+    expect(await chipLabels(page)).toEqual(['Type', 'Status', 'Size']);
+    await expect(page.getByRole('columnheader', { name: 'Author' })).toHaveCount(0);
     await shot(page, 'jk2-collection');
 
+    // An older link that names an author applies no hidden filter: the files are listed and no authorIds is sent.
+    await page.goto(`/knowledge-base/?nodeType=app&nodeId=${COLLECTION.id}&authorIds=${PRIYA.id}`);
+    await expect(page.getByRole('row', { name: UPLOAD.name })).toBeVisible();
+    expect(await chipLabels(page)).toEqual(['Type', 'Status', 'Size']);
+    expect(mock.listings.length).toBeGreaterThan(0);
+    for (const listing of mock.listings) expect(listing.searchParams.has('authorIds')).toBe(false);
     expect(mock.people).toEqual([]);
-    await chooseAuthor(page, PRIYA.name);
-    await expect(page).toHaveURL(/authorIds=u-priya/);
-    await expect(page.getByRole('row', { name: UPLOAD.name })).toHaveCount(0);
-    const last = mock.listings.at(-1);
-    expect(last?.searchParams.get('authorIds')).toBe(PRIYA.id);
-    // Inside a collection the lookup keeps to it.
-    expect(mock.people.length).toBeGreaterThan(0);
-    for (const asked of mock.people) expect(asked.searchParams.get('connectorIds')).toBe(COLLECTION.id);
-    await shot(page, 'jk2-filtered');
+    await shot(page, 'jk2-old-author-link');
   });
 
   test('TS-FAIL-04: a failed listing shows the error state and the chips stay', async ({ page }) => {

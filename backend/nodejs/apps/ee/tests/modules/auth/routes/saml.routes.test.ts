@@ -86,21 +86,25 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
   let users: FakeUser[];
   let sessionService: any;
   let jitService: any;
-  let cmService: any;
   let lookups: Array<[string, string]>;
   let handoffIssue: sinon.SinonStub;
   let started: Map<string, Record<string, unknown>>;
   let inResponseTo: string | undefined;
+  let session: Record<string, unknown>;
 
   beforeEach(() => {
     users = [victimInOrgB];
     lookups = [];
-    started = new Map();
-    inResponseTo = undefined;
+    // By default the assertion answers a web sign-in started here for org A.
+    inResponseTo = '_req';
+    started = new Map([
+      ['_req', { orgId: ORG_A, sessionToken: 'sess', client: 'web', codeChallenge: 'a'.repeat(43) }],
+    ]);
+    session = { token: 'sess', orgId: ORG_A, userId: 'NOT_FOUND', currentStep: 0, authConfig: SAML_ONLY };
     fakeStores(users, lookups);
 
     sessionService = {
-      getSession: sinon.stub().resolves(null),
+      getSession: sinon.stub().resolves(session),
       createSession: sinon
         .stub()
         .callsFake(async (s: any) => ({ ...s, token: 'new-session' })),
@@ -119,12 +123,6 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
           hasLoggedIn: true,
         })),
     };
-    cmService = {
-      getConfig: sinon
-        .stub()
-        .resolves({ statusCode: 200, data: { enableJit: false } }),
-    };
-
     container = new Container();
     container.bind<any>('AppConfig').toConstantValue({
       frontendUrl: 'http://frontend',
@@ -147,10 +145,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       },
     });
     container.bind<any>('JitProvisioningService').toConstantValue(jitService);
-    container
-      .bind<any>('ConfigurationManagerService')
-      .toConstantValue(cmService);
-    handoffIssue = sinon.stub().resolves('one-time-code');
+    handoffIssue =sinon.stub().resolves('one-time-code');
     container
       .bind<any>('SamlDesktopHandoffService')
       .toConstantValue({ issue: handoffIssue, redeem: sinon.stub() });
@@ -222,10 +217,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
   });
 
   it('with JIT on, provisions that email into org A instead of signing into org B', async () => {
-    cmService.getConfig.resolves({
-      statusCode: 200,
-      data: { enableJit: true },
-    });
+    session.jitConfig = { saml: true };
     const { token } = await callback('victim@orgb.com');
     expect(jitService.provisionUser.firstCall.args[2]).to.equal(ORG_A);
     expect(jitService.provisionUser.firstCall.args[3]).to.equal('saml');
@@ -279,10 +271,7 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
   });
 
   it('refuses to mint a token if the resolved account is not in the org whose IdP signed', async () => {
-    cmService.getConfig.resolves({
-      statusCode: 200,
-      data: { enableJit: true },
-    });
+    session.jitConfig = { saml: true };
     jitService.provisionUser.resolves({ ...victimInOrgB });
     const { redirect, token } = await callback('victim@orgb.com');
     expect(token).to.equal(null);
@@ -331,11 +320,13 @@ describe('ee/auth/saml.routes POST /signIn/callback — org scoping (AU-1)', () 
       expect(redirect).to.include('saml_error=sign_in_restart');
     });
 
-    it('issues an unbound code only for an IdP-initiated sign-in, which names no request', async () => {
+    it('issues no code for an IdP-initiated sign-in, which names no request', async () => {
       member();
-      const { token } = await callback('victim@orgb.com');
-      expect(token?.orgId).to.equal(ORG_A);
-      expect(handoffIssue.firstCall.args[1]).to.equal(undefined);
+      inResponseTo = undefined;
+      const { redirect, token } = await callback('victim@orgb.com');
+      expect(token).to.equal(null);
+      expect(handoffIssue.called).to.equal(false);
+      expect(redirect).to.include('saml_error=idp_initiated_unavailable');
     });
   });
 });
@@ -421,7 +412,6 @@ describe('ee/auth/saml.routes with real signed responses', () => {
   let issue: sinon.SinonSpy;
   let session: Record<string, unknown>;
   let jit: Record<string, unknown>;
-  let jitEnabled: boolean;
 
   before(() => {
     const pair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -492,14 +482,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       .bind<any>('IamService')
       .toConstantValue({ updateUser: async () => undefined });
     jit = {};
-    jitEnabled = false;
     container.bind<any>('JitProvisioningService').toConstantValue(jit);
-    container.bind<any>('ConfigurationManagerService').toConstantValue({
-      getConfig: async () => ({
-        statusCode: 200,
-        data: { enableJit: jitEnabled },
-      }),
-    });
 
     container
       .bind<any>('SamlController')
@@ -602,37 +585,48 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     );
   };
 
+  /** Starts a web sign-in and posts the IdP's signed answer to it, as the browser that started it would. */
+  const signIn = async () =>
+    post({
+      SAMLResponse: samlResponse(privateKey, {
+        email: 'ada@orga.com',
+        acs: ACS,
+        audience: 'pipeshub',
+        inResponseTo: await startWebSignIn(),
+      }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
+    });
+
   it('accepts a response once: posting the same response again issues nothing', async () => {
     const response = samlResponse(privateKey, {
       email: 'ada@orga.com',
       acs: ACS,
       audience: 'pipeshub',
-      signResponse: true,
+      inResponseTo: await startWebSignIn(),
     });
-    const first = await post({ SAMLResponse: response });
+    const first = await post({ SAMLResponse: response, RelayState: Buffer.from(JSON.stringify({})).toString('base64') });
     expect(first.pathname).to.equal('/auth/sign-in/samlSso/success');
     expect(first.search).to.equal('');
     expect(browserCookie).to.match(/^pipeshub_saml_handoff=[0-9a-f]{64};/);
     expect(issue.callCount).to.equal(1);
 
-    const replayed = await post({ SAMLResponse: response });
+    const replayed = await post({ SAMLResponse: response, RelayState: Buffer.from(JSON.stringify({})).toString('base64') });
     expect(replayed.pathname).to.equal('/login');
     expect(replayed.searchParams.get('saml_error')).to.equal('auth_failed');
     expect(issue.callCount).to.equal(1);
   });
 
-  it('signs an IdP-initiated sign-in into the install organisation, whatever org RelayState names', async () => {
+  it('signs a sign-in started here into the install organisation, whatever org RelayState names', async () => {
     const provisionUser = sinon
       .stub()
       .rejects(new Error('must not create an account'));
     jit.provisionUser = provisionUser;
-    jitEnabled = true;
     const back = await post({
       SAMLResponse: samlResponse(privateKey, {
         email: 'ada@orga.com',
         acs: ACS,
         audience: 'pipeshub',
-        signResponse: true,
+        inResponseTo: await startWebSignIn(),
       }),
       RelayState: Buffer.from(JSON.stringify({ orgId: ORG_B })).toString(
         'base64',
@@ -640,7 +634,7 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     });
     expect(provisionUser.called).to.equal(false);
     expect(back.search).to.equal('');
-    const { tokens } = await exchange({}, browserCookie);
+    const { tokens } = await exchange({ codeVerifier: VERIFIER }, browserCookie);
     expect(jwt.verify(tokens?.accessToken ?? '', JWT_SECRET)).to.include({
       orgId: ORG_A,
     });
@@ -676,12 +670,10 @@ describe('ee/auth/saml.routes with real signed responses', () => {
         audience: 'pipeshub',
         inResponseTo: requestId,
       }),
+      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
     expect(back.search).to.equal('');
-    const { tokens } = await exchange(
-      { codeVerifier: VERIFIER },
-      browserCookie,
-    );
+    const { tokens } = await exchange({ codeVerifier: VERIFIER }, browserCookie);
     expect(jwt.verify(tokens?.accessToken ?? '', JWT_SECRET)).to.include({
       orgId: ORG_A,
       userId: '64c0000000000000000000a1',
@@ -700,8 +692,8 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    // No signature names the request, so it is IdP-initiated, and its Response is not signed.
-    expect(back.searchParams.get('saml_error')).to.equal('response_unsigned');
+    // No signature names the request, so it is IdP-initiated, which is refused.
+    expect(back.searchParams.get('saml_error')).to.equal('idp_initiated_unavailable');
     expect(browserCookie).to.equal(undefined);
     expect(issue.called).to.equal(false);
   });
@@ -716,28 +708,19 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    expect(back.searchParams.get('saml_error')).to.equal('response_unsigned');
+    expect(back.searchParams.get('saml_error')).to.equal('idp_initiated_unavailable');
     expect(browserCookie).to.equal(undefined);
     expect(issue.called).to.equal(false);
-    expect(
-      (await exchange(Object.fromEntries(back.searchParams))).status,
-    ).to.equal(401);
+    expect((await exchange(Object.fromEntries(back.searchParams))).status).to.equal(401);
   });
 
-  it('signs in an IdP-initiated sign-in whose whole Response is signed, through the cookie', async () => {
-    const back = await post({
-      SAMLResponse: samlResponse(privateKey, {
-        email: 'ada@orga.com',
-        acs: ACS,
-        audience: 'pipeshub',
-        signResponse: true,
-      }),
-      RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
-    });
-    expect(back.pathname).to.equal('/auth/sign-in/samlSso/success');
-    expect(back.search).to.equal('');
-    expect(issue.firstCall.args[1]).to.equal(undefined);
-    expect((await exchange({}, browserCookie)).status).to.equal(200);
+  it('refuses an IdP-initiated sign-in even when its whole Response is signed, and sets no cookie', async () => {
+    // Anyone the IdP knows could post such a response from another site, signing the visitor into their account.
+    const back = await idpInitiated();
+    expect(back.pathname).to.equal('/login');
+    expect(back.searchParams.get('saml_error')).to.equal('idp_initiated_unavailable');
+    expect(browserCookie).to.equal(undefined);
+    expect(issue.called).to.equal(false);
   });
 
   it("never attaches a poster's own pending request to another assertion", async () => {
@@ -753,17 +736,10 @@ describe('ee/auth/saml.routes with real signed responses', () => {
       }),
       RelayState: Buffer.from(JSON.stringify({})).toString('base64'),
     });
-    expect(wrapped.searchParams.get('saml_error')).to.equal(
-      'response_unsigned',
-    );
+    expect(wrapped.searchParams.get('saml_error')).to.equal('idp_initiated_unavailable');
     expect(issue.called).to.equal(false);
     expect(
-      (
-        await exchange({
-          ...Object.fromEntries(wrapped.searchParams),
-          codeVerifier: VERIFIER,
-        })
-      ).status,
+      (await exchange({ ...Object.fromEntries(wrapped.searchParams), codeVerifier: VERIFIER })).status,
     ).to.equal(401);
     // The poster's request is still pending, untouched: only a response that signs it can answer it.
     await post({
@@ -778,52 +754,46 @@ describe('ee/auth/saml.routes with real signed responses', () => {
     expect(issue.firstCall.args[1]).to.equal(CHALLENGE);
   });
 
-  it('gives a second client holding only the success URL nothing to redeem', async () => {
-    const back = await idpInitiated();
+  it('gives a second client holding only the success URL, even with the verifier, nothing to redeem', async () => {
+    const back = await signIn();
     const leaked = Object.fromEntries(back.searchParams);
     expect((await exchange(leaked)).status).to.equal(401);
-    // The attempt spent nothing: the browser that followed the callback still signs in.
-    expect((await exchange({}, browserCookie)).status).to.equal(200);
+    expect((await exchange({ ...leaked, codeVerifier: VERIFIER })).status).to.equal(401);
+    // The attempts spent nothing: the browser that followed the callback still signs in.
+    expect((await exchange({ codeVerifier: VERIFIER }, browserCookie)).status).to.equal(200);
   });
 
   it('finishes the sign-in in the browser that followed the callback, once', async () => {
-    await idpInitiated();
+    await signIn();
     expect(browserCookie).to.include('HttpOnly');
     expect(browserCookie).to.include('SameSite=Lax');
     expect(browserCookie).to.include('Path=/api/v1/saml/exchange');
     expect(browserCookie).to.include('Max-Age=120');
-    const first = await exchange({}, browserCookie);
+    const first = await exchange({ codeVerifier: VERIFIER }, browserCookie);
     expect(first.status).to.equal(200);
     expect(jwt.verify(first.tokens?.accessToken ?? '', JWT_SECRET)).to.include({
       orgId: ORG_A,
     });
     // The exchange clears the cookie, and a replay of it redeems nothing.
-    expect(first.setCookie.join()).to.match(
-      /pipeshub_saml_handoff=;.*Expires=Thu, 01 Jan 1970/,
-    );
-    expect((await exchange({}, browserCookie)).status).to.equal(401);
+    expect(first.setCookie.join()).to.match(/pipeshub_saml_handoff=;.*Expires=Thu, 01 Jan 1970/);
+    expect((await exchange({ codeVerifier: VERIFIER }, browserCookie)).status).to.equal(401);
   });
 
-  it('leaves an SP-initiated response stripped of its request ID nothing to redeem without the verifier or the cookie', async () => {
+  it('refuses a sign-in started here whose response comes back stripped of its request ID, and issues nothing', async () => {
     await startWebSignIn();
     const back = await idpInitiated();
-    // Without the request ID the code is unbound, so only the cookie keeps it to this browser.
-    expect(issue.firstCall.args[1]).to.equal(undefined);
-    const leaked = Object.fromEntries(back.searchParams);
-    expect((await exchange(leaked)).status).to.equal(401);
-    expect(
-      (await exchange({ ...leaked, codeVerifier: VERIFIER })).status,
-    ).to.equal(401);
+    expect(back.searchParams.get('saml_error')).to.equal('idp_initiated_unavailable');
+    expect(browserCookie).to.equal(undefined);
+    expect(issue.called).to.equal(false);
   });
 
-  it('refuses a body code with no verifier, and the refusal spends nothing', async () => {
-    await idpInitiated();
-    const code = /^pipeshub_saml_handoff=([0-9a-f]{64});/.exec(
-      browserCookie ?? '',
-    )?.[1];
+  it('refuses a code with no verifier, from the body or the cookie, and the refusal spends nothing', async () => {
+    await signIn();
+    const code = /^pipeshub_saml_handoff=([0-9a-f]{64});/.exec(browserCookie ?? '')?.[1];
     expect(code).to.match(/^[0-9a-f]{64}$/);
     expect((await exchange({ code: code ?? '' })).status).to.equal(401);
-    expect((await exchange({}, browserCookie)).status).to.equal(200);
+    expect((await exchange({}, browserCookie)).status).to.equal(401);
+    expect((await exchange({ code: code ?? '', codeVerifier: VERIFIER })).status).to.equal(200);
   });
 
   it('refuses a response to a request this server never sent', async () => {
@@ -894,12 +864,26 @@ describe('ee/auth/SamlDesktopHandoffService redeem', () => {
     };
   }
 
+  const VERIFIER = 'v'.repeat(64);
+  const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url');
+
+  it('issues no code without the PKCE challenge of the sign-in it ends', async () => {
+    const service = new SamlDesktopHandoffService(slowCache());
+    for (const challenge of [undefined, '', 'short']) {
+      let refused = false;
+      await service.issue({ accessToken: 'a', refreshToken: 'r' }, challenge as never).catch(() => {
+        refused = true;
+      });
+      expect(refused, String(challenge)).to.equal(true);
+    }
+  });
+
   it('gives the tokens of one code to one of two concurrent redeems; the other is refused', async () => {
     const service = new SamlDesktopHandoffService(slowCache());
-    const code = await service.issue({ accessToken: 'a', refreshToken: 'r' });
+    const code = await service.issue({ accessToken: 'a', refreshToken: 'r' }, CHALLENGE);
     const results = await Promise.allSettled([
-      service.redeem(code, undefined, true),
-      service.redeem(code, undefined, true),
+      service.redeem(code, VERIFIER),
+      service.redeem(code, VERIFIER),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).to.have.length(1);
     const refused = results.find(

@@ -66,10 +66,11 @@ describe('records list with an extra column', () => {
   });
 });
 
-function renderRows(items: ReturnType<typeof hubNode>[]) {
+function renderRows(items: ReturnType<typeof hubNode>[], showAuthorColumn?: boolean) {
   renderInTheme(
     <KbListView
       items={items}
+      showAuthorColumn={showAuthorColumn}
       selectedItems={new Set()}
       allSelected={false}
       sort={{ field: 'name', order: 'asc' }}
@@ -147,6 +148,16 @@ describe('records list Author column', () => {
     });
     expect(screen.queryByText(/Last modified by/)).toBeNull();
     expect(document.body.textContent).not.toContain('p-nameless');
+  });
+
+  it('Collections leave the column out, header and cells, and keep Size and Created', () => {
+    renderRows([hubNode({ id: 'p1', name: 'P1.docx', author: { id: 'u-priya', name: 'Priya Shah' } })], false);
+    expect(screen.queryByRole('columnheader', { name: 'Author' })).toBeNull();
+    expect(screen.queryByText('Priya Shah')).toBeNull();
+    expect(screen.getByRole('columnheader', { name: 'Size' })).toBeTruthy();
+    expect(screen.getByRole('columnheader', { name: 'Created' })).toBeTruthy();
+    const headers = screen.getAllByRole('columnheader').length;
+    expect(within(screen.getByRole('row', { name: 'P1.docx' })).getAllByRole('cell').length).toBeLessThanOrEqual(headers);
   });
 
   it('column hidden below desktop', () => {

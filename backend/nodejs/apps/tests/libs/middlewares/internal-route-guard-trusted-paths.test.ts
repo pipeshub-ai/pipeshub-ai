@@ -168,7 +168,7 @@ describe('internal-route-guard: an entry without a trailing slash is one exact p
 
 describe('internal-route-guard: trusted CIDRs must be private address space', () => {
   const accepted = (cidrs: string, ip: string) =>
-    run('deny', '/internal/y', { ip, cidrs }).next.calledOnce;
+    run('deny', '/api/v1/document/internal/y', { ip, cidrs }).next.calledOnce;
   it('refuses public and over-wide ranges', () => {
     const publicRanges: [string, string][] = [
       ['64.0.0.0/2', '93.184.216.34'],
@@ -210,11 +210,11 @@ describe('internal-route-guard: the refusal line logs the path as pathForLog sho
     expect(JSON.stringify(r.logger.warn.args)).to.not.include('alice');
   });
   it('an untrusted peer path keeps its id segments', () => {
-    const r = run('log', '/api/v1/x/internal/0123456789abcdef01234567', {
+    const r = run('log', '/api/v1/users/internal/0123456789abcdef01234567', {
       ip: '8.8.8.8',
     });
     const [, meta] = r.logger.warn.firstCall.args;
-    expect(meta.path).to.equal('/api/v1/x/internal/0123456789abcdef01234567');
+    expect(meta.path).to.equal('/api/v1/users/internal/0123456789abcdef01234567');
   });
 });
 

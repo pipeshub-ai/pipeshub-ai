@@ -2047,7 +2047,7 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: FRONTEND_PUBLIC_URL
               value: {{ .Values.config.frontendPublicUrl | quote }}
             - name: INTERNAL_ROUTES_PUBLIC_ACCESS
-              value: {{ .Values.config.internalRoutesPublicAccess | default "log" | quote }}
+              value: {{ .Values.config.internalRoutesPublicAccess | default "" | quote }}
             - name: INTERNAL_ROUTES_TRUSTED_CIDRS
               value: {{ include "pipeshub-ai.internalRoutesTrustedCidrs" . | quote }}
             {{- with include "pipeshub-ai.internalRoutesTrustedPaths" . }}
