@@ -180,7 +180,7 @@ export const READERS_OUTSIDE_THE_SEAM: Readonly<Record<string, string>> = {
 export const PASS_THROUGH_HELPERS = ['libs/repositories/fence.ts'] as const;
 
 /**
- * The transaction write batcher: it queues a model's writes (`insert`, `update`, `createInTransaction`) and sends them
+ * The transaction write batcher: it queues a model's writes (`insert`, `update`, `createInTransaction`, `insertRaw`) and sends them
  * later in one client-level bulk write. The guard judges each write where it is queued, so the batcher's own send is
  * not judged again.
  */

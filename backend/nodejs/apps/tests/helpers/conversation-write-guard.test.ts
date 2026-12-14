@@ -82,6 +82,13 @@ describe('conversation write guard', () => {
       refused(() => asModule(SNEAK, "a.aggregate([]).append({ $out: 'citations' })", ChatSession));
       refused(() => asModule(SNEAK, "a.aggregate().out('chatSessions')", ChatSession));
     });
+    it('a raw document handed to the transaction write batcher for a conversation collection', () => {
+      const name = ['chatSession', 'Messages'].join('');
+      refused(() => asModule(SNEAK, 'b.insertRaw(null, a, {}, () => Promise.resolve())', name, transactionWrites));
+      // Another collection's raw insert passes through.
+      expect(() => asModule(SNEAK, "b.insertRaw(null, 'auditPending', {}, () => Promise.resolve())", undefined, transactionWrites)).to.not.throw();
+      expect(takeViolations()).to.deep.equal([]);
+    });
     it('a raw driver collection', () => {
       const driver = require(require.resolve('mongodb', { paths: [require.resolve('mongoose')] })) as { Collection: { prototype: object } };
       const raw = Object.create(driver.Collection.prototype, { collectionName: { value: 'chatsessionmessages' } }) as object;

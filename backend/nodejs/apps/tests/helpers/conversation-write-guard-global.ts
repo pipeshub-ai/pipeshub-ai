@@ -199,7 +199,13 @@ const guardBatcher = (exports: Record<string, unknown>): void => {
   const batcher = exports['TransactionWrites'] as { prototype?: object } | undefined;
   const queued = (_self: unknown, args: unknown[]): string | null =>
     MODELS.has(modelNameOf(args[1]) ?? '') ? `${String(modelNameOf(args[1]))} through the transaction write batcher` : null;
-  if (batcher?.prototype) for (const name of ['insert', 'update']) wrap(batcher.prototype, name, queued);
+  if (batcher?.prototype) {
+    for (const name of ['insert', 'update']) wrap(batcher.prototype, name, queued);
+    // A raw document for a collection named by the caller.
+    wrap(batcher.prototype, 'insertRaw', (_self, args) =>
+      isConversationCollection(args[1]) ? `raw insert into ${String(args[1])} through the transaction write batcher` : null,
+    );
+  }
   if (typeof exports['createInTransaction'] === 'function') wrap(exports, 'createInTransaction', queued);
 };
 const load = (Module as unknown as { _load: (request: string, parent: unknown, isMain: boolean) => unknown })._load;

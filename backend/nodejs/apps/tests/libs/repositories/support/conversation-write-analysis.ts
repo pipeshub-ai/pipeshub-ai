@@ -83,9 +83,34 @@ export const SQL_WRITE = new RegExp(
 );
 /** A conversation table named in a string (a qualified `citations`, or any other table by its own name). */
 const SQL_TABLE = new RegExp(`(?:"?conversation"?\\s*\\.\\s*"?(?:${TABLES})\\b)|\\b(?:chat_sessions|chat_session_members|chat_messages|answer_closures)\\b`, 'i');
-/** SQL as the server reads it for matching: comments and quoted literals removed (a literal is data, not a statement). */
-export const sqlText = (text: string): string =>
-  text.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--[^\n]*/g, ' ').replace(/'(?:[^']|'')*'/g, "''");
+/**
+ * SQL as the server reads it for matching: comments removed and each quoted literal emptied, in one left-to-right pass,
+ * so a comment marker inside a literal (`'--'`) or a quote inside a comment is read as the server reads it.
+ */
+export const sqlText = (text: string): string => {
+  let out = '';
+  for (let i = 0; i < text.length; ) {
+    if (text.startsWith('--', i)) {
+      const end = text.indexOf('\n', i);
+      i = end < 0 ? text.length : end;
+      out += ' ';
+    } else if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      i = end < 0 ? text.length : end + 2;
+      out += ' ';
+    } else if (text[i] === "'") {
+      // A doubled quote is one quote inside the literal.
+      let j = i + 1;
+      while (j < text.length && !(text[j] === "'" && text[j + 1] !== "'")) j += text[j] === "'" ? 2 : 1;
+      i = j + 1;
+      out += "''";
+    } else {
+      out += text.charAt(i);
+      i += 1;
+    }
+  }
+  return out;
+};
 
 /** A string that names a conversation collection, alone or as a `<db>.<collection>` namespace (names are case-sensitive). */
 const COLLECTION_STRING = new RegExp(`^(?:[\\w-]+\\.)?(?:${CONVERSATION_COLLECTIONS.join('|')})$`);

@@ -7,7 +7,8 @@ import Citation from '../../../src/modules/enterprise_search/schema/citation.sch
 import { ChatAnswerClosure } from '../../../src/modules/enterprise_search/schema/chat.answer.closure.schema';
 import { Conversation } from '../../../src/modules/enterprise_search/schema/conversation.schema';
 import { AgentConversation } from '../../../src/modules/enterprise_search/schema/agent.conversation.schema';
-import { ConversationWriteAnalysis, FileFindings } from './support/conversation-write-analysis';
+import { spawnSync } from 'child_process';
+import type { FileFindings } from './support/conversation-write-analysis';
 import {
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
@@ -99,6 +100,8 @@ const BYPASSES: Record<string, string> = {
   w24_db_model_by_name: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.model('ChatSessionMessage').deleteMany({});`,
   w25_rename_collection: `import mongoose from 'mongoose';\nexport const f = () => mongoose.connection.db!.renameCollection('chatSessions', 'x');`,
   w26_string_concat_sql_var: `const t = 'chat_messages';\nexport const q = 'DELETE FROM conversation.' + t;`,
+  w28_sql_comment_marker_in_literal: `export const q = "WITH x AS (SELECT '--' AS marker) UPDATE conversation.chat_messages SET content = $1";`,
+  w29_sql_block_marker_in_literal: `export const q = "WITH x AS (SELECT '/*' AS a) UPDATE conversation.chat_messages SET content = '*/'";`,
   w27_fenced_client_bulkwrite: `declare const fencedClientBulkWrite: (c: unknown, db: string, ops: object[]) => Promise<unknown>;\nexport const f = () => fencedClientBulkWrite(null, 'pipeshub', [{ namespace: 'pipeshub.chatSessionMessages', name: 'insertOne', document: {} }]);`,
 };
 
@@ -185,14 +188,30 @@ const sourceOf = (path: string): string | undefined => {
 };
 
 describe('conversation write seam', function () {
-  // One program of the whole source tree, with the type checker: a few seconds and about 2 GB.
+  // One program of the whole source tree, with the type checker: a few seconds, in a child process.
   this.timeout(180_000);
-  let analysis: ConversationWriteAnalysis;
+  let analysis: { of(path: string): FileFindings };
   let found = new Map<string, FileFindings>();
 
   before(() => {
-    analysis = new ConversationWriteAnalysis(SRC, join(APPS, 'tsconfig.json'), fixtures());
-    found = new Map([...analysis.all()].filter(([path]) => !path.startsWith('__seam_fixtures__/')));
+    // In a process of its own: the program takes about 2 GB, which a worker running the whole suite cannot spare.
+    const run = spawnSync(process.execPath, ['-r', 'ts-node/register', join(__dirname, 'support', 'conversation-write-analysis.cli.ts')], {
+      cwd: APPS,
+      input: JSON.stringify({ src: SRC, tsconfig: join(APPS, 'tsconfig.json'), extra: fixtures() }),
+      env: { ...process.env, TS_NODE_PROJECT: join(APPS, 'tsconfig.test.json'), TS_NODE_TRANSPILE_ONLY: 'true' },
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'utf8',
+    });
+    if (run.status !== 0) throw new Error(`the write analysis failed (${String(run.status)}): ${run.stderr.slice(0, 2000)}`);
+    const out = JSON.parse(run.stdout) as { all: Array<[string, FileFindings]>; files: Record<string, FileFindings> };
+    analysis = {
+      of: (path) => {
+        const findings = out.files[path];
+        if (findings === undefined) throw new Error(`${path} was not analysed`);
+        return findings;
+      },
+    };
+    found = new Map(out.all.filter(([path]) => !path.startsWith('__seam_fixtures__/')));
   });
 
   it('names the conversation models and collections as the models do', () => {
