@@ -227,7 +227,7 @@ class RenameNotes(unittest.TestCase):
                 "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: zz-test-notes\n"
                 'data:\n  notes: {{ tpl (.Files.Get "zz-test-notes.txt") . | toJson }}\n', encoding="utf-8")
             out = subprocess.run(["helm", "template", "ci", str(chart), "--show-only", "templates/zz-test-notes.yaml",
-                                  *BASE, *LOCAL, *args], capture_output=True, text=True, timeout=120)
+                                  *BASE, *LOCAL, *args], capture_output=True, text=True, timeout=120, check=False)
             self.assertEqual(out.returncode, 0, out.stderr)
             return yaml.safe_load(out.stdout)["data"]["notes"]
 
