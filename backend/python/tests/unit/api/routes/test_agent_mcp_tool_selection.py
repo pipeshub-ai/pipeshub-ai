@@ -226,6 +226,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
         self, client, graph, failing, collection, how, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed(graph)
         real = getattr(graph, failing)
 
@@ -268,6 +269,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed(graph)
         self._seed(graph, "mcp-old2", "tool-old2")
         real = graph.delete_all_edges_for_node
@@ -295,6 +297,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -317,6 +320,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     @pytest.mark.parametrize("rollback_undoes_writes", [True, False], ids=["transactional", "auto_commit"])
     def test_detaching_every_server_removes_them(self, client, graph, rollback_undoes_writes) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed(graph)
 
         assert self._save(client, {"mcpServers": []}).status_code == 200
@@ -330,6 +334,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
         self, client, graph, rollback_undoes_writes,
     ) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         self._seed(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -355,6 +360,7 @@ class TestASaveNeverLeavesTheAgentWithoutItsServers:
     @pytest.mark.parametrize("rollback_undoes_writes", [True, False], ids=["transactional", "auto_commit"])
     def test_a_failed_create_leaves_no_mcp_nodes_behind(self, client, graph, rollback_undoes_writes) -> None:
         graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.honours_explicit = rollback_undoes_writes  # auto-commit even when a real transaction is asked for (NEO4J_CREATE_TRANSACTIONS=false)
         real = graph.batch_create_edges
 
         async def fail_agent_link(items: list[dict], target: str, transaction: str | None = None) -> bool:

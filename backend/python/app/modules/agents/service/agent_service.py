@@ -106,10 +106,27 @@ async def _hold_agent(graph_provider: IGraphDBProvider, agent_id: str, transacti
     the first to commit (Neo4j, PostgreSQL), or lose a write conflict and run the step again (ArangoDB),
     so it reads, and replaces, what the first one wrote.
     """
-    await graph_provider.update_node(
-        agent_id, CollectionNames.AGENT_INSTANCES.value,
-        {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction=transaction_id,
-    )
+    try:
+        held = await graph_provider.update_node(
+            agent_id, CollectionNames.AGENT_INSTANCES.value,
+            {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction=transaction_id,
+        )
+    except Exception as e:
+        # ArangoDB answers a write to a missing document with an error, not False.
+        if graph_provider.is_write_conflict(e) is True:
+            raise
+        try:
+            gone = await graph_provider.get_document(
+                agent_id, CollectionNames.AGENT_INSTANCES.value, raise_on_error=True,
+            ) is None
+        except Exception:
+            gone = False  # the write's own error is the one to answer
+        if gone:
+            raise AgentNotFoundError(agent_id) from e
+        raise
+    if not held:
+        # Removed since the save began (a purge): no lock is held, and an empty replacement would report success.
+        raise AgentNotFoundError(agent_id)
 
 
 @dataclass(frozen=True)
@@ -599,14 +616,18 @@ class AgentService:
         Two saves of one agent at once replace the same links, so their transactions deadlock and the graph
         aborts one. `is_transient_error` is true only when that one rolled back whole, so the re-run reads what
         the other save committed and replaces it, as a save a moment later would. A conflict that outlasts the
-        attempts is a 409: nothing of the failed step was kept, and saving again is safe.
+        attempts is a 409: nothing of the failed step was kept, and saving again is safe. Only a collision
+        (`is_write_conflict`) is retried: a store that could not answer (Neo4j calls an unavailable database
+        transient too) keeps its own error, so it is never reported as someone else's save.
         """
         for attempt in range(1, _REPLACE_ATTEMPTS + 1):
             try:
                 await replace()
                 return
             except Exception as e:
-                if self._graph.is_transient_error(e) is not True:  # only a store's own yes, never a stand-in's
+                # Only a store's own yes, never a stand-in's.
+                rolled_back = self._graph.is_transient_error(e, explicit=True) is True
+                if not (rolled_back and self._graph.is_write_conflict(e) is True):
                     raise
                 if attempt == _REPLACE_ATTEMPTS:
                     raise ConcurrentSaveError from e
@@ -832,9 +853,26 @@ class AgentService:
                     "createdAtTimestamp": time,
                     "updatedAtTimestamp": time,
                 }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
+                async def share_with_org() -> None:
+                    transaction_id = await graph_provider.begin_transaction(
+                        read=[], write=[CollectionNames.AGENT_INSTANCES.value, CollectionNames.PERMISSION.value],
+                        explicit=True,
+                    )
+                    try:
+                        # The grant is an upsert on every store, but an upsert is a read then a write: holding the
+                        # agent first keeps a second save's from running between the two.
+                        await _hold_agent(graph_provider, agent_id, transaction_id)
+                        await graph_provider.batch_create_edges(
+                            [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction_id,
+                        )
+                        await graph_provider.commit_transaction(transaction_id)
+                    except BaseException:
+                        try:
+                            await graph_provider.rollback_transaction(transaction_id)
+                        except Exception as abort_error:
+                            _rollback_failed(logger, abort_error)
+                        raise
+                await self._replace_with_retry("shareWithOrg", share_with_org)
                 self._add_log(shared_with_org=True)
 
             elif not new_share_with_org and current_share_with_org:
@@ -864,9 +902,24 @@ class AgentService:
 
         # Update agent document
         # Persist update (use original body to avoid changing storage format)
-        result = await graph_provider.update_agent(agent_id, body, user_key, org_key)
-        if not result:
-            raise HTTPException(status_code=500, detail="Failed to update agent")
+        async def write_document() -> None:
+            transaction_id = await graph_provider.begin_transaction(
+                read=[], write=[CollectionNames.AGENT_INSTANCES.value], explicit=True,
+            )
+            try:
+                # The agent is written first, as in the steps below: a collision with another save then fails
+                # here, where the store raises, and not in update_agent, which reports any failure as False.
+                await _hold_agent(graph_provider, agent_id, transaction_id)
+                if not await graph_provider.update_agent(agent_id, body, user_key, org_key, transaction=transaction_id):
+                    raise HTTPException(status_code=500, detail="Failed to update agent")
+                await graph_provider.commit_transaction(transaction_id)
+            except BaseException:
+                try:
+                    await graph_provider.rollback_transaction(transaction_id)
+                except Exception as abort_error:
+                    _rollback_failed(logger, abort_error)
+                raise
+        await self._replace_with_retry("document", write_document)
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
@@ -892,7 +945,8 @@ class AgentService:
                             CollectionNames.AGENT_TOOLSETS.value,
                             CollectionNames.TOOLSET_HAS_TOOL.value,
                             CollectionNames.AGENT_TOOLS.value
-                        ]
+                        ],
+                        explicit=True,
                     )
                     await _hold_agent(graph_provider, agent_id, transaction_id)
 
@@ -982,7 +1036,7 @@ class AgentService:
                     await graph_provider.commit_transaction(transaction_id)
                     transaction_id = None
 
-                except Exception:
+                except BaseException:
                     if transaction_id:
                         try:
                             await graph_provider.rollback_transaction(transaction_id)
@@ -1026,7 +1080,8 @@ class AgentService:
                             CollectionNames.AGENT_MCP_SERVERS.value,
                             CollectionNames.MCP_SERVER_HAS_TOOL.value,
                             CollectionNames.AGENT_TOOLS.value
-                        ]
+                        ],
+                        explicit=True,
                     )
                     await _hold_agent(graph_provider, agent_id, transaction_id)
                     old_server_keys, old_server_ids, old_tool_keys, old_tool_ids = await _read_agent_mcp_attachments(
@@ -1063,7 +1118,7 @@ class AgentService:
 
                     await graph_provider.commit_transaction(transaction_id)
                     transaction_id = None
-                except Exception:
+                except BaseException:
                     if transaction_id:
                         try:
                             await graph_provider.rollback_transaction(transaction_id)
@@ -1099,7 +1154,8 @@ class AgentService:
                             CollectionNames.AGENT_INSTANCES.value,
                             CollectionNames.AGENT_HAS_KNOWLEDGE.value,
                             CollectionNames.AGENT_KNOWLEDGE.value
-                        ]
+                        ],
+                        explicit=True,
                     )
                     await _hold_agent(graph_provider, agent_id, transaction_id)
 
@@ -1150,7 +1206,7 @@ class AgentService:
                     await graph_provider.commit_transaction(transaction_id)
                     transaction_id = None
 
-                except Exception:
+                except BaseException:
                     if transaction_id:
                         try:
                             await graph_provider.rollback_transaction(transaction_id)
@@ -1182,6 +1238,7 @@ class AgentService:
                     transaction_id = await graph_provider.begin_transaction(
                         read=[CollectionNames.AGENT_SKILLS.value],
                         write=[CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_HAS_SKILL.value],
+                        explicit=True,
                     )
                     await _hold_agent(graph_provider, agent_id, transaction_id)
                     async def read_links() -> list[dict]:
@@ -1207,7 +1264,7 @@ class AgentService:
                         )
                     await graph_provider.commit_transaction(transaction_id)
                     transaction_id = None
-                except Exception:
+                except BaseException:
                     if transaction_id:
                         try:
                             await graph_provider.rollback_transaction(transaction_id)
