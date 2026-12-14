@@ -54,6 +54,16 @@ function TeamMcpServersPageContent() {
     [serverId, store.instances]
   );
 
+  // A link to one server's settings (the chat's "Give access"): `?serverId=<id>&tab=settings` opens them once.
+  const openSettings = searchParams.get('tab') === 'settings';
+  const openedSettingsFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!openSettings || !selectedServer || openedSettingsFor.current === selectedServer._id) return;
+    if (isMcpInstanceReadOnly(selectedServer)) return;
+    openedSettingsFor.current = selectedServer._id;
+    store.openEditInstance(selectedServer);
+  }, [openSettings, selectedServer, store]);
+
   useEffect(() => {
     if (!legacyInstance || serverId) return;
     const tab = focusAdminSection ? '&tab=hub' : '';

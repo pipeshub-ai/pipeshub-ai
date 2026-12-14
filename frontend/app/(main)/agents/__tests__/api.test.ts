@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
-import { AgentsApi } from '../api';
+import { AgentsApi, buildAgentChatUnusableMcpServers } from '../api';
+import type { AgentDetail } from '../types';
 import { catalogItems, catalogSteps } from '../agent-builder/hooks/paged-catalog';
 
 const apps = catalogSteps(AgentsApi.knowledgeHubAppPage);
@@ -181,5 +182,29 @@ describe("AgentsApi.knowledgeBasePage (the builder's collections catalog, R30-LA
     expect(queryOf(1)).toEqual({ page: 1, limit: 100, search: 'k450' });
     expect(found.hits.map((kb) => kb.id)).toEqual(['k450']);
     expect(found.hitsComplete).toBe(true);
+  });
+});
+
+describe('buildAgentChatUnusableMcpServers', () => {
+  it('lists the servers the chat leaves out, with the reason when the edition gives one', () => {
+    const server = (instanceId: string, extra: Record<string, unknown> = {}) => ({
+      _key: instanceId, name: instanceId, instanceId, tools: [], ...extra,
+    });
+    const agent = {
+      mcpServers: [
+        server('exa'),
+        server('github', { usableByViewer: false }),
+        server('notion', { usableByViewer: false, unusableReason: 'not_given_to_service_agent', displayName: 'Notion' }),
+      ],
+    } as unknown as AgentDetail;
+    expect(buildAgentChatUnusableMcpServers(agent)).toEqual([
+      { instanceId: 'github', label: 'github' },
+      { instanceId: 'notion', label: 'Notion', reason: 'not_given_to_service_agent' },
+    ]);
+    expect(buildAgentChatUnusableMcpServers(null)).toEqual([]);
+  });
+
+  it('lists nothing when every server is usable', () => {
+    expect(buildAgentChatUnusableMcpServers({ mcpServers: [] } as unknown as AgentDetail)).toEqual([]);
   });
 });
