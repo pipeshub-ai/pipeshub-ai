@@ -444,6 +444,54 @@ class TestUsersAndGroups:
         assert db.app_users == [] and db.withdrawn_users == []
         assert connector.full_sync_coverage().complete is False
 
+    @pytest.mark.parametrize(("holder", "members"), [
+        ({"type": "user", "username": "ana"}, []),
+        ({"type": "group", "displayName": "Staff"}, []),
+        ({"type": "group", "name": "staff"}, [{"type": "known", "username": "ana.s", "email": "ana@example.com"}]),
+    ], ids=["user-without-key", "group-without-name", "member-without-key"])
+    async def test_a_can_use_holder_it_cannot_name_withdraws_nobody(
+        self, atlassian_api, db, store, holder, members
+    ) -> None:
+        # The 9.2.5 Subject documents only displayName and type: a holder without its key may be anyone listed.
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/server-information", {"version": "9.2.5", "versionNumbers": [9, 2, 5]})
+        connector._authenticated_source_user_id = "svc"
+        use = {"targetType": "application", "operationKey": "use"}
+        atlassian_api.on("GET", f"{API}/permissions", json_response([
+            {"operation": use, "subject": {"type": "user", "userKey": "svc"}},
+            {"operation": use, "subject": holder},
+        ]))
+        atlassian_api.on("GET", f"{API}/group/staff/member", {"results": members})
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [user("ana", "ana@example.com"), user("svc", "svc@example.com")]})
+        db.app_users.append(AppUser(app_name=Connectors.CONFLUENCE_DATA_CENTER, connector_id=CONNECTOR_ID,
+                                    source_user_id="ana", email="ana@example.com", full_name="Ana", org_id="org-1"))
+
+        await connector._sync_users()
+
+        assert db.withdrawn_users == [], "ana may be the holder it could not name"
+        assert connector.full_sync_coverage().complete is False
+
+    @pytest.mark.parametrize("left_by_last_run", [None, "old-svc"], ids=["first-sync-after-a-start", "later-sync"])
+    async def test_a_sync_checks_the_can_use_list_against_this_runs_sign_in_account(
+        self, atlassian_api, db, store, left_by_last_run
+    ) -> None:
+        connector = await make_connector(atlassian_api, db, store)
+        atlassian_api.on("GET", f"{API}/server-information", {"version": "9.2.5", "versionNumbers": [9, 2, 5]})
+        connector._authenticated_source_user_id = left_by_last_run
+        atlassian_api.on("GET", f"{API}/user/current", {"type": "known", "userKey": "svc", "username": "svc"})
+        use = {"targetType": "application", "operationKey": "use"}
+        atlassian_api.on("GET", f"{API}/permissions", json_response([
+            {"operation": use, "subject": {"type": "group", "name": "staff"}},
+            {"operation": use, "subject": {"type": "user", "userKey": "old-svc"}},
+        ]))
+        atlassian_api.on("GET", f"{API}/group/staff/member", {"results": [user("ana", "ana@example.com")]})
+        atlassian_api.on("GET", f"{API}/user/list", {"results": [user("ana", "ana@example.com")]})
+
+        await connector.run_sync()
+
+        assert db.app_users == [] and db.withdrawn_users == [], "the list leaves out the account the sync signs in with"
+        assert connector.full_sync_coverage().complete is False
+
     @pytest.mark.parametrize("info", [
         {},
         {"versionNumbers": ["x"], "version": "x"},

@@ -373,7 +373,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         self.pages_sync_point = _create_sync_point(SyncDataPointType.RECORDS)
         self._space_listing_complete = False
         # The source id of the account the connector signs in with, once read this run.
-        self._authenticated_source_user_id: Optional[str] = None
+        self._authenticated_source_user_id: str | None = None
         # Set when a sync carried on past a part of Confluence it could not read (full_sync_coverage).
         self._sync_read_incomplete = False
         # Spaces this sync wrote to the graph; one whose permissions couldn't be read is listed but not saved.
@@ -463,20 +463,17 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
-    async def _register_authenticated_identity(self) -> None:
-        """Record which source account this connector is authenticated as, so a creator whose
-        PipesHub email differs still resolves that account's permissions for this connector."""
-        # First: a read below that fails must not keep a link this sync's listing rules out.
-        await self.drop_authenticator_link_if_listed(self._user_listing)
-        if not self.data_source:
-            return
-        email, source_user_id = "", None
+    async def _read_own_account(self) -> tuple[str | None, str | None] | None:
+        """The email and source id of the account this connector signs in with; None when it can't be read. Read
+        before the users: the "Can use" check and the withdrawal need this run's account, not the last run's."""
         self._authenticated_source_user_id = None
+        if not self.data_source:
+            return None
         try:
             datasource = await self._get_fresh_datasource()
             response = await datasource.get_current_user_v1()
             if not response or response.status != HttpStatusCode.SUCCESS.value:
-                return
+                return None
             data = response.json() or {}
             source_user_id = data.get("userKey") or data.get("key")
             email = (data.get("email") or "").strip()
@@ -487,11 +484,21 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     email = ((detail.json() or {}).get("email") or "").strip()
         except Exception as e:
             self.logger.debug("Could not read the authenticated Confluence account: %s", e)
-            return
+            return None
         # Confluence has just let this account in ("Can use" is what lets a user log in).
         self._authenticated_source_user_id = source_user_id
+        return email or None, source_user_id
+
+    async def _register_authenticated_identity(self, account: tuple[str | None, str | None] | None) -> None:
+        """Record which source account this connector is authenticated as (``_read_own_account``), so a creator
+        whose PipesHub email differs still resolves that account's permissions for this connector."""
+        # First: an account that could not be read must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
+        if account is None:
+            return
+        email, source_user_id = account
         await self.register_authenticated_source_user(
-            email or None, source_user_id,
+            email, source_user_id,
             listing=self._user_listing,
         )
 
@@ -548,11 +555,12 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                 self.config_service, "confluencedatacenter", self.connector_id, self.logger
             )
             await self._open_audit_window()
+            own_account = await self._read_own_account()
 
             # Step 1: Sync users
             async with self.removing_listed_authenticator_link_on_failure():
                 await self._sync_users()
-            await self._register_authenticated_identity()
+            await self._register_authenticated_identity(own_account)
 
             # Step 2: Sync groups and memberships
             await self._sync_user_groups()
@@ -677,7 +685,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.logger.info("Starting user synchronization...")
 
             active_list = False
-            can_use: Optional[set[str]] = None  # source ids that hold "Can use", where the release lists them
+            can_use: set[str] | None = None  # source ids that hold "Can use", where the release lists them
             if USE_DATA_CENTER_APIS:
                 if self._server_version_unreadable:
                     self._server_version = None   # a version a past run could not read is asked for again
@@ -1275,7 +1283,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             total_permissions_synced = 0
             listing_complete = True
             seen: set[str] = set()
-            listed_item_ids: set[Optional[str]] = set()
+            listed_item_ids: set[str | None] = set()
             failed_items: list[FailedItem] = []
             # Items given up on, id -> last modified then; skipped until it changes.
             given_up = stored_map((last_sync_data or {}).get("givenUpPages"))
@@ -2635,7 +2643,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             self.logger.error(f"❌ Failed to extract cursor from URL '{next_url}': {e}")
             return None
 
-    async def _can_use_holders(self) -> Optional[set[str]]:
+    async def _can_use_holders(self) -> set[str] | None:
         """The source ids of the users who hold "Can use", directly or through a group; None when they can't be
         read in full. Group members come from GET /rest/api/group/{name}/member, read page by page."""
         datasource = await self._get_fresh_datasource()
@@ -2644,21 +2652,25 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
         if not isinstance(entries, list):
             self.logger.error("Could not read who holds the Confluence \"Can use\" permission; no user is linked this run")
             return None
+        # The id the user sync matches against; a user named only by username or accountId can't be matched to it.
+        def dc_key(item: dict[str, Any]) -> str | None:
+            return item.get("userKey") or item.get("key")
+
         holders: set[str] = set()
         for entry in entries:
             operation = (entry or {}).get("operation") or {}
             if (operation.get("targetType"), operation.get("operationKey")) != ("application", "use"):
                 continue
             subject = (entry or {}).get("subject") or {}
-            if subject.get("type") == "user" and (subject.get("userKey") or subject.get("key")):
-                holders.add(str(subject.get("userKey") or subject.get("key")))
+            if subject.get("type") == "user" and dc_key(subject):
+                holders.add(str(dc_key(subject)))
             elif subject.get("type") == "group" and subject.get("name"):
                 start = 0
                 listed_members: set = set()
                 while True:
                     response = await datasource.get_group_members_by_name(group_name=subject["name"], start=start, limit=200)
                     data = response.json() if response and response.status == HttpStatusCode.SUCCESS.value else None
-                    member_page = read_page(data, user_key)
+                    member_page = read_page(data, dc_key)
                     if member_page is None:
                         self.logger.error(f"Could not read the members of {subject['name']}, which holds \"Can use\"")
                         return None
@@ -2666,7 +2678,7 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if repeats(members, user_key, listed_members):
                         self.logger.error(f"The members of {subject['name']}, which holds \"Can use\", repeat a page")
                         return None
-                    holders.update(user_key(m) for m in members)
+                    holders.update(str(dc_key(m)) for m in members)
                     try:
                         next_start = v1_next_start(data, start, len(members), 200, use_link_offset=False)
                     except ValueError as e:
@@ -2675,10 +2687,16 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
                     if next_start is None:
                         break
                     start = next_start
-        if self._authenticated_source_user_id and self._authenticated_source_user_id not in holders:
+            elif subject.get("type") in ("user", "group"):
+                # The 9.2.5+ Subject documents only displayName and type: a holder it can't name may be anyone
+                # /user/list returns, so the list is unread rather than leaving them out.
+                self.logger.error("A \"Can use\" holder came back without its key or name; no user is linked this run")
+                return None
+        if self._authenticated_source_user_id not in holders:
             # The account the connector signs in with holds "Can use", or it could not have logged in: a list that
-            # leaves it out is not the one the docs describe.
-            self.logger.error("The \"Can use\" list leaves out the connector's own account; no user is linked this run")
+            # leaves it out is not the one the docs describe, and without this run's account it can't be checked.
+            self.logger.error("The \"Can use\" list leaves out the connector's own account, or that account could "
+                              "not be read; no user is linked this run")
             return None
         return holders
 
