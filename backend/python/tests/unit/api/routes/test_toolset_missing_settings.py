@@ -30,6 +30,11 @@ def test_a_base_url_without_credentials_is_kept(fields) -> None:
     toolsets._refuse_missing_settings(None, "jiradatacenter", "API_TOKEN", {"baseUrl": "https://jira.example.com"})
 
 
+def test_a_database_left_on_its_default_port_is_kept(fields) -> None:
+    fields[:] = [{"name": "port", "displayName": "Port", "fieldType": "TEXT", "required": True, "usage": "CONFIGURE"}]
+    toolsets._refuse_missing_settings(None, "mariadb", "BASIC_AUTH", {"host": "db.example.com"})
+
+
 def test_oauth_and_defaulted_fields_are_not_checked(fields) -> None:
     toolsets._refuse_missing_settings(None, "jiradatacenter", "OAUTH", {})
     fields[0] = {**fields[0], "defaultValue": "https://jira.example.com"}
