@@ -10,8 +10,10 @@ To learn more about the release, try:
 
 The release-rename guard is OFF (allowRename=true). Helm keeps this value with the
 release, so a later "helm upgrade --reuse-values" stays unguarded and could rename
-the stores' StatefulSets and PVCs without warning. When the rename is done, run
-"helm upgrade --reuse-values --set allowRename=false" to turn the guard back on.
+the stores' StatefulSets and PVCs without warning. When the rename is done, turn the
+guard back on (<chart> is the chart reference you installed from):
+
+  helm upgrade {{ .Release.Name }} <chart> --namespace {{ .Release.Namespace }} --reuse-values --set allowRename=false
 {{- end }}
 {{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
 
