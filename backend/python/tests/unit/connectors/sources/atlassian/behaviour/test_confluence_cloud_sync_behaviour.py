@@ -69,6 +69,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from tests.support.log_capture import assert_not_logged
 
 CONNECTOR_ID = "confluence-cloud-1"
 V2 = f"/ex/confluence/{CLOUD_ID}/wiki/api/v2"
@@ -3556,7 +3557,7 @@ class TestRefusedSiteListing:
         assert "nothing it could not read was removed" in str(err.value)
         assert db.withdrawn_users == [] and db.deleted == [] and db.deleted_groups == []
         if listing == "user list":
-            assert "User sync complete" not in caplog.text, "a refused list is not a complete user sync"
+            assert_not_logged(caplog.records, "User sync complete")  # a refused list is not a complete user sync
         return err.value
 
     async def test_a_rejected_sign_in_on_the_user_list_fails_the_run(self, api, db, checkpoints, caplog) -> None:
