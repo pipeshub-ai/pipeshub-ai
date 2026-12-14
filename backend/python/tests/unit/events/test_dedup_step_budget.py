@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.events import events
+from tests.support.loop_clock import virtual_loop_time
 from tests.unit.events.test_events import DedupDecision, _drain
 from tests.unit.events.test_events_resume import _marker, _setup
 
@@ -70,6 +71,7 @@ async def test_the_handler_ends_within_the_budget_when_the_duplicate_check_never
         return DedupDecision()
 
     ep._check_duplicate_by_md5 = never_answers
+    virtual_loop_time(monkeypatch)  # loop time moves only by the waits the code makes: a busy host adds nothing
     began = asyncio.get_running_loop().time()
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(_drain(ep.on_event(event)), timeout=10)
@@ -84,6 +86,7 @@ async def test_the_handler_surfaces_a_storage_refusal_at_once_and_a_second_recor
     ep, _p, _gp, event = _setup({"virtualRecordId": None, **dict.fromkeys(_marker(), None)}, event_type="newRecord")
     event["payload"].pop("virtualRecordId", None)
     ep._check_duplicate_by_md5 = AsyncMock(side_effect=RuntimeError("storage answered 500"))
+    virtual_loop_time(monkeypatch)  # loop time moves only by the waits the code makes: a busy host adds nothing
     started = asyncio.get_running_loop().time()
     with pytest.raises(RuntimeError, match="500"):
         await _drain(ep.on_event(event))
@@ -129,6 +132,7 @@ async def test_the_inline_settle_does_not_wait_for_the_lease_the_event_itself_ho
 
     ep, _p, _gp, _event = _setup({"virtualRecordId": None, **dict.fromkeys(_marker(), None)}, event_type="newRecord")
     ep.settle_owed_copy = settle_owed_copy
+    virtual_loop_time(monkeypatch)  # loop time moves only by the waits the code makes: a busy host adds nothing
     started = asyncio.get_running_loop().time()
     await ep._settle_owed_inline({"id": "copy-1", "classifyOwed": True})
     assert asyncio.get_running_loop().time() - started < 5
