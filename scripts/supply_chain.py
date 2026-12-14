@@ -229,7 +229,9 @@ def vendored_wheels(repo: Path) -> dict[str, list[Path]]:
     """[tool.uv.sources] packages that come from wheels committed in the repository, by name: their files.
 
     A compiled package has one wheel per platform, each a source of its own with a platform marker. The locks
-    pin each file by its sha256 like any other package; install.sh finds them with --find-links.
+    pin each file by its sha256 like any other package; install.sh finds them with --find-links. All of a
+    package's wheels must be one version: the locks pin it as a single name==version, which pip and uv then
+    match to the platform by the wheel's tags.
     """
     sources = _pyproject(repo).get("tool", {}).get("uv", {}).get("sources", {})
     wheels: dict[str, list[Path]] = {}
@@ -239,7 +241,16 @@ def vendored_wheels(repo: Path) -> dict[str, list[Path]]:
                 files = wheels.setdefault(canonicalize_name(name), [])
                 if (path := repo / PY_DIR / src["path"]) not in files:
                     files.append(path)
+    for name, files in wheels.items():
+        if len({_wheel_version(w) for w in files}) > 1:
+            raise SystemExit(f"[tool.uv.sources] {name}: the committed wheels must all be one version: "
+                             + ", ".join(w.name for w in files))
     return wheels
+
+
+def _wheel_version(wheel: Path) -> str:
+    """The version field of a wheel file name (name-version-...-platform.whl, PEP 427)."""
+    return wheel.name.split("-")[1]
 
 
 def fingerprint(repo: Path) -> str:
@@ -933,9 +944,12 @@ def generate_locks(repo: Path, out_dir: Path, uv: str, cutoff: str, constraints:
     # [tool.uv] in pyproject.toml configures the resolve; UV_* settings (an index mirror, say) do not, and the
     # index flags in UV_FLAGS win over a user uv.toml.
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") or k == "UV_CACHE_DIR"}
-    # A vendored wheel resolves from its directory as name==version with its sha256, not as a file: URL.
-    wheel_dirs = sorted({str(w.parent) for files in vendored_wheels(repo).values() for w in files})
-    local = ["--no-sources", *(a for d in wheel_dirs for a in ("--find-links", d))] if wheel_dirs else []
+    # A vendored wheel resolves from its directory as name==version with its sha256, not as a file: URL. Only
+    # those packages drop their [tool.uv.sources] entry; any other source still applies.
+    wheels = vendored_wheels(repo)
+    wheel_dirs = sorted({str(w.parent) for files in wheels.values() for w in files})
+    local = [*(a for n in sorted(wheels) for a in ("--no-sources-package", n)),
+             *(a for d in wheel_dirs for a in ("--find-links", d))]
     for name in HASHED_LOCKS:
         target = out_dir / "requirements" / f"{name}.lock"
         cmd = [uv, "pip", "compile", *LOCK_INPUTS[name], *UV_FLAGS, *local, "--exclude-newer", cutoff,
@@ -1077,14 +1091,16 @@ def cmd_verify_hashes(repo: Path) -> int:
     locks, findings = load_locks(repo)
     cache: dict = {}
     sdist_builds: set[str] = set()
-    checked: dict[tuple[str, str], dict[str, str]] = {}
+    checked: dict[tuple[str, str, bool], dict[str, str]] = {}
     wheels = vendored_wheels(repo)
-    for lock in locks.values():
+    for lock_name, lock in locks.items():
+        # Only the backend's locks resolve [tool.uv.sources]; a standalone lock's pins come from the index.
+        backend = lock_name in HASHED_LOCKS
         for e in lock.entries:
-            k = (e.key, e.version)
+            k = (e.key, e.version, backend)
             if k not in checked:
-                own = [w for w in wheels.get(e.key, []) if w.is_file()]
-                # A vendored wheel is published nowhere: its hash must be a committed file's.
+                own = [w for w in wheels.get(e.key, []) if backend and w.is_file() and _wheel_version(w) == e.version]
+                # A vendored wheel is published nowhere: its hash must be a committed file's of the locked version.
                 checked[k] = ({hashlib.sha256(w.read_bytes()).hexdigest(): w.name for w in own} if own
                               else published_files(e.name, e.version, cache))
             files = checked[k]

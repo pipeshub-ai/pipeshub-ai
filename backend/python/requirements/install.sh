@@ -47,9 +47,6 @@ pip_install() {
 # each file, so where it is served from cannot change what is installed.
 indexes="--index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu"
 
-# shellcheck disable=SC2086 # $indexes is two flag pairs
-pip_install --require-hashes $indexes -r "$here/build.lock" "$@"
-[ "$set_name" = build ] && exit 0
 # Wheels committed in the repository ([tool.uv.sources] paths in pyproject.toml): the lock pins each by its
 # sha256, and pip finds the file in its directory. shortcut: a directory with a space in its path is not supported.
 links=$("$py" -c 'import pathlib, sys, tomllib
@@ -59,6 +56,9 @@ s = tomllib.loads(p.read_text()).get("tool", {}).get("uv", {}).get("sources", {}
 srcs = [v for e in s.values() for v in (e if isinstance(e, list) else [e])]
 print(" ".join(sorted({"--find-links=%s" % (p.parent / v["path"]).parent for v in srcs
                        if isinstance(v, dict) and str(v.get("path", "")).endswith(".whl")})))' "$here/../pyproject.toml")
+# shellcheck disable=SC2086 # $indexes and $links are flag lists
+pip_install --require-hashes $indexes $links -r "$here/build.lock" "$@"
+[ "$set_name" = build ] && exit 0
 # shellcheck disable=SC2086 # $indexes and $links are flag lists
 pip_install --require-hashes --no-build-isolation $indexes $links -r "$here/$set_name.lock" "$@"
 [ "$set_name" = tools ] && exit 0
