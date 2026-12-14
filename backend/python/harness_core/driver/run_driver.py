@@ -42,6 +42,7 @@ from harness_core.journal.types import (
 )
 from harness_core.kernel.durable.capability import (
     CAPABILITY_LOST,
+    capability_schedule,
     capability_waits,
     recheck_delay,
 )
@@ -415,7 +416,7 @@ class RunDriver:
             )
         except JournalGone:
             return await self._release(attempt, "journal_unavailable")
-        delay = recheck_delay(waited)
+        delay = recheck_delay(waited, capability_schedule([*lost.missing, *lost.changed]))
         if delay is not None:
             log.info("run.capability_wait", recheck=waited + 1, delayS=delay, **fields)
             not_before = db_timestamp(attempt.store_time.now() + timedelta(seconds=delay))

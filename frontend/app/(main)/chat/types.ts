@@ -356,11 +356,16 @@ export interface PeopleFilterClause {
   ids: string[];
 }
 
+/** How many rows the people pickers ask `GET /api/v1/search/people` for: a full page means more may exist. */
+export const PEOPLE_LOOKUP_LIMIT = 20;
+
 /** A row of `GET /api/v1/search/people`. */
 export interface PersonOption {
   id: string;
   name: string;
   isCurrentUser: boolean;
+  /** False for a member of your org with no record you can read in this scope: picking them matches nothing. */
+  linked: boolean;
 }
 
 /** What the chat UI remembers about a node it has listed or selected. */
@@ -1728,6 +1733,8 @@ export interface MessagePart {
   engineHelper?: { task?: string };
   /** `approval`: the interaction the decision route takes; an engine's `tool_call`: the approval it waited for. */
   interactionId?: string;
+  /** An engine's `tool_call` whose end the engine never reported: its status is guessed from what followed it. */
+  endUnreported?: boolean;
   /** `approval`: where it was asked in the run's journal and after how many model turns (UXINT-1). */
   seq?: number;
   afterTurns?: number;

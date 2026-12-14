@@ -28,15 +28,17 @@ from gitlab_store_fakes import (
 from gitlab_world import CONFIG_PATH, CONNECTOR_ID
 
 import app.connectors.sources.gitlab.repos as repos_module
+import app.connectors.sources.gitlab.runtime as runtime_module
 import app.sources.client.gitlab.gitlab as gitlab_client_module
 from app.connectors.core.base.token_service.startup_service import startup_service
+from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync_id
 from app.connectors.sources.gitlab.connector import (
     GitLabConnector,
     GitLabSyncIncompleteError,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Iterator
 
 
 
@@ -160,6 +162,44 @@ def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     slept: list[float] = []
     monkeypatch.setattr(gitlab_utils, "time", SimpleNamespace(sleep=slept.append, time=time.time))
     return slept
+
+
+class _RateWaitClock:
+    """``asyncio`` and ``time`` for the runtime module: a rate-limit wait is recorded and moves a fake
+    monotonic clock by its length, so the connector's hold on new calls ends as it would have."""
+
+    def __init__(self) -> None:
+        self.waits: list[float] = []
+        self.now = 1_000.0
+
+    async def sleep(self, delay: float, *_: object) -> None:
+        self.waits.append(delay)
+        self.now += delay
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(asyncio, name)
+
+
+@pytest.fixture(autouse=True)
+def rate_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The runtime's rate-limit waits (on the event loop, not in python-gitlab), recorded instead of waited out."""
+    clock = _RateWaitClock()
+    monkeypatch.setattr(runtime_module, "asyncio", clock)
+    monkeypatch.setattr(runtime_module, "time", SimpleNamespace(monotonic=clock.monotonic, time=time.time))
+    return clock.waits
+
+
+@pytest.fixture
+def sync_run() -> Iterator[None]:
+    """Run inside a sync run's id, as ``sync_runner`` binds it in production: a rate limit is waited out longer."""
+    token = set_run_sync_id("behaviour-run")
+    try:
+        yield
+    finally:
+        reset_run_sync_id(token)
 
 
 @pytest.fixture(autouse=True)

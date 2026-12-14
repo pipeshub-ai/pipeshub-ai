@@ -38,8 +38,11 @@ def builtin_client(url: str, timeout: float) -> httpx.AsyncClient:
     cloud metadata addresses never are. In a Private mode the per-request locality guard runs before anything is
     sent, as on every model client."""
     from app.ai_mode.guard import guard_http_client
+    from app.utils.embedding_server_client import embedding_server_auth_headers
 
-    client = httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False)
+    client = httpx.AsyncClient(
+        timeout=timeout, follow_redirects=False, trust_env=False, headers=embedding_server_auth_headers(),
+    )
     pool = client._transport._pool  # type: ignore[attr-defined]
     pool._network_backend = VettedAsyncBackend(pool._network_backend, allow_private=True)
     guard_http_client(client, "embedding", "default", {"configuration": {}})

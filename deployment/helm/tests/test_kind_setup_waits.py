@@ -123,7 +123,9 @@ class KindSetupWaits(unittest.TestCase):
         self.assert_waits_for_stores(render("--set", "messageBroker.type=kafka"), BASE_STORES | KAFKA_STORES)
 
     def test_parsing_pool_is_left_to_the_app_step(self) -> None:
-        self.assert_waits_for_stores(render("--set", "parsing.enabled=true"), BASE_STORES)
+        self.assert_waits_for_stores(
+            render("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"), BASE_STORES
+        )
 
     def test_a_listing_failure_stops_the_install(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

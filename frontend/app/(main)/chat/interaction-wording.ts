@@ -209,13 +209,15 @@ export function interactionTitle(
 /**
  * Where the call sends, said on its card as "Goes to …" (the legacy approval card's line), masked and display-safe;
  * undefined when the card has no such line: no destination, a web read (its reason line names the address), or a
- * card whose title is its destination (the upload hold, a clone or a push).
+ * card whose title is its destination (the upload hold, a clone or a push), or PipesHub's own schedule and memory
+ * actions, which go nowhere outside the app: the destination their ask names is their own title.
  */
 export function goesTo(approval: Pick<PendingApproval, 'toolName' | 'reason'>): string | undefined {
   const where = masked(approval.reason?.destination)?.trim();
   if (!where) return undefined;
   const bare = bareTool(approval.toolName);
   if (isWebTool(bare) || isSiteUpload(approval) || REPOSITORY_TITLES[bare] !== undefined) return undefined;
+  if (scheduleToolOf(approval) !== null || isForgetMemory(approval)) return undefined;
   return where;
 }
 

@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import enUS from '@/lib/i18n/locales/en-US.json';
 
@@ -125,6 +125,51 @@ describe('People search', () => {
     expect(searchPeople.mock.calls[0][0]).toEqual({ q: '', agentKey: 'agent-1' });
     const names = screen.getAllByRole('option').map((o) => o.textContent);
     expect(names).toEqual(['AKAlex Kim (you)', 'PSPriya Shah', 'SLSam Lee']);
+  });
+
+  it('lists members with nothing you can read under Other members, after the authors, and keys through both', async () => {
+    const BO = { id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false };
+    searchPeople.mockResolvedValue([ME, BO, PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Bo Chen');
+    const people = screen.getByRole('group', { name: 'People' });
+    const members = screen.getByRole('group', { name: 'Other members' });
+    expect(Array.from(people.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual([
+      'AKAlex Kim (you)', 'PSPriya Shah']);
+    expect(Array.from(members.querySelectorAll('[role="option"]')).map((o) => o.textContent)).toEqual(['BCBo Chen']);
+    expect(members.textContent).toContain('Nothing recent by them is in what you can access here.');
+    // Keys follow what is drawn: you, Priya, then Bo.
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'ArrowDown' });
+    fireEvent.keyDown(search(), { key: 'Enter' });
+    expect(filters().get(NEW_CHAT_KEY).people.map((p) => p.id)).toEqual(['u-bo']);
+  });
+
+  it('a name only members match shows them alone, with no No authors match above them', async () => {
+    searchPeople.mockResolvedValue([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }]);
+    wrap(<ComposerFiltersPanel />);
+    fireEvent.change(search(), { target: { value: 'bo' } });
+    const members = await screen.findByRole('group', { name: 'Other members' });
+    expect(within(members).getByText('Bo Chen')).toBeTruthy();
+    expect(members.getAttribute('aria-describedby')).toBeTruthy();
+    expect(document.getElementById(members.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Nothing recent by them is in what you can access here.');
+    expect(screen.queryByText('No authors match')).toBeNull();
+    expect(screen.queryByRole('group', { name: 'People' })).toBeNull();
+  });
+
+  it('a name nobody matches still says No authors match', async () => {
+    searchPeople.mockResolvedValue([]);
+    wrap(<ComposerFiltersPanel />);
+    fireEvent.change(search(), { target: { value: 'zz' } });
+    expect(await screen.findByText('No authors match')).toBeTruthy();
+  });
+
+  it('shows no Other members group when every person is linked', async () => {
+    searchPeople.mockResolvedValue([ME, PRIYA]);
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Priya Shah');
+    expect(screen.queryByRole('group', { name: 'Other members' })).toBeNull();
   });
 
   it('a list with only you still renders', async () => {
@@ -312,6 +357,27 @@ describe('People search', () => {
     const content = screen.getByTestId('composer-filters-panel').closest('.rt-PopoverContent') as HTMLElement;
     expect(content.style.overflow).toBe('hidden');
     expect(screen.getByRole('listbox').style.overflowY).toBe('auto');
+    // About five rows high, as the composer's other menus: a large org scrolls inside it, not down the screen.
+    expect(screen.getByRole('listbox').style.maxHeight).toBe('calc(var(--space-9) * 5 + var(--space-7))');
+  });
+
+  it('a full page of people says more may exist; a shorter one does not', async () => {
+    const page = (n: number, linkedFrom = n) => Array.from({ length: n }, (_, i) => ({
+      id: `p-${i}`, name: `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false, linked: i < linkedFrom,
+    }));
+    searchPeople.mockResolvedValue(page(19));
+    const first = wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Person 18');
+    expect(screen.queryByTestId('composer-filter-people-more')).toBeNull();
+    first.unmount();
+
+    // 15 authors and 5 members: the note closes the last group, Other members.
+    searchPeople.mockResolvedValue(page(20, 15));
+    wrap(<ComposerFiltersPanel />);
+    await screen.findByText('Person 19');
+    const note = screen.getByTestId('composer-filter-people-more');
+    expect(note.textContent).toBe('Showing the first 20 people. Type a name to find others.');
+    expect(screen.getByRole('group', { name: 'Other members' }).contains(note)).toBe(true);
   });
 
   it('C11: the phone sheet shows its own title, so the panel leaves its own out', () => {

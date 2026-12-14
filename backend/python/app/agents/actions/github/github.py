@@ -153,6 +153,11 @@ def _missing_text(**fields: object) -> tuple[bool, str] | None:
     return False, json.dumps({"error": f"{' and '.join(empty)} cannot be empty. Ask the user what it should say, then try again."})
 
 
+def _text_len(value: object) -> int | None:
+    """What a log line keeps of a user-written title or body: its length, never its text."""
+    return len(value) if isinstance(value, str) else None
+
+
 def _unexpected_failure(doing: str, error: Exception) -> tuple[bool, str]:
     logger.error("Error %s: %s", doing, error)
     return False, json.dumps({
@@ -607,7 +612,7 @@ class GitHub:
     ) -> Tuple[bool, str]:
         """Create a new repository on GitHub."""
         try:
-            logger.info("github.create_repository called with args: %s", {"name": name, "private": private, "description": description, "auto_init": auto_init})
+            logger.info("github.create_repository called with args: %s", {"name": name, "private": private, "description_len": _text_len(description), "auto_init": auto_init})
             response = await self._call(
                 self.client.create_repo,
                 name=name,
@@ -766,7 +771,7 @@ class GitHub:
         assignees = _normalize_assignees(assignees) or None
         labels = _normalize_labels(labels) or None
         try:
-            logger.info("github.create_issue called with args: %s", {"owner": owner, "repo": repo, "title": title, "body": body, "assignees": assignees, "labels": labels})
+            logger.info("github.create_issue called with args: %s", {"owner": owner, "repo": repo, "title_len": _text_len(title), "body_len": _text_len(body), "assignees": assignees, "labels": labels})
             response = await self._call(
                 self.client.create_issue,
                 owner=owner,
@@ -944,7 +949,7 @@ class GitHub:
                 )
             })
         try:
-            logger.info("github.update_issue called with args: %s", {"owner": owner, "repo": repo, "number": number, "title": title, "body": body, "state": state, "assignees": assignees, "labels": labels})
+            logger.info("github.update_issue called with args: %s", {"owner": owner, "repo": repo, "number": number, "title_len": _text_len(title), "body_len": _text_len(body), "state": state, "assignees": assignees, "labels": labels})
             response = await self._call(
                 self.client.update_issue,
                 owner=owner,
@@ -1044,7 +1049,7 @@ class GitHub:
         if missing := _missing_text(body=body):
             return missing
         try:
-            logger.info("github.create_issue_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body": body[:100] + "..." if len(body) > 100 else body})
+            logger.info("github.create_issue_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body_len": _text_len(body)})
             response = await self._call(self.client.create_issue_comment, owner=owner, repo=repo, number=number, body=body)
             return self._handle_response(response, "Issue comment created successfully", "add the comment")
         except Exception as e:
@@ -1090,7 +1095,7 @@ class GitHub:
         if missing := _missing_text(title=title, head=head, base=base):
             return missing
         try:
-            logger.info("github.create_pull_request called with args: %s", {"owner": owner, "repo": repo, "title": title, "head": head, "base": base, "body": body, "draft": draft})
+            logger.info("github.create_pull_request called with args: %s", {"owner": owner, "repo": repo, "title_len": _text_len(title), "head": head, "base": base, "body_len": _text_len(body), "draft": draft})
             response = await self._call(
                 self.client.create_pull,
                 owner=owner,
@@ -1362,7 +1367,7 @@ class GitHub:
     ) -> Tuple[bool, str]:
         """Merge a pull request in a GitHub repository."""
         try:
-            logger.info("github.merge_pull_request called with args: %s", {"owner": owner, "repo": repo, "number": number, "commit_message": commit_message, "merge_method": merge_method, "sha": sha})
+            logger.info("github.merge_pull_request called with args: %s", {"owner": owner, "repo": repo, "number": number, "commit_message_len": _text_len(commit_message), "merge_method": merge_method, "sha": sha})
             response = await self._call(
                 self.client.merge_pull,
                 owner=owner,
@@ -1438,7 +1443,7 @@ class GitHub:
     ) -> Tuple[bool, str]:
         """Submit a PR review (approve, request changes, or comment). Default event is COMMENT."""
         try:
-            logger.info("github.create_pull_request_review called with args: %s", {"owner": owner, "repo": repo, "number": number, "event": event, "body": body})
+            logger.info("github.create_pull_request_review called with args: %s", {"owner": owner, "repo": repo, "number": number, "event": event, "body_len": _text_len(body)})
             response = await self._call(
                 self.client.create_pull_request_review,
                 owner=owner, repo=repo, number=number, event=event, body=body
@@ -1514,7 +1519,7 @@ class GitHub:
         if missing := _missing_text(body=body, commit_id=commit_id, path=path):
             return missing
         try:
-            logger.info("github.create_pull_request_review_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body": body[:100] + "..." if len(body) > 100 else body, "commit_id": commit_id, "path": path, "line": line, "side": side})
+            logger.info("github.create_pull_request_review_comment called with args: %s", {"owner": owner, "repo": repo, "number": number, "body_len": _text_len(body), "commit_id": commit_id, "path": path, "line": line, "side": side})
             response = await self._call(
                 self.client.create_pull_request_review_comment,
                 owner=owner,
