@@ -1876,7 +1876,7 @@ print(a["ports"][0]["host_ip"], a["environment"]["PIPESHUB_HARDENED"], a["enviro
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$DOCKER_LOG"
 case "$1 $2" in
-  "volume inspect") [[ "$3" == *_mongodb_data ]] && exit 0; exit 1 ;;
+  "volume inspect") [[ "$3" == *_mongodb_data && -z "${NOVOL:-}" ]] && exit 0; exit 1 ;;
   "ps -q") [[ "$*" == *service=mongodb* ]] && printf '%s' "${RUNNING:-}"; exit 0 ;;
   "ps -aq") [[ "$*" == *service=mongodb* ]] && printf '%s' "${ALL:-}"; exit 0 ;;
   "inspect --format") printf 'PATH=/usr/bin\nMONGO_INITDB_ROOT_PASSWORD=%s\n' "${ROOTPW:-}"; exit 0 ;;
@@ -1967,6 +1967,27 @@ STUB
   check "a directory with a space is printed quoted for the shell" "$rc:$out" "0:"
   check "as cd $(printf '%q' "$spaced")" "$out" "cd $(printf '%q' "$spaced") && ./install.sh --upgrade"
   rm -f "$spaced"
+  cp "$work/env.nomongo" "$work/.env"
+
+  # No MongoDB volume yet: a fresh data directory creates its root user from MONGO_PASSWORD, so print-only writes one
+  # into .env (32 hex characters, as the wizard does, never shown) and prints the usual compose command.
+  export NOVOL=1 RUNNING=""; switch
+  check "print-only, no MongoDB volume: it switches (exit 0)" "$rc" "0"
+  [[ "$(val MONGO_PASSWORD)" =~ ^[a-f0-9]{32}$ ]] && pass "and writes a MONGO_PASSWORD for the new volume" \
+    || fail "and writes a MONGO_PASSWORD for the new volume"
+  [[ "$out" != *"$(val MONGO_PASSWORD)"* ]] && pass "without printing it" || fail "without printing it"
+  check "and prints the compose command" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and starts no container" "$(launched)" ""
+  unset NOVOL; cp "$work/env.nomongo" "$work/.env"
+
+  # STORE_AUTH_CHECK=warn starts MongoDB without a password: nothing is pending, so the compose command stays.
+  printf 'STORE_AUTH_CHECK="warn"\n' >>"$work/.env"
+  export RUNNING=$'mongo-1\n' COUNT=0; switch
+  check "print-only with STORE_AUTH_CHECK=warn prints the compose command" "$rc:$out" "0:"
+  check "as docker compose up" "$out" " up -d"
+  [[ "$out" != *"&& ./install.sh --upgrade"* ]] && pass "not install.sh" || fail "not install.sh"
+  check_exact "and writes no MONGO_PASSWORD" "$(val MONGO_PASSWORD)" ""
   cp "$work/env.nomongo" "$work/.env"
 
   # STORE_AUTH_CHECK=warn starts the hardened MongoDB without authentication (the compose entrypoint), so the switch warns
@@ -2130,7 +2151,7 @@ STUB
 
 echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root user (mocked docker) =="
 (
-  for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret volume_exists mongo_container_ids \
+  for fn in get_existing_val _unquote env_unquoted persist_env_var gen_secret generate_mongo_password volume_exists mongo_container_ids \
             mongo_probe_name stop_mongo_probe start_mongo_probe mongo_user_count mongo_auth_enforced \
             mongo_root_user_state ensure_mongo_root_user; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
@@ -2143,7 +2164,7 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   docker() {
     printf '%s\n' "$*" >>"$calls"
     case "$*" in
-      "volume inspect pxh-r51_mongodb_data") return 0 ;;
+      "volume inspect pxh-r51_mongodb_data") [[ -z "${NOVOL:-}" ]]; return ;;
       ps*) return 0 ;;
       *"config --images mongodb") echo mongo:8.0.17 ;;
       *countDocuments*) echo "$MOCK_USERS" ;;
@@ -2211,6 +2232,28 @@ echo "== R50OFF-FU-2: an empty MONGO_PASSWORD on an existing volume gets a root 
   done
   printf 'STORE_AUTH_CHECK="enforce"\n' >"$ENV_FILE"
   mongo_auth_enforced true && pass "a quoted enforce still enforces" || fail "a quoted enforce still enforces"
+
+  # No volume yet, on the hardened profile: MongoDB's first start creates its root user from MONGO_PASSWORD, so the
+  # launch writes one (32 hex characters, never printed) before it starts MongoDB; with warn, or on the compatibility
+  # profile, MongoDB starts without one, as before.
+  export NOVOL=1
+  : >"$calls"; printf 'MONGO_PASSWORD=\nOTHER=1\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  out="$(PIPESHUB_HARDENED=true ensure_mongo_root_user 2>&1; echo "PW=$MONGO_PASSWORD")"; rc=$?
+  written="$(grep '^MONGO_PASSWORD=' "$ENV_FILE" | cut -d= -f2)"
+  [[ "$written" =~ ^[a-f0-9]{32}$ ]] && pass "no volume, hardened: the launch writes a MONGO_PASSWORD" \
+    || fail "no volume, hardened: the launch writes a MONGO_PASSWORD"
+  check "and Compose gets it from the shell" "$out" "PW=$written"
+  [[ "$(sed "s/PW=$written//" <<<"$out")" != *"$written"* ]] && pass "without printing it" || fail "without printing it"
+  [[ "$(grep -c '^run ' "$calls")" == 0 ]] && pass "and opens no volume" || fail "and opens no volume"
+  for setting in 'STORE_AUTH_CHECK=warn' "STORE_AUTH_CHECK='warn'"; do
+    printf 'MONGO_PASSWORD=\n%s\n' "$setting" >"$ENV_FILE"; MONGO_PASSWORD=""
+    PIPESHUB_HARDENED=true ensure_mongo_root_user >/dev/null 2>&1
+    check_exact "no volume, ${setting}: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  done
+  printf 'MONGO_PASSWORD=\n' >"$ENV_FILE"; MONGO_PASSWORD=""
+  PIPESHUB_HARDENED=false ensure_mongo_root_user >/dev/null 2>&1
+  check_exact "no volume, compatibility profile: no password is written" "$(grep '^MONGO_PASSWORD=' "$ENV_FILE")" "MONGO_PASSWORD="
+  unset NOVOL
 
   : >"$calls"; printf 'MONGO_PASSWORD=set\n' >"$ENV_FILE"
   ensure_mongo_root_user >/dev/null 2>&1

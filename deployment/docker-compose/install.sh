@@ -2780,6 +2780,21 @@ mongo_auth_enforced() { # args: hardened(true|false)
   [[ "$1" == true && "$check" != warn ]]
 }
 
+# Whether the bundled MongoDB would refuse to start for want of a password: it is enforced, .env has no MONGO_PASSWORD
+# (read as Compose reads it), and no external MONGO_URI replaces it.
+mongo_password_missing() {
+  [[ -z "$(env_unquoted MONGO_PASSWORD)" && -z "${MONGO_URI:-}" ]] && mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"
+}
+
+# A MongoDB volume's first start creates its root user from MONGO_PASSWORD, so one without a volume yet needs only a
+# password in .env: generated as the wizard does, never shown.
+generate_mongo_password() {
+  MONGO_PASSWORD="$(gen_secret 16)"
+  export MONGO_PASSWORD
+  persist_env_var MONGO_PASSWORD "$MONGO_PASSWORD"
+  info "Generated MONGO_PASSWORD in ${ENV_FILE}: the new MongoDB volume creates its root user with it."
+}
+
 # Check if a TCP port is bound on localhost.
 # Priority:
 #   1. ss (iproute2) — server-side listen check; present on all modern Linux,
@@ -4744,9 +4759,10 @@ if $FLAG_PRINT_ENV_ONLY; then
     info "AI mode ${_pf_mode} loads its models only from the model volume. First fetch them (needs a route to huggingface.co; about 3 to 5 GB, once):"
     printf "\n  ${BOLD}%s${RESET}\n\n" "$(manual_prefetch_command)"
   fi
-  if [[ "${PIPESHUB_HARDENED:-false}" == true && -z "$(env_unquoted MONGO_PASSWORD)" && -z "${MONGO_URI:-}" ]]; then
-    # MongoDB's credential is still to be set up (ensure_mongo_root_user), which a plain `docker compose up` skips: the
-    # hardened MongoDB would then refuse its empty password.
+  # The hardened MongoDB would refuse an empty password. Without a volume yet, a password in .env is all it needs; a
+  # volume with data needs its root user added (ensure_mongo_root_user), which a plain `docker compose up` skips.
+  if mongo_password_missing && ! volume_exists "${PROJECT_NAME}_mongodb_data"; then generate_mongo_password; fi
+  if mongo_password_missing; then
     info "Run the following to start PipesHub. It sets up MongoDB's root user first, which docker compose up does not:"
     printf "\n  ${BOLD}cd %q && ./install.sh --upgrade${RESET}\n\n" "$SCRIPT_DIR"
   else
@@ -5026,7 +5042,11 @@ ensure_mongo_root_user() {
   # Compose reads .env's quotes away: MONGO_PASSWORD="" is an empty password, as an absent one is.
   [[ -z "$(env_unquoted MONGO_PASSWORD)" ]] || return 0
   [[ -z "${MONGO_URI:-}" ]] || return 0
-  volume_exists "$volume" || return 0
+  if ! volume_exists "$volume"; then
+    # The hardened MongoDB refuses an empty password; with warn, or on the compatibility profile, it starts without one.
+    if mongo_auth_enforced "${PIPESHUB_HARDENED:-false}"; then generate_mongo_password; fi
+    return 0
+  fi
   user="${MONGO_USERNAME:-admin}"
   info "MONGO_PASSWORD is empty and MongoDB holds data: creating its root user '${user}' so it can require a login"
   info "(R50OFF-FU-2). The data is not changed."
