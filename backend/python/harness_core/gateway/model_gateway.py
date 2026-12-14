@@ -163,6 +163,8 @@ _QUOTA_HINTS = ("insufficient_quota", "exceeded your current quota", "credit bal
 # a gateway that dies mid-call holds it no longer than this.
 RESERVATION_TTL_S = 900
 _SETTLE_ATTEMPTS = 3
+# How long an edition's usage hook may take to record one call, after the ledger is settled (row 29).
+_USAGE_RECORD_TIMEOUT_S = 10.0
 # Runs whose E3 spend this process already carried into the ledger (bounded).
 _LEGACY_READ_LIMIT = 10_000
 # How long a provider is taken to still hold a run's last prompt in its cache, when a call it cut short has no usage
@@ -621,6 +623,12 @@ class ModelGateway:
                 self._end_refused(trace, refused)
                 candidate = policy.next_route(candidate, trigger)
                 continue
+            except HarnessRefusal as refused:
+                # A budget or credit refusal on the alternate route: reported and its span ended as on the first
+                # placement (``serve``), then raised. Never retried on another route.
+                self._refusal(trace, refused)
+                self._end_refused(trace, refused)
+                raise
             self._remember_move(call.subject, candidate.index)
             report = ModelFallbackReport.of(current.provider, current.model, candidate.provider, candidate.model, trigger)
             if report is not None and self._refusals is not None and trace.token is not None:
@@ -994,20 +1002,22 @@ class ModelGateway:
         used = ledger_usage(
             usage, input_estimate=call.input_estimate, streamed=streamed, model=pricing, streamed_tokens=produced
         )
-        # shortcut: a cut call is recorded at its estimate; the provider's later report corrects the ledger only.
-        await self._record_usage(call, usage, estimated=estimated)
-        settled = await self._settled(
-            call,
-            amount,
-            lambda: self._budget.commit(
-                call.reservation,
+        try:
+            settled = await self._settled(
+                call,
                 amount,
-                usage=used,
-                credential=call.credential,
-                hold=hold,
-                model_role=call.granted.role,
-            ),
-        )
+                lambda: self._budget.commit(
+                    call.reservation,
+                    amount,
+                    usage=used,
+                    credential=call.credential,
+                    hold=hold,
+                    model_role=call.granted.role,
+                ),
+            )
+        finally:
+            # shortcut: a cut call is recorded at its estimate; the provider's later report corrects the ledger only.
+            self._record_later(call, usage, estimated=estimated)
         if settled is None:
             return
         if hold is not None:
@@ -1041,10 +1051,23 @@ class ModelGateway:
                 overshootMicroUsd=max(0, amount.usd_micros - call.reservation.granted.usd_micros),
             )
 
+    def _record_later[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        """Hands what the call used to the edition's usage hook once the ledger is settled, off the response's path:
+        a slow, hung or failing hook never delays the charge, the answer or the provider slot. The no-op hook is
+        not scheduled at all. ``reconciled`` waits for these as for the usage lookups."""
+        if self._usage is NO_GATEWAY_USAGE:
+            return
+        task = asyncio.get_running_loop().create_task(self._record_usage(call, usage, estimated=estimated))
+        self._reconciling.add(task)
+        task.add_done_callback(self._reconciling.discard)
+
     async def _record_usage[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
-        # Before the ledger is charged, and never in its way: a failure here must not leave the call uncharged.
+        # After the ledger is charged, bounded and never raising: the call stays charged whatever happens here.
         try:
-            await self._usage.record(call.subject.usage_call(call.grant.actor, call.resolved), usage, estimated=estimated)
+            await asyncio.wait_for(
+                self._usage.record(call.subject.usage_call(call.grant.actor, call.resolved), usage, estimated=estimated),
+                _USAGE_RECORD_TIMEOUT_S,
+            )
         except Exception as exc:
             call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
@@ -1141,7 +1164,7 @@ class ModelGateway:
             )
 
     async def reconciled(self) -> None:
-        """Waits for the usage lookups under way (tests, and a graceful stop)."""
+        """Waits for the usage lookups and usage records under way (tests, and a graceful stop)."""
         while pending := [task for task in self._reconciling if not task.done()]:
             _ = await asyncio.gather(*pending, return_exceptions=True)
 
