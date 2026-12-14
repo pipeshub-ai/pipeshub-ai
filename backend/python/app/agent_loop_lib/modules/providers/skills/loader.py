@@ -86,7 +86,9 @@ def render_skill_md(skill: Skill) -> str:
     `patch`/`deprecate`/`rollback`), rather than each store re-implementing
     the same two-line YAML dump."""
     frontmatter_yaml = yaml.safe_dump(skill.metadata.to_frontmatter_dict(), sort_keys=False)
-    return f"---\n{frontmatter_yaml}---\n\n{skill.body.strip()}\n"
+    # Leading blank lines go, not a first line's indent: `    code` is a code block (`parse_skill_md` strips "\n" alone).
+    text = skill.body.lstrip("\n").rstrip()
+    return f"---\n{frontmatter_yaml}---\n\n{text}\n"
 
 
 def _should_ignore_resource(rel_path: str) -> bool:
