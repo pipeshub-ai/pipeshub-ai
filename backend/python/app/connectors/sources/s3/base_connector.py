@@ -653,13 +653,14 @@ class S3CompatibleBaseConnector(BaseConnector):
             )
 
         if self._unreadable_buckets:
-            hint = "" if chosen else ", or choose the buckets to sync in the Bucket Names filter"
+            # The store's own grant sentence (R2 names its API token, not an IAM policy).
+            hint = "" if chosen else " Or choose the buckets to sync in the Bucket Names filter."
             await self.notify(
                 type=NotificationType.CONNECTOR_AUTH_ERROR,
                 severity=NotificationSeverity.ERROR if chosen else NotificationSeverity.WARNING,
                 title=self._notification_title("Buckets skipped: access denied"),
                 message=f"{len(self._unreadable_buckets)} bucket(s) could not be read and were skipped: "
-                f"{names(self._unreadable_buckets)}. Give the key s3:ListBucket and s3:GetObject on them{hint}.",
+                f"{names(self._unreadable_buckets)}. {self.access_grant_hint}{hint}",
             )
         if self._unlisted_buckets:
             await self.notify(

@@ -62,6 +62,7 @@ class TestUnreadableBuckets:
         assert sent[0]["severity"] == NotificationSeverity.WARNING
         assert all(name in sent[0]["message"] for name in DENIED)
         assert "Bucket Names filter" in sent[0]["message"]
+        assert "s3:ListBucket and s3:GetObject" in sent[0]["message"]
         assert f"{BUCKET}/a.txt" in db.paths()
 
     @pytest.mark.asyncio
