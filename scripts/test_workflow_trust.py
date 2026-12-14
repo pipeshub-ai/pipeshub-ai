@@ -522,6 +522,19 @@ def _unsigned_privileged_workflows(
     return offenders
 
 
+# The keys a job calling a PR-data reader may have. `secrets` (even `inherit`) and `runs-on`/`steps` are refused, and
+# `permissions` is required: job permissions are the ceiling the callee can only lower, and an omitted block would
+# hand it the repository's default token.
+_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "concurrency", "with"})
+
+
+def _read_only(permissions: Any) -> bool:
+    """A permissions block that is present and grants no write: `{}`, `read-all`, or scopes set to read or none."""
+    if permissions == "read-all":
+        return True
+    return isinstance(permissions, dict) and all(v in ("read", "none") for v in permissions.values())
+
+
 def _calls_only_pinned_data_readers(
     path: Path,
     pinned: dict[str, str] | None = None,
@@ -532,13 +545,15 @@ def _calls_only_pinned_data_readers(
     readers = PINNED_PR_DATA_READERS if readers is None else readers
     if pinned.get(path.name) != hashlib.sha256(path.read_bytes()).hexdigest():
         return False
+    if _SECRET.search(_text(path)):
+        return False  # the caller hands the callee nothing but GITHUB_TOKEN
     workflow = _parsed(path)
     jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
     if not isinstance(jobs, dict) or not jobs:
         return False
     prefix = "./.github/workflows/"
     for job in jobs.values():
-        if not isinstance(job, dict) or "steps" in job or "runs-on" in job:
+        if not isinstance(job, dict) or set(job) - _DATA_READER_CALL_KEYS or not _read_only(job.get("permissions")):
             return False
         uses = job.get("uses")
         if not isinstance(uses, str) or not uses.startswith(prefix) or "@" in uses:
@@ -1634,7 +1649,8 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
         probe = self.workflow("post-release-probe.yml", "on:\n  workflow_run:\njobs: {}\n")
         self.assertEqual(_unsigned_privileged_workflows([probe], {"post-release-probe.yml"}, {}), [])
 
-    CALLER = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+    CALLER = ("on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+              "    permissions:\n      contents: read\n")
     READER = "on:\n  workflow_call:\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo data\n"
 
     def _caller(self, caller: str = CALLER, reader: str = READER) -> Path:
@@ -1666,6 +1682,24 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
             with self.subTest(uses=uses):
                 self.assertFalse(_calls_only_pinned_data_readers(
                     self._caller(caller=text), {"caller.yml": self.pin(text)}, {"reader.yml": self.pin(self.READER)}))
+
+    def test_a_caller_that_passes_secrets_or_write_permissions_is_not_exempt(self) -> None:
+        readers = {"reader.yml": self.pin(self.READER)}
+        base = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+        for extra in ("    permissions:\n      contents: read\n    secrets: inherit\n",
+                      "    permissions:\n      contents: write\n",
+                      "    permissions: write-all\n",
+                      "",  # no permissions block: the repository's default token
+                      "    permissions:\n      contents: read\n    with:\n      key: ${{ secrets.API_KEY }}\n"):
+            text = base + extra
+            with self.subTest(extra=extra):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+        for ok in ("    permissions: {}\n", "    permissions:\n      contents: read\n      pull-requests: read\n"):
+            text = base + ok
+            with self.subTest(ok=ok):
+                self.assertTrue(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
 
     def test_extra_pins_come_from_an_optional_file_and_a_bad_one_fails(self) -> None:
         pins = self.dir / "pins.json"
