@@ -51908,7 +51908,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Replacement file content; at most one file, with the stored file's extension.
+                  description: Replacement file content; at most one file, not empty, with the stored file's extension.
           application/json:
             schema:
               type: object
@@ -75412,6 +75412,12 @@ paths:
             this action: ...`), an `OAUTH` one lacks `clientId` or `clientSecret` (`Enter the client ID
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
+            For any instance whose auth type is not `OAUTH` (`HTTP_BAD_REQUEST`, `Missing required settings:
+            ...` naming each one): `authConfig` lacks a setting the toolset marks required for setup, such as
+            a Jira or Confluence `baseUrl`, a MariaDB or Redshift `host`, or a Redshift `database`. A
+            database's `port` may be left out (its client default is used), a field with a default value is
+            not checked, and a setting counts under the other names its client reads: `hostname` for
+            MariaDB, `hostname` or `endpoint` for Redshift, `db` or `databaseName` for a database.
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
             Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).

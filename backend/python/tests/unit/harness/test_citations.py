@@ -53,6 +53,21 @@ def test_ct1_deltas_carry_only_what_changed() -> None:
     }
 
 
+def test_ct1_containers_a_listing_named_ride_the_surfaced_ids_once() -> None:
+    """Folders, record groups and apps a listing named by name alone (``note_named``) are journaled with the call's
+    surfaced ids, so the run's label names them; a later call that names them again adds nothing."""
+    from app.modules.agents.privacy.ledger import note_named
+
+    state: dict[str, Any] = {"known_record_ids": {"rec-1"}}
+    journal = CitationJournal(_context(state))
+    note_named(state, records=["rec-2"], nodes=["folder-1", "app-1", ""])
+    assert journal.delta("c1") == {"callId": "c1", "knownRecordIds": ["app-1", "folder-1", "rec-1", "rec-2"]}
+    note_named(state, nodes=["folder-1"])
+    assert journal.delta("c2") is None
+    note_named(None, nodes=["folder-2"])
+    assert journal.delta("c3") is None
+
+
 async def test_ct2_a_restore_keeps_numbers_short_ids_and_logs_the_rebuild(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

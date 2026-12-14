@@ -257,6 +257,7 @@ from harness_core.logs import HarnessLog
 from harness_core.sandbox.errors import (
     SandboxOutOfMemory,
     SandboxRefusal,
+    SandboxReleaseIncomplete,
 )
 from harness_core.telemetry import genai
 from harness_core.telemetry.memory import NOOP_TRACER
@@ -861,7 +862,13 @@ class _EngineAttemptRun:
             if isinstance(profile, str):
                 self.log.warning("engine.kernel.refused", reasonCode=profile)
                 return await self.terminate(Fail(profile), "failed")
-            await self._reap({"orgId": self.claim.org_id, "runId": self.claim.run_id})
+            try:
+                await self._reap({"orgId": self.claim.org_id, "runId": self.claim.run_id}, unsaved_waits=True)
+            except SandboxReleaseIncomplete:
+                # A sandbox the broker will not adopt still holds the run's only copy of its changes: no new sandbox
+                # starts over those folders until they are copied out.
+                if not self.state.cancel_requested:
+                    return await self._sandbox_wait()
             if self.state.cancel_requested:
                 return await self.terminate(Cancelled(), "cancelled")
             runtime = await self._assemble(profile)
@@ -2423,12 +2430,17 @@ class _EngineAttemptRun:
         self.log.info("engine.kernel.release", reason=reason)
         return Disposition("released", reason)
 
-    async def _reap(self, labels: Mapping[str, str]) -> None:
+    async def _reap(self, labels: Mapping[str, str], *, unsaved_waits: bool = False) -> None:
         broker = self.k.broker
         if broker is None:
             return
         try:
             reaped = await broker.reap(labels=labels, older_than_s=0)
+        except SandboxReleaseIncomplete as exc:
+            if unsaved_waits:
+                raise
+            self.log.warning("engine.kernel.reap_failed", errorType=type(exc).__name__)
+            return
         except Exception as exc:
             self.log.warning("engine.kernel.reap_failed", errorType=type(exc).__name__)
             return

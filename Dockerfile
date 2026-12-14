@@ -270,7 +270,7 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
 # and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,ready-probes"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the
