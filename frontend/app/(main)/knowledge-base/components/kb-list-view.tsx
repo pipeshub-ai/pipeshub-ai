@@ -50,7 +50,7 @@ import {
   mapReindexOptionsToMenuActions,
 } from '../utils/reindex-label';
 import { useCollectionGroupPermissions, isReindexPermissionLocked, type CollectionGroupPermissions } from '../hooks/use-collection-group-permissions';
-import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbExtraColumnWidth } from './kb-column-widths';
+import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbColumn, type KbExtraColumnWidth } from './kb-column-widths';
 import { AuthorName } from './author-name';
 
 /** "SOME_STATUS" → "Some Status", for statuses without a dedicated label. */
@@ -1069,7 +1069,7 @@ export function KbListView({
     kbColsMin(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
     (extraColumns?.columns ?? []).reduce((n, c) => n + c.minWidth, 0);
   const hideExtras = belowDesktop || !fits(coreMin);
-  const detailColumns = showAuthorColumn ? ['author', 'size', 'created'] : ['size', 'created'];
+  const detailColumns: KbColumn[] = showAuthorColumn ? ['author', 'size', 'created'] : ['size', 'created'];
   const hideDetails = hideExtras || !fits(coreMin + kbColsMin(detailColumns));
   const showAuthor = showAuthorColumn && !hideDetails;
   const shownExtras = !hideExtras ? (extraColumns?.columns ?? []) : [];
