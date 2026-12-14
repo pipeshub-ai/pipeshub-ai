@@ -248,9 +248,9 @@ def vendored_wheels(repo: Path) -> dict[str, list[Path]]:
     return wheels
 
 
-def _wheel_version(wheel: Path) -> str:
-    """The version field of a wheel file name (name-version-...-platform.whl, PEP 427)."""
-    return wheel.name.split("-")[1]
+def _wheel_version(wheel: Path) -> Version:
+    """The version field of a wheel file name (name-version-...-platform.whl, PEP 427), compared as PEP 440."""
+    return Version(wheel.name.split("-")[1])
 
 
 def fingerprint(repo: Path) -> str:
@@ -1099,7 +1099,7 @@ def cmd_verify_hashes(repo: Path) -> int:
         for e in lock.entries:
             k = (e.key, e.version, backend)
             if k not in checked:
-                own = [w for w in wheels.get(e.key, []) if backend and w.is_file() and _wheel_version(w) == e.version]
+                own = [w for w in wheels.get(e.key, []) if backend and w.is_file() and _wheel_version(w) == Version(e.version)]
                 # A vendored wheel is published nowhere: its hash must be a committed file's of the locked version.
                 checked[k] = ({hashlib.sha256(w.read_bytes()).hexdigest(): w.name for w in own} if own
                               else published_files(e.name, e.version, cache))

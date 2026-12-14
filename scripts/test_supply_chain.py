@@ -1058,18 +1058,22 @@ class TestVendoredWheels(unittest.TestCase):
             self.assertTrue(pinned, f"{name} is in no lock")
 
     def test_one_package_s_wheels_must_be_one_version(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
-            root = Path(d)
-            (root / sc.PY_DIR).mkdir(parents=True)
-            (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent("""\
-                [tool.uv.sources]
-                per-platform = [
-                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" },
-                    { path = "vendor/pp/per_platform-2.0-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" },
-                ]
-                """), encoding="utf-8")
-            with self.assertRaisesRegex(SystemExit, "one version"):
-                sc.vendored_wheels(root)
+        for mac_version, refused in (("2.0", True), ("1.0.0", False)):  # 1.0.0 is the same release as 1.0 (PEP 440)
+            with self.subTest(mac_version=mac_version), tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+                root = Path(d)
+                (root / sc.PY_DIR).mkdir(parents=True)
+                (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent(f"""\
+                    [tool.uv.sources]
+                    per-platform = [
+                        {{ path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" }},
+                        {{ path = "vendor/pp/per_platform-{mac_version}-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" }},
+                    ]
+                    """), encoding="utf-8")
+                if refused:
+                    with self.assertRaisesRegex(SystemExit, "one version"):
+                        sc.vendored_wheels(root)
+                else:
+                    self.assertEqual(len(sc.vendored_wheels(root)["per-platform"]), 2)
 
 
 class TestThisRepository(unittest.TestCase):
