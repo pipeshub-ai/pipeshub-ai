@@ -789,16 +789,47 @@ carry the label `pipeshub.ai/workload: parsing`.
 
 The parsing pods call the app's paid-result routes under `/internal/`, which the
 API refuses to peers it does not trust unless `config.internalRoutesPublicAccess`
-is `log` (empty means `deny`). So `parsing.enabled=true` also needs either
-`config.internalRoutesTrustedCidrs` (the pod network) with `networkPolicy.enabled`
-(or `hardened`) on a CNI that enforces NetworkPolicy, or
-`config.internalRoutesPublicAccess=log`. The chart refuses to render without one.
+is `log` (empty means `deny`). So `parsing.enabled=true` also needs one of:
+
+- `parsing.podCidrs` set to the cluster's pod CIDR (not the Service CIDR), with
+  `networkPolicy.enabled=true` (or `hardened=true`) on a CNI that enforces
+  NetworkPolicy. The API then trusts that network for the paid-result routes only,
+  and the network policy narrows it to the parsing pods.
+- `config.internalRoutesPublicAccess=log`, only on a network where every peer that
+  can reach the API is trusted.
+
+The chart refuses to render without one, and its error names both. The presets set
+`parsing.podCidrs` to their cluster's default pod network: `values-local.yaml` to
+kind's and minikube's (`10.244.0.0/16`) and k3s's (`10.42.0.0/16`), `values-eks.yaml`
+to eksctl's default VPC (`192.168.0.0/16`, which the VPC CNI gives pods). With
+`hardened=true`, as the install commands above and `aws/install.sh` use for a new
+release, a preset renders parsing as it is. Without parsing, `parsing.podCidrs` is
+not used.
+
+### Upgrading: `parsing.enabled` needs a trusted pod network or `log`
+
+An empty `config.internalRoutesPublicAccess` now means `deny`. A release that runs
+`parsing.enabled=true` with the default guard settings no longer renders until it
+sets one of the two choices above, for example:
+
+```bash
+# Network policy on, on a CNI that enforces it (Calico, Cilium, the EKS or GKE policy engines):
+helm upgrade $REL . -n $NS --reuse-values \
+  --set parsing.podCidrs=10.244.0.0/16 --set networkPolicy.enabled=true
+# Or, only on a network where every peer that can reach the API is trusted:
+helm upgrade $REL . -n $NS --reuse-values --set config.internalRoutesPublicAccess=log
+```
+
+Releases on a preset with `hardened=true` need nothing new, unless the cluster's pod
+CIDR differs from the preset's: then set yours in `parsing.podCidrs`, or the parsing
+pods' calls are refused at run time.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |
 | `parsing.replicas` | `1` | static replica count (this chart sets no HPA for it) |
 | `parsing.port` | `8092` | Service and container port |
+| `parsing.podCidrs` | empty (set by the presets) | the pod network the parsing pods call from; trusted for the paid-result routes with `parsing.enabled` |
 | `parsing.resources` | 1 CPU / 2Gi requested | keep the CPU request set; limits 4 CPU / 8Gi |
 | `parsing.nodeSelector`, `parsing.tolerations`, `parsing.affinity` | empty | place parse pods on a dedicated node pool |
 | `parsing.spreadAcrossNodes` | `true` | prefer one parse pod per node (ignored with `affinity`) |

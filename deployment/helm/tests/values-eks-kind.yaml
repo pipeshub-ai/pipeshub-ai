@@ -22,8 +22,10 @@ persistence:
   enabled: false
 
 # values-eks.yaml sizes the parsing pods for a c7i.2xlarge node group. Off in
-# the smoke run; if a run turns it on, the pods must fit a kind node.
+# the smoke run; if a run turns it on, the pods must fit a kind node, and they call
+# from kind's pod network.
 parsing:
+  podCidrs: "10.244.0.0/16"
   resources:
     requests:
       cpu: 100m

@@ -19,6 +19,7 @@ from app.services.resource_governor.feedback import (
     DownstreamFeedback,
     set_default_downstream_feedback,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -52,10 +53,13 @@ async def test_a_refused_file_transfer_does_not_feed_the_brake_and_is_counted(ca
     store = _store()
     method = "GET" if "get" in call else "PUT"
     args = (_entry(method),) if method == "GET" else (_entry(method), b"x")
-    with pytest.raises(aiohttp.ClientConnectorError):
-        await getattr(store, call)(*args)
-    assert _feedback.drain().is_empty
-    assert call_failures.snapshot()["connect"] == 1
+    try:
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await getattr(store, call)(*args)
+        assert _feedback.drain().is_empty
+        assert call_failures.snapshot()["connect"] == 1
+    finally:
+        await blob_storage_module.close_shared_session()  # the transfer opened the pooled session; pruning would not close it
 
 
 @pytest.mark.parametrize(("error", "reason"), [
@@ -120,11 +124,11 @@ async def test_presign_urls_signed_with_the_stored_loopback_follow_the_pod_endpo
 async def test_a_config_service_that_cannot_rewrite_is_never_skipped_silently(monkeypatch: pytest.MonkeyPatch) -> None:
     """A configuration service wrapper that did not forward the method once let the store pass the localhost URL on without a word."""
     monkeypatch.setenv("PIPESHUB_NODE_ENDPOINT", APP)
-    seen: list[str] = []
+    seen: list[logging.LogRecord] = []
 
     class Handler(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            seen.append(record.getMessage())
+            seen.append(record)
 
     logger = logging.getLogger("reach-loud")
     handler = Handler()
@@ -136,5 +140,5 @@ async def test_a_config_service_that_cannot_rewrite_is_never_skipped_silently(mo
             assert await store._reach("http://localhost:3001/x") == "http://localhost:3001/x"
     finally:
         logger.removeHandler(handler)  # the logger is process-wide; a later run must not write into this list
-    assert sum("cannot rewrite" in m for m in seen) == 1
+    logged_line(seen, logging.WARNING, "cannot rewrite")  # once, as a warning
     assert handler not in logger.handlers

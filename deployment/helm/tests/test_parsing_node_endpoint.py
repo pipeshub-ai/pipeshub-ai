@@ -16,6 +16,15 @@ import yaml
 from test_parsing_drain import ON, parsing_pod, render_error, sets
 from test_parsing_probes import CHART, SECRETS
 
+# What a refused parsing render tells the operator to set, word for word: both refusals end with it.
+REMEDY = (
+    "Set one of: parsing.podCidrs=<the cluster's pod CIDR> with networkPolicy.enabled=true (or hardened=true), on a CNI "
+    "that enforces NetworkPolicy; or config.internalRoutesPublicAccess=log, only on a network where every peer that can "
+    "reach the API is trusted."
+)
+NO_CIDRS = "unless their pod network is trusted"  # the first refusal: no trusted pod network
+NO_NP = "needs networkPolicy.enabled=true"  # the second: a trusted pod network without a NetworkPolicy
+
 
 def app_env(*args: str) -> dict:
     """The application container's env from a render with the given extra helm arguments."""
@@ -81,7 +90,8 @@ class ParsingNodeEndpoint(unittest.TestCase):
 
     def test_deny_mode_without_trusted_cidrs_is_refused(self) -> None:
         err = render_error(*ON, *sets(*self.DENY, self.NP))
-        self.assertIn("internalRoutesTrustedCidrs", err)
+        self.assertIn(NO_CIDRS, err)
+        self.assertNotIn(NO_NP, err)
 
     def test_an_unset_or_unknown_mode_is_deny_as_the_guard_reads_it(self) -> None:
         # The Node guard reads an unset, blank or unknown INTERNAL_ROUTES_PUBLIC_ACCESS as deny, so the chart must too:
@@ -90,13 +100,14 @@ class ParsingNodeEndpoint(unittest.TestCase):
         for mode in ((), ("config.internalRoutesPublicAccess=",), ("config.internalRoutesPublicAccess=Deny",), ("config.internalRoutesPublicAccess=junk",)):
             with self.subTest(mode=mode):
                 err = render_error(*base, *sets(*mode, self.NP))
-                self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+                self.assertIn(NO_CIDRS, err)
         parsing_pod(*base, *sets("config.internalRoutesPublicAccess=LOG"))
         parsing_pod(*base, *sets(self.CIDR, self.NP))
 
     def test_deny_mode_with_cidrs_needs_a_network_policy(self) -> None:
         err = render_error(*ON, *sets(*self.DENY, self.CIDR))
-        self.assertIn("networkPolicy.enabled=true", err)
+        self.assertIn(NO_NP, err)
+        self.assertNotIn(NO_CIDRS, err)
 
     def test_deny_mode_with_cidrs_and_network_policy_renders(self) -> None:
         spec, env = parsing_pod(*ON, *sets(*self.DENY, self.CIDR, self.NP))
@@ -105,16 +116,38 @@ class ParsingNodeEndpoint(unittest.TestCase):
     def test_there_is_no_acknowledgement_that_skips_the_network_policy(self) -> None:
         for ack in ("true", "false", "yes", '"true"'):
             err = render_error(*ON, *sets(*self.DENY, self.CIDR, f"config.internalRoutesTrustedWithoutNetworkPolicy={ack}"))
-            self.assertIn("networkPolicy.enabled=true", err, ack)
+            self.assertIn(NO_NP, err, ack)
         self.assertNotIn("internalRoutesTrustedWithoutNetworkPolicy", (CHART / "values.yaml").read_text())
         self.assertNotIn("internalRoutesTrustedWithoutNetworkPolicy", (CHART / "templates" / "parsing.yaml").read_text())
 
     def test_deny_with_cidrs_and_no_network_policy_names_the_requirement_not_the_cidrs(self) -> None:
         # Mutant guard: dropping the "CIDRs required" check must not hide behind another message that mentions the key.
         err = render_error(*ON, *sets(*self.DENY, self.NP))
-        self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+        self.assertIn(NO_CIDRS, err)
         err = render_error(*ON, *sets(*self.DENY, self.NP, "config.internalRoutesTrustedCidrs="))
-        self.assertIn("needs config.internalRoutesTrustedCidrs", err)
+        self.assertIn(NO_CIDRS, err)
+
+    def test_each_refusal_names_exactly_what_to_set(self) -> None:
+        for args in (sets(*self.DENY), sets(*self.DENY, self.NP), sets(*self.DENY, self.CIDR), sets(*self.DENY, "parsing.podCidrs=10.244.0.0/16")):
+            with self.subTest(args=args):
+                err = render_error("--set", "parsing.enabled=true", *args)
+                self.assertIn(REMEDY, err)
+
+    def test_pod_cidrs_trust_the_pod_network_for_the_paid_result_routes_only_with_parsing(self) -> None:
+        """parsing.podCidrs is the pod network the parsing pods call from: added to the trusted list with parsing.enabled
+        (whose trusted paths default to the paid-result prefix), and not rendered without it, so a preset can carry it
+        without widening an install that runs no parsing pods."""
+        env = app_env("--set", "parsing.enabled=true", *sets(*self.DENY, self.NP, "parsing.podCidrs=10.244.0.0/16", self.CIDR.replace("10.244", "10.20")))
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "10.20.0.0/16,10.244.0.0/16")
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
+        env = app_env("--set", "parsing.enabled=true", *sets(*self.DENY, self.NP, "parsing.podCidrs=10.244.0.0/16", self.CIDR))
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "10.244.0.0/16")
+        env = app_env(*sets(*self.DENY, "parsing.podCidrs=10.244.0.0/16"))
+        self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "")
+        self.assertNotIn("INTERNAL_ROUTES_TRUSTED_PATHS", env)
+        for entry in ("8.8.8.0/24", "0.0.0.0/0", "junk"):
+            err = render_error("--set", "parsing.enabled=true", *sets(*self.DENY, self.NP, "parsing.podCidrs=" + entry))
+            self.assertIn(f'parsing.podCidrs entry "{entry}" is not accepted', err)
 
     def test_malformed_public_or_match_all_cidrs_are_refused(self) -> None:
         bad = (
@@ -218,6 +251,54 @@ class ParsingNodeEndpoint(unittest.TestCase):
         self.assertTrue(any(r.get("ports") == [{"protocol": "TCP", "port": 3001}] for r in egress))
         ingress = policies["ci-pipeshub-ai-parsing-to-app"]["spec"]["ingress"][0]
         self.assertEqual(ingress["ports"], [{"protocol": "TCP", "port": 3001}])
+
+
+
+EKS = (
+    "-f", str(CHART / "values-eks.yaml"),
+    "--set", "secretManagement.existingSecrets.enabled=true",
+    "--set", "secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets",
+    "--set", "config.frontendPublicUrl=https://pipeshub.example.com",
+    "--set", "config.allowedOrigins=https://pipeshub.example.com",
+)
+# Each shipped preset as its install command gives it (README, deployment/helm/aws/install.sh: a new release is hardened),
+# and the pod network it should trust for the parsing pods.
+PRESETS = {
+    "local": (("-f", str(CHART / "values-local.yaml"), "--set", "hardened=true"), "10.244.0.0/16,10.42.0.0/16"),
+    "eks": ((*EKS, "--set", "hardened=true"), "192.168.0.0/16"),
+    "eks-single-az": ((*EKS, "-f", str(CHART / "values-eks-single-az.yaml"), "--set", "hardened=true"), "192.168.0.0/16"),
+    "eks-kind": ((*EKS, "-f", str(CHART.parent / "tests" / "values-eks-kind.yaml")), "10.244.0.0/16"),
+}
+
+
+@unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+class ParsingPresets(unittest.TestCase):
+    """parsing.enabled=true on a shipped preset renders as it is, in deny mode, trusting the preset's pod network for the
+    paid-result routes behind the NetworkPolicy the preset turns on. Without parsing the preset trusts nothing."""
+
+    def test_each_preset_renders_parsing_in_deny_mode(self) -> None:
+        for name, (args, cidrs) in PRESETS.items():
+            with self.subTest(preset=name):
+                env = app_env(*args, "--set", "parsing.enabled=true")
+                self.assertEqual(env["INTERNAL_ROUTES_PUBLIC_ACCESS"], "")
+                self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], cidrs)
+                self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_PATHS"], "/api/v1/document/internal/paid-results/")
+
+    def test_without_parsing_a_preset_trusts_no_pod_network(self) -> None:
+        for name, (args, _) in PRESETS.items():
+            with self.subTest(preset=name):
+                env = app_env(*args)
+                self.assertEqual(env["INTERNAL_ROUTES_TRUSTED_CIDRS"], "")
+                self.assertNotIn("INTERNAL_ROUTES_TRUSTED_PATHS", env)
+
+    def test_a_compatibility_release_is_told_what_to_set(self) -> None:
+        # hardened=false leaves network policy off on these presets: the pod network is not trusted without one.
+        for name in ("local", "eks", "eks-single-az"):
+            with self.subTest(preset=name):
+                args = [a if a != "hardened=true" else "hardened=false" for a in PRESETS[name][0]]
+                err = render_error(*args, "--set", "parsing.enabled=true")
+                self.assertIn(NO_NP, err)
+                self.assertIn(REMEDY, err)
 
 
 if __name__ == "__main__":

@@ -1437,14 +1437,22 @@ addresses below read this form, so an address the API or the service would drop 
 {{- end -}}
 
 {{/*
-config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS). Each entry is checked by the rule the
-guard applies (parseTrustedCidrs): an address and a prefix length of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16,
-100.64/10 or fc00::/7. The guard drops an entry that is not, so a value refused here would otherwise render, and its calls
-would be refused at runtime. (Stricter than the guard in one way: no IPv4-mapped IPv6 entries, no leading zeros.)
+config.internalRoutesTrustedCidrs for the Node guard (INTERNAL_ROUTES_TRUSTED_CIDRS), plus parsing.podCidrs with
+parsing.enabled (the pod network the parsing pods call from; a preset can carry it without widening an install that runs
+no parsing pods). Each entry is checked by the rule the guard applies (parseTrustedCidrs): an address and a prefix length
+of 1 or more, wholly inside 10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7. The guard drops an entry that is not, so a
+value refused here would otherwise render, and its calls would be refused at runtime. (Stricter than the guard in one
+way: no IPv4-mapped IPv6 entries, no leading zeros.) An entry listed twice is rendered once.
 */}}
 {{- define "pipeshub-ai.internalRoutesTrustedCidrs" -}}
 {{- $out := list -}}
-{{- range (splitList "," (.Values.config.internalRoutesTrustedCidrs | default "" | toString)) -}}
+{{- $sources := list (list "config.internalRoutesTrustedCidrs" (.Values.config.internalRoutesTrustedCidrs | default "" | toString)) -}}
+{{- if .Values.parsing.enabled -}}
+{{- $sources = append $sources (list "parsing.podCidrs" (.Values.parsing.podCidrs | default "" | toString)) -}}
+{{- end -}}
+{{- range $sources -}}
+{{- $key := index . 0 -}}
+{{- range (splitList "," (index . 1)) -}}
 {{- $c := trim . -}}
 {{- if $c -}}
 {{- $parts := splitList "/" $c -}}
@@ -1468,9 +1476,12 @@ would be refused at runtime. (Stricter than the guard in one way: no IPv4-mapped
 {{- end -}}
 {{- end -}}
 {{- if not $ok -}}
-{{- fail (printf "config.internalRoutesTrustedCidrs entry %q is not accepted: it must be an address and a prefix length of 1 or more, wholly inside private address space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7), such as 10.244.0.0/16. The Node guard would ignore it." $c) -}}
+{{- fail (printf "%s entry %q is not accepted: it must be an address and a prefix length of 1 or more, wholly inside private address space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 or fc00::/7), such as 10.244.0.0/16. The Node guard would ignore it." $key $c) -}}
 {{- end -}}
+{{- if not (has $c $out) -}}
 {{- $out = append $out $c -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- join "," $out -}}

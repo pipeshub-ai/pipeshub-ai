@@ -171,3 +171,10 @@ ingress:
 # cluster with Calico or Cilium does, and the app still answers port-forward.
 networkPolicy:
   enabled: null
+
+# With parsing.enabled=true, the pod network the parsing pods call the app's paid-result routes from: the default pod
+# CIDR of kind and minikube (10.244.0.0/16) and of k3s and k3d (10.42.0.0/16). Trusted only with parsing on, and only
+# behind the network policy that `hardened` turns on; on a cluster whose pod CIDR differs (Docker Desktop, a custom
+# kind config), set yours.
+parsing:
+  podCidrs: "10.244.0.0/16,10.42.0.0/16"
