@@ -121,7 +121,8 @@ async def test_not_started_heavy_work_held_never_exceeds_the_heavy_limit(monkeyp
     consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
     gate = consumer.governor.gate(Pool.INDEX_HEAVY)
     monkeypatch.setattr(type(gate), "in_use", property(lambda _self: 2))
-    monkeypatch.setattr(consumer, "_get_gate_waiter_count", lambda _tier: 2)
+    consumer.gate_waiters.add(ParseTier.HEAVY)
+    consumer.gate_waiters.add(ParseTier.HEAVY)
     await _buffer_heavy(consumer, 4, age=60.0)
     await consumer._IndexingRedisStreamsConsumer__shed_heavy_overflow()
     assert consumer._scheduler.pending_count == 0
@@ -367,10 +368,29 @@ async def test_the_advertised_free_count_is_the_fewer_of_free_permits_and_free_p
     assert free() == 0                                          # every parse slot taken
     monkeypatch.undo()
     consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
-    monkeypatch.setattr(consumer, "_get_gate_waiter_count", lambda _tier=None: 4)
+    for _ in range(4):
+        consumer.gate_waiters.add(ParseTier.HEAVY)
+    consumer.gate_waiters.add(ParseTier.LIGHT)                  # a light waiter takes no heavy permit
     assert free() == 2                                          # tasks already queued at the gate use permits that are not out yet
     monkeypatch.setattr(type(consumer.governor.gate(Pool.INDEX_HEAVY)), "in_use", property(lambda _self: 2))
     assert free() == 0
+
+
+@pytest.mark.parametrize("waiting", [ParseTier.HEAVY, CostClass.LARGE, CostClass.HUGE, CostClass.SMALL])
+async def test_tasks_queued_under_a_cost_class_are_not_advertised_as_free(waiting: ParseTier | CostClass) -> None:
+    """With PARSE_ADMISSION=classes a heavy-format task waits at the gate under its cost class, not ParseTier.HEAVY,
+    yet takes an INDEX_HEAVY permit once admitted. Two such waiters on a limit of two leave nothing to offer a peer;
+    the same holds for two ParseTier.HEAVY waiters (the default admission)."""
+    consumer = _consumer()
+    consumer.governor._registry.set(Pool.INDEX_HEAVY, 2)
+    consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
+    assert consumer.governor.gate(Pool.INDEX_HEAVY).in_use == 0
+    consumer.gate_waiters.add(waiting)
+    consumer.gate_waiters.add(waiting)
+    assert consumer._IndexingRedisStreamsConsumer__heavy_free_permits() == 0
+    await consumer._IndexingRedisStreamsConsumer__publish_heavy_free()
+    consumer.redis.set.assert_awaited_once()
+    assert consumer.redis.set.await_args.args[1] == 0           # what peers read: no free heavy permit here
 
 
 @pytest.mark.parametrize("size_mib", [300, 3000])

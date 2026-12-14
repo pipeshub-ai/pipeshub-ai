@@ -1195,6 +1195,12 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     def _get_gate_waiter_count(self, tier: ParseTier | None = None) -> int:
         return concurrency.get_gate_waiter_count(self, tier)
 
+    def _heavy_gate_waiters(self) -> int:
+        """Tasks spawned but not yet admitted that will take an ``INDEX_HEAVY`` permit: heavy-format work waits under
+        ``ParseTier.HEAVY``, or under its cost class with ``PARSE_ADMISSION=classes`` (every class routes to the heavy
+        pool, see ``effective_index_tier``)."""
+        return sum(self._get_gate_waiter_count(level) for level in (ParseTier.HEAVY, *CostClass))
+
     def _dispatch_budget(self) -> concurrency.DispatchBudget:
         """Room to spawn tasks this turn. Per tier only with a scheduler:
         the broker-order path cannot pass over a record to reach another
@@ -3632,7 +3638,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if governor is None:
             return 0
         gate = governor.gate(Pool.INDEX_HEAVY)
-        permits = gate.limit - gate.in_use - self._get_gate_waiter_count(ParseTier.HEAVY)
+        permits = gate.limit - gate.in_use - self._heavy_gate_waiters()
         parse = governor.gate(Pool.HEAVY_PARSE)
         return max(0, min(permits, parse.limit - parse.in_use - parse.waiting))
 
@@ -3728,9 +3734,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             room = sum(peers.values())
             if room <= 0:
                 return  # nobody can take it
-            # Heavy-format work queues under ParseTier.HEAVY, or under its cost class with PARSE_ADMISSION=classes.
-            queued = sum(self._get_gate_waiter_count(level) for level in (ParseTier.HEAVY, *CostClass))
-            allowed = max(0, gate.limit - queued)
+            allowed = max(0, gate.limit - self._heavy_gate_waiters())
             kept = handing = 0
             wall = time.time()
 
@@ -3869,7 +3873,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self._queue_age_warned_at = now
             self.logger.warning(
                 "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d",
-                lane, oldest, threshold, self._get_gate_waiter_count(ParseTier.HEAVY), len(ages),
+                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages),
             )
 
     def queue_age(self) -> dict[str, Any]:
