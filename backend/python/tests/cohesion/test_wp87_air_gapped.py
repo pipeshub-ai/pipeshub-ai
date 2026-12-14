@@ -233,11 +233,57 @@ def test_ag5_the_skill_import_switch_reaches_the_app() -> None:
     assert f"{name}=${{{name}:-}}" in app_env
     template = (REPO_ROOT / "deployment/docker-compose/env.template").read_text(encoding="utf-8")
     assert re.search(rf"^{name}=$", template, re.M), "env.template does not name the switch"
-    helpers = (CHART / "pipeshub-ai/templates/_helpers.tpl").read_text(encoding="utf-8")
-    assert re.search(
-        rf"- name: {name}\n\s*value: \{{{{ \.Values\.config\.skillImportFromInternet \| default \"\" \| quote \}}}}", helpers
-    ), "the chart does not pass config.skillImportFromInternet"
     values = yaml.safe_load((CHART / "pipeshub-ai/values.yaml").read_text(encoding="utf-8"))
     assert values["config"]["skillImportFromInternet"] == ""
     assert f"`{name}=false`" in _guide()
+    # The guide keeps the setting in .env through PIPESHUB_ENV_EXTRA, which refuses a key the installer writes itself.
+    installer = (REPO_ROOT / "deployment/docker-compose/install.sh").read_text(encoding="utf-8")
+    assert "PIPESHUB_ENV_EXTRA" in installer and name not in installer
+    assert "PIPESHUB_ENV_EXTRA=<file>" in _guide() and "--force-recreate --no-deps pipeshub-ai" in _guide()
     assert yaml.safe_load(_values_block())["config"]["skillImportFromInternet"] == "false"
+
+
+_HELM_SECRETS = [
+    "--set", "secretKey=ci", "--set", "mongodb.auth.rootPassword=ci", "--set", "redis.auth.password=ci",
+    "--set", "neo4j.auth.password=ci", "--set", "mongodb.auth.usernames[0]=p", "--set", "mongodb.auth.passwords[0]=p",
+    "--set", "mongodb.auth.databases[0]=p", "--set", "qdrant.apiKey=ci",
+    "-f", "values-local.yaml", "--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
+]
+
+
+@pytest.fixture(scope="module")
+def chart_copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    if shutil.which("helm") is None:
+        pytest.skip("needs the helm binary (deployment/helm/tests/check_chart.sh)")
+    root = tmp_path_factory.mktemp("chart")
+    shutil.copytree(CHART, root / "helm")
+    chart = root / "helm" / "pipeshub-ai"
+    subprocess.run(["helm", "dependency", "build", "."], cwd=chart, check=True, capture_output=True, timeout=120)
+    return chart
+
+
+def _app_env_values(chart: Path, *args: str) -> list[str]:
+    """Every value the app container is given for SKILL_IMPORT_FROM_INTERNET, in order."""
+    rendered = subprocess.run(
+        ["helm", "template", "t", ".", *_HELM_SECRETS, *args, "--show-only", "templates/deployment.yaml"],
+        cwd=chart, check=True, capture_output=True, text=True, timeout=120,
+    ).stdout
+    app = next(d for d in yaml.safe_load_all(rendered) if d and d["kind"] == "Deployment")
+    container = next(c for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai")
+    return [e.get("value") for e in container.get("env", []) if e["name"] == "SKILL_IMPORT_FROM_INTERNET"]
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ([], []),
+        (["--set", "config.skillImportFromInternet=false"], ["false"]),
+        (["--set-string", "config.skillImportFromInternet=false"], ["false"]),
+        (["--set", "config.skillImportFromInternet=true"], ["true"]),
+        (["--set", "extraEnv[0].name=SKILL_IMPORT_FROM_INTERNET", "--set-string", "extraEnv[0].value=false"], ["false"]),
+    ],
+    ids=["unset", "boolean-false", "string-false", "boolean-true", "unset-with-extraEnv"],
+)
+def test_ag5_b_the_chart_renders_the_skill_import_switch_as_set(chart_copy: Path, args: list[str], expected: list[str]) -> None:
+    """A boolean false must not become "", and an unset value must not shadow an extraEnv entry with an empty one."""
+    assert _app_env_values(chart_copy, *args) == expected

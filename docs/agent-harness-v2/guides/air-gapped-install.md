@@ -271,7 +271,14 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 - **Product telemetry** is on unless you set `TELEMETRY_COLLECTION_FLAG=false` (Helm: `telemetry.collection.enabled`).
   Turn it off on an air-gapped install.
 - **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
-  (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works.
+  (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
+  installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself
+  with `sudo`, so keep it in `deployment/docker-compose/.env`:
+  - At install time, put `SKILL_IMPORT_FROM_INTERNET=false` in a file and pass it as `PIPESHUB_ENV_EXTRA=<file>`;
+    the installer appends that file to the `.env` it writes, and later runs keep the line.
+  - On a running install, add the line to `.env` and recreate the app:
+    `docker compose -p <project> --env-file .env up -d --force-recreate --no-deps pipeshub-ai` (with the same `-f`
+    files as your install).
 - **Engines** run with their telemetry, update checks and sharing off, fixed in their launch settings, and their
   sandboxes reach only PipesHub's gateways through the egress proxy.
 - **Connectors and web search** need the services they connect to; an air-gapped install indexes only sources

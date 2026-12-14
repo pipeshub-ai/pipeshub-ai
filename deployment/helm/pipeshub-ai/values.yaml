@@ -743,7 +743,7 @@ config:
   webFetchViaProxy: ""
   # "false" refuses skill import from npm, GitHub, the skill catalog or a URL before any request is
   # made; uploading a skill as a .zip or .tar.gz still works. Set "false" on a network with no route
-  # to the internet. "true" allows them; empty uses the default.
+  # to the internet. "true" allows them; empty (not rendered) uses the default.
   skillImportFromInternet: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
