@@ -154,6 +154,7 @@ async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation
     monkeypatch.setattr(gateway_module, "_USAGE_RECORD_TIMEOUT_S", 30.0)
     monkeypatch.setattr(gateway_module, "_RECORD_CANCEL_GRACE_S", 0.05)
     released = asyncio.Event()
+    cancelled = asyncio.Event()
 
     class _StuckStore(RecordingGatewayUsage):
         """A store whose write, once cancelled, waits on its own cleanup (a connection that never answers)."""
@@ -162,14 +163,32 @@ async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation
             try:
                 _ = await asyncio.Event().wait()
             except asyncio.CancelledError:
+                cancelled.set()
                 _ = await released.wait()
                 raise
 
     rig = GatewayRig(usage=_StuckStore())
     _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
+    waits: list[float | None] = []
+    drops: list[dict[str, object]] = []
+    wait = asyncio.wait
+
+    async def _timed_wait(tasks: set[asyncio.Task[None]], timeout: float | None = None) -> object:
+        waits.append(timeout)
+        return await wait(tasks, timeout=timeout)
+
+    class _Log:
+        def warning(self, event: str, **fields: object) -> None:
+            drops.append({"event": event, **fields})
+
+    monkeypatch.setattr(asyncio, "wait", _timed_wait)
+    monkeypatch.setattr(rig.gateway, "_log", _Log())
     try:
         # Cutoff, cancel, a short grace for the cleanup, then abandoned: the stop goes on to the hook.
-        await settle(rig.gateway.recorded(timeout_s=0.05))
+        await settle(rig.gateway.recorded(timeout_s=0.01))
+        assert cancelled.is_set()
+        assert waits == [0.01, 0.05], "the cutoff, then the configured grace"
+        assert drops == [{"event": "model_gateway.usage_records_dropped", "count": 1, "abandoned": 1}]
     finally:
         released.set()
         await asyncio.wait_for(rig.gateway.reconciled(), 2)
