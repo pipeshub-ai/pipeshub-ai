@@ -481,6 +481,34 @@ class TestS3AssumeRole:
             await S3Client.build_from_services(logger, mock_config_service, "conn-42")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("external_id", ["x", "has space", "semi;colon", "a" * 1225])
+    async def test_build_from_services_iam_role_refuses_an_external_id_sts_would_refuse(
+        self, logger, mock_config_service, external_id
+    ) -> None:
+        # Before: accepted, and enable failed with botocore's ParamValidationError as a generic 500.
+        auth = {**self.ROLE_CONFIG["auth"], "externalId": external_id}
+        mock_config_service.get_config = AsyncMock(return_value={"auth": auth})
+        with pytest.raises(ValueError, match="External ID must be 2 to 1224 characters"):
+            await S3Client.build_from_services(logger, mock_config_service, "conn-42")
+
+    @pytest.mark.asyncio
+    async def test_build_from_services_iam_role_strips_external_id_and_treats_blank_as_none(
+        self, logger, mock_config_service
+    ) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        for configured, sent in ((" ext-123\n", "ext-123"), ("   ", None)):
+            mock_config_service.get_config = AsyncMock(
+                return_value={"auth": {**self.ROLE_CONFIG["auth"], "externalId": configured}}
+            )
+            fake_sts = _FakeSTS(datetime.now(timezone.utc) + timedelta(hours=1))
+            patcher, _ = _patch_sts(fake_sts)
+            with patcher:
+                client = await S3Client.build_from_services(logger, mock_config_service, "conn-42")
+                await (await client.get_session().get_credentials()).get_frozen_credentials()
+            assert fake_sts.calls[0].get("ExternalId") == sent
+
+    @pytest.mark.asyncio
     async def test_build_from_services_iam_role_strips_role_arn(self, logger, mock_config_service) -> None:
         from datetime import datetime, timedelta, timezone
 

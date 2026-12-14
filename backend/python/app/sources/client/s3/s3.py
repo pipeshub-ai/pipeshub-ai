@@ -12,6 +12,8 @@ from app.sources.client.iclient import IClient
 
 # Any partition (aws, aws-cn, aws-us-gov); STS checks the rest.
 _ROLE_ARN = re.compile(r"arn:[a-z0-9-]+:iam::\d{12}:role/\S+")
+# STS AssumeRole: ExternalId is 2 to 1224 of these characters; botocore refuses others before sending.
+_EXTERNAL_ID = re.compile(r"[\w+=,.@:/-]{2,1224}", re.ASCII)
 
 
 def create_aio_session(
@@ -278,6 +280,11 @@ class S3Client(IClient):
                         "Role ARN is not an IAM role ARN; it should look like "
                         "arn:aws:iam::<12-digit account ID>:role/<role name>"
                     )
+                external_id = (auth_config.get("externalId") or "").strip() or None
+                if external_id is not None and not _EXTERNAL_ID.fullmatch(external_id):
+                    raise ValueError(
+                        "External ID must be 2 to 1224 characters: letters, digits and + = , . @ : / - _"
+                    )
                 client = S3RESTClientViaAssumeRole(
                     access_key_id=access_key_id,
                     secret_access_key=secret_access_key,
@@ -285,7 +292,7 @@ class S3Client(IClient):
                     # STS caps RoleSessionName at 64 characters.
                     session_name=f"pipeshub-s3-{connector_instance_id}"[:64],
                     region_name=region_name,
-                    external_id=auth_config.get("externalId") or None,
+                    external_id=external_id,
                     bucket_name=bucket_name,
                 )
             else:
