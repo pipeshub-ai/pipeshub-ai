@@ -393,7 +393,7 @@ else
   pass "installer does not write empty MAX_CONCURRENT_PARSING="
 fi
 check "wizard port scan skips this project's own port" "$inner" 'port_in_use "$APP_PORT" 2>/dev/null && ! port_owned_by_project "$APP_PORT"'
-check "reconfigure seeds port from existing .env" "$inner" 'get_existing_val APP_PORT "$DEFAULT_APP_PORT"'
+check "reconfigure seeds port from existing .env" "$inner" 'env_unquoted APP_PORT "$DEFAULT_APP_PORT"'
 check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
@@ -709,6 +709,7 @@ echo "== In-tree installer: COMPOSE_PROFILES derivation (real functions) =="
 eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
+eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
@@ -899,6 +900,17 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   else
     pass "Compose starts both exporters, bound to 127.0.0.1 (skipped: no docker compose here)"
   fi
+  # Compose reads a quoted value without its quotes; so does the installer.
+  for q in '"' "'"; do
+    printf "${base}PIPESHUB_PG_METRICS=${q}off${q}\n" >"$work/.env"
+    status=0; (cd "$work" && env -u PIPESHUB_PG_METRICS bash ./install.sh --yes --print-env-only >/dev/null 2>&1) || status=$?
+    check_exact "a saved PIPESHUB_PG_METRICS=${q}off${q} is off (exit 0)" "$status" "0"
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "and keeps the exporters off (${q})" || fail "and keeps the exporters off (${q})"
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%spostgres,graph-neo4j%s\n' "$q" "$q" >"$work/.env"
+    (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+    check "a ${q}-quoted COMPOSE_PROFILES keeps postgres across --reconfigure" "$(profiles)" ",postgres,"
+    check "and postgres-metrics (${q})" "$(profiles)" ",postgres-metrics,"
+  done
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
@@ -928,16 +940,33 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "a taken exporter port moves to the next one free or ours, past pg-backup's 9188" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   check_exact "a free exporter port writes nothing" "$(grep -c '^PGBOUNCER_EXPORTER_PORT=' "$ENV_FILE")" "0"
   port_in_use() { [[ "$1" == 9187 || "$1" == 9188 ]]; }; port_owned_by_project() { false; }
-  printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
+  # The block runs once per install; it exports the port it saves, so each run here starts without one.
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "the search skips the pg-backup port saved in .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9190"
   port_in_use() { [[ "$1" == 9187 ]]; }
-  printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
   check_exact "the pg-backup port set in the environment wins over .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   port_in_use() { true; }; port_owned_by_project() { false; }
-  printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
+  unset PG_EXPORTER_PORT; printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "a saved exporter port is kept" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9300"
+  # A saved "" is no port. The sourced .env exported it empty, so the port chosen must reach this run's Compose too.
+  port_in_use() { [[ "$1" == 9187 ]]; }; port_owned_by_project() { false; }
+  printf 'PG_EXPORTER_PORT=""\n' >"$ENV_FILE"; export PG_EXPORTER_PORT=""; eval "$port_block"
+  check_exact "a saved \"\" exporter port gets a free one" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
+  check_exact "and Compose, started by this run, reads it" "$(bash -c 'printf %s "$PG_EXPORTER_PORT"')" "9189"
+  unset PG_EXPORTER_PORT
   : >"$ENV_FILE"; COMPOSE_PROFILES=postgres; eval "$port_block"
   check_exact "no exporter ports without the metrics profile" "$(cat "$ENV_FILE")" ""
+)
+# The rseq repair reaches the retry in this run, not only .env: a sourced MONGO_GLIBC_TUNABLES="" was exported empty.
+(
+  for fn in env_assignments get_existing_val _unquote env_unquoted apply_mongo_rseq_tunable; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  ENV_FILE="$TMP_ROOT/env_rseq"; printf 'MONGO_GLIBC_TUNABLES=""\n' >"$ENV_FILE"; export MONGO_GLIBC_TUNABLES=""
+  MONGO_RSEQ_HEAL_TRIED=false; mongo_rseq_crashed() { true; }; warn() { :; }; info() { :; }
+  apply_mongo_rseq_tunable && pass "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable" \
+    || fail "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable"
+  check_exact "it is written to .env" "$(grep '^MONGO_GLIBC_TUNABLES=' "$ENV_FILE")" "MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1"
+  check_exact "and the retry's Compose reads it" "$(bash -c 'printf %s "$MONGO_GLIBC_TUNABLES"')" "glibc.pthread.rseq=1"
 )
 
 # docker-compose.postgres-only.yml as the override: the installer writes every PostgreSQL password, the project renders with no other
@@ -1099,6 +1128,41 @@ check_exact "the sudo re-exec list covers every setting the installer reads" "$(
 check "the guard finds settings without the PIPESHUB_ prefix" "$_read" "HEALTH_WAIT_SECS"
 check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONITOR_PASSWORD"
 
+# A saved PIPESHUB_COMPOSE_OVERRIDES or PIPESHUB_IMAGE in quotes reaches Compose and Docker without them (recording docker).
+(
+  work="$TMP_ROOT/quoted-overrides"; mkdir -p "$work/bin"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/docker-compose.postgres-docstore.yml" "$COMPOSE_DIR/env.template" "$work/"
+  printf '#!/usr/bin/env bash\necho "docker $*" >>"$DOCKER_LOG"\nexit 0\n' >"$work/bin/docker"; chmod +x "$work/bin/docker"
+  run_logged() { : >"$work/docker.log"; (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_COMPOSE_OVERRIDES -u PIPESHUB_IMAGE_CAPABILITIES \
+    PATH="$work/bin:$PATH" DOCKER_LOG="$work/docker.log" bash ./install.sh "$@" </dev/null >"$work/out.txt" 2>&1); }
+  for q in '"' "'"; do
+    printf 'COMPOSE_PROJECT_NAME=testproj\nPIPESHUB_COMPOSE_OVERRIDES=%sdocker-compose.postgres-docstore.yml%s\nCOMPOSE_PROFILES=graph-neo4j\n' "$q" "$q" >"$work/.env"
+    run_logged --stop; rc=$?
+    check_exact "--stop with a ${q}-quoted PIPESHUB_COMPOSE_OVERRIDES exits 0" "$rc" "0"
+    log="$(grep ' compose ' "$work/docker.log")"
+    check "the override reaches Compose as -f <file> (${q})" "$log" " -f docker-compose.postgres-docstore.yml -p testproj down"
+    [[ -n "$log" && "$log" != *"$q"* ]] && pass "with no quote characters (${q})" || fail "with no quote characters (${q})"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+      "PIPESHUB_IMAGE=${q}registry.internal:5000/pipeshubai/pipeshub-ai${q}" >"$work/.env"
+    run_logged --upgrade --print-env-only; rc=$?
+    check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
+    check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
+  done
+  # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
+  printf 'services: {}\n' >"$work/my extra.yml"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_COMPOSE_OVERRIDES='my extra.yml'" >"$work/.env"
+  run_logged --upgrade --print-env-only; rc=$?
+  check_exact "--upgrade with an overrides path holding a space exits 0" "$rc" "0"
+  printed="$(grep -E '^ +docker compose .* up -d' "$work/out.txt" | head -1)"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$DOCKER_LOG"\n' >"$work/bin/docker"
+  (cd "$TMP_ROOT" && PATH="$work/bin:$PATH" DOCKER_LOG="$work/args.log" bash -c "$printed") \
+    && pass "the printed start command runs" || fail "the printed start command runs: $printed"
+  check_exact "it passes the overrides path as one argument" "$(grep -cFx 'my extra.yml' "$work/args.log" 2>/dev/null)" "1"
+)
+
 # --uninstall keeps the PostgreSQL volume unless --delete-postgres is given, also with --yes (checked with a recording docker).
 (
   work="$TMP_ROOT/uninstall-pg"; mkdir -p "$work/bin"
@@ -1163,7 +1227,7 @@ check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'APP_IM
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
-check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"'
+check "later runs read the saved image" "$inner" 'PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"'
 check "an extra env file may not repeat an installer key" "$inner" 'which the installer already writes'
 if grep -Eq -- 'docker compose .*-f "\$COMPOSE_FILE"|^ *-f "\$COMPOSE_FILE" \\$' "$INNER_INSTALLER"; then
   fail "every compose call passes the override files too"
@@ -1259,6 +1323,7 @@ fi
 
 echo "== In-tree installer: Compose project name helpers (real functions) =="
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
 eval "$(extract_fn resolve_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn valid_compose_project_name "$INNER_INSTALLER")"
 eval "$(extract_fn sanitize_compose_project_name "$INNER_INSTALLER")"
@@ -1673,6 +1738,7 @@ echo "== Image signatures: a distribution names its own signer, never a wider on
 echo "== Agent harness switch: on by default, an upgrade keeps a named choice (ADR-OPS-06 as amended 2026-11-20) =="
 (
   eval "$(extract_fn env_assignments "$INNER_INSTALLER")"; eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  eval "$(extract_fn _unquote "$INNER_INSTALLER")"; eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
   eval "$(extract_fn agent_harness_switch "$INNER_INSTALLER")"
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
   unset PIPESHUB_AGENT_HARNESS
@@ -1685,6 +1751,10 @@ echo "== Agent harness switch: on by default, an upgrade keeps a named choice (A
   check "an .env that turned it off keeps it off" "$(agent_harness_switch)" "false"
   printf 'AGENT_HARNESS_WORKER_ENABLED=true\n' >"$ENV_FILE"
   check "an .env that turned it on keeps it on" "$(agent_harness_switch)" "true"
+  for q in '"' "'"; do
+    printf 'AGENT_HARNESS_WORKER_ENABLED=%sfalse%s\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "an .env that turned it off as ${q}false${q} keeps it off" "$(agent_harness_switch)" "false"
+  done
   check "PIPESHUB_AGENT_HARNESS=off decides" "$(PIPESHUB_AGENT_HARNESS=off agent_harness_switch)" "false"
   rm -f "$ENV_FILE"
   check "PIPESHUB_AGENT_HARNESS=OFF decides on a fresh install, any case" "$(PIPESHUB_AGENT_HARNESS=OFF agent_harness_switch)" "false"
@@ -1703,8 +1773,8 @@ echo "== Agent harness switch: on by default, an upgrade keeps a named choice (A
 
 echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
 (
-  for fn in get_existing_val persist_env_var gen_secret weak_secret_reason security_profile_choice sandbox_plan \
-            sync_docker_proxy_app_token secure_secret_key; do
+  for fn in _unquote env_unquoted get_existing_val persist_env_var gen_secret weak_secret_reason security_profile_choice \
+            sandbox_plan sync_docker_proxy_app_token secure_secret_key; do
     eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
   done
   die() { printf 'x %s\n' "$*" >&2; exit 1; }
@@ -1753,6 +1823,108 @@ echo "== Security profile: unit (ADR-OPS-07, R51-COMPAT) =="
   secure_secret_key true >/dev/null
   check "hardened moves the weak key to SECRET_KEY_PREVIOUS" "$SECRET_KEY_PREVIOUS" "your_random_encryption_secret_key"
   [[ "$SECRET_KEY" =~ ^[a-f0-9]{64}$ ]] && pass "and generates a random key" || fail "and generates a random key"
+)
+
+# Compose and a sourced .env read X="" and X='' as empty and X="v" as v; the installer's decisions must read them alike.
+echo "== .env values with quotes are read as Compose reads them (unit) =="
+(
+  for fn in _unquote env_unquoted get_existing_val persist_env_var gen_secret security_profile_choice \
+            sync_docker_proxy_app_token heal_regenerable_credentials; do
+    eval "$(extract_fn "$fn" "$INNER_INSTALLER")"
+  done
+  eval "$(sed -n '/^REGENERABLE_CREDENTIALS=(/,/^)/p' "$INNER_INSTALLER")"
+  die() { printf 'x %s\n' "$*" >&2; exit 1; }
+  info() { :; }; warn() { :; }
+  ENV_FILE="$TMP_ROOT/quotes.env"; PIPESHUB_HARDENED_REQUESTED=""
+  for q in '"' "'"; do
+    printf 'PIPESHUB_HARDENED=%strue%s\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "PIPESHUB_HARDENED=${q}true${q} is hardened" "$(security_profile_choice true)" "true"
+    printf 'PIPESHUB_HARDENED=%sfalse%s\nAPP_BIND_ADDRESS=127.0.0.1\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "PIPESHUB_HARDENED=${q}false${q} keeps compatibility" "$(security_profile_choice true)" "false"
+    printf 'DATA_STORE=neo4j\nAPP_BIND_ADDRESS=%s%s\nSANDBOX_BROKER_COMPONENT_KEY=%s%s\n' "$q" "$q" "$q" "$q" >"$ENV_FILE"
+    check_exact "an empty ${q}${q} bind address or key is no hardened mark" "$(security_profile_choice true)" "false"
+    printf 'DOCKER_PROXY_TOKEN=%s%s\n' "$q" "$q" >"$ENV_FILE"
+    sync_docker_proxy_app_token docker >/dev/null
+    [[ "$(get_existing_val DOCKER_PROXY_TOKEN "")" =~ ^[a-f0-9]{64}$ ]] && pass "DOCKER_PROXY_TOKEN=${q}${q} is missing: docker mode generates it" \
+      || fail "DOCKER_PROXY_TOKEN=${q}${q} is missing: docker mode generates it"
+    printf 'DOCKER_PROXY_TOKEN=%stok%s\n' "$q" "$q" >"$ENV_FILE"
+    sync_docker_proxy_app_token docker >/dev/null
+    check_exact "a quoted DOCKER_PROXY_TOKEN is kept" "$(cat "$ENV_FILE")" "DOCKER_PROXY_TOKEN=${q}tok${q}"
+    printf 'REDIS_PASSWORD=%s%s\nQDRANT_API_KEY=%skeep q%s\n' "$q" "$q" "$q" "$q" >"$ENV_FILE"
+    ( heal_regenerable_credentials >/dev/null )
+    [[ "$(get_existing_val REDIS_PASSWORD "")" =~ ^[a-f0-9]{32}$ ]] && pass "REDIS_PASSWORD=${q}${q} is healed" \
+      || fail "REDIS_PASSWORD=${q}${q} is healed"
+    check_exact "a quoted QDRANT_API_KEY is kept as written" "$(get_existing_val QDRANT_API_KEY "")" "${q}keep q${q}"
+  done
+)
+
+echo "== --reconfigure reads .env values with quotes as Compose reads them (--print-env-only) =="
+(
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  work="$TMP_ROOT/reconfigure-quotes"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # No Docker: every volume is absent unless SHIM_VOLUMES=1.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && [ "${SHIM_VOLUMES:-0}" != 1 ] && exit 1\nexit 0\n' >"$nodocker/docker"
+  chmod +x "$nodocker/docker"
+  reconfigure() { (cd "$work" && env "$@" PATH="$nodocker:$PATH" bash ./install.sh --reconfigure --yes --print-env-only </dev/null 2>&1); }
+  # The value as Compose and the installer's own `. .env` read it.
+  reads() { (set -a; . "$work/.env" >/dev/null 2>&1; printf '%s' "${!1-}"); }
+  for q in '"' "'"; do
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_HARDENED=${q}true${q}" "MONGO_PASSWORD=${q}${q}" \
+      "APP_BIND_ADDRESS=${q}${q}" "REDIS_PASSWORD=${q}keep r${q}" "QDRANT_API_KEY=${q}${q}" \
+      "SANDBOX_MODE=${q}docker${q}" "DOCKER_PROXY_TOKEN=${q}${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with ${q}-quoted values exits 0" "$rc" "0"
+    check_exact "PIPESHUB_HARDENED=${q}true${q} stays hardened" "$(reads PIPESHUB_HARDENED)" "true"
+    [[ "$(reads MONGO_PASSWORD)" =~ ^[0-9a-f]{32}$ ]] && pass "MONGO_PASSWORD=${q}${q} gets a fresh 32-hex secret" \
+      || fail "MONGO_PASSWORD=${q}${q} gets a fresh 32-hex secret"
+    [[ "$(reads QDRANT_API_KEY)" =~ ^[0-9a-f]{40}$ ]] && pass "QDRANT_API_KEY=${q}${q} gets a fresh secret" \
+      || fail "QDRANT_API_KEY=${q}${q} gets a fresh secret"
+    check_exact "APP_BIND_ADDRESS=${q}${q} falls back as absent (hardened, no public URL)" "$(reads APP_BIND_ADDRESS)" "127.0.0.1"
+    check_exact "a quoted REDIS_PASSWORD keeps its value" "$(reads REDIS_PASSWORD)" "keep r"
+    check_exact "SANDBOX_MODE=${q}docker${q} is docker" "$(reads SANDBOX_MODE)" "docker"
+    [[ "$(reads DOCKER_PROXY_TOKEN)" =~ ^[0-9a-f]{64}$ ]] && pass "DOCKER_PROXY_TOKEN=${q}${q} gets a fresh token in docker mode" \
+      || fail "DOCKER_PROXY_TOKEN=${q}${q} gets a fresh token in docker mode"
+    # On an existing MongoDB volume an empty password is left to ensure_mongo_root_user, which adds the root user.
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "MONGO_PASSWORD=${q}${q}" "PIPESHUB_HARDENED=false" >"$work/.env"
+    reconfigure SHIM_VOLUMES=1 >/dev/null
+    check_exact "MONGO_PASSWORD=${q}${q} on an existing volume stays empty for its root user" "$(grep '^MONGO_PASSWORD=' "$work/.env")" "MONGO_PASSWORD="
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "COMPOSE_PROFILES=graph-neo4j" "APP_PORT=${q}3210${q}" "COMPOSE_PROJECT_NAME=${q}pxh-quoted${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "a quoted APP_PORT and project name are accepted (exit 0)" "$rc" "0"
+    check_exact "the quoted project name is the project" "$(reads COMPOSE_PROJECT_NAME)" "pxh-quoted"
+    # A value read without its quotes goes back in a form `. .env` and Compose read the same: here a space in it.
+    printf 'services: {}\n' >"$work/my extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "APP_MEMORY_LIMIT=${q}12 G${q}" \
+      "PIPESHUB_COMPOSE_OVERRIDES=${q}my extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with ${q}-quoted values that hold a space exits 0" "$rc" "0"
+    (set -e; . "$work/.env") >/dev/null 2>&1 && pass "the rewritten .env sources cleanly (${q})" || fail "the rewritten .env sources cleanly (${q})"
+    check_exact "APP_MEMORY_LIMIT reads back the same (${q})" "$(reads APP_MEMORY_LIMIT)" "12 G"
+    check_exact "PIPESHUB_COMPOSE_OVERRIDES reads back the same (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" "my extra.yml"
+    # A leading space is part of the value (the file is found with it), so it is written back, not trimmed.
+    printf 'services: {}\n' >"$work/ extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_COMPOSE_OVERRIDES=${q} extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with a ${q}-quoted leading space exits 0" "$rc" "0"
+    check_exact "the leading space reads back exactly (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" " extra.yml"
+    # SECRET_KEY_PREVIOUS=${q}${q} is no rotation under way: a hardened install moves the weak key there and makes a new one.
+    for mode in --reconfigure --upgrade; do
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=your_random_encryption_secret_key" "SECRET_KEY_PREVIOUS=${q}${q}" \
+        "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_HARDENED=true" >"$work/.env"
+      out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh $mode --yes --print-env-only </dev/null 2>&1)"; rc=$?
+      check_exact "SECRET_KEY_PREVIOUS=${q}${q} with a weak key rotates on $mode (exit 0)" "$rc" "0"
+      check_exact "the weak key becomes SECRET_KEY_PREVIOUS ($mode, ${q})" "$(reads SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
+      [[ "$(reads SECRET_KEY)" =~ ^[0-9a-f]{64}$ ]] && pass "and SECRET_KEY is new ($mode, ${q})" || fail "and SECRET_KEY is new ($mode, ${q})"
+    done
+  done
 )
 
 echo "== Security profile: an upstream .env upgraded, opted in, a fresh install (--print-env-only, R51-COMPAT) =="

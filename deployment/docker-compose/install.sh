@@ -139,11 +139,11 @@ _unquote() {
       printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
-PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_saved_env_val PIPESHUB_IMAGE)}"
-PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)}"
+PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
+PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
-PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_saved_env_val PIPESHUB_PG_METRICS)}"
+PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
@@ -163,8 +163,9 @@ if [[ -n "${PIPESHUB_COMPOSE_OVERRIDES:-}" ]]; then
   done
 fi
 COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
-# The same files, as the hints print them for an operator to paste.
-COMPOSE_FILES_SHOWN="${BASE_COMPOSE_FILES[*]}"
+# The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
+COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
+COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
@@ -454,7 +455,7 @@ heal_regenerable_credentials() {
   local entry key length
   for entry in "${REGENERABLE_CREDENTIALS[@]}"; do
     key="${entry% *}"; length="${entry#* }"
-    [[ -n "$(get_existing_val "$key" "")" ]] && continue
+    [[ -n "$(env_unquoted "$key")" ]] && continue
     printf -v "$key" '%s' "$(gen_secret "$length")"
     persist_env_var "$key" "${!key}"
     info "Generated ${key} in ${ENV_FILE} (SEC-D-06, ADR-KEY-02)."
@@ -537,7 +538,7 @@ agent_harness_switch() { # -> true|false
     *) die "PIPESHUB_AGENT_HARNESS must be on or off, not '${PIPESHUB_AGENT_HARNESS}'" ;;
   esac
   local named
-  named="$(get_existing_val AGENT_HARNESS_WORKER_ENABLED "")"
+  named="$(env_unquoted AGENT_HARNESS_WORKER_ENABLED)"
   if [[ -n "$named" ]]; then echo "$named"; return; fi
   echo true
 }
@@ -598,14 +599,14 @@ security_profile_choice() { # args: env_existed(true|false) -> true|false
     *) die "PIPESHUB_HARDENED must be true or false, not '${PIPESHUB_HARDENED_REQUESTED}'" ;;
   esac
   [[ "$existed" == true ]] || { echo true; return; }
-  named="$(printf '%s' "$(get_existing_val PIPESHUB_HARDENED "")" | tr '[:upper:]' '[:lower:]')"
+  named="$(printf '%s' "$(env_unquoted PIPESHUB_HARDENED)" | tr '[:upper:]' '[:lower:]')"
   case "$named" in
     true|on|yes|1)  echo true; return ;;
     false|off|no|0) echo false; return ;;
   esac
   local mark
   for mark in SANDBOX_BROKER_COMPONENT_KEY EGRESS_PROXY_COMPONENT_KEY DOCKER_PROXY_BROKER_TOKEN APP_BIND_ADDRESS; do
-    if [[ -n "$(get_existing_val "$mark" "")" ]]; then echo true; return; fi
+    if [[ -n "$(env_unquoted "$mark")" ]]; then echo true; return; fi
   done
   echo false
 }
@@ -626,13 +627,13 @@ explain_security_profile() { # args: hardened(true|false)
 # (SANDBOX_MODE=docker). On the broker it is blank, so the proxy admits the app to nothing.
 sync_docker_proxy_app_token() { # args: sandbox_mode
   if [[ "$1" == docker ]]; then
-    [[ -n "$(get_existing_val DOCKER_PROXY_TOKEN "")" ]] && return 0
+    [[ -n "$(env_unquoted DOCKER_PROXY_TOKEN)" ]] && return 0
     DOCKER_PROXY_TOKEN="$(gen_secret 32)"
     persist_env_var DOCKER_PROXY_TOKEN "$DOCKER_PROXY_TOKEN"
     info "Generated DOCKER_PROXY_TOKEN in ${ENV_FILE}: the app's credential at the Docker API proxy (SEC-A-04)."
     return 0
   fi
-  if [[ -n "$(get_existing_val DOCKER_PROXY_TOKEN "")" ]]; then
+  if [[ -n "$(env_unquoted DOCKER_PROXY_TOKEN)" ]]; then
     DOCKER_PROXY_TOKEN=""
     persist_env_var DOCKER_PROXY_TOKEN ""
     info "Cleared DOCKER_PROXY_TOKEN: on SANDBOX_MODE=${1:-(off)} the app does not reach the Docker API proxy."
@@ -717,6 +718,15 @@ env_unquoted() {
   printf '%s' "${val:-${2:-}}"
 }
 
+# A saved value the installer generates or derives when there is none: one Compose reads as empty ("" or '') takes
+# the default as a missing one does; any other keeps its quotes, so a rewritten .env means what it did. args: key default
+existing_or_new() {
+  local val
+  val="$(get_existing_val "$1" "")"
+  [[ -n "$(_unquote "$val")" ]] || val="$2"
+  printf '%s' "$val"
+}
+
 # A value the operator typed into .env, written so that this script can source it and Compose reads the same
 # value: as it is when it is plain, otherwise in single quotes, where neither expands anything. Fails, printing
 # nothing, for a value that cannot be written that way: one with a quote, a $ or a backtick inside, a
@@ -738,6 +748,19 @@ sourceable_env_value() {
   local trailing="${v##*[!\\]}"
   (( ${#trailing} % 2 == 0 )) || return 1
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
+}
+
+# What follows KEY= in .env for a value read without its quotes, so that `. .env` and Compose read it back the same:
+# a plain value as it is, anything else (a space at either end too) in single quotes, unchanged. Dies, naming the key
+# and never the value, for one with a quote, $ or backtick, or an odd number of trailing backslashes (sourceable_env_value).
+env_line_value() { # args: key value
+  local v="$2" trailing
+  if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; return 0; fi
+  trailing="${v##*[!\\]}"
+  if [[ "$v" == *[\'\"\$\`]* ]] || (( ${#trailing} % 2 != 0 )); then
+    die "${1} cannot be written to ${ENV_FILE} so that Compose and the installer read it alike: it has a quote, \$, backtick or trailing backslash. Change it and run again."
+  fi
+  printf "'%s'" "$v"
 }
 
 
@@ -925,7 +948,7 @@ ai_mode_uses_bundled_server() {
 # postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
-  local o have="${COMPOSE_PROFILES:-},$(_saved_env_val COMPOSE_PROFILES)"
+  local o have="${COMPOSE_PROFILES:-},$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")"
   for o in postgres postgres-migrate; do
     if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
       echo "$o"
@@ -1765,7 +1788,8 @@ engines_compose_files() {
   done
   (( ${#files[@]} > 0 )) || return 0
   COMPOSE_FILES=("${files[@]}")
-  COMPOSE_FILES_SHOWN="${files[*]}"
+  COMPOSE_FILES_SHOWN="$(printf '%q ' "${files[@]}")"
+  COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 }
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
@@ -2618,7 +2642,7 @@ resolve_project_name() {
   fi
   local from_env=""
   if [[ -f "${ENV_FILE:-}" ]]; then
-    from_env="$(get_existing_val COMPOSE_PROJECT_NAME "")"
+    from_env="$(env_unquoted COMPOSE_PROJECT_NAME)"
   fi
   if [[ -n "$from_env" ]]; then
     printf '%s' "$from_env"
@@ -3665,8 +3689,8 @@ if ! ${SKIP_WIZARD:-false}; then
   [[ "$BROKER"    == "kafka" ]] && PROFILES+=("broker-kafka")
   # Code execution. --reconfigure keeps an explicit choice; docker stays docker
   # so the launch below moves it to the broker only once the broker is healthy.
-  SANDBOX_MODE="$(get_existing_val SANDBOX_MODE "")"
-  SANDBOX_DATA_DEVICE="$(get_existing_val SANDBOX_DATA_DEVICE "$(sandbox_data_device)")"
+  SANDBOX_MODE="$(env_unquoted SANDBOX_MODE)"
+  SANDBOX_DATA_DEVICE="$(existing_or_new SANDBOX_DATA_DEVICE "$(sandbox_data_device)")"
   if [[ "$DEPLOY_TYPE" == "eval" ]]; then
     SANDBOX_MODE=""
   else
@@ -3741,7 +3765,7 @@ if ! ${SKIP_WIZARD:-false}; then
   elif $FLAG_RECONFIGURE && $ENV_EXISTS && ! ${INSTALL_SEPARATE:-false}; then
     # Keep the port this stack already publishes; the scan below would
     # otherwise treat our own listener as busy and walk to DESIRED+1.
-    DESIRED_PORT="$(get_existing_val APP_PORT "$DEFAULT_APP_PORT")"
+    DESIRED_PORT="$(env_unquoted APP_PORT "$DEFAULT_APP_PORT")"
   else
     DESIRED_PORT="$DEFAULT_APP_PORT"
   fi
@@ -3775,30 +3799,34 @@ if ! ${SKIP_WIZARD:-false}; then
   # Preserve any secrets that already exist in .env so that --reconfigure does
   # not rotate credentials for already-initialised database volumes.
   SECRET_KEY="$(get_existing_val SECRET_KEY "$(gen_secret 32)")"
-  SECRET_KEY_PREVIOUS="$(get_existing_val SECRET_KEY_PREVIOUS "")"
+  SECRET_KEY_PREVIOUS="$(existing_or_new SECRET_KEY_PREVIOUS "")"
   # SEC-D-05: a hardened install moves a weak key to SECRET_KEY_PREVIOUS (still read) and generates a new one.
   secure_secret_key "$PIPESHUB_HARDENED" || true
   # ADR-KEY-02 (SEC-D-03): the egress proxy's and the sandbox broker's own keys. They never hold SECRET_KEY.
-  EGRESS_PROXY_COMPONENT_KEY="$(get_existing_val EGRESS_PROXY_COMPONENT_KEY "$(gen_secret 32)")"
-  SANDBOX_BROKER_COMPONENT_KEY="$(get_existing_val SANDBOX_BROKER_COMPONENT_KEY "$(gen_secret 32)")"
+  EGRESS_PROXY_COMPONENT_KEY="$(existing_or_new EGRESS_PROXY_COMPONENT_KEY "$(gen_secret 32)")"
+  SANDBOX_BROKER_COMPONENT_KEY="$(existing_or_new SANDBOX_BROKER_COMPONENT_KEY "$(gen_secret 32)")"
   # The app's credential at the Docker API proxy (SEC-A-04), shared by the app and the proxy only, and held only in
   # docker mode: on the broker the proxy admits the app to nothing.
   if [[ "$SANDBOX_MODE" == docker ]]; then
-    DOCKER_PROXY_TOKEN="$(get_existing_val DOCKER_PROXY_TOKEN "$(gen_secret 32)")"
+    DOCKER_PROXY_TOKEN="$(existing_or_new DOCKER_PROXY_TOKEN "$(gen_secret 32)")"
   else
     DOCKER_PROXY_TOKEN=""
   fi
   # The sandbox broker's credential at the same proxy (R38IDENT-FU-1): the broker holds no Docker socket.
-  DOCKER_PROXY_BROKER_TOKEN="$(get_existing_val DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"
+  DOCKER_PROXY_BROKER_TOKEN="$(existing_or_new DOCKER_PROXY_BROKER_TOKEN "$(gen_secret 32)")"
   # Kept across --reconfigure so a previous --rotate-signing-secrets id is not
   # dropped. A new rotate run overwrites it after the wizard writes .env.
   ROTATE_SIGNING_SECRETS="$(get_existing_val ROTATE_SIGNING_SECRETS "")"
   MONGO_USERNAME="$(get_existing_val MONGO_USERNAME "admin")"
-  MONGO_PASSWORD="$(get_existing_val MONGO_PASSWORD "$(gen_secret 16)")"
-  REDIS_PASSWORD="$(get_existing_val REDIS_PASSWORD "$(gen_secret 16)")"
-  QDRANT_API_KEY="$(get_existing_val QDRANT_API_KEY "$(gen_secret 20)")"
+  # MongoDB keeps its root user on its volume: there an empty password is left to ensure_mongo_root_user, which adds
+  # the user and writes its password. A new one here would not match the volume.
+  _mongo_pw_new="$(gen_secret 16)"
+  volume_exists "${PROJECT_NAME}_mongodb_data" && _mongo_pw_new=""
+  MONGO_PASSWORD="$(existing_or_new MONGO_PASSWORD "$_mongo_pw_new")"
+  REDIS_PASSWORD="$(existing_or_new REDIS_PASSWORD "$(gen_secret 16)")"
+  QDRANT_API_KEY="$(existing_or_new QDRANT_API_KEY "$(gen_secret 20)")"
   # Generated whatever the broker: Compose refuses to render without it (SEC-D-06), even with the Kafka profile off.
-  KAFKA_PASSWORD="$(get_existing_val KAFKA_PASSWORD "$(gen_secret 24)")"
+  KAFKA_PASSWORD="$(existing_or_new KAFKA_PASSWORD "$(gen_secret 24)")"
   # PostgreSQL profile (opt-in): kept across --reconfigure like the other credentials.
   PG_MAJOR="$(get_existing_val PG_MAJOR "18")"
   for _pg in ADMIN NODE CONNECTORS INDEXING QUERY KV JOBS MIGRATE BACKUP MONITOR; do
@@ -3867,8 +3895,8 @@ if ! ${SKIP_WIZARD:-false}; then
   # install with neither derives from what this machine actually has, so a
   # 32 GB host stops being held to the 10 GB default while a small one is not
   # over-committed into the OOM/thrash the governor then has to brake around.
-  APP_MEMORY_LIMIT="$(get_existing_val APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
-  APP_MEMSWAP_LIMIT="$(get_existing_val APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
+  APP_MEMORY_LIMIT="$(env_unquoted APP_MEMORY_LIMIT "${APP_MEMORY_LIMIT:-}")"
+  APP_MEMSWAP_LIMIT="$(env_unquoted APP_MEMSWAP_LIMIT "${APP_MEMSWAP_LIMIT:-}")"
   if [[ -z "$APP_MEMORY_LIMIT" ]]; then
     _derived_app_mem_mb="$(recommended_app_memory_mb)"
     if [[ -n "$_derived_app_mem_mb" ]] && (( _derived_app_mem_mb > 0 )); then
@@ -3915,12 +3943,17 @@ if ! ${SKIP_WIZARD:-false}; then
     info "No public URL set."
   fi
   if [[ "$PIPESHUB_HARDENED" == true ]]; then
-    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-$(get_existing_val APP_BIND_ADDRESS "")}" "$FRONTEND_PUBLIC_URL")"
+    APP_BIND_ADDRESS="$(app_bind_address "${PIPESHUB_BIND_ADDRESS:-$(env_unquoted APP_BIND_ADDRESS)}" "$FRONTEND_PUBLIC_URL")"
   else
     # Compatibility: an explicit choice, else unset, which Compose publishes on every interface as before.
-    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-$(get_existing_val APP_BIND_ADDRESS "")}"
+    APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-$(env_unquoted APP_BIND_ADDRESS)}"
   fi
   explain_bind_address "${APP_BIND_ADDRESS:-0.0.0.0}" "$APP_PORT" "$FRONTEND_PUBLIC_URL"
+  # Values read without their quotes go back in a form `. .env` and Compose read the same (the source below restores them).
+  for _k in APP_BIND_ADDRESS AGENT_HARNESS_WORKER_ENABLED APP_MEMORY_LIMIT APP_MEMSWAP_LIMIT PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES; do
+    _v="$(env_line_value "$_k" "${!_k:-}")" || exit 1
+    printf -v "$_k" '%s' "$_v"
+  done
 
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
@@ -4313,7 +4346,7 @@ if ${SKIP_WIZARD:-false}; then
   fi
   PIPESHUB_HARDENED="$_profile"
   explain_security_profile "$PIPESHUB_HARDENED"
-  SECRET_KEY_PREVIOUS="$(get_existing_val SECRET_KEY_PREVIOUS "")"
+  SECRET_KEY_PREVIOUS="$(env_unquoted SECRET_KEY_PREVIOUS)"
   if secure_secret_key "$PIPESHUB_HARDENED"; then
     persist_env_var SECRET_KEY_PREVIOUS "$SECRET_KEY_PREVIOUS"
     persist_env_var SECRET_KEY "$SECRET_KEY"
@@ -4328,7 +4361,8 @@ if ${SKIP_WIZARD:-false}; then
   _harness_switch="$(agent_harness_switch)"
   if [[ "$(get_existing_val AGENT_HARNESS_WORKER_ENABLED "")" != "$_harness_switch" ]]; then
     AGENT_HARNESS_WORKER_ENABLED="$_harness_switch"
-    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED"
+    _v="$(env_line_value AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED")" || exit 1
+    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$_v"
     info "Agent harness: AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED} written to ${ENV_FILE}."
   fi
   heal_regenerable_credentials
@@ -4530,7 +4564,7 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
   _ep_taken() { [[ "$1" == "$_ep_skip" ]] || { port_in_use "$1" 2>/dev/null && ! port_owned_by_project "$1"; }; }
   for _ep in PG_EXPORTER_PORT:9187 PGBOUNCER_EXPORTER_PORT:9127; do
     _ep_name="${_ep%%:*}"; _ep_port="${_ep#*:}"
-    [[ -z "${!_ep_name:-}" && -z "$(get_existing_val "$_ep_name" "")" ]] || continue
+    [[ -z "${!_ep_name:-}" && -z "$(env_unquoted "$_ep_name")" ]] || continue
     _ep_max=$(( _ep_port + 20 ))
     while _ep_taken "$_ep_port" && (( _ep_port < _ep_max )); do _ep_port=$(( _ep_port + 1 )); done
     # Saving a port that is still taken would keep the bind failure on every later run.
@@ -4540,6 +4574,8 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
     if (( _ep_port != ${_ep#*:} )); then
       warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
       persist_env_var "$_ep_name" "$_ep_port"
+      # .env was sourced above: a saved "" is exported empty and would win over the new line in this run's Compose.
+      export "${_ep_name}=${_ep_port}"
     fi
   done
 fi
@@ -4763,7 +4799,7 @@ mongo_restart_delta() {
 # chose. Returns 0 when it changed something, so the caller can retry the start.
 apply_mongo_rseq_tunable() {
   if $MONGO_RSEQ_HEAL_TRIED; then return 1; fi
-  if [[ -n "$(get_existing_val MONGO_GLIBC_TUNABLES "")" ]]; then return 1; fi
+  if [[ -n "$(env_unquoted MONGO_GLIBC_TUNABLES)" ]]; then return 1; fi
   if ! mongo_rseq_crashed; then return 1; fi
 
   MONGO_RSEQ_HEAL_TRIED=true
@@ -4771,6 +4807,8 @@ apply_mongo_rseq_tunable() {
   warn "That is the known glibc rseq/TCMalloc crash on newer host kernels."
   info "Setting MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 in .env and retrying..."
   persist_env_var MONGO_GLIBC_TUNABLES "glibc.pthread.rseq=1"
+  # The retry reads the environment first, where a sourced MONGO_GLIBC_TUNABLES="" would still be empty.
+  export MONGO_GLIBC_TUNABLES="glibc.pthread.rseq=1"
   return 0
 }
 
