@@ -210,18 +210,36 @@ class RenameNotes(unittest.TestCase):
         return subprocess.run(["helm", "template", "ci", str(CHART), *BASE, *LOCAL, *args], capture_output=True, text=True,
                               timeout=120, check=True).stdout
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        subprocess.run(["helm", "dependency", "build", "."], cwd=CHART, check=True, capture_output=True, timeout=120)
+
+    def notes(self, *args: str) -> str:
+        """NOTES.txt rendered with the same values and context as `helm install`, through `helm template`.
+
+        `helm template` prints no NOTES, and `helm install --dry-run=client` still asks the cluster on helm 3.16 (the CI
+        pin), so a copy of the chart gets one more template: a ConfigMap holding NOTES.txt rendered by `tpl`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            chart = Path(tmp) / CHART.name
+            shutil.copytree(CHART, chart, symlinks=True)
+            shutil.copyfile(CHART / "templates" / "NOTES.txt", chart / "zz-test-notes.txt")  # .Files cannot read templates/
+            (chart / "templates" / "zz-test-notes.yaml").write_text(
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: zz-test-notes\n"
+                'data:\n  notes: {{ tpl (.Files.Get "zz-test-notes.txt") . | toJson }}\n', encoding="utf-8")
+            out = subprocess.run(["helm", "template", "ci", str(chart), "--show-only", "templates/zz-test-notes.yaml",
+                                  *BASE, *LOCAL, *args], capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            return yaml.safe_load(out.stdout)["data"]["notes"]
+
     def test_rr_5_notes_say_to_set_allow_rename_back_to_false(self) -> None:
-        out = subprocess.run(["helm", "install", "ci", str(CHART), "--dry-run=client", *BASE, *LOCAL, "--set", "allowRename=true"],
-                             capture_output=True, text=True, timeout=120)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        notes = out.stdout.split("NOTES:", 1)[1]
+        notes = self.notes("--set", "allowRename=true")
         for text in ("allowRename", "--reuse-values", "allowRename=false"):
             self.assertIn(text, notes)
 
     def test_rr_5_notes_stay_quiet_by_default(self) -> None:
-        out = subprocess.run(["helm", "install", "ci", str(CHART), "--dry-run=client", *BASE, *LOCAL],
-                             capture_output=True, text=True, timeout=120)
-        self.assertNotIn("allowRename", out.stdout.split("NOTES:", 1)[1])
+        notes = self.notes()
+        self.assertTrue(notes.strip(), "NOTES.txt rendered empty")
+        self.assertNotIn("allowRename", notes)
 
     def test_rr_5_values_comments_state_the_limits(self) -> None:
         values = (CHART / "values.yaml").read_text(encoding="utf-8")
