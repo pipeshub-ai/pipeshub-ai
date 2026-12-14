@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
-from app.core.org_context import bound_org_id
+from app.core.org_context import bound_org_id, current_org_id
 from app.models.entities import EntityType, EntityTypeCategory
 from app.modules.indexing.entity_index_rebuild import (
     MAX_ATTEMPTS,
@@ -246,6 +246,28 @@ def _two_orgs_world() -> _Graph:
     graph.docs[ORGS]["org-1"] = _done_org()
     graph.docs[ORGS]["org-2"] = _done_org("org-2")
     return graph
+
+
+class _OrgPartitionedGraph(_Graph):
+    """Reads an org's own document in the bound org, as the PostgreSQL store does: a system scope cannot read one."""
+
+    async def get_document(self, key: str, collection: str, transaction: str | None = None,
+                           *, raise_on_error: bool = False) -> dict | None:
+        if collection == ORGS:
+            assert current_org_id() == key
+        return await super().get_document(key, collection, transaction, raise_on_error=raise_on_error)
+
+
+async def test_mixed_settings_read_the_due_org_in_that_org() -> None:
+    graph, store = _OrgPartitionedGraph(), FakeStore()
+    graph.sources.update(_named_world().sources)
+    graph.docs[ORGS]["org-1"] = _done_org()
+    graph.docs[ORGS]["org-2"] = _done_org("org-2")
+
+    outcomes = await _run_until_idle(_rebuilder(graph, store, page_size=PAGE, named_entities_enabled=_OrgSettings("org-1")))
+
+    assert "taxonomy" in outcomes
+    assert graph.docs[ORGS]["org-1"][EntityIndexState.STATE] == NAMED_MARKER
 
 
 async def test_each_orgs_own_setting_decides_whether_its_pass_projects_named_entities() -> None:

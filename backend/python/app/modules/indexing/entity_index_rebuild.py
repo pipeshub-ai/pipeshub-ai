@@ -469,7 +469,7 @@ class EntityIndexRebuilder:
             named = self._named_by_org.get(key)
             if named is None or (held := states.get(key)) is None or not _org_due(*held, markers[named], sweep_before):
                 continue
-            with system("entity_index_rebuild"):
+            with _in_org(key):      # an org's own document is in its partition: PostgreSQL refuses it to a system scope
                 org = await self.graph.get_document(key, _ORGS, raise_on_error=True)
             if not org:
                 states.pop(key, None)
