@@ -1826,19 +1826,25 @@ def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any])
 
 async def _owe_full_sync(
     connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+    *, indexing_changed: bool = False,
 ) -> None:
     """Record that the next sync must be a full one, before the filters that make it so are saved.
 
     Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
-    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it. An indexing filter change stamps
+    ``INDEXING_FILTERS_CHANGED_AT`` here too, for the same reason: the full sync de-indexes only with it. The stamp is a cut-off (records
+    indexed before it), so stamping before the save is safe, and the caller's update after the save moves it to the save's time.
 
     The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
     the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
     the new ones. At worst a run that already read the new filters runs full once more.
     """
+    updates: dict[str, object] = {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+    if indexing_changed:
+        updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = get_epoch_timestamp_in_ms()
     owed = await connector_registry.update_connector_instance(
         connector_id=connector_id,
-        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        updates=updates,
         user_id=user_id,
         org_id=org_id,
         is_admin=is_admin,
@@ -6981,7 +6987,9 @@ async def update_connector_instance_filters_sync_config(
         needs_full_resync = code_filters_need_full_sync(existing_config, new_config) or indexing_changed
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
         if needs_full_resync:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
+            )
         # Save configuration
         if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             logger.error(f"Failed to save filters-sync config for instance {connector_id}")
@@ -7431,7 +7439,9 @@ async def update_connector_instance_config(
         )
         full_sync_owed = saves_filters and (code_filters_need_full_sync(existing_config, new_config) or indexing_changed)
         if full_sync_owed:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=bool(indexing_changed),
+            )
         # Save configuration
         signs_out = auth_credentials_changed
         config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)

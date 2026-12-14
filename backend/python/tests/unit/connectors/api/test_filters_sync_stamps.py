@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.connectors.api.router import (
     update_connector_instance_config,
@@ -100,6 +101,30 @@ async def test_a_save_that_moves_a_stored_flat_indexing_row_into_values_stamps_i
     )
     assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
     assert updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] == updates["updatedAtTimestamp"]
+
+
+@pytest.mark.parametrize("full_config", [False, True], ids=["filters-route", "full-config"])
+async def test_an_indexing_change_is_stamped_before_the_save_so_a_failed_final_update_keeps_it(full_config: bool) -> None:
+    # A retry compares equal filters and stamps nothing, so the stamp must already be stored when the final update fails.
+    request = _request(_config_service(), {"filters": {"indexing": {"values": {"pdfs": _row(False) | {"type": "boolean", "operator": "is"}}}}})
+    registry = request.app.state.connector_registry
+    registry.update_connector_instance.side_effect = [{"_key": "conn1"}, RuntimeError("store down")]
+    with pytest.raises((RuntimeError, HTTPException)):  # the routes answer a store failure as a 500
+        if full_config:
+            await update_connector_instance_config("conn1", request)
+        else:
+            await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
+    first = registry.update_connector_instance.await_args_list[0].kwargs["updates"]
+    assert first[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+    assert isinstance(first[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT], int)
+    request.app.container.config_service().set_config.assert_awaited_once()
+
+
+async def test_a_sync_only_change_owes_a_full_sync_without_an_indexing_stamp() -> None:
+    request = _request(_config_service(), {"filters": {"sync": {"values": {"spaces": _row(["S1"])}}}})
+    await update_connector_instance_filters_sync_config("conn1", request, AsyncMock())
+    first = request.app.state.connector_registry.update_connector_instance.await_args_list[0].kwargs["updates"]
+    assert first == {ConnectorStateKeys.PENDING_FULL_SYNC: True}
 
 
 def test_indexing_filters_changed_compares_values() -> None:
