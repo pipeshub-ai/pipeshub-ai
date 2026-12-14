@@ -561,6 +561,18 @@ class TestADeniedFolderNextToAReadableOne:
         assert not any("the rest of their bucket synced" in m for m in messages)
 
     @pytest.mark.asyncio
+    async def test_a_refused_bucket_whose_cleanup_then_fails_still_fails_the_run(self, s3_connector, caplog) -> None:  # noqa: F811
+        _prepare_run(s3_connector, self._source({"open/", "closed/"}), ["a"])
+        _two_folders(s3_connector)
+        s3_connector.notify = AsyncMock()
+        with patch("app.connectors.sources.s3.base_connector.recorded_ids", new=AsyncMock(return_value=set())), \
+             patch("app.connectors.sources.s3.base_connector.clean_up_scope", new=AsyncMock(side_effect=OSError("down"))), \
+             pytest.raises(RuntimeError, match="sync failed"):
+            await s3_connector._sync_buckets(["a"])
+            await s3_connector._report_bucket_problems(["a"], chosen=True)
+        assert not s3_connector.full_sync_coverage().complete
+
+    @pytest.mark.asyncio
     async def test_every_folder_denied_skips_the_bucket_as_refused(self, s3_connector, caplog) -> None:  # noqa: F811
         _prepare_run(s3_connector, self._source({"open/", "closed/"}), ["a"])
         _two_folders(s3_connector)

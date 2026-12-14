@@ -715,7 +715,8 @@ class S3CompatibleBaseConnector(BaseConnector):
         # Records are kept either way. With no bucket synced the run fails; with any bucket synced it ends partial.
         # A skipped folder next to a readable one is not a bucket problem, so it never fails the run.
         problems = {**self._unreadable_buckets, **self._unlisted_buckets, **self._failed_buckets}
-        if attempted and problems.keys() <= self._unreadable_buckets.keys() and all(b in problems for b in attempted):
+        refused_only = not (self._unlisted_buckets.keys() | self._failed_buckets.keys())
+        if attempted and refused_only and all(b in self._unreadable_buckets for b in attempted):
             # Every bucket refused: each is skipped and named with its grant, as one refused bucket is. The run ends
             # with no bucket read; nothing is unlinked, and no full sync is owed, as one would read no more. The next
             # run retries them.
