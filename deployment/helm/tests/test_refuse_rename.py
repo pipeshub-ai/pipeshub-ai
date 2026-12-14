@@ -244,7 +244,7 @@ class RenameWiring(unittest.TestCase):
                       (CHART / "templates" / "deployment.yaml").read_text(encoding="utf-8"))
 
     def test_rr_4_kind_smoke_asserts_the_live_refusal(self) -> None:
-        # The lookup path needs an API server; kind_smoke.sh (ci:e2e tier) is where it runs. Pin that the step stays.
+        # The lookup path needs an API server; kind_smoke.sh (the ci:e2e job) is where it runs. Pin that the step stays.
         script = (CHART.parent / "tests" / "kind_smoke.sh").read_text(encoding="utf-8")
         self.assertIn("rename_refused() {", script)
         self.assertRegex(script, r"(?m)^rename_refused$")

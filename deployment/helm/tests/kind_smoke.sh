@@ -421,7 +421,7 @@ fi
 
 # A release rename is refused on upgrade: the chart reads the installed Deployment and StatefulSets with lookup, which
 # only the API server answers (a client dry run cannot), so the server dry run must fail and name the way out. The real
-# upgrade is never run, and allowRename=true must let the same rename through the dry run. Runs under the ci:e2e tier.
+# upgrade is never run, and allowRename=true must let the same rename through the dry run. Runs in the ci:e2e job.
 rename_refused() {
   local out rc=0
   out="$(helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values --dry-run=server \
