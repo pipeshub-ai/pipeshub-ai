@@ -429,8 +429,10 @@ parsing_liveness() {
   esac
   echo "${LOG_PREFIX}: parsing_liveness: enabling the parsing service"
   # Trimmed so it schedules beside everything else on the one 4-CPU node; the service itself is unchanged.
+  # kindnet does not enforce NetworkPolicy, so the parsing pods reach the paid-result routes in log mode, not deny.
   helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
     --set parsing.enabled=true \
+    --set config.internalRoutesPublicAccess=log \
     --set parsing.resources.requests.cpu=250m \
     --set parsing.resources.requests.memory=1Gi \
     --set parsing.resources.limits.cpu=2 \

@@ -787,6 +787,13 @@ PodDisruptionBudget, from the same image with `PIPESHUB_ROLE=parsing`, and sets
 `USE_PARSING_SERVICE=true` and `PARSING_SERVICE_URL` on the app pods. The pods
 carry the label `pipeshub.ai/workload: parsing`.
 
+The parsing pods call the app's paid-result routes under `/internal/`, which the
+API refuses to peers it does not trust unless `config.internalRoutesPublicAccess`
+is `log` (empty means `deny`). So `parsing.enabled=true` also needs either
+`config.internalRoutesTrustedCidrs` (the pod network) with `networkPolicy.enabled`
+(or `hardened`) on a CNI that enforces NetworkPolicy, or
+`config.internalRoutesPublicAccess=log`. The chart refuses to render without one.
+
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `parsing.enabled` | `false` | render the parsing Deployment, Service and PDB and wire the app to it |

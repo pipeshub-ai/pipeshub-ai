@@ -60,7 +60,10 @@ tolerations:
 
 # Parsing in its own pods, off by default. Turn it on with
 #   parsing.enabled=true
-# (a file in PIPESHUB_EXTRA_VALUES, or helm --set). The pods run on the
+# (a file in PIPESHUB_EXTRA_VALUES, or helm --set), together with
+# config.internalRoutesTrustedCidrs (the VPC CNI's pod subnets) and a NetworkPolicy
+# engine that enforces networkPolicy.enabled, or config.internalRoutesPublicAccess=log:
+# the parsing pods call the app's paid-result routes. The pods run on the
 # `parsing` node group in deployment/helm/aws/cluster.yaml, a c7i.2xlarge
 # (8 vCPU, 16 GiB; about 7.9 CPU and 14.5 GiB allocatable). Docling is CPU-bound.
 # Three pods of 2 CPU / 4 GiB requested fit one node, and each pod runs two
