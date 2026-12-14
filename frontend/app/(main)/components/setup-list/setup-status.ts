@@ -32,8 +32,13 @@ const nonEmpty = (v: unknown): boolean => Array.isArray(v) && v.length > 0;
 // OSS answers 400 while no storage settings are saved; that is "not chosen yet", not an outage.
 async function readStorageType(): Promise<string | undefined> {
   try {
-    const { data } = await apiClient.get<{ storageType?: string; confirmPending?: boolean }>(`${CM}/storageConfig`, QUIET);
-    return data?.confirmPending ? undefined : data?.storageType;
+    const { data } = await apiClient.get<{ storageType?: string; confirmPending?: boolean; configured?: boolean }>(
+      `${CM}/storageConfig`,
+      QUIET,
+    );
+    if (data?.confirmPending) return undefined;
+    // `configured` without a type: storage is set up, and this admin is not shown its settings.
+    return data?.storageType ?? (data?.configured ? 'configured' : undefined);
   } catch (error) {
     if (isProcessedError(error) && error.statusCode === 400) return undefined;
     throw error;

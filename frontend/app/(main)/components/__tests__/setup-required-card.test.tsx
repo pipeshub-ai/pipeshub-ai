@@ -55,12 +55,12 @@ describe('SetupRequiredCard', () => {
   });
 
   it('SC-04 asks a held question again, once, and clears the card', () => {
-    const askAgain = vi.fn();
+    const askAgain = vi.fn(() => true);
     useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'What is our leave policy?' });
     card({ onAskAgain: askAgain });
     expect(screen.getByText(/Your question is saved: “What is our leave policy\?”/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Ask it now' }));
-    expect(askAgain).toHaveBeenCalledWith('What is our leave policy?', 's1');
+    expect(askAgain).toHaveBeenCalledWith({ slotId: 's1', question: 'What is our leave policy?' });
     expect(useSetupRequiredStore.getState().missing).toEqual([]);
   });
 

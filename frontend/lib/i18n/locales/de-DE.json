@@ -11863,7 +11863,7 @@
     },
     "smtp": {
       "title": "Aktivieren Sie E-Mail, um fortzufahren",
-      "body": "Einladungen werden über Ihren eigenen Mailserver versendet.",
+      "body": "PipesHub versendet seine E-Mails über Ihren eigenen Mailserver.",
       "action": "E-Mail aktivieren"
     },
     "held": "Ihre Frage ist gespeichert: „{{question}}“",

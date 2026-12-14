@@ -81,6 +81,9 @@ export function refusedQueuedSend(request: StreamChatRequest, error: unknown): {
   return reason ? { item, reason } : null;
 }
 
+/** The queued question this request was sent for, or null when it was typed. */
+export const queuedItemOf = (request: StreamChatRequest): QueuedSend | null => requestsFromQueue.get(request) ?? null;
+
 /**
  * Puts the message at the end of the slot's queue. Past the cap it is refused: its text goes back to the box (unless
  * the box still holds it) and a toast says why. Returns whether it was queued.

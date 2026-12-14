@@ -90,6 +90,21 @@ const readAiModels = (
     FAIL_FAST_CACHE_TIMEOUT_MS,
   );
 
+/** The embedding models set up for the caller, as the gates see them. */
+export type EmbeddingReader = (
+  keyValueStoreService: KvGet,
+  req: Request,
+) => Promise<unknown>;
+
+let embeddingReader: EmbeddingReader = async (keyValueStoreService, req) =>
+  ((await readAiModels(keyValueStoreService, req)) as { embedding?: unknown } | null)
+    ?.embedding;
+
+/** For a build whose embedding model is not part of the caller's AI model settings. */
+export const useEmbeddingReader = (next: EmbeddingReader): void => {
+  embeddingReader = next;
+};
+
 const hasNoLlm = (aiModels: { readonly llm?: unknown } | null): boolean => {
   const llms = aiModels?.llm;
   return !Array.isArray(llms) || llms.length === 0;
@@ -191,11 +206,18 @@ export const requireFileSetup =
     if (keyValueStoreService !== undefined) {
       try {
         if (await readSetupSetting(keyValueStoreService, configPaths.freshInstall)) {
-          const aiModels = await readAiModels(keyValueStoreService, req);
-          const embeddings = (aiModels as { embedding?: unknown } | null)
-            ?.embedding;
+          const embeddings = await withTimeout(
+            embeddingReader(keyValueStoreService, req),
+            FAIL_FAST_CACHE_TIMEOUT_MS,
+          );
           embeddingMissing =
             !Array.isArray(embeddings) || embeddings.length === 0;
+          // Chosen once is enough: deleting the last one later means the built-in model, not a new install.
+          if (!embeddingMissing) {
+            await (
+              keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>
+            ).delete?.(configPaths.freshInstall);
+          }
         }
       } catch (error: unknown) {
         logger.warn('Could not read the embedding setup; the request goes on', {
