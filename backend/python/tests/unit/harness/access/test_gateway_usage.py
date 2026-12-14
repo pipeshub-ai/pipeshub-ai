@@ -108,6 +108,44 @@ async def test_a_record_that_hangs_never_holds_the_answer_or_the_charge_and_is_g
     assert await _spent(rig) == left.committed.usd_micros
 
 
+
+async def test_a_graceful_stop_waits_for_a_record_under_way_before_the_hook_stops() -> None:
+    from app.model_gateway_main import stop_serving
+
+    slow = asyncio.Event()
+    usage = RecordingGatewayUsage(hang=slow)
+    rig = GatewayRig(usage=usage)
+    _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
+    order: list[str] = []
+
+    class _Server:
+        async def stop(self) -> None:
+            order.append("server stopped")
+            # The store answers only after the server stopped taking calls: the record is still under way.
+            asyncio.get_running_loop().call_later(0.05, slow.set)
+
+    class _Hook(RecordingGatewayUsage):
+        async def stop(self) -> None:
+            order.append(f"hook stopped with {len(usage.recorded)} record(s)")
+
+    await asyncio.wait_for(stop_serving(_Server(), rig.gateway, _Hook()), 2)  # pyright: ignore[reportArgumentType]
+
+    # The record of the answer already returned lands before the hook stops, not cut off by the stop.
+    assert order == ["server stopped", "hook stopped with 1 record(s)"]
+
+
+async def test_the_stop_gives_up_a_record_that_never_finishes_after_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway_module, "_USAGE_RECORD_TIMEOUT_S", 30.0)
+    usage = RecordingGatewayUsage(hang=asyncio.Event())
+    rig = GatewayRig(usage=usage)
+    _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
+
+    # Bounded: the stop is never held past its limit by a store that stopped answering.
+    await asyncio.wait_for(rig.gateway.recorded(timeout_s=0.05), 2)
+
+    assert usage.recorded == []
+    await asyncio.wait_for(rig.gateway.reconciled(), 2)
+
 PRIMARY = PinnedRoute("openai", "gpt-x", config_key="key-1", config_model="gpt-x")
 ALTERNATE = PinnedRoute(
     "anthropic", "claude-x", config_model="claude-x", by_name=True, on=frozenset({"5xx", "timeout", "429_exhausted"})

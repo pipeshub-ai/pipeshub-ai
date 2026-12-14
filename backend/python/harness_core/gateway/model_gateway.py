@@ -395,6 +395,8 @@ class ModelGateway:
         self._cut = cut_calls or CutCalls()
         self._rates = OutputRates(self._cut.default_tps)
         self._reconciling: set[asyncio.Task[None]] = set()
+        # The usage records under way, also in ``_reconciling``: drained before the hook stops (``recorded``).
+        self._recording: set[asyncio.Task[None]] = set()
         self._fallback = fallback
         self._usage = usage or NO_GATEWAY_USAGE
         # Per run: the index of the grant's route its calls were moved to.
@@ -1058,8 +1060,9 @@ class ModelGateway:
         if self._usage is NO_GATEWAY_USAGE:
             return
         task = asyncio.get_running_loop().create_task(self._record_usage(call, usage, estimated=estimated))
-        self._reconciling.add(task)
-        task.add_done_callback(self._reconciling.discard)
+        for tasks in (self._reconciling, self._recording):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
 
     async def _record_usage[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
         # After the ledger is charged, bounded and never raising: the call stays charged whatever happens here.
@@ -1162,6 +1165,20 @@ class ModelGateway:
                 costMicroUsd=amount.usd_micros,
                 spentMicroUsd=settled.remaining.committed.usd_micros,
             )
+
+    async def recorded(self, timeout_s: float | None = None) -> None:
+        """Waits, at most ``timeout_s`` (the record deadline by default), for the usage records under way, so a graceful
+        stop keeps the record of an answer already returned: call it after the server stops taking calls and before
+        the usage hook stops. Each record is bounded already; one still running at the limit is cancelled."""
+        pending = {task for task in self._recording if not task.done()}
+        if not pending:
+            return
+        _, late = await asyncio.wait(pending, timeout=_USAGE_RECORD_TIMEOUT_S if timeout_s is None else timeout_s)
+        for task in late:
+            _ = task.cancel()
+        if late:
+            _ = await asyncio.gather(*late, return_exceptions=True)
+            self._log.warning("model_gateway.usage_records_dropped", count=len(late))
 
     async def reconciled(self) -> None:
         """Waits for the usage lookups and usage records under way (tests, and a graceful stop)."""

@@ -83,6 +83,7 @@ if TYPE_CHECKING:
         SpendCounter,
     )
     from harness_core.clock import Clock
+    from harness_core.gateway.usage import GatewayUsage
 
 ENV_PORT = "MODEL_GATEWAY_PORT"
 ENV_ALLOWANCE = "MODEL_GATEWAY_OUTPUT_ALLOWANCE_TOKENS"
@@ -250,8 +251,9 @@ async def run_gateway(port: int | None = None) -> None:
     _ = preload_in_background()
     usage = gateway_usage()
     await usage.start(config_service)
+    gateway = await create_gateway(config_service, container=services)
     server = ModelGatewayServer(
-        await create_gateway(config_service, container=services),
+        gateway,
         metrics=BackendGatewayMetrics(),
         # C9.04: what Node's control-plane metrics route scrapes, with the worker credential.
         exposition=worker_metrics_exposition(config_service),
@@ -272,12 +274,19 @@ async def run_gateway(port: int | None = None) -> None:
         _ = await stopped.wait()
     finally:
         await pusher.stop()
-        await server.stop()
-        await usage.stop()
+        await stop_serving(server, gateway, usage)
         shutdown = cast("object", services.shutdown_resources())  # pyright: ignore[reportUnknownMemberType]
         if asyncio.iscoroutine(shutdown):
             await shutdown
 
+
+
+async def stop_serving(server: ModelGatewayServer, gateway: ModelGateway, usage: GatewayUsage) -> None:
+    """A graceful stop: no new calls, then the usage records of answers already returned (bounded, ``recorded``),
+    then the usage hook."""
+    await server.stop()
+    await gateway.recorded()
+    await usage.stop()
 
 def skip_unused_tokenizer() -> None:
     """LangChain imports ``transformers`` (and with it torch, about 500 MB measured) only
