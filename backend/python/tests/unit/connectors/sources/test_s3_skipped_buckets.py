@@ -326,6 +326,32 @@ class TestAnObjectGoneBeforeItsRead:
         message = s3_connector.notify.await_args.kwargs["message"]
         assert "b (NoSuchKey)" in message and "Check the name" not in message
 
+    @pytest.mark.asyncio
+    async def test_one_bucket_whose_sample_object_is_gone_is_refused_with_the_object_code(self, s3_connector) -> None:  # noqa: F811
+        _select(s3_connector, ["b"])
+        s3_connector.data_source = _source()
+        s3_connector.data_source.list_objects_v2 = AsyncMock(
+            return_value=_make_response(True, data={"Contents": [{"Key": "x.txt"}]})
+        )
+        s3_connector.data_source.head_object = AsyncMock(return_value=_make_response(False, error="", status_code=404))
+        s3_connector.notify = AsyncMock()
+        with pytest.raises(ConnectorInitError) as refused:
+            await s3_connector.test_connection_and_access()
+        assert "(NoSuchKey)" in str(refused.value) and "NoSuchBucket" not in str(refused.value)
+
+
+class TestABucketRemovedEarlier:
+    @pytest.mark.asyncio
+    async def test_a_removed_bucket_with_folders_chosen_fails_the_run_as_missing(self, s3_connector, caplog) -> None:  # noqa: F811
+        _prepare_run(s3_connector, _source(missing={"a"}), ["a"])
+        _two_folders(s3_connector, folders=("legal/", "reports/"))
+        s3_connector.record_sync_point.read_sync_point = AsyncMock(return_value={"no_such_bucket": True})
+        s3_connector._unwritten_group_is_stored = AsyncMock(return_value=False)
+        with pytest.raises(RuntimeError, match=r"a \(NoSuchBucket\)"):
+            await TestADeniedFolderNextToAReadableOne()._run(s3_connector, ["a"], caplog)
+        messages = [c.kwargs["message"] for c in s3_connector.notify.await_args_list]
+        assert not any("the rest of their bucket synced" in m for m in messages)
+
 
 class TestConnectionAdvice:
     """A store client's own advice for a connection it could not open has no HTTP status and no store code."""

@@ -334,13 +334,13 @@ def _scrubbed(text: str) -> str:
     return text
 
 
-def _reason(response: object) -> str:
+def _reason(response: object, statuses: dict[int, str] = _STATUS_CODES) -> str:
     """The code, plus the store's own words when it names a wrong credential, a clock skew or an expired token, scrubbed.
 
     Those words say which field or setting to fix. Other refusals (AccessDenied) can name the caller's principal,
     so only the code is shown for them.
     """
-    code = _response_code(response)
+    code = _response_code(response, statuses)
     if code not in _SHOWN_TEXT_CODES:
         return f"({code})"
     text = _scrubbed(str(getattr(response, "error", "") or ""))
@@ -966,8 +966,10 @@ class S3CompatibleBaseConnector(BaseConnector):
             except _BucketGone:
                 if not recorded and not await self._unwritten_group_is_stored(bucket_name):
                     # Already removed: nothing of it is stored. A bucket still named in the settings stays reported as
-                    # missing, without a removal to retry.
-                    self._sort_listing_problems(bucket_name, scope.list_prefixes)
+                    # missing, without a removal to retry. NoSuchBucket is the whole bucket, not the first folder.
+                    for key in [k for k in self._prefix_problems if k[0] == bucket_name]:
+                        del self._prefix_problems[key]
+                    self._unlisted_buckets[bucket_name] = "NoSuchBucket"
                     return
                 # Handled: its records and group are removed, so it is not a bucket this run skipped.
                 self._unlisted_buckets.pop(bucket_name, None)
@@ -1805,7 +1807,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                 hint = " The key needs s3:GetObject on the objects."
                 if not prefix:
                     hint += " If it may read only some folders, choose those in the Folders filter."
-            return _AccessProblem(f"Could not read objects in {where} {_reason(head)}.{hint}", code)
+            return _AccessProblem(f"Could not read objects in {where} {_reason(head, _OBJECT_STATUS_CODES)}.{hint}", code)
         return None
 
     async def get_signed_url(self, record: Record) -> str | None:
