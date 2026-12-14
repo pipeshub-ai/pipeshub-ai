@@ -396,6 +396,8 @@ class S3CompatibleBaseConnector(BaseConnector):
 
     # What a key refused AccessDenied needs; a store whose keys are not IAM principals (R2) says its own.
     access_grant_hint = "Give the key s3:ListBucket and s3:GetObject on the refused one(s)."
+    # What a key that cannot list the buckets needs; a store whose keys are not IAM principals (R2) says its own.
+    list_grant_hint = "The key needs s3:ListAllMyBuckets."
 
     # Keys per ListObjectsV2 page, the most S3 returns; batch_size stays the graph write size.
     list_page_size = 1000
@@ -870,8 +872,7 @@ class S3CompatibleBaseConnector(BaseConnector):
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
                 title=self._notification_title("Failed to list buckets"),
-                message=f"Failed to list buckets ({code}). "
-                "Check credentials and s3:ListAllMyBuckets / bucket access.",
+                message=f"Failed to list buckets ({code}). Check the credentials. {self.list_grant_hint}",
                 severity=NotificationSeverity.ERROR,
             )
             raise ConnectionError(f"Failed to list {self.connector_name} buckets ({code})")

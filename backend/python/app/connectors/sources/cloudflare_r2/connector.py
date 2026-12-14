@@ -204,6 +204,8 @@ class CloudflareR2Connector(S3CompatibleBaseConnector):
 
     # The partial-access warning's fix: an R2 API token has no IAM policy to grant.
     access_grant_hint = _TOKEN_HINT
+    # The sync's "Failed to list buckets" notice: the token, not an IAM action.
+    list_grant_hint = _TOKEN_HINT
 
     async def _get_bucket_region(self, bucket_name: str) -> str:
         # R2 signs for "auto" whatever location a bucket reports, so asking would only spend a request.

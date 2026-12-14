@@ -260,6 +260,19 @@ class TestTokens:
         assert "Bucket Names filter" in message
 
     @pytest.mark.asyncio
+    async def test_a_sync_that_cannot_list_the_buckets_names_the_token_not_an_aws_action(self, connector, source) -> None:
+        connector.bucket_name = None
+        connector.notify = AsyncMock()
+        source.list_buckets = AsyncMock(return_value=Response(False, error="AccessDenied", status_code=403))
+
+        with pytest.raises(ConnectionError, match="AccessDenied"):
+            await connector.run_sync()
+
+        message = connector.notify.await_args.kwargs["message"]
+        assert "Failed to list buckets (AccessDenied)" in message
+        assert "Admin Read only" in message and "s3:" not in message
+
+    @pytest.mark.asyncio
     async def test_a_token_refused_everywhere_logs_its_code(self, connector, source, caplog) -> None:
         source.denied.add(BUCKET)
 

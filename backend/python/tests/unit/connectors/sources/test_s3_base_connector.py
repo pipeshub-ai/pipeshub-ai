@@ -1438,6 +1438,7 @@ class TestRunIncrementalSync:
         notice = s3_connector.notify.await_args.kwargs
         assert notice["type"] == NotificationType.CONNECTOR_SYNC_ERROR
         assert notice["title"] == s3_connector._notification_title("Failed to list buckets")
+        assert "s3:ListAllMyBuckets" in notice["message"]
         s3_connector._sync_buckets.assert_not_awaited()
 
     @pytest.mark.asyncio
