@@ -99,8 +99,12 @@ SHAPES = ["uniform-20kb", "small-ends-large-middle", "few-small-then-large", "la
           "large-first-small-last", "multi-byte-text"]
 
 
-async def _acked_stream(r: Redis, shape: str) -> str:
-    name = f"g35-lat-{uuid.uuid4().hex[:10]}.0"
+def _name() -> str:
+    return f"g35-lat-{uuid.uuid4().hex[:10]}.0"
+
+
+async def _acked_stream(r: Redis, shape: str, name: str) -> str:
+    """Fill ``name`` (the caller holds the name first, so its cleanup removes a stream this fails half way through)."""
     await r.xgroup_create(name, "g", id="0", mkstream=True)
     for count, body in _shape(shape, r.g35_profile[0]):  # type: ignore[attr-defined]
         await _add(r, name, count, body)
@@ -115,6 +119,7 @@ async def _acked_stream(r: Redis, shape: str) -> str:
 async def _worst_ping_during(client: Redis, work) -> float:
     pinger = Redis(host=client.connection_pool.connection_kwargs["host"], port=client.connection_pool.connection_kwargs["port"])
     worst, stop = 0.0, False
+    ready = asyncio.Event()
 
     async def ping() -> None:
         nonlocal worst
@@ -122,11 +127,12 @@ async def _worst_ping_during(client: Redis, work) -> float:
             t = time.perf_counter()
             await pinger.ping()
             worst = max(worst, time.perf_counter() - t)
+            ready.set()  # measured from the first answered PING on, not from a fixed delay
             await asyncio.sleep(0.0005)
 
     task = asyncio.create_task(ping())
-    await asyncio.sleep(0.2)
     try:
+        await asyncio.wait_for(ready.wait(), 10)
         await work()
     finally:
         stop = True
@@ -166,8 +172,10 @@ ATTEMPTS = 3
 
 async def _one_pass(client: Redis, shape: str) -> tuple[float, float, list[int], list[str], dict[str, int]]:
     """Build the streams of one shape, run one pass: (longest hold, worst PING, lengths left, names, trimmed)."""
-    names = [await _acked_stream(client, shape) for _ in range(STREAMS)]
+    names = [_name() for _ in range(STREAMS)]
     try:
+        for name in names:
+            await _acked_stream(client, shape, name)
         trimmed: dict[str, int] = {}
         hold = 0.0
 

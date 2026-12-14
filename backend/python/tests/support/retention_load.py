@@ -54,7 +54,7 @@ class Scenario:
 @dataclass
 class Result:
     lengths: dict[str, list[int]]  # per stream, what retention is answerable for: XLEN minus the entries not acked yet, every second
-    max_xtrim_ms: float
+    max_xtrim_ms: float  # the longest EVAL or XTRIM row in the slow log (trim_hold_ms)
     used_mb: float
 
 
@@ -65,20 +65,12 @@ async def run(host: str, port: int, scenario: Scenario) -> Result:
     consumer_client = Redis(host=host, port=port, db=DB, decode_responses=True)
     streams = [f"{prefix}-hot{i}.0" for i in range(len(scenario.rates))]
     idle = [f"{prefix}-idle{i}.0" for i in range(scenario.idle_streams)]
-    config = {k: (await client.config_get(k))[k] for k in ("slowlog-log-slower-than", "slowlog-max-len")}
-    await client.config_set("slowlog-max-len", 2_000)
-    await client.config_set("slowlog-log-slower-than", 5_000)  # 5 ms: every XTRIM that could matter is kept
-    await client.slowlog_reset()
-    for s in streams:
-        await client.xgroup_create(s, "g", id="0", mkstream=True)
-    for s in idle:
-        await client.xadd(s, {"v": "x"})
-        for g in ("a", "b"):
-            await client.xgroup_create(s, g, id="$")
     stop = asyncio.Event()
     produced = [0] * len(streams)
     acked = [0] * len(streams)
     payload = "x" * scenario.payload
+    config: dict[str, str] = {}
+    tasks: list[asyncio.Task[None]] = []
 
     async def producer() -> None:
         t0 = time.monotonic()
@@ -112,37 +104,82 @@ async def run(host: str, port: int, scenario: Scenario) -> Result:
             time.sleep(scenario.busy_ms / 1000)
             await asyncio.sleep(0)
 
-    tasks = [asyncio.create_task(producer()), asyncio.create_task(consumer())]
-    if scenario.busy_ms:
-        tasks.append(asyncio.create_task(blocker()))
-    if scenario.retention_enabled:
-        retention = StreamRetention(client, log, Held())
-        tasks.append(asyncio.create_task(run_retention_loop(retention, streams + idle, scenario.interval)))
     lengths: dict[str, list[int]] = {s: [] for s in streams}
     try:
+        # Everything that changes the server is inside this scope: the slow log settings, then the streams.
+        for k in ("slowlog-log-slower-than", "slowlog-max-len"):
+            config[k] = (await client.config_get(k))[k]
+        await client.config_set("slowlog-max-len", 2_000)
+        await client.config_set("slowlog-log-slower-than", 5_000)  # 5 ms: every script or XTRIM that could matter is kept
+        await client.slowlog_reset()
+        for s in streams:
+            await client.xgroup_create(s, "g", id="0", mkstream=True)
+        for s in idle:
+            await client.xadd(s, {"v": "x"})
+            for g in ("a", "b"):
+                await client.xgroup_create(s, g, id="$")
+        tasks += [asyncio.create_task(producer()), asyncio.create_task(consumer())]
+        if scenario.busy_ms:
+            tasks.append(asyncio.create_task(blocker()))
+        if scenario.retention_enabled:
+            retention = StreamRetention(client, log, Held())
+            tasks.append(asyncio.create_task(run_retention_loop(retention, streams + idle, scenario.interval)))
         t0 = time.monotonic()
         for tick in range(1, scenario.seconds + 1):
             await asyncio.sleep(max(0.0, t0 + tick - time.monotonic()))
+            _raise_if_a_task_failed(tasks)
             for i, s in enumerate(streams):
                 # A consumer that lags (the load generator shares the loop) holds entries nobody may trim yet.
                 unacked = produced[i] - acked[i]
                 lengths[s].append(max(0, int(await client.xlen(s)) - unacked))
         stop.set()
-        slow = await client.slowlog_get(2_000)
-        xtrim_us = max((e["duration"] for e in slow if str(e["command"]).upper().startswith("XTRIM")), default=0)
+        _raise_if_a_task_failed(tasks)
+        _raise_if_the_load_fell_short(streams, scenario, acked)
+        hold_ms = trim_hold_ms(await client.slowlog_get(2_000))
         used = int((await client.info("memory"))["used_memory"]) / 1e6
     finally:
         stop.set()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        with contextlib.suppress(Exception):
-            await client.delete(*streams, *idle)
-            for k, v in config.items():
+        # Each step on its own, so one that fails does not skip the others.
+        if streams or idle:
+            with contextlib.suppress(Exception):
+                await client.delete(*streams, *idle)
+        for k, v in config.items():
+            with contextlib.suppress(Exception):
                 await client.config_set(k, v)
         for c in (client, producer_client, consumer_client):
-            await c.aclose()
-    return Result(lengths, xtrim_us / 1000, used)
+            with contextlib.suppress(Exception):
+                await c.aclose()
+    return Result(lengths, hold_ms, used)
+
+
+def trim_hold_ms(slowlog: list[dict]) -> float:
+    """The longest a trim held Redis, from SLOWLOG GET: an EVAL or EVALSHA row (retention runs as a script, which holds Redis
+    for all of it) or an XTRIM row. redis-py returns the command as bytes even under decode_responses."""
+
+    def name(entry: dict) -> str:
+        command = entry.get("command", b"")
+        text = command.decode(errors="replace") if isinstance(command, bytes) else str(command)
+        return text.split(" ", 1)[0].upper()
+
+    return max((e["duration"] for e in slowlog if name(e) in ("EVAL", "EVALSHA", "XTRIM")), default=0) / 1000
+
+
+def _raise_if_a_task_failed(tasks: list[asyncio.Task[None]]) -> None:
+    """A producer, consumer or retention task that stopped on an error ends the run: what it measured afterwards is not the
+    stated load."""
+    for t in tasks:
+        if t.done() and not t.cancelled() and t.exception() is not None:
+            raise RuntimeError(f"a load task stopped: {t.get_coro()}") from t.exception()
+
+
+def _raise_if_the_load_fell_short(streams: list[str], scenario: Scenario, acked: list[int]) -> None:
+    """Every stream got at least 80% of its rate acknowledged over the run, or the drain result says nothing about that rate."""
+    for s, rate, n in zip(streams, scenario.rates, acked, strict=True):
+        if n < 0.8 * rate * scenario.seconds:
+            raise RuntimeError(f"{s}: {n} entries acknowledged in {scenario.seconds}s, under 80% of {rate}/s")
 
 
 def bound(rate: int, interval: float) -> float:
@@ -167,7 +204,7 @@ def violations(result: Result, scenario: Scenario) -> list[str]:
         if first and last and max(last) > max(first) + rate * scenario.interval / 2:
             out.append(f"{stream}: still growing (peak {max(last)} in the last windows, {max(first)} in the first)")
     if result.max_xtrim_ms > 50:
-        out.append(f"an XTRIM held Redis for {result.max_xtrim_ms:.1f} ms (gate 50 ms)")
+        out.append(f"a trim script or XTRIM held Redis for {result.max_xtrim_ms:.1f} ms (gate 50 ms)")
     return out
 
 

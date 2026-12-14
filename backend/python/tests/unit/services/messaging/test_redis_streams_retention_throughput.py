@@ -20,6 +20,7 @@ from app.services.messaging.redis_streams.retention import (
     run_retention_loop,
 )
 from app.services.redis.lease_outcome import LeaseOutcome
+from tests.support.log_capture import logged_line
 
 from .test_redis_streams_retention import Hooked, Lease, OutcomeLease
 
@@ -231,7 +232,7 @@ async def test_one_streams_error_leaves_the_others_trimmed(redis, small_limit, c
     with caplog.at_level(logging.WARNING):
         await StreamRetention(Fails(redis), log, Lease()).trim_once(["bad.0", "good.0"])
     assert await redis.xlen("good.0") <= 200 and await redis.xlen("bad.0") == 2_000
-    assert "skipped bad.0" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "skipped bad.0")
 
 
 async def test_a_redis_without_limit_is_called_as_before_and_the_latch_is_logged_once(redis, caplog) -> None:
@@ -252,7 +253,7 @@ async def test_a_redis_without_limit_is_called_as_before_and_the_latch_is_logged
         assert (await r.trim_once([S]))[S] >= 2_800
         await acked(redis, "again.0", 500)
         await r.trim_once([S, "again.0"])
-    assert caplog.text.count("LIMIT failed") == 1
+    logged_line(caplog.records, logging.ERROR, "LIMIT failed")
     assert all(k["limit"] is None for k in client.xtrims()[-3:])
 
 
@@ -266,7 +267,10 @@ async def test_a_call_that_removes_nothing_with_a_backlog_is_named_in_a_warning(
 
     with caplog.at_level(logging.WARNING):
         await StreamRetention(Stuck(redis), log, Lease()).trim_once([S])
-    assert "radix nodes" in caplog.text
+    line = logged_line(caplog.records, logging.WARNING, "removed nothing", "radix nodes")
+    # A MINID trim also removes nothing while the first node still holds an entry a group has not acknowledged: the line
+    # names that cause too, so the node settings are not tuned for it.
+    assert "not acknowledged" in line.getMessage()
 
 
 def test_the_limit_follows_the_average_node_size_and_is_capped() -> None:
@@ -462,7 +466,7 @@ async def test_draining_a_backlog_does_not_claim_the_trim_is_stuck(redis, small_
     await acked(redis, S, 3_000)
     with caplog.at_level(logging.WARNING):
         await StreamRetention(Counted(redis), log, Lease()).trim_once([S])
-    assert "radix nodes" not in caplog.text
+    assert not [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]  # an empty capture is the pass
 
 
 async def _old_entries(redis, n: int, now_ms: int) -> list[str]:
@@ -520,3 +524,18 @@ async def test_a_script_is_told_the_largest_limit_a_zero_removal_call_may_grow_t
     client = Counted(redis)
     await StreamRetention(client, log, Lease()).trim_once([S])
     assert {int(a[-1]) for a in _evals(client)} == {retention_module.MAX_TRIM_LIMIT}
+
+
+def test_the_load_gate_reads_the_scripts_hold_from_the_slow_log_as_redis_py_returns_it() -> None:
+    """redis-py returns SLOWLOG commands as bytes even under decode_responses, and retention runs in EVAL: the hold is the
+    longest EVAL or XTRIM row, and rows of other commands do not count."""
+    from tests.support.retention_load import trim_hold_ms
+
+    slow = [
+        {"duration": 70_000, "command": b"EVAL if redis.replicate_commands then ... 1 s.0 main 10000"},
+        {"duration": 30_000, "command": b"XTRIM s.0 MINID ~ 5-0 LIMIT 100"},
+        {"duration": 90_000, "command": b"XADD s.0 * d x"},
+        {"duration": 20_000, "command": "EVALSHA abc 1 s.0"},
+    ]
+    assert trim_hold_ms(slow) == 70.0
+    assert trim_hold_ms([{"duration": 90_000, "command": b"XADD s.0 * d x"}]) == 0.0

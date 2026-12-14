@@ -514,7 +514,8 @@ class StreamRetention:
         work.done = work.phase == "done"
 
     def _warn_stuck(self, work: _Work, kind: str) -> None:
-        """A call removed nothing although a whole LIMIT of entries is past the trim point: nodes larger than the limit."""
+        """A call removed nothing although a whole LIMIT of entries is past the trim point: nodes larger than the limit, or (MINID) an
+        entry not acknowledged yet in the first node."""
         info = work.info
         try:
             length = int(_field(info, "length") or 0)
@@ -530,12 +531,18 @@ class StreamRetention:
             else bool(first_id and plan.floor and _id_key(first_id) < _id_key(plan.floor) and length >= work.limit)
         )
         if behind:
+            # A MINID trim also removes nothing while its first node still holds an entry a group has not acknowledged
+            # (that ends when the entry is acknowledged); node settings do not help then, so the line names both causes.
+            pinned = (
+                "; or its first node still holds an entry a consumer group has not acknowledged, which ends when that "
+                "entry is acknowledged" if kind == "minid" else ""
+            )
             self._warn(
                 f"stuck:{work.stream}",
                 "XTRIM removed nothing from %s (%d entries) although entries are past the trim point: its radix nodes "
                 "(%d entries on average) include one larger than the call limit of %d entries "
-                "(stream-node-max-entries / stream-node-max-bytes); it will keep growing",
-                work.stream, length, average, work.limit,
+                "(stream-node-max-entries / stream-node-max-bytes), and it will keep growing%s",
+                work.stream, length, average, work.limit, pinned,
             )
 
     async def _round_one(self, streams: list[str], max_age_ms: "Mapping[str, int] | None") -> list[_Work]:

@@ -61,7 +61,8 @@ async def client(request: pytest.FixtureRequest) -> AsyncIterator[Redis]:
 async def stream(client: Redis) -> AsyncIterator[str]:
     name = f"g35-it-{uuid.uuid4().hex[:12]}.0"
     yield name
-    await client.delete(name)
+    # Tests derive more keys from the name (f"{name}-end", ...): teardown removes them too, also when a test fails.
+    await client.delete(name, *[k async for k in client.scan_iter(match=f"{name}-*")])
 
 
 async def _backlog(client: Redis, stream: str, acked: int, pending: int = 5, unread: int = 5) -> tuple[list[str], list[str]]:
@@ -146,9 +147,9 @@ async def test_a_stream_shorter_than_one_call_gets_one_call(client: Redis, strea
 
 
 async def test_nodes_larger_than_the_default_limit_still_drain_without_config_access(client: Redis, stream: str) -> None:
-    previous = (await client.config_get("stream-node-max-entries"))["stream-node-max-entries"]
-    await client.config_set("stream-node-max-entries", 20_000)
+    previous = {k: (await client.config_get(k))[k] for k in ("stream-node-max-entries", "stream-node-max-bytes")}
     try:
+        await client.config_set("stream-node-max-entries", 20_000)
         await client.config_set("stream-node-max-bytes", 0)
         pending, unread = await _backlog(client, stream, 50_000)
 
@@ -161,8 +162,8 @@ async def test_nodes_larger_than_the_default_limit_still_drain_without_config_ac
         kept = {i for i, _ in await client.xrange(stream)}
         assert set(pending) <= kept and set(unread) <= kept
     finally:
-        await client.config_set("stream-node-max-entries", previous)
-        await client.config_set("stream-node-max-bytes", 4096)
+        for k, v in previous.items():
+            await client.config_set(k, v)
 
 
 async def test_the_age_trim_of_an_external_stream_is_bounded_and_ends_with_an_exact_call(client: Redis, stream: str) -> None:
