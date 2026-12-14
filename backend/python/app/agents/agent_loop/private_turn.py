@@ -419,7 +419,14 @@ PARTIAL_ANSWER_NOTE: Final = "_This answer covers only the parts of the document
 _PARTIAL_NOTE_COUNTED: Final = (
     PARTIAL_ANSWER_NOTE + " ({shown} of {total} sections). A full-document answer for a long file needs {needs}._"
 )
+# With the record's title: an answer drawn from several documents says which one the count is of.
+_PARTIAL_NOTE_NAMED: Final = (
+    PARTIAL_ANSWER_NOTE + " ({shown} of {total} sections of “{title}”). A full-document answer for a long file needs"
+    " {needs}._"
+)
 _PARTIAL_NOTE: Final = PARTIAL_ANSWER_NOTE + ". A full-document answer for a long file needs {needs}._"
+# Marks that would end the note's italics or start a link inside a title.
+_MARKDOWN_MARK_RE: Final = re.compile(r"([\\`*_\[\]])")
 # What a full-document answer needs, by the profile the turn runs: cpu's compact needs a GPU mode, gpu_small's
 # compact_plus a larger model.
 # What a full-document answer needs, by mode: cpu has no GPU; gpu_small has one, but a small model.
@@ -428,9 +435,10 @@ _NEEDS: Final = {"cpu": "a GPU AI mode", "gpu_small": "a larger model"}
 PARTIAL_COVERAGE_STATE_KEY: Final = "private_partial_coverage"
 
 
-def note_partial_coverage(context: AgentContext | Any, shown: int, total: int) -> None:  # noqa: ANN401
-    """Records how much of the record a whole-document answer rests on, for the note (`with_partial_note`)."""
-    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (int(shown), int(total))
+def note_partial_coverage(context: AgentContext | Any, shown: int, total: int, title: str | None = None) -> None:  # noqa: ANN401
+    """Records how much of the record a whole-document answer rests on, and its title, for the note
+    (`with_partial_note`)."""
+    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (int(shown), int(total), (title or "").strip())
 
 
 def answered_from_part(context: AgentContext | Any) -> bool:  # noqa: ANN401
@@ -451,6 +459,11 @@ def partial_answer_note(context: AgentContext | Any) -> str:  # noqa: ANN401
     needs = _NEEDS.get(resolved.mode if resolved is not None else "", "a larger model")
     counts = state.get(PARTIAL_COVERAGE_STATE_KEY)
     if counts and counts[1] > counts[0]:
+        title = counts[2] if len(counts) > 2 else ""
+        if title:
+            return _PARTIAL_NOTE_NAMED.format(
+                shown=counts[0], total=counts[1], title=_MARKDOWN_MARK_RE.sub(r"\\\1", title), needs=needs,
+            )
         return _PARTIAL_NOTE_COUNTED.format(shown=counts[0], total=counts[1], needs=needs)
     return _PARTIAL_NOTE.format(needs=needs)
 

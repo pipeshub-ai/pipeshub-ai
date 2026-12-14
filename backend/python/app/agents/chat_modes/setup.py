@@ -1177,11 +1177,12 @@ def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], map
         return
     coverage = _shown_coverage(context, passages, mapper)
     units = context.tool_state.get("final_results") or ()
+    titles = _unit_titles(list(units), context.tool_state.get("virtual_record_id_to_result") or {})
     # The first passage whose record is still shown only in part: a record shown whole needs no note.
     for passage in passages:
         record = _unit_records([u for u in units if u.get("block_web_url") == mapper.ref_to_url.get(passage.ref)])
         if record and record[0] in coverage and coverage[record[0]][0] < coverage[record[0]][1]:
-            note_partial_coverage(context, *coverage[record[0]])
+            note_partial_coverage(context, *coverage[record[0]], titles.get(record[0]))
             return
 
 

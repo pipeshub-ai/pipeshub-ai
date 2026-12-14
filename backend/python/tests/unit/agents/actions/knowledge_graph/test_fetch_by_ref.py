@@ -631,3 +631,20 @@ class TestARefOfThisTurnsAttachment:
         context, ref = self._context(current=False)
         assert record_ids_for_refs(context, [ref]) == ([], [ref])
         assert ref not in shown_record_ids(context)
+
+
+def test_the_partial_note_names_the_document_it_counts_and_escapes_its_title() -> None:
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 4, 245, "Asana - SOC 3 Report_v2 [final].pdf")
+    note = partial_answer_note(context)
+    assert note.startswith(PARTIAL_ANSWER_NOTE)
+    assert "(4 of 245 sections of “Asana - SOC 3 Report\\_v2 \\[final\\].pdf”)" in note
+    note_partial_coverage(context, 4, 245)
+    assert "(4 of 245 sections)." in partial_answer_note(context)  # no title known: the counted note as before

@@ -1342,7 +1342,7 @@ class TestThePartialAnswerNote:
         last = events["RUN_FINISHED"][0]["result"]["answer"].rstrip().splitlines()[-1]
         assert _RecordingGate.asked == [["rec-plan-0009"]]
         assert re.fullmatch(
-            r"_This answer covers only the parts of the document that were read \(\d+ of 60 sections\)\. "
+            r"_This answer covers only the parts of the document that were read \(\d+ of 60 sections of “Management Action Plan”\)\. "
             r"A full-document answer for a long file needs a GPU AI mode\._", last,
         ), last
 
@@ -1428,4 +1428,4 @@ class TestTheNoteCountsWhatIsShown:
                                  model, prefetch=_sized_prefetch("AAAAAAAA", 70, items=90))
         shown = _shown_records(_humans(model.calls[0])[-1]).count("A")
         last = events["RUN_FINISHED"][0]["result"]["answer"].rstrip().splitlines()[-1]
-        assert f"({shown} of 90 sections)" in last, (shown, last)
+        assert f"({shown} of 90 sections of “Management Action Plan”)" in last, (shown, last)
