@@ -1,7 +1,7 @@
 """``GatewayUsage`` in memory (``harness_core.gateway.usage``): what a gateway asked and told it, kept for a test to read.
 
 ``RecordingGatewayUsage`` admits and records by default. ``refuse`` makes ``admit`` raise that refusal, ``fail`` makes
-``record`` raise (an edition hook that breaks its own promise, so the gateway's guard is tested), and ``hang`` makes
+``record`` raise (a deployment's hook that breaks its own promise, so the gateway's guard is tested), and ``hang`` makes
 ``record`` wait on that event (a store that stops answering). ``harness_core.testing.contracts.gateway_usage`` is the
 port's contract suite; this adapter passes it.
 """

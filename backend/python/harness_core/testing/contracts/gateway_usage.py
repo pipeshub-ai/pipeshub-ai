@@ -1,8 +1,8 @@
 """Contract suite for ``GatewayUsage`` (``harness_core.gateway.usage``): what any build's hook must keep true for the
 model gateway that asks it.
 
-Provide a ``usage`` fixture: the hook under test, set up to admit the call (``RecordingGatewayUsage`` in memory, or an
-edition's own over its stores). Each test serves the call through a ``GatewayRig`` gateway over in-memory ports.
+Provide a ``usage`` fixture: the hook under test, set up to admit the call (``RecordingGatewayUsage`` in memory, or a
+deployment's own over its stores). Each test serves the call through a ``GatewayRig`` gateway over in-memory ports.
 """
 
 from __future__ import annotations

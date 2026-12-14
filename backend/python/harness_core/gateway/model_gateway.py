@@ -163,7 +163,7 @@ _QUOTA_HINTS = ("insufficient_quota", "exceeded your current quota", "credit bal
 # a gateway that dies mid-call holds it no longer than this.
 RESERVATION_TTL_S = 900
 _SETTLE_ATTEMPTS = 3
-# How long an edition's usage hook may take to record one call, after the ledger is settled (row 29).
+# How long a deployment's usage hook may take to record one call, after the ledger is settled.
 _USAGE_RECORD_TIMEOUT_S = 10.0
 # Runs whose E3 spend this process already carried into the ledger (bounded).
 _LEGACY_READ_LIMIT = 10_000
@@ -624,7 +624,7 @@ class ModelGateway:
                 candidate = policy.next_route(candidate, trigger)
                 continue
             except HarnessRefusal as refused:
-                # A budget or credit refusal on the alternate route: reported and its span ended as on the first
+                # A budget refusal on the alternate route: reported and its span ended as on the first
                 # placement (``serve``), then raised. Never retried on another route.
                 self._refusal(trace, refused)
                 self._end_refused(trace, refused)
@@ -1052,7 +1052,7 @@ class ModelGateway:
             )
 
     def _record_later[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
-        """Hands what the call used to the edition's usage hook once the ledger is settled, off the response's path:
+        """Hands what the call used to the deployment's usage hook once the ledger is settled, off the response's path:
         a slow, hung or failing hook never delays the charge, the answer or the provider slot. The no-op hook is
         not scheduled at all. ``reconciled`` waits for these as for the usage lookups."""
         if self._usage is NO_GATEWAY_USAGE:
