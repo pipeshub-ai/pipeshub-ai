@@ -709,6 +709,7 @@ echo "== In-tree installer: COMPOSE_PROFILES derivation (real functions) =="
 eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
+eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
@@ -899,6 +900,17 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   else
     pass "Compose starts both exporters, bound to 127.0.0.1 (skipped: no docker compose here)"
   fi
+  # Compose reads a quoted value without its quotes; so does the installer.
+  for q in '"' "'"; do
+    printf "${base}PIPESHUB_PG_METRICS=${q}off${q}\n" >"$work/.env"
+    status=0; (cd "$work" && env -u PIPESHUB_PG_METRICS bash ./install.sh --yes --print-env-only >/dev/null 2>&1) || status=$?
+    check_exact "a saved PIPESHUB_PG_METRICS=${q}off${q} is off (exit 0)" "$status" "0"
+    [[ "$(profiles)" != *",postgres-metrics,"* ]] && pass "and keeps the exporters off (${q})" || fail "and keeps the exporters off (${q})"
+    printf 'IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=%spostgres,graph-neo4j%s\n' "$q" "$q" >"$work/.env"
+    (cd "$work" && bash ./install.sh --reconfigure --yes --print-env-only >/dev/null 2>&1)
+    check "a ${q}-quoted COMPOSE_PROFILES keeps postgres across --reconfigure" "$(profiles)" ",postgres,"
+    check "and postgres-metrics (${q})" "$(profiles)" ",postgres-metrics,"
+  done
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
@@ -1687,6 +1699,10 @@ echo "== Agent harness switch: on by default, an upgrade keeps a named choice (A
   check "an .env that turned it off keeps it off" "$(agent_harness_switch)" "false"
   printf 'AGENT_HARNESS_WORKER_ENABLED=true\n' >"$ENV_FILE"
   check "an .env that turned it on keeps it on" "$(agent_harness_switch)" "true"
+  for q in '"' "'"; do
+    printf 'AGENT_HARNESS_WORKER_ENABLED=%sfalse%s\n' "$q" "$q" >"$ENV_FILE"
+    check_exact "an .env that turned it off as ${q}false${q} keeps it off" "$(agent_harness_switch)" "false"
+  done
   check "PIPESHUB_AGENT_HARNESS=off decides" "$(PIPESHUB_AGENT_HARNESS=off agent_harness_switch)" "false"
   rm -f "$ENV_FILE"
   check "PIPESHUB_AGENT_HARNESS=OFF decides on a fresh install, any case" "$(PIPESHUB_AGENT_HARNESS=OFF agent_harness_switch)" "false"
@@ -1830,6 +1846,15 @@ echo "== --reconfigure reads .env values with quotes as Compose reads them (--pr
     out="$(reconfigure)"; rc=$?
     check_exact "a quoted APP_PORT and project name are accepted (exit 0)" "$rc" "0"
     check_exact "the quoted project name is the project" "$(reads COMPOSE_PROJECT_NAME)" "pxh-quoted"
+    # SECRET_KEY_PREVIOUS=${q}${q} is no rotation under way: a hardened install moves the weak key there and makes a new one.
+    for mode in --reconfigure --upgrade; do
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=your_random_encryption_secret_key" "SECRET_KEY_PREVIOUS=${q}${q}" \
+        "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "PIPESHUB_HARDENED=true" >"$work/.env"
+      out="$(cd "$work" && PATH="$nodocker:$PATH" bash ./install.sh $mode --yes --print-env-only </dev/null 2>&1)"; rc=$?
+      check_exact "SECRET_KEY_PREVIOUS=${q}${q} with a weak key rotates on $mode (exit 0)" "$rc" "0"
+      check_exact "the weak key becomes SECRET_KEY_PREVIOUS ($mode, ${q})" "$(reads SECRET_KEY_PREVIOUS)" "your_random_encryption_secret_key"
+      [[ "$(reads SECRET_KEY)" =~ ^[0-9a-f]{64}$ ]] && pass "and SECRET_KEY is new ($mode, ${q})" || fail "and SECRET_KEY is new ($mode, ${q})"
+    done
   done
 )
 
