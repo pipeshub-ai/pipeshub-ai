@@ -607,9 +607,10 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
-Package installs in a sandbox go to `config.sandboxPipIndexUrl` and
-`config.sandboxNpmRegistry` when set (a mirror in your network), else to PyPI
-and npm. `docker` needs a daemon, and the chart refuses to install without one:
+In `docker` and `broker` modes, package installs in a sandbox go to
+`config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
+in your network), else to PyPI and npm. `e2b` ignores both settings and
+installs from its own default sources. `docker` needs a daemon, and the chart refuses to install without one:
 
 - `sandbox.dind.enabled=true` (the `values-eks.yaml` default) adds two sidecars.
   `dind` is a **privileged** Docker daemon that listens only on a unix socket

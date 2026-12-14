@@ -67,8 +67,14 @@ VARIANTS = {
 }
 POD_KINDS = {"Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob", "Pod"}
 IMAGE_ENV = {"SANDBOX_DOCKER_IMAGE", "DOCKER_PROXY_ALLOWED_IMAGES"}
-# The application's own images: pinned to the chart's appVersion, their digests are the release's (image.digest).
-OWN = re.compile(rf"^{re.escape(MIRROR)}/pipeshubai/pipeshub-(ai|sandbox):")
+# The application's own images, read from the chart: image.repository and the sandbox image the helper defaults to.
+APP_REPO = yaml.safe_load((CHART / "values.yaml").read_text(encoding="utf-8"))["image"]["repository"]
+_SANDBOX_DEFAULT = re.search(r'sandboxDockerImage \| default \(printf "([^":%]+):%s"',
+                             (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
+assert _SANDBOX_DEFAULT, "the chart's default sandbox image moved; update this test"
+SANDBOX_REPO = _SANDBOX_DEFAULT.group(1)
+# Pinned to the chart's appVersion, their digests are the release's (image.digest).
+OWN = re.compile(rf"^{re.escape(MIRROR)}/({re.escape(APP_REPO)}|{re.escape(SANDBOX_REPO)}):")
 DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -130,7 +136,7 @@ class EveryImageFromTheMirror(unittest.TestCase):
         refs = {r for found in self.rendered.values() for r in found.values()}
         for part in ("cp-kafka", "cp-zookeeper", "coreos/etcd", "arangodb", "bitnami/mongodb@", "bitnami/mongodb-exporter",
                      "bitnami/redis@", "bitnami/redis-exporter", "bitnami/os-shell", "mongo:", "redis:", "neo4j:",
-                     "qdrant/qdrant", "docker:", "postgres-exporter", "prom/prometheus", "pipeshubai/pipeshub-sandbox"):
+                     "qdrant/qdrant", "docker:", "postgres-exporter", "prom/prometheus", f"{SANDBOX_REPO}:"):
             with self.subTest(image=part):
                 self.assertTrue(any(part in r for r in refs), f"no variant renders {part}")
 

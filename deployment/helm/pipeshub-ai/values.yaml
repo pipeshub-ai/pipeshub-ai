@@ -636,12 +636,14 @@ config:
   # gateway and Docker's configured upstreams are already allowed).
   sandboxEgressDnsServers: ""
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
-  # Where allowlisted package installs go (SANDBOX_PIP_INDEX_URL,
-  # SANDBOX_NPM_REGISTRY), e.g. a mirror inside the cluster's network. Empty
-  # leaves the app's defaults, https://pypi.org/simple and
-  # https://registry.npmjs.org. A URL with a login in it is a secret: pass it
-  # through extraEnvFrom instead. Without a reachable index installs fail and
-  # code runs with what the sandbox image already has.
+  # Where allowlisted package installs go in docker and broker modes
+  # (SANDBOX_PIP_INDEX_URL, SANDBOX_NPM_REGISTRY), e.g. a mirror inside the
+  # cluster's network; e2b ignores both. Empty leaves the app's defaults,
+  # https://pypi.org/simple and https://registry.npmjs.org. A URL with a login
+  # in it is a secret: pass it through extraEnvFrom instead. Without a
+  # reachable index, a run that asks for a package not in the sandbox image
+  # fails with an install error and its code does not run; runs that need no
+  # new package still work with what the image already has.
   sandboxPipIndexUrl: ""
   sandboxNpmRegistry: ""
   # Writable-layer cap for EACH docker-mode sandbox container (default 10g;
