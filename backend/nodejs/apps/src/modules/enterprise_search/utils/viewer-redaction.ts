@@ -686,9 +686,7 @@ const askReadable = async (
     return giveUp();
   } finally {
     const change =
-      ticket === undefined
-        ? undefined
-        : breaker.record(ticket, outcome);
+      ticket === undefined ? undefined : breaker.record(ticket, outcome);
     if (change === 'opened') {
       logger.warn(
         'Viewer access check keeps failing; reads hide sourced answers without asking for 15 s',
