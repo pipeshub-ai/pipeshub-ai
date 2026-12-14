@@ -15,7 +15,8 @@
 
 ## Status
 
-**Proposed** (2026-12-13; rewritten as one record on 2026-12-14 after two reviews against seven further
+**Proposed** (2026-12-13; rewritten as one record on 2026-12-14, and extended the same day with citations as the
+source of truth, chat records, confidence and bi-temporal validity, after reviews against seven further
 requirements: scope, tiers, context safety, write tools, lazy tool loading, a context budget, and reach through
 the knowledge graph, semantic search and exact text search). Nothing here is built. Every expected score in this
 ADR is an estimate, not a result.
@@ -152,17 +153,19 @@ them made by removing something.
 - **Kept memory.** The governed memory rows of ADR-MEM-01 to ADR-MEM-05.
 - **Authority.** The document store (MongoDB or PostgreSQL). **Projection:** an index or graph entry derived
   from it.
+- **Citation.** The reference to a system-of-record block that an answer or a memory rests on: record, revision,
+  block, span, quote, hashes and when it was read. One shape for both.
 - **Card.** One memory item as shown to the model: id, kind, both dates, who said it, the text and its quote.
 
 ## Decision
 
-Twenty decisions. Like ADR-MEM-05, this ADR records decisions and the invariants each must keep; store queries,
+Twenty-four decisions. Like ADR-MEM-05, this ADR records decisions and the invariants each must keep; store queries,
 field names, page sizes and prompt wording are settled in the build PRs, whose tests pin every invariant they
 touch. A build PR that cannot keep an invariant comes back here as an amendment. Bounds and percentages are
 starting points, fixed from measurement.
 
-The design in five sentences: **the record is the memory. Memory reads only what the person typed; it never reads
-its own output. Everything above the raw text is computed by code from dated claims. An item is served only where
+The design in six sentences: **the record is the memory. Memory reads only what the person typed; it never reads
+its own output. Every memory cites the block it rests on and can be checked against it. Everything above the raw text is computed by code from dated claims. An item is served only where
 its audience allows. An answer names its evidence or says which of three things happened: found, nothing there,
 or could not check.**
 
@@ -248,8 +251,8 @@ Invariants:
 - An answer is served outside its conversation only by a deliberate tool call, and only while every holder in
   its reference set exists, is current and may be served to the reader. Another conversation's answer brings its
   own set with it, so the check never recurses.
-- An erased holder becomes a marker that never passes; a suspended one (share, memory off) passes again when the
-  suspension ends.
+- An erased holder becomes a marker that never passes. Memory-off suspends a holder until it is turned on again.
+  Sharing does not suspend: it widens the holder's audience, which only changes where an item may go.
 - A proposal from the after-turn step whose quote is verified in the person's own message takes that part's
   label and integrity (amends ADR-MEM-01 and ADR-MEM-02).
 - A `remember` proposal from a conversation that was given memory carries the reference set, unless it is a
@@ -268,7 +271,7 @@ attribute registry, and the time and zone. Nothing else.
 Invariants:
 
 - Answers, tool results, other claims and memory text are never inputs.
-- A claim's quote is a verified substring of a typed range. Every name, number and date in a claim occurs in a
+- A claim cites the parts it rests on (E21), and each cited quote is a verified substring of a typed range. Every name, number and date in a claim occurs in a
   supporting part; each such part is a support, and the claim is deleted when any support loses its last holder.
 - Pasted, attached and unknown-origin ranges never become claims about the person.
 - A claim carries its kind, an assertion type (current, past, planned, hypothetical, negated), an optional
@@ -307,17 +310,23 @@ audience it was said in.
 Invariants, each checked at the moment of serving:
 
 - **The audience rule:** an item is served into a run only if the audience of the run's conversation is a
-  subset of the audience of the conversation the item was said in. Container only orders relevance.
-- Conversation scope needs the same conversation; agent scope the same agent and policy; shared scopes a
+  subset of the audience of the conversation that holds the item. The author is always in the audience of their
+  own statement. The rule holds by hook and by tool alike. Container only orders relevance.
+- The test compares current audience descriptors (owner, shared users, shared teams, open project), never
+  expanded member lists, and denies wherever containment is not provable.
+- Conversation scope needs the same conversation and the author as the actor; agent scope the same agent and policy; shared scopes a
   current membership. A scope filter on a tool can only narrow.
-- The author can always read and export their own statements, with origin shown.
+- Export and the Memories page show a person their own statements and feed no model; there the author is enough.
 - Person memory reaches a run of an agent the person did not author only if the person turned that on for the
-  agent. The built-in assistant is always allowed.
-- One batched read of the conversation store confirms that a holder's part version is current, in a
+  agent. The built-in assistant is always allowed. Consent is asked again when someone other than the consented
+  author edits the agent's instructions.
+- A batched read of the conversation store (messages before sessions where they are separate reads, so a change
+  between them is seen in its newer state) confirms that a holder's part version is current, in a
   conversation that exists and has memory on, and returns its scope and audience. So a delete, a move, a
   visibility change, a share or memory-off takes effect at once.
-- No decision of the person hides the item (E19); its label passes for the reader; every referenced holder
-  passes; its integrity and origin allow the path (E11).
+- No decision of the person hides the item (E19); its status and its citations' verification allow the path
+  (E23); its label passes for the reader; every referenced holder passes; its integrity and origin allow the
+  path (E11).
 - A policy, switch or directory that cannot be read makes memory unavailable for that run: nothing is injected,
   tools answer "incomplete", writes stay pending. It is never read as "off" or as "always review".
 - **Any memory serve makes the run private for the flow rule**, so a later outward send is held, whichever came
@@ -357,6 +366,7 @@ Invariants:
   about a context. Person attributes resolve by time across every scope the audience rule allows; context
   attributes resolve in the nearest scope that has a candidate. Unregistered and multi-valued attributes return
   a dated list.
+- A read takes two times, when the fact holds and what was known when, both defaulting to now (E24).
 - Candidates rank by time said; an event time is only the start of validity. A negation ends the value it
   negates. Different values said on the same day are a conflict, returned together.
 - Imported claims never outrank first-party ones. Kept memories are shown beside the result, not ranked.
@@ -501,8 +511,10 @@ tool result and all memory text in a run, with a fixed order of what yields.
 
 Invariants:
 
-- The standing layer and the cards are a resolved note: journaled as references and a content hash, rendered
-  through the gate where notes go, so the request caches while nothing changes. Nothing of memory sits in the
+- The kernel gains a note variant whose journal event carries references and a content hash and whose text is
+  resolved through the gate at compile time. Memory uses two: a standing note, deduplicated across the session
+  and journaled again only when its hash changes, and a per-run cards note left in history, with a marker in
+  place of an item that no longer passes. The request caches while nothing changes. Nothing of memory sits in the
   per-request tail. This amends ADR-MEM-05 D5; memory is still quoted data, never the system prompt.
 - The person's kept instructions are never dropped; at a small window they win over the percentage bound.
 - A memory tool is told its budget and returns a cursor; no generic truncation cuts a memory result. Past the
@@ -535,6 +547,93 @@ Invariants:
 - Imported parts and claims are reached by a tool only, never injected, never kept proposals, never given to an
   engine, and never outrank first-party claims.
 - The route is limited to the importing person's own data and is audited.
+
+### E21. Every memory cites its source of truth, with the citation answers use
+
+Decision: a memory record holds one or more citations of the system-of-record blocks it rests on. The citation
+is the existing answer citation, extended once for both: the source's own revision token, a stable block id, a
+span, a quote with optional prefix and suffix, a block hash and a quote hash, when the content was read and when
+it was last synced, and a new source kind for chats.
+
+Invariants:
+
+- New fields are optional; stored answer citations stay valid.
+- The quote is the unit of truth and the block the unit of lookup. A model may propose a quote; code accepts it
+  only as a substring of the block.
+- A claim cites chat records only. Record citations attach to kept memories proposed through `remember`, which
+  captures the run's citations, and to attachments. Nothing is extracted from documents in bulk.
+- Verification state is a mutable, system-set row of its own, beside the append-only claim.
+- Text held in a citation is redacted when its source is erased, including a citation of a chat part held in
+  another conversation.
+
+Rejected: a separate provenance format for memory (two verifiers, two redaction paths, two "show the source"
+views); using the internal record version to decide that a source changed (it does not move for every source).
+
+### E22. Chats are records of their own type
+
+Decision: a conversation is a record of type `CHAT`, with metadata (kind of chat, agent, project, owner,
+audience descriptor, dates, whether memory is on) and one block per message part version, so a memory cites a
+chat exactly as it would cite a document.
+
+Invariants:
+
+- The chat record is authoritative in the document store. Its graph node is a hint with id, type and dates
+  only: no content and no permission edges.
+- Who may read a chat is its audience descriptor, read live by the serve gate (E7), never inherited from graph
+  edges.
+- Chat records are fields-only for the records pipeline: not parsed, not embedded there. Chat text is indexed
+  once, in memory's collection.
+- Knowledge search and record listings exclude chats unless asked.
+- Only harness conversations with memory on get a chat record. It is erased with its conversation.
+
+Rejected: a full graph record with permission edges (a second authority for audience, and chat text within reach
+of document search).
+
+### E23. Verify or discard
+
+Decision: every citation can be checked against its source, cheapest step first and with no model call: the
+record exists and is readable; its revision token is unchanged; else the block's hash is unchanged; else the
+quote is found elsewhere in the record; else it has changed.
+
+Invariants:
+
+- A read that fails is "unreachable" and changes nothing else. It is never read as "gone".
+- A new revision, a re-index or a change of whitespace is not a change. Changed means the quote is no longer in
+  the record.
+- Checks run on record events, at serve through a batched metadata read, on conversation changes, and in a
+  budgeted sweep for sources that emit no reliable revision.
+- A memory derived from a document whose quote has gone is stale: never injected by a hook, served by a tool
+  only with a mark, queued for the person. One whose record is gone is discarded, with a tombstone naming the
+  cause. A kept memory in the person's own words survives as unverified, because the person's decision is the
+  truth.
+- A memory that rests on the person's own statement follows its message: an edit retires the part and its
+  claims; a delete removes them (E1, E8).
+- Invalidation follows derivation.
+
+### E24. Confidence and two time axes on every memory
+
+Decision: every memory carries a confidence computed by code and bi-temporal validity: when the fact holds in
+the world, and when the system learned it and learned otherwise.
+
+Invariants:
+
+- Confidence is computed from evidence: the origin and integrity of the cited text, the checks passed at write,
+  restatements, unresolved contradictions, verification state, and the person's decisions. Its feature values
+  and model version are stored with it.
+- How often or how recently a memory was served, and its age alone, are never inputs. Usage is recorded in a
+  separate store that feeds nothing.
+- Until it is calibrated against labelled memories, confidence is a rule-based prior, shown as a band and not
+  used for ranking. Confidence is never a permission and never replaces the three outcomes.
+- Valid time is closed-open; a missing start means unknown, not always. Recorded time is never edited.
+- Supersession is a link with its own recorded time and reason, applied per reader: a statement a reader cannot
+  see never hides a value from them, and reveals nothing.
+- An outdated value keeps its status with a closed validity; a wrong one is marked superseded.
+- A read may ask what is true at one time as known at another.
+- One status applies to all memory records: proposed, kept, hidden, superseded, stale, unverified, suspended,
+  erased.
+
+Rejected: recency and use counts as confidence (memory reading itself; early errors entrench); a single
+"superseded at" column (it leaks that a private statement exists, or applies it where it cannot be seen).
 
 ## What happens to ADR-MEM-05
 
@@ -572,6 +671,9 @@ Each test has a negative control that must fail; the reviewer of each build PR c
 | Tools (E12, E19) | One line when memory is not needed, per mode; a discovered call equals a direct call; the write tools still work in an older conversation; a correction leaves a count unchanged and survives an extractor change | A renamed tool; a correction as a second claim |
 | Graph (E3) | No record, entity-neighbour, degree or untyped traversal method returns a memory item on three stores; a cross-partition read returns nothing | An edge on an org node |
 | Audit (E13) | Identical journals across differences the reader cannot see; a resume shows a marker, not erased text | Journaling tool output in full |
+| Citations (E21, E22) | An answer's and a memory's citation validate against one schema; a chat citation resolves to a chat record and block; chats are absent from knowledge search, listings and the records index; an erased chat part leaves no text in any citation | Two citation models; a chat indexed as a document |
+| Verification (E23) | Unchanged revision passes with no content read; a moved quote is found; a removed quote is "changed"; a failed read changes nothing; a derived memory whose record is gone is discarded and one in the person's words survives as unverified | A new revision read as a change; an outage read as gone |
+| Confidence and time (E24) | Recomputing from the stored basis gives the stored number; serving a memory changes nothing; the three as-of questions on hand-written histories; a private supersession is not applied where it cannot be seen | A serve-count feature; one superseded-at column |
 | Gates (E15) | The gate file is refused without sample, clusters, test, bound and measured power | An unpowered gate |
 
 ## Rollout
@@ -581,8 +683,8 @@ Each phase starts only when the one before it has its measurements.
 | Phase | Work | Exit |
 | --- | --- | --- |
 | V0 Measure | Eval harness with audit, attribution, diff and integrity checks; baselines; the gate file from measured variances; pilots | Gates registered |
-| V1 Parts | Module boundary; write seam and part registry; provenance, scopes and the gate; managed index; tools on demand; hooks and the context contract; audit; import; the pollution gate's first half | The base layer holds |
-| V2 Claims | Claim schema and identity; the observation job; registry, dates and currency; the typed query; decisions; the active set and promotion; memory's graph collections and links | Claims pay |
+| V1 Parts | Module boundary; write seam and part registry; the citation extension and its verifier; the chat record type; provenance, scopes and the gate, with the final record schema; managed index; tools on demand; hooks and the context contract; audit; import; the pollution gate's first half | The base layer holds |
+| V2 Claims | Claims with chat citations, confidence and validity; the calibration set; claim identity; the observation job; registry, dates and currency; the typed query; decisions; the active set and promotion; memory's graph collections and links | Claims pay |
 | V3 Roll-ups | Not scheduled: model-written summaries wait for E2's rule and their own ADR | — |
 | V4 Engines | The command line for engines; a neighbour-expansion test | — |
 | V5 Suite and release | The enterprise suite's live slices; the pollution gate's second half; leader re-runs; the release report | Suite gate |
@@ -601,6 +703,10 @@ Each phase starts only when the one before it has its measurements.
   Memory off for a conversation excludes it.
 - A person's own past conversations become searchable by their own runs, within the audience rule.
 - A new background model call per batch of the person's messages, with its own budget and switch.
+- Answer citations gain revision, block, span, quote, hash and read-time fields, and answers can show that a
+  source changed since they were written.
+- Harness conversations with memory on become records of type `CHAT`; they do not appear in knowledge search.
+- Memories whose source changed are marked or withdrawn; memories whose source is gone are discarded.
 - New stored state on both document stores (part rows, claims, decisions, reference sets, extraction journals,
   tombstones), one managed vector collection on four stores, and graph collections on three; each is listed
   against conversation, user and org erasure.
@@ -629,6 +735,8 @@ Each phase starts only when the one before it has its measurements.
 - **Promotion by access count.** E2.
 - **A margin claim on a saturated benchmark.** E15.
 - **Renaming the write tools.** E12.
+- **Extracting memories from documents in bulk.** E21: memory would read what tools returned.
+- **Confidence from recency or use.** E24.
 
 ## One-way doors
 
@@ -636,6 +744,7 @@ Each phase starts only when the one before it has its measurements.
 - The part-version and content-key scheme: citations and journals reference these ids.
 - The partition key of the vector and graph collections.
 - The claim schema and the attribute registry's keys.
+- The extended citation shape, shared by answers and memory, and the `CHAT` record type.
 - New graph collections on three stores.
 - Published numbers and their method.
 - The import route: limited to the person's own data and audited, or it forges history.
@@ -656,7 +765,12 @@ Each phase starts only when the one before it has its measurements.
   collections is added beside it.
 - How the kernel rebuilds model context on resume; whether traces and backups can carry references.
 - Where the person's time zone comes from today.
-- Whether consent to an agent should follow its author or its version.
+- Whether every connector supplies a trustworthy revision token, and whether block ids are stable across
+  re-indexing.
+- The latency of reading record revisions at serve; whether a record type and a first-party origin can be added
+  without other changes to the records pipeline; whether the kernel's note event can gain a variant without a
+  fold-version change.
+- No calibration data exists; the confidence design is not a result.
 - The benchmark's judge and rubrics for contradiction questions. No target rests on a guess about them.
 
 ## Sources
