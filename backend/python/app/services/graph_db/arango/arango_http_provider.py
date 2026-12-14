@@ -4686,7 +4686,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     @override
     async def compare_and_set_record_fields(
-        self, record_ids: list[str], content_rev: str, fields: dict[str, Any]
+        self,
+        record_ids: list[str],
+        content_rev: str,
+        fields: dict[str, Any],
+        *,
+        if_searchable: dict[str, Any] | None = None,
     ) -> list[str]:
         keys = [rid for rid in dict.fromkeys(record_ids) if rid]
         if not keys:
@@ -4705,6 +4710,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if patch != "{}":
             binds.update(status=status, now=get_epoch_timestamp_in_ms())
             written = f"MERGE(@fields, {patch})"
+        if if_searchable:
+            binds.update(if_searchable=if_searchable, searchable=ProgressStatus.COMPLETED.value)
+            written = f"MERGE({written}, doc.indexingStatus == @searchable ? @if_searchable : {{}})"
         rows = await self.http_client.execute_aql(
             f"""
             FOR doc IN @@collection

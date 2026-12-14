@@ -204,7 +204,7 @@ export class PgNotificationRepository
     });
   }
 
-  invalidPaths(row: NewNotification): string[] {
+  invalidPaths(row: NewNotification): Promise<string[]> {
     const bad: string[] = [];
     if (!oidOf(row.orgId)) bad.push('orgId');
     if (typeof row.type !== 'string' || row.type === '') bad.push('type');
@@ -222,7 +222,7 @@ export class PgNotificationRepository
     } catch {
       bad.push('visibleAt');
     }
-    return bad;
+    return Promise.resolve(bad);
   }
 
   async deleteByIds(orgId: string, ids: readonly string[]): Promise<number> {

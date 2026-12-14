@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from app.utils.pattern_match import (
     PatternMatchCoverage,
     await_pattern_match,
@@ -262,3 +263,95 @@ class TestUnreachedSourceIsNotAnAccessProblem:
         coverage = PatternMatchCoverage(sources={"c1"})
         coverage.capped.add("c1")
         assert "access problem" not in render_pattern_match_coverage_note(coverage)
+
+
+class TestCoverageCountsOnlyTheCallersSources:
+    """An unscoped search greps every collection of the org; hits the caller cannot read are dropped later. The note
+    counts only the sources the caller may search: one they cannot reach (another person's private collection) is
+    neither counted nor reported unsearched, so the caller is not told of sources that are not theirs."""
+
+    @staticmethod
+    async def _run(
+        find_records: AsyncMock, connector_ids: list[str], containers: object, group_rows: list[dict] | None = None,
+    ) -> PatternMatchCoverage:
+        graph = AsyncMock()
+        graph.get_accessible_containers = AsyncMock(return_value=containers)
+        graph.get_nodes_by_field_in = AsyncMock(return_value=group_rows or [])
+        coverage = PatternMatchCoverage()
+        with patch("app.utils.pattern_match.StoragePatternMatch", return_value=_storage(find_records)):
+            await run_pattern_match(
+                config_service=AsyncMock(), org_id="org-1", user_id="user-1",
+                graph_provider=graph, command='grep -rci "p99" .',
+                connector_ids=connector_ids, logger_instance=MagicMock(), coverage=coverage,
+            )
+        return coverage
+
+    @staticmethod
+    def _by_connector(replies: dict[str, tuple[bool, str]]) -> AsyncMock:
+        async def _find(**kwargs: object) -> tuple[bool, str]:
+            return replies[str(kwargs["connector_id"])]
+        return AsyncMock(side_effect=_find)
+
+    @pytest.mark.asyncio
+    async def test_a_source_the_caller_cannot_reach_is_not_counted(self) -> None:
+        find = self._by_connector({
+            "mine": _found([{"virtual_record_id": "vr-1"}]),
+            "slow": (False, "Error: command timed out after 30s"),
+            "theirs": (False, "Command failed (exit 2). Its output is withheld."),
+        })
+        coverage = await self._run(
+            find, ["mine", "slow", "theirs"], AccessibleContainers(app_ids=frozenset({"mine", "slow"})),
+        )
+
+        assert coverage.sources == {"mine", "slow"}
+        assert coverage.failed == set()
+        note = render_pattern_match_coverage_note(coverage)
+        assert "searched 1 of 2 sources in full" in note
+        assert "could not be searched" not in note
+
+    @pytest.mark.asyncio
+    async def test_a_failure_only_where_the_caller_cannot_search_leaves_the_search_complete(self) -> None:
+        find = self._by_connector({
+            "mine": _found([]),
+            "theirs": (False, "Command failed (exit 2). Its output is withheld."),
+        })
+        coverage = await self._run(find, ["mine", "theirs"], AccessibleContainers(app_ids=frozenset({"mine"})))
+
+        assert coverage.complete
+        assert render_pattern_match_coverage_note(coverage) == ""
+
+    @pytest.mark.asyncio
+    async def test_a_source_reached_through_one_of_its_groups_is_counted(self) -> None:
+        find = self._by_connector({
+            "team": (False, "Command failed (exit 2). Its output is withheld."),
+            "theirs": (False, "Command failed (exit 2). Its output is withheld."),
+        })
+        coverage = await self._run(
+            find, ["team", "theirs"], AccessibleContainers(record_group_ids_verify=frozenset({"rg-1"})),
+            group_rows=[{"id": "rg-1", "connectorId": "team", "orgId": "org-1"}],
+        )
+
+        assert coverage.sources == {"team"}
+        assert coverage.failed == {"team"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("containers", [
+        "fallback",
+        "direct",
+        None,
+    ])
+    async def test_every_source_counts_when_the_callers_reach_cannot_be_told(self, containers: object) -> None:
+        given = {
+            "fallback": AccessibleContainers(fallback_reason="too_many_terms:9000"),
+            # A record shared with the caller directly may sit in any connector.
+            "direct": AccessibleContainers(app_ids=frozenset({"mine"}), direct_records={"vr-9": "r-9"}),
+            None: None,
+        }[containers]
+        find = self._by_connector({
+            "mine": _found([]),
+            "theirs": (False, "Command failed (exit 2). Its output is withheld."),
+        })
+        coverage = await self._run(find, ["mine", "theirs"], given)
+
+        assert coverage.sources == {"mine", "theirs"}
+        assert coverage.failed == {"theirs"}
