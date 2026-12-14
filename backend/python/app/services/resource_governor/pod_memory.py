@@ -188,6 +188,12 @@ async def request_fallback_memory(extra_bytes: int) -> None:
         raise PodMemoryFull(refusal.needed_bytes, refusal.occupied_bytes, refusal.limit_bytes)
 
 
+def _retrieve(task: asyncio.Future[None]) -> None:
+    """A reclaim that ended after its caller stopped waiting: its error is not left unretrieved."""
+    if not task.cancelled():
+        task.exception()
+
+
 class Ticket:
     """A parse's promised footprint. ``release`` is synchronous, never reads memory, and is idempotent."""
 
@@ -278,6 +284,7 @@ class PodMemoryGuard:
         self._clock = clock
         self._logger = logger or _log
         self._admit_lock = asyncio.Lock()
+        self._reclaim_task: asyncio.Future[None] | None = None  # the one reclaim in progress, never cancelled
         self._lock = threading.Lock()
         self._tickets = 0
         self._unguarded = 0
@@ -321,9 +328,18 @@ class PodMemoryGuard:
 
     async def _reclaim(self) -> bool:
         """Give back what the pod only keeps warm. False when it did not finish in ``RECLAIM_TIMEOUT_SECONDS``: nothing
-        was confirmed given back, so the caller does not read again as if it had been."""
+        was confirmed given back, so the caller does not read again as if it had been.
+
+        One reclaim runs at a time and a slow one is not cancelled: it ends only when the workers it stopped have exited
+        (the reclaimer drops a worker's handle before it waits for the process). A call that finds it still running waits
+        for that same reclaim: a new one would find no handle, return at once, and confirm nothing."""
+        task = self._reclaim_task
+        if task is None or task.done():
+            task = asyncio.ensure_future(self._reclaimer.reclaim())
+            task.add_done_callback(_retrieve)
+            self._reclaim_task = task
         try:
-            await asyncio.wait_for(self._reclaimer.reclaim(), timeout=RECLAIM_TIMEOUT_SECONDS)
+            await asyncio.wait_for(asyncio.shield(task), timeout=RECLAIM_TIMEOUT_SECONDS)
         except TimeoutError:
             self._log_warn("parse.memory_reclaim_slow", seconds=RECLAIM_TIMEOUT_SECONDS)
             return False

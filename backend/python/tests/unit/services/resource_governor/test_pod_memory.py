@@ -1158,6 +1158,53 @@ async def test_a_pod_alone_whose_reclaim_did_not_finish_does_not_admit_unpriced(
     assert pod.stats()["in_flight_bytes"] == 0
 
 
+class _JoinStillRunning(FakeReclaimer):
+    """PoolReclaimer's shape: the first call drops the idle worker's handle and waits for the process to exit; a call made
+    during that wait finds no handle and returns at once, having confirmed nothing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.exited = asyncio.Event()
+
+    async def reclaim(self) -> None:
+        self.calls += 1
+        if self.calls == 1:
+            await self.exited.wait()
+
+
+@pytest.mark.asyncio
+async def test_a_reclaim_still_waiting_for_a_worker_to_exit_keeps_a_fallback_alone_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.resource_governor.pod_memory import FallbackDeclined
+
+    monkeypatch.setattr(pod_memory, "RECLAIM_TIMEOUT_SECONDS", 0.05)
+    view = FakeView(2560 * MIB, 1156 * MIB)
+    reclaimer = _JoinStillRunning()
+    pod = PodMemoryGuard(view, TableFootprint(), reclaimer, FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    ticket = await pod.admit("pdf", 42_000, 30)
+    assert isinstance(ticket, Ticket)
+    view.used = 1700 * MIB  # the worker the first reclaim is still waiting for
+    for _ in range(2):  # the second call must not take an instant "nothing to reclaim" for a finished one
+        refused = await asyncio.wait_for(pod.extend(ticket, 940 * MIB), timeout=5)
+        assert isinstance(refused, Full) and not isinstance(refused, FallbackDeclined)
+    assert pod.refused["fallback_declined"] == 0
+    reclaimer.exited.set()  # the worker has exited; what is still resident is not the reclaim's to give back
+    await asyncio.sleep(0)
+    assert isinstance(await asyncio.wait_for(pod.extend(ticket, 940 * MIB), timeout=5), FallbackDeclined)
+
+
+@pytest.mark.asyncio
+async def test_a_reclaim_still_waiting_for_a_worker_to_exit_does_not_admit_unpriced_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pod_memory, "RECLAIM_TIMEOUT_SECONDS", 0.05)
+    reclaimer = _JoinStillRunning()
+    pod = PodMemoryGuard(FakeView(2560 * MIB, 2300 * MIB), TableFootprint(), reclaimer, FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    for _ in range(2):
+        assert isinstance(await asyncio.wait_for(pod.admit("xlsx", 32 * MIB, None), timeout=5), Full)
+    assert pod.admitted_alone["unpriced"] == 0
+    reclaimer.exited.set()
+    await asyncio.sleep(0)
+    assert isinstance(await pod.admit("xlsx", 32 * MIB, None), Ticket)
+
+
 @pytest.mark.asyncio
 async def test_with_no_headroom_configured_the_terminal_answer_uses_the_same_idle_headroom_as_admission() -> None:
     clock = Clock()
