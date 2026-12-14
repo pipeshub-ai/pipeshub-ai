@@ -605,6 +605,10 @@ config:
   # no isolation; single-tenant development clusters only, and refused unless
   # `sandboxAllowLocal` is also true.
   # Either Docker-backed mode needs a daemon or the install is refused.
+  # "off": no code execution. SANDBOX_MODE reaches the app empty, so the code
+  # tools are not offered, and no Docker daemon, docker-proxy or sandbox broker
+  # is rendered, even with sandbox.dind.enabled. For a cluster that should run
+  # no privileged container or cannot pull the sandbox image.
   # Empty follows `hardened`: "broker" when hardened, else "docker", the mode
   # the chart before the sandbox broker defaulted to.
   sandboxMode: ""
@@ -632,6 +636,14 @@ config:
   # gateway and Docker's configured upstreams are already allowed).
   sandboxEgressDnsServers: ""
   sandboxEgressNetwork: "pipeshub_sandbox_egress"
+  # Where allowlisted package installs go (SANDBOX_PIP_INDEX_URL,
+  # SANDBOX_NPM_REGISTRY), e.g. a mirror inside the cluster's network. Empty
+  # leaves the app's defaults, https://pypi.org/simple and
+  # https://registry.npmjs.org. A URL with a login in it is a secret: pass it
+  # through extraEnvFrom instead. Without a reachable index installs fail and
+  # code runs with what the sandbox image already has.
+  sandboxPipIndexUrl: ""
+  sandboxNpmRegistry: ""
   # Writable-layer cap for EACH docker-mode sandbox container (default 10g;
   # 0/off disables), so one run cannot fill the daemon's storage. This is a
   # per-container limit, not an aggregate cap: many containers and image layers
@@ -1661,7 +1673,9 @@ parsing:
 postgresExporter:
   enabled: false
   image:
-    repository: quay.io/prometheuscommunity/postgres-exporter
+    # Used when global.imageRegistry is empty.
+    registry: quay.io
+    repository: prometheuscommunity/postgres-exporter
     tag: v0.20.1
     digest: "sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e"
   dataSource: ""
