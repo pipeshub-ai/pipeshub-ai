@@ -749,6 +749,12 @@ sourceable_env_value() {
   if [[ "$v" =~ ^[A-Za-z0-9_.:/@%+=,-]*$ ]]; then printf '%s' "$v"; else printf "'%s'" "$v"; fi
 }
 
+# What follows KEY= in .env for a value read without its quotes, so that `. .env` and Compose read it back the same.
+# Dies, naming the key and never the value, when sourceable_env_value has no such form for it. args: key value
+env_line_value() {
+  sourceable_env_value "$2" || die "${1} cannot be written to ${ENV_FILE} so that Compose and the installer read it alike: it has a quote, \$, backtick, ' #' or trailing backslash. Change it and run again."
+}
+
 
 # Keys the installer manages but leaves out of a rewritten .env on purpose (written only when set, or dropped):
 # the rewrite does not carry them over from the old .env. A key the new .env names, even as a "# KEY=" hint,
@@ -3934,6 +3940,11 @@ if ! ${SKIP_WIZARD:-false}; then
     APP_BIND_ADDRESS="${PIPESHUB_BIND_ADDRESS:-$(env_unquoted APP_BIND_ADDRESS)}"
   fi
   explain_bind_address "${APP_BIND_ADDRESS:-0.0.0.0}" "$APP_PORT" "$FRONTEND_PUBLIC_URL"
+  # Values read without their quotes go back in a form `. .env` and Compose read the same (the source below restores them).
+  for _k in APP_BIND_ADDRESS AGENT_HARNESS_WORKER_ENABLED APP_MEMORY_LIMIT APP_MEMSWAP_LIMIT PIPESHUB_IMAGE PIPESHUB_COMPOSE_OVERRIDES; do
+    _v="$(env_line_value "$_k" "${!_k:-}")" || exit 1
+    printf -v "$_k" '%s' "$_v"
+  done
 
   # ── 13. WRITE .env ──────────────────────────────────────────────────────────
   header "Writing .env"
@@ -4341,7 +4352,8 @@ if ${SKIP_WIZARD:-false}; then
   _harness_switch="$(agent_harness_switch)"
   if [[ "$(get_existing_val AGENT_HARNESS_WORKER_ENABLED "")" != "$_harness_switch" ]]; then
     AGENT_HARNESS_WORKER_ENABLED="$_harness_switch"
-    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED"
+    _v="$(env_line_value AGENT_HARNESS_WORKER_ENABLED "$AGENT_HARNESS_WORKER_ENABLED")" || exit 1
+    persist_env_var AGENT_HARNESS_WORKER_ENABLED "$_v"
     info "Agent harness: AGENT_HARNESS_WORKER_ENABLED=${AGENT_HARNESS_WORKER_ENABLED} written to ${ENV_FILE}."
   fi
   heal_regenerable_credentials
@@ -4553,6 +4565,8 @@ if [[ ",${COMPOSE_PROFILES:-}," == *",postgres-metrics,"* ]] && ! $FLAG_PRINT_EN
     if (( _ep_port != ${_ep#*:} )); then
       warn "Port ${_ep#*:} is in use; the metrics exporter uses port ${_ep_port} instead (${_ep_name} in .env)."
       persist_env_var "$_ep_name" "$_ep_port"
+      # .env was sourced above: a saved "" is exported empty and would win over the new line in this run's Compose.
+      export "${_ep_name}=${_ep_port}"
     fi
   done
 fi
@@ -4784,6 +4798,8 @@ apply_mongo_rseq_tunable() {
   warn "That is the known glibc rseq/TCMalloc crash on newer host kernels."
   info "Setting MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 in .env and retrying..."
   persist_env_var MONGO_GLIBC_TUNABLES "glibc.pthread.rseq=1"
+  # The retry reads the environment first, where a sourced MONGO_GLIBC_TUNABLES="" would still be empty.
+  export MONGO_GLIBC_TUNABLES="glibc.pthread.rseq=1"
   return 0
 }
 

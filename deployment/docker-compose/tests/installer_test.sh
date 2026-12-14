@@ -940,16 +940,33 @@ check "the exporter port check exists" "$port_block" "PG_EXPORTER_PORT:9187 PGBO
   check_exact "a taken exporter port moves to the next one free or ours, past pg-backup's 9188" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   check_exact "a free exporter port writes nothing" "$(grep -c '^PGBOUNCER_EXPORTER_PORT=' "$ENV_FILE")" "0"
   port_in_use() { [[ "$1" == 9187 || "$1" == 9188 ]]; }; port_owned_by_project() { false; }
-  printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
+  # The block runs once per install; it exports the port it saves, so each run here starts without one.
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT="9189"\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "the search skips the pg-backup port saved in .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9190"
   port_in_use() { [[ "$1" == 9187 ]]; }
-  printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
+  unset PG_EXPORTER_PORT; printf 'PG_BACKUP_EXPORTER_PORT=9189\n' >"$ENV_FILE"; PG_BACKUP_EXPORTER_PORT=9188; eval "$port_block"; unset PG_BACKUP_EXPORTER_PORT
   check_exact "the pg-backup port set in the environment wins over .env" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
   port_in_use() { true; }; port_owned_by_project() { false; }
-  printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
+  unset PG_EXPORTER_PORT; printf 'PG_EXPORTER_PORT=9300\n' >"$ENV_FILE"; eval "$port_block"
   check_exact "a saved exporter port is kept" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9300"
+  # A saved "" is no port. The sourced .env exported it empty, so the port chosen must reach this run's Compose too.
+  port_in_use() { [[ "$1" == 9187 ]]; }; port_owned_by_project() { false; }
+  printf 'PG_EXPORTER_PORT=""\n' >"$ENV_FILE"; export PG_EXPORTER_PORT=""; eval "$port_block"
+  check_exact "a saved \"\" exporter port gets a free one" "$(grep '^PG_EXPORTER_PORT=' "$ENV_FILE")" "PG_EXPORTER_PORT=9189"
+  check_exact "and Compose, started by this run, reads it" "$(bash -c 'printf %s "$PG_EXPORTER_PORT"')" "9189"
+  unset PG_EXPORTER_PORT
   : >"$ENV_FILE"; COMPOSE_PROFILES=postgres; eval "$port_block"
   check_exact "no exporter ports without the metrics profile" "$(cat "$ENV_FILE")" ""
+)
+# The rseq repair reaches the retry in this run, not only .env: a sourced MONGO_GLIBC_TUNABLES="" was exported empty.
+(
+  for fn in env_assignments get_existing_val _unquote env_unquoted apply_mongo_rseq_tunable; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  ENV_FILE="$TMP_ROOT/env_rseq"; printf 'MONGO_GLIBC_TUNABLES=""\n' >"$ENV_FILE"; export MONGO_GLIBC_TUNABLES=""
+  MONGO_RSEQ_HEAL_TRIED=false; mongo_rseq_crashed() { true; }; warn() { :; }; info() { :; }
+  apply_mongo_rseq_tunable && pass "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable" \
+    || fail "a crash loop with MONGO_GLIBC_TUNABLES=\"\" applies the rseq tunable"
+  check_exact "it is written to .env" "$(grep '^MONGO_GLIBC_TUNABLES=' "$ENV_FILE")" "MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1"
+  check_exact "and the retry's Compose reads it" "$(bash -c 'printf %s "$MONGO_GLIBC_TUNABLES"')" "glibc.pthread.rseq=1"
 )
 
 # docker-compose.postgres-only.yml as the override: the installer writes every PostgreSQL password, the project renders with no other
@@ -1870,6 +1887,16 @@ echo "== --reconfigure reads .env values with quotes as Compose reads them (--pr
     out="$(reconfigure)"; rc=$?
     check_exact "a quoted APP_PORT and project name are accepted (exit 0)" "$rc" "0"
     check_exact "the quoted project name is the project" "$(reads COMPOSE_PROJECT_NAME)" "pxh-quoted"
+    # A value read without its quotes goes back in a form `. .env` and Compose read the same: here a space in it.
+    printf 'services: {}\n' >"$work/my extra.yml"
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" \
+      "NEO4J_PASSWORD=n" "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "APP_MEMORY_LIMIT=${q}12 G${q}" \
+      "PIPESHUB_COMPOSE_OVERRIDES=${q}my extra.yml${q}" >"$work/.env"
+    out="$(reconfigure)"; rc=$?
+    check_exact "--reconfigure with ${q}-quoted values that hold a space exits 0" "$rc" "0"
+    (set -e; . "$work/.env") >/dev/null 2>&1 && pass "the rewritten .env sources cleanly (${q})" || fail "the rewritten .env sources cleanly (${q})"
+    check_exact "APP_MEMORY_LIMIT reads back the same (${q})" "$(reads APP_MEMORY_LIMIT)" "12 G"
+    check_exact "PIPESHUB_COMPOSE_OVERRIDES reads back the same (${q})" "$(reads PIPESHUB_COMPOSE_OVERRIDES)" "my extra.yml"
     # SECRET_KEY_PREVIOUS=${q}${q} is no rotation under way: a hardened install moves the weak key there and makes a new one.
     for mode in --reconfigure --upgrade; do
       printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=your_random_encryption_secret_key" "SECRET_KEY_PREVIOUS=${q}${q}" \
