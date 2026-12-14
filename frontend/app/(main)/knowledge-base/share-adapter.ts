@@ -47,7 +47,8 @@ export function createKBShareAdapter(kbId: string): ShareAdapter {
           role: ((p.role as string) ?? (p.relationship as string) ?? 'READER') as ShareRole,
           isOwner: ((p.role as string) ?? (p.relationship as string)) === 'OWNER',
           isCurrentUser: !isTeam && id === currentUserId,
-          isLocked: !isTeam && !!creatorId && id === creatorId,
+          // A collection migrated from an older version names its creator by graph key rather than user id.
+          isLocked: !isTeam && !!creatorId && (id === creatorId || p.id === creatorId),
         };
       });
     },

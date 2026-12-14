@@ -37,6 +37,19 @@ describe('KB share adapter: the creator row', () => {
     expect(api.get).toHaveBeenCalledWith('/api/v1/knowledgeBase/kb1', { suppressErrorToast: true });
   });
 
+  it('locks the creator of a migrated collection, whose createdBy is the graph key', async () => {
+    answer(Promise.resolve({ data: { id: 'kb1', createdBy: 'k-creator' } }));
+    expect(await locked()).toEqual({
+      'Cora Creator': true,
+      'Vic Viewer': false,
+      'Otto Other': false,
+      'A team whose id matches': false,
+    });
+    const members = await createKBShareAdapter('kb1').getSharedMembers();
+    // Changes still name the creator by user id.
+    expect(members.find((m) => m.name === 'Cora Creator')?.id).toBe('creator');
+  });
+
   it('still lists members, with no row locked, when the collection read fails', async () => {
     answer(Promise.reject(new Error('down')));
     expect(await locked()).toEqual({
