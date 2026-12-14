@@ -84,7 +84,8 @@ export function EntityPageHeader({
       }}
     >
       {/* Left: Title + Subtitle */}
-      <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
+      {/* The basis is a width: in the stacked layout it would become a 240px-tall title block. */}
+      <Flex direction="column" gap="2" flexGrow="1" flexBasis={{ initial: 'auto', md: '240px' }} minWidth="0">
         <Flex align="center" gap="2" wrap="wrap">
           <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
             {title}

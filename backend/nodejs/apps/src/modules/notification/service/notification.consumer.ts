@@ -527,7 +527,7 @@ export class NotificationConsumer {
   private async insertNew(
     allDocs: NewNotification[],
   ): Promise<NotificationRow[]> {
-    const docs = this.withoutInvalid(allDocs);
+    const docs = await this.withoutInvalid(allDocs);
     if (docs.length === 0) {
       return [];
     }
@@ -542,18 +542,22 @@ export class NotificationConsumer {
   }
 
   /** A store would skip a schema-invalid doc without a word, or refuse the whole batch for it, so they are found and logged here. */
-  private withoutInvalid(docs: NewNotification[]): NewNotification[] {
-    return docs.filter((doc) => {
-      const invalidPaths = getNotificationRepository().invalidPaths(doc);
+  private async withoutInvalid(
+    docs: NewNotification[],
+  ): Promise<NewNotification[]> {
+    const valid: NewNotification[] = [];
+    for (const doc of docs) {
+      const invalidPaths = await getNotificationRepository().invalidPaths(doc);
       if (invalidPaths.length === 0) {
-        return true;
+        valid.push(doc);
+        continue;
       }
       this.logger.warn('Notification dropped: failed schema validation', {
         type: doc.type,
         dedupeKey: doc.dedupeKey,
         invalidPaths,
       });
-      return false;
-    });
+    }
+    return valid;
   }
 }

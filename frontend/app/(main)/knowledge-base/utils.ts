@@ -227,10 +227,6 @@ export function buildFilterParams(
     params.connectorIds = filter.connectorIds.join(',');
   }
 
-  if (filter.authorIds?.length) {
-    params.authorIds = filter.authorIds.join(',');
-  }
-
   // Collections need no filter of their own: a collection *is* an App, and
   // connectorIds already matches an App or anything whose connectorId is it.
 

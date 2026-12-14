@@ -48,6 +48,7 @@ from app.services.messaging.connector_off import (
     describe_connector_off,
     settle_connector_off,
 )
+from app.services.messaging.dependency_outage import OUTAGE_FIELDS
 from app.services.messaging.disposition import (
     AbandonedMessageSink,
     describe_message,
@@ -3343,6 +3344,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         delay_s: float | None = None,
         parse_enqueued_at_ms: int | None = None,
         extra_payload: dict | None = None,
+        *,
+        drop_outage: bool = False,
     ) -> None:
         """Re-publish a failed message to the same topic for retry.
         
@@ -3368,6 +3371,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
             raise RuntimeError("No producer available for re-queue")
 
         payload = dict(message.payload)
+        # An outage's start survives every hand-back made before a parse returned (an admission wait, a precision flip: none of them says
+        # the dependency answered, and each must not restart its bound). It is dropped by a counted failure, and by a hand-back after a
+        # parse returned (``drop_outage``), unless that hand-back is itself an outage's (``extra_payload`` sets it again).
+        if retry_count > 0 or drop_outage:
+            for outage_field in OUTAGE_FIELDS:
+                payload.pop(outage_field, None)
         payload.update(extra_payload or {})
         payload["_retry_tracking_id"] = stable_message_id
         backoff_seconds = delay_s if delay_s is not None else _compute_retry_backoff_seconds(retry_count)
@@ -3649,6 +3658,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         parsing_held = False
         indexing_held = False
         shutting_down = False
+        parse_returned = False  # the parse answered: an outage that preceded it is over
         parse_lease_pool = "parsing"
         index_lease_pool = "indexing"
         parsing_admission: concurrency.Admission | None = None
@@ -3853,7 +3863,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 processing_budget: record_budget.RecordBudget | None = None
 
                 async def consume_handler_events() -> None:
-                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, success, shutting_down, parsing_admission, parse_lease_pool, class_ctx, processing_budget
+                    nonlocal download_admission, memory_admission, parsing_held, indexing_held, success, shutting_down, parse_returned, parsing_admission, parse_lease_pool, class_ctx, processing_budget
                     event_gen = self.message_handler(parsed_message)
                     try:
                         async with (
@@ -3863,6 +3873,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                             processing_budget = armed
                             progress.attach(budget)
                             async for event in event_gen:
+                                if event.event == IndexingEvent.PARSING_COMPLETE:
+                                    parse_returned = True  # the dependency answered: an outage that preceded it is over
                                 if (
                                     event.event == IndexingEvent.START_DOWNLOAD
                                     and memory_admission is None
@@ -4120,7 +4132,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 if not e.counts_toward_backstop:
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
-                    await concurrency.clear_delivery_count(self, stable_message_id)
+                    if not e.keeps_delivery_count:
+                        await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # A re-queue has a failure count of zero; only this counter
                     # stops it coming back for ever.
@@ -4137,7 +4150,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 try:
                     await self._requeue_message(
                         topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e),
+                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
                     )
                 except Exception as requeue_error:
                     # Kept for redelivery below.

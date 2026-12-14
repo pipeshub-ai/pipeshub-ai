@@ -1786,6 +1786,10 @@ class RequeueWithoutAttempt(Exception):
     # What a record handed back for this says it waits for, stored as its reason while it is queued
     # (None: the generic retry text).
     queued_reason: str | None = None
+    # True when the hand-back leaves the broker's delivery count alone (an uncounted hand-back otherwise starts it over).
+    keeps_delivery_count = False
+    # Fields the re-published message carries (None: none), for state that must outlive the hand-back on any transport.
+    requeue_payload: dict[str, int | str | None] | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)
@@ -2536,11 +2540,17 @@ def class_kwargs(ctx: "wiring.ClassContext | None", **extra: Any) -> dict[str, A
     return {} if ctx is None else {"ctx": ctx, **extra}
 
 
-def first_admission_kwargs(error: BaseException) -> dict[str, int]:
-    """``parse_enqueued_at_ms`` for the requeue of a big record that waited out its turn; nothing for any other
-    hand-back, so their requeue is unchanged."""
+def first_admission_kwargs(error: BaseException) -> dict[str, Any]:
+    """What the requeue of a hand-back adds: ``parse_enqueued_at_ms`` for a big record that waited out its turn, and the
+    ``requeue_payload`` the error names (an outage's start); nothing for any other hand-back, so their requeue is unchanged."""
+    out: dict[str, Any] = {}
     at = getattr(error, "parse_enqueued_at_ms", None) if isinstance(error, BigAdmissionTimeout) else None
-    return {"parse_enqueued_at_ms": at} if at else {}
+    if at:
+        out["parse_enqueued_at_ms"] = at
+    carried = getattr(error, "requeue_payload", None)
+    if carried:
+        out["extra_payload"] = dict(carried)
+    return out
 
 
 def record_shape(payload: "dict[str, Any] | None", data: Any, stage: str) -> RecordShape:  # noqa: ANN401 - PipelineEventData

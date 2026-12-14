@@ -56,12 +56,13 @@ from app.agents.agent_loop.tool_adapter import (
 from app.agents.agent_loop.tool_approvals import TOOLSET_TOOLS_BY_PATH, ApprovalTarget
 from app.agents.agent_loop.web_tool_adapter import WebToolAdapter
 from app.agents.mcp.tool_kind import toolset_tool_kind
-from app.agents.tools.factories.base import ToolsetAuthError, ToolsetMisconfiguredError
+from app.agents.tools.factories.base import ToolsetAuthError
 from app.agents.tools.factories.registry import ClientFactoryRegistry
 from app.connectors.core.registry.tool_builder import ToolProvider
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.services.artifact_registry.models import artifact_owner_id
 from app.services.graph_db.interface.graph_db_provider import CONNECTION_APPS_FILTER_KEY
+from app.sources.client.config_error import ClientConfigError
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
 from app.utils.record_access import knowledge_user_id_of
@@ -456,10 +457,12 @@ class PipesHubToolLoader:
                 # summary) can proactively tell the user to authenticate
                 # instead of the toolset silently vanishing with no signal
                 # (see AgentContext.toolset_load_failures's docstring).
-                if isinstance(e, ToolsetMisconfiguredError):
+                if isinstance(e, ClientConfigError):
                     # Settings whoever set the toolset up must fix: our own message, for the agent to pass on.
                     context.toolset_load_failures[ts_name] = "misconfigured"
                     context.toolset_misconfigurations[ts_name] = str(e)
+                    if e.fix:
+                        context.toolset_config_fixes[ts_name] = e.fix
                     log_failure(
                         logger, "toolset.load_failed", e, toolset=ts_name, outcome="failure", reason="misconfigured",
                         level=logging.WARNING, include_error_text=False,

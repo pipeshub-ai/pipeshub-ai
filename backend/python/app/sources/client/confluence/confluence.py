@@ -5,6 +5,12 @@ from typing import Any, Optional
 
 from app.config.configuration_service import ConfigurationService
 from app.connectors.core.constants import OAuthConfigKeys
+from app.sources.client.config_error import (
+    ADMIN_FIX_AUTH_TYPE,
+    ADMIN_FIX_SITE_URL,
+    USER_FIX_CREDENTIALS,
+    ClientConfigError,
+)
 from app.sources.client.http.exception.exception import HttpStatusCode
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
@@ -402,12 +408,14 @@ class ConfluenceClient(IClient):
             if auth_type == "BEARER_TOKEN":
                 token = toolset_config.get("bearerToken", "")
                 if not token:
-                    raise ValueError("Token required for bearer token auth type")
+                    raise ClientConfigError("Token required for bearer token auth type", fix=USER_FIX_CREDENTIALS)
 
                 user_auth = toolset_config.get("auth", {}) or {}
                 preferred_site = (user_auth.get("baseUrl") or toolset_config.get("baseUrl") or "").strip()
                 if not preferred_site:
-                    raise ValueError("Atlassian site URL (baseUrl) is required for BEARER_TOKEN toolsets")
+                    raise ClientConfigError(
+                        "Atlassian site URL (baseUrl) is required for BEARER_TOKEN toolsets", fix=ADMIN_FIX_SITE_URL
+                    )
                 base_url = await cls.get_confluence_base_url(token, preferred_site)
                 if not base_url:
                     raise ValueError("Confluence base_url not found in configuration")
@@ -470,9 +478,11 @@ class ConfluenceClient(IClient):
                 api_token = user_auth.get("apiToken", "").strip()
 
                 if not base_url:
-                    raise ValueError("Base URL is required. Admin must configure the Atlassian instance URL.")
+                    raise ClientConfigError(
+                        "Base URL is required. Admin must configure the Atlassian instance URL.", fix=ADMIN_FIX_SITE_URL
+                    )
                 if not api_token:
-                    raise ValueError("API token is required for API_TOKEN auth")
+                    raise ClientConfigError("API token is required for API_TOKEN auth", fix=USER_FIX_CREDENTIALS)
 
                 # Normalize base URL — Cloud (email + token) vs DC PAT (token only, no /wiki/api/v2)
                 base_url = base_url.rstrip('/')
@@ -506,15 +516,20 @@ class ConfluenceClient(IClient):
                 password = user_auth.get("password", "").strip()
 
                 if not base_url:
-                    raise ValueError("Base URL is required. Admin must configure the Atlassian instance URL.")
+                    raise ClientConfigError(
+                        "Base URL is required. Admin must configure the Atlassian instance URL.", fix=ADMIN_FIX_SITE_URL
+                    )
                 if not username or not password:
-                    raise ValueError("Username and password are required for BASIC_AUTH")
+                    raise ClientConfigError("Username and password are required for BASIC_AUTH", fix=USER_FIX_CREDENTIALS)
 
                 base_url = base_url.rstrip('/')
                 client = ConfluenceRESTClientViaUsernamePassword(base_url, username, password)
 
             else:
-                raise ValueError(f"Invalid auth type: {auth_type}. Supported: OAUTH, API_TOKEN, BEARER_TOKEN, BASIC_AUTH")
+                raise ClientConfigError(
+                    f"Invalid auth type: {auth_type}. Supported: OAUTH, API_TOKEN, BEARER_TOKEN, BASIC_AUTH",
+                    fix=ADMIN_FIX_AUTH_TYPE,
+                )
 
             # A personal action's address is its owner's: connect only to the public one checked.
             from app.agents.toolset_store import is_personal
@@ -524,6 +539,8 @@ class ConfluenceClient(IClient):
             logger.info(f"Built Confluence client from toolset config with auth type: {auth_type}")
             return cls(client)
 
+        except ClientConfigError:
+            raise
         except Exception as e:
             logger.error(f"Failed to build Confluence client from toolset config: {str(e)}")
             raise

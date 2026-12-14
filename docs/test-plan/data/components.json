@@ -3693,6 +3693,7 @@
         "backend/python/harness_core/lazy_exports.py"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-mongo-connect.test.ts",
         "backend/python/tests/unit/harness_core/test_manual_clock.py",
         "backend/python/tests/unit/harness_core/test_virtual_time.py",
         "backend/python/tests/unit/harness_core/test_scripted_model.py",
