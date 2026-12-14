@@ -85,7 +85,7 @@ def test_the_note_counts_the_first_record_still_shown_in_part() -> None:
     passages = passages_from_units(units, records, mapper, max_tokens=None)
     context = SimpleNamespace(tool_state={"final_results": units, "virtual_record_id_to_result": records})
     _note_lead_coverage(context, passages, mapper)  # type: ignore[arg-type]
-    assert context.tool_state[PARTIAL_COVERAGE_STATE_KEY] == (2, 40, "Doc a")
+    assert context.tool_state[PARTIAL_COVERAGE_STATE_KEY] == (2, 40, "Doc a", "rec-a")
 
 
 def test_no_id_is_kept_for_a_passage_the_restore_leaves_out() -> None:

@@ -407,6 +407,13 @@ def test_one_quarter_written_two_ways_names_neither_title() -> None:
     assert _whole_read_target("Summarize Q3", _order("9A1B"), titles) == "a"
 
 
+def test_the_word_quarter_alone_still_names_the_title_that_has_it() -> None:
+    # "quarter" is the press release's word alone: the request is not about the SOC report, so nothing is read whole.
+    titles = {"a": SOC_REPORT, "b": QUARTER_PRESS}
+    assert _named_records("Summarize the Asana quarter", titles) == {"b"}
+    assert _whole_read_target("Summarize the Asana quarter", _order("9A1B"), titles) is None
+
+
 @pytest.mark.parametrize("request_text", ["Summarize the 3rd report", "Summarize the notes from the meeting on the 3rd"])
 def test_an_ordinal_without_quarter_is_not_a_quarter(request_text: str) -> None:
     titles = {"a": "Third Quarter Revenues", "b": "SOC 3 Report"}

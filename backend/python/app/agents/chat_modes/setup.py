@@ -800,18 +800,19 @@ def _word(raw: str) -> str:
 
 
 # Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
-# quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one).
+# quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one). A title
+# keeps its own words as well, so a request that says only "quarter" still names the one title that has the word.
 _QUARTER_OF: Final = {
     "first": "1", "second": "2", "third": "3", "fourth": "4", "1st": "1", "2nd": "2", "3rd": "3", "4th": "4",
 }
 
 
-def _quarters(words: list[str]) -> list[str]:
+def _quarters(words: list[str], *, keep: bool = False) -> list[str]:
     out: list[str] = []
     i = 0
     while i < len(words):
         if words[i] in _QUARTER_OF and i + 1 < len(words) and words[i + 1] == "quarter":
-            out.append("q" + _QUARTER_OF[words[i]])
+            out.extend(["q" + _QUARTER_OF[words[i]], *(words[i:i + 2] if keep else ())])
             i += 2
             continue
         out.append(words[i])
@@ -819,21 +820,21 @@ def _quarters(words: list[str]) -> list[str]:
     return out
 
 
-def _word_list(text: str) -> list[str]:
+def _word_list(text: str, *, keep: bool = False) -> list[str]:
     """``text``'s words in order, lower case, a file extension dropped, a plural ``s`` dropped, a quarter as one word
-    (`_quarters`); one letter only when it is a digit."""
+    (`_quarters`, with its own words too when ``keep``); one letter only when it is a digit."""
     raw = _TITLE_TOKEN_RE.findall(_FILE_EXTENSION_RE.sub("", text.strip()).casefold())
-    return _quarters([_word(w) for w in raw if len(w) > 1 or w.isdigit()])
+    return _quarters([_word(w) for w in raw if len(w) > 1 or w.isdigit()], keep=keep)
 
 
-def _words(text: str) -> set[str]:
-    return set(_word_list(text))
+def _words(text: str, *, keep: bool = False) -> set[str]:
+    return set(_word_list(text, keep=keep))
 
 
 def _title_tokens(title: str) -> set[str]:
     """The words of a title that can name it: its words less function words, or all of them when it has no other
     ("Summary")."""
-    words = _words(title)
+    words = _words(title, keep=True)
     return (words - _TITLE_STOP) or words
 
 
@@ -1188,7 +1189,7 @@ def _note_lead_coverage(context: AgentContext, passages: list[ShownPassage], map
     for passage in passages:
         record = _unit_records([u for u in units if u.get("block_web_url") == mapper.ref_to_url.get(passage.ref)])
         if record and record[0] in coverage and coverage[record[0]][0] < coverage[record[0]][1]:
-            note_partial_coverage(context, *coverage[record[0]], titles.get(record[0]))
+            note_partial_coverage(context, *coverage[record[0]], titles.get(record[0]), record[0])
             return
 
 

@@ -820,7 +820,9 @@ async def _execute_fetch_record(
                 note = _showing_note(record, outcome, whole=wants_everything)
                 if note and wants_everything:
                     context.tool_state[PARTIAL_READ_STATE_KEY] = True
-                    note_partial_coverage(context, *_section_counts(record, outcome), record.get("record_name"))
+                    note_partial_coverage(
+                        context, *_section_counts(record, outcome), record.get("record_name"), record.get("id"),
+                    )
                 rendered += note
             parts.append(rendered)
             rendered_of[record_key] = rendered
@@ -886,7 +888,9 @@ async def _execute_fetch_record(
                 shown_blocks = _blocks_in(record, shown_blocks, kept_text[record_key])
                 if wants_everything:
                     context.tool_state[PARTIAL_READ_STATE_KEY] = True
-                    note_partial_coverage(context, *_section_counts(record, shown_blocks), record.get("record_name"))
+                    note_partial_coverage(
+                        context, *_section_counts(record, shown_blocks), record.get("record_name"), record.get("id"),
+                    )
             if complete:
                 context.full_records_fetched.add(rid)
                 context.tool_state.setdefault("full_records_fetched", set()).add(rid)

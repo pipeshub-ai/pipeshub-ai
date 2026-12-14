@@ -648,3 +648,37 @@ def test_the_partial_note_names_the_document_it_counts_and_escapes_its_title() -
     assert "(4 of 245 sections of “Asana - SOC 3 Report\\_v2 \\[final\\].pdf”)" in note
     note_partial_coverage(context, 4, 245)
     assert "(4 of 245 sections)." in partial_answer_note(context)  # no title known: the counted note as before
+
+
+def test_the_partial_note_keeps_a_title_with_line_breaks_on_one_line() -> None:
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 2, 4, "Plan\n\n# heading")
+    note = partial_answer_note(context)
+    assert "\n" not in note
+    assert "(2 of 4 sections of “Plan # heading”)" in note
+
+
+def test_the_partial_note_drops_a_count_whose_record_was_read_whole_since() -> None:
+    # Prefetch counted Plan at 2 of 40; the model then read Plan whole while Report stays partial: the note is still
+    # due, but it must not say Plan was read in part.
+    from types import SimpleNamespace
+
+    from app.agents.agent_loop.private_turn import (
+        note_partial_coverage,
+        partial_answer_note,
+    )
+
+    context = SimpleNamespace(tool_state={})
+    note_partial_coverage(context, 2, 40, "Plan", "plan-id")
+    assert "(2 of 40 sections of “Plan”)" in partial_answer_note(context)
+    context.tool_state["full_records_fetched"] = {"plan-id"}
+    note = partial_answer_note(context)
+    assert note.startswith(PARTIAL_ANSWER_NOTE)
+    assert "sections" not in note and "Plan" not in note

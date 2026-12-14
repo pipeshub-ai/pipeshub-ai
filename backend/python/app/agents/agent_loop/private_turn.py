@@ -431,14 +431,20 @@ _MARKDOWN_MARK_RE: Final = re.compile(r"([\\`*_\[\]])")
 # compact_plus a larger model.
 # What a full-document answer needs, by mode: cpu has no GPU; gpu_small has one, but a small model.
 _NEEDS: Final = {"cpu": "a GPU AI mode", "gpu_small": "a larger model"}
-# The sections of the record a partial answer was read from, shown and in all (`note_partial_coverage`).
+# The sections of the record a partial answer was read from, shown and in all, its title and its id
+# (`note_partial_coverage`).
 PARTIAL_COVERAGE_STATE_KEY: Final = "private_partial_coverage"
 
 
-def note_partial_coverage(context: AgentContext | Any, shown: int, total: int, title: str | None = None) -> None:  # noqa: ANN401
-    """Records how much of the record a whole-document answer rests on, and its title, for the note
-    (`with_partial_note`)."""
-    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (int(shown), int(total), (title or "").strip())
+def note_partial_coverage(
+    context: AgentContext | Any,  # noqa: ANN401
+    shown: int, total: int, title: str | None = None, record_id: str | None = None,
+) -> None:
+    """Records how much of the record a whole-document answer rests on, its title and its id, for the note
+    (`with_partial_note`). The title is one line: a line break in it would end the note's italics."""
+    context.tool_state[PARTIAL_COVERAGE_STATE_KEY] = (
+        int(shown), int(total), " ".join((title or "").split()), str(record_id or ""),
+    )
 
 
 def answered_from_part(context: AgentContext | Any) -> bool:  # noqa: ANN401
@@ -458,7 +464,9 @@ def partial_answer_note(context: AgentContext | Any) -> str:  # noqa: ANN401
     resolved = turn_profile(context).resolved
     needs = _NEEDS.get(resolved.mode if resolved is not None else "", "a larger model")
     counts = state.get(PARTIAL_COVERAGE_STATE_KEY)
-    if counts and counts[1] > counts[0]:
+    # A record read whole since its count was taken is no longer the partial one: the note names no count.
+    read_since = len(counts or ()) > 3 and counts[3] and counts[3] in (state.get("full_records_fetched") or ())
+    if counts and counts[1] > counts[0] and not read_since:
         title = counts[2] if len(counts) > 2 else ""
         if title:
             return _PARTIAL_NOTE_NAMED.format(
