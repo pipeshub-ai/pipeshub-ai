@@ -3113,9 +3113,12 @@ class TestConnectorActiveCheck:
     async def test_a_record_parked_while_off_is_not_indexed_while_its_connector_waits_for_manual_indexing(
         self, connector_config: object,
     ) -> None:
-        on_event = await self._run_on_active_connector(
-            {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, connector_config,
-        )
+        # The stranded sweep is on: it sends the record again once the mode reads (the sweep-off case is below).
+        with patch.object(type(record_module.messaging_env), "stranded_record_republish_after_seconds",
+                          new_callable=PropertyMock, return_value=3600):
+            on_event = await self._run_on_active_connector(
+                {"indexingStatus": ProgressStatus.AUTO_INDEX_OFF.value, "reason": CONNECTOR_OFF}, connector_config,
+            )
         on_event.assert_not_called()
 
     @pytest.mark.asyncio

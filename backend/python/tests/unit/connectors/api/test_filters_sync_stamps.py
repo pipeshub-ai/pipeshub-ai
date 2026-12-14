@@ -12,6 +12,7 @@ from app.connectors.api.router import (
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.registry.code_indexing_flags import indexing_filters_changed
 from tests.unit.connectors.api.test_router_config_response_hides_tokens import (
+    _CONFIG_PATH,
     _ROUTER,
     _config_service,
     _instance,
@@ -31,8 +32,12 @@ def _route_checks() -> Iterator[None]:
         yield
 
 
-async def _save(body: dict, *, full_config: bool = False) -> dict:
-    request = _request(_config_service(), body)
+async def _save(body: dict, *, full_config: bool = False, stored_indexing: dict | None = None) -> dict:
+    config_service = _config_service()
+    if stored_indexing is not None:
+        stored = await config_service.get_config(_CONFIG_PATH)
+        stored["filters"]["indexing"] = stored_indexing
+    request = _request(config_service, body)
     if full_config:
         await update_connector_instance_config("conn1", request)
     else:
@@ -86,8 +91,23 @@ async def test_the_full_config_save_stamps_nothing_when_the_indexing_filters_are
     assert ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT not in updates
 
 
+@pytest.mark.parametrize("full_config", [False, True], ids=["filters-route", "full-config"])
+async def test_a_save_that_moves_a_stored_flat_indexing_row_into_values_stamps_it(full_config: bool) -> None:
+    # The loaders ignored the flat row; once under ``values`` it applies, so what it leaves out is de-indexed.
+    row = {"operator": "is", "value": False, "type": "boolean"}
+    updates = await _save(
+        {"filters": {"indexing": {"pdfs": dict(row)}}}, full_config=full_config, stored_indexing={"pdfs": dict(row)},
+    )
+    assert updates[ConnectorStateKeys.PENDING_FULL_SYNC] is True
+    assert updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] == updates["updatedAtTimestamp"]
+
+
 def test_indexing_filters_changed_compares_values() -> None:
     row = {"operator": "is", "value": True, "type": "boolean"}
-    assert not indexing_filters_changed({"values": {"pdfs": row}}, {"pdfs": dict(row)})
+    # The loaders read only ``values``: a flat row is ignored, so moving one in or out is a change.
+    assert indexing_filters_changed({"values": {"pdfs": row}}, {"pdfs": dict(row)})
+    assert indexing_filters_changed({"pdfs": row}, {"values": {"pdfs": dict(row)}})
+    assert not indexing_filters_changed({"values": {"pdfs": row}}, {"values": {"pdfs": dict(row)}})
+    assert not indexing_filters_changed({"pdfs": row}, {})
     assert indexing_filters_changed({"values": {"pdfs": row}}, {"values": {"pdfs": {**row, "value": False}}})
     assert not indexing_filters_changed(None, {})
