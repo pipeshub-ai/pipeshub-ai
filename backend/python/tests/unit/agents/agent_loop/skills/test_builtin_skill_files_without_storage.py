@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.agents.agent_loop.skills.bundled_files as bundled
+from app.agent_loop_lib.modules.providers.skills.loader import load_skills_from_dir
 from app.agents.agent_loop.skills.builtin_seeder import (
     SEED_IDENTITY,
     BuiltinSkillSeeder,
@@ -194,16 +195,33 @@ class TestAFileThePacksDoNotShipStillComesFromStorage:
 
 class TestThePackIndex:
     def test_every_shipped_file_is_indexed_by_its_digest_and_hidden_folders_are_skipped(self, tmp_path: Path) -> None:
-        (tmp_path / "pack" / "scripts").mkdir(parents=True)
-        (tmp_path / "pack" / "scripts" / "run.py").write_bytes(b"print(1)\n")
-        (tmp_path / "pack" / "__pycache__").mkdir()
-        (tmp_path / "pack" / "__pycache__" / "run.pyc").write_bytes(b"\x00compiled")
-        (tmp_path / "pack" / ".git").mkdir()
-        (tmp_path / "pack" / ".git" / "HEAD").write_bytes(b"ref")
+        pack = tmp_path / "deploy-service"
+        (pack / "scripts").mkdir(parents=True)
+        (pack / "SKILL.md").write_text(_SKILL_MD)
+        (pack / "scripts" / "run.py").write_bytes(b"print(1)\n")
+        (pack / "__pycache__").mkdir()
+        (pack / "__pycache__" / "run.pyc").write_bytes(b"\x00compiled")
+        (pack / ".git").mkdir()
+        (pack / ".git" / "HEAD").write_bytes(b"ref")
 
         files = bundled.read_pack_files([str(tmp_path)])
 
         assert files == {hashlib.sha256(b"print(1)\n").hexdigest(): b"print(1)\n"}
+
+    def test_the_index_holds_exactly_the_files_the_seeder_stores(self, tmp_path: Path) -> None:
+        """A folder inside a skill whose name starts with ``_`` is stored, so it is indexed; ``node_modules`` is not."""
+        pack = tmp_path / "deploy-service"
+        (pack / "_helpers").mkdir(parents=True)
+        (pack / "SKILL.md").write_text(_SKILL_MD)
+        (pack / "_helpers" / "notes.md").write_bytes(b"helper\n")
+        (pack / "node_modules").mkdir()
+        (pack / "node_modules" / "dep.js").write_bytes(b"module.exports = 1\n")
+
+        files = bundled.read_pack_files([str(tmp_path)])
+        stored = load_skills_from_dir(str(tmp_path))[0].resources
+
+        assert stored == {"_helpers": ["_helpers/notes.md"]}
+        assert files == {hashlib.sha256(b"helper\n").hexdigest(): b"helper\n"}
 
     async def test_an_index_that_cannot_be_built_leaves_every_file_to_storage(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,

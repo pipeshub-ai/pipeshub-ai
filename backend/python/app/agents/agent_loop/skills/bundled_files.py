@@ -34,21 +34,28 @@ _load_lock = threading.Lock()
 
 
 def read_pack_files(roots: Iterable[str]) -> dict[str, bytes]:
-    """``{sha256: bytes}`` of every file under ``roots``, skipping the directories the pack loader skips (a name that
-    starts with ``.`` or ``_``). A file that cannot be read is left out: it is then read from storage."""
+    """``{sha256: bytes}`` of every file the seeder stores for the packs under ``roots``: the resources of each skill
+    ``load_skills_from_dir`` finds there, as ``discover_resources`` lists them, so the index and the stored files are
+    one set. A file that cannot be read is left out: it is then read from storage."""
+    from app.agent_loop_lib.modules.providers.skills.loader import (
+        load_skills_from_dir,
+    )
+
     files: dict[str, bytes] = {}
     unreadable = 0
     for root in roots:
-        for directory, subdirectories, names in os.walk(root):
-            subdirectories[:] = [d for d in subdirectories if not d.startswith((".", "_"))]
-            for name in names:
-                try:
-                    with open(os.path.join(directory, name), "rb") as f:
-                        data = f.read()
-                except OSError:
-                    unreadable += 1
-                    continue
-                files[hashlib.sha256(data).hexdigest()] = data
+        for skill in load_skills_from_dir(root):
+            if not skill.root_dir:
+                continue
+            for paths in skill.resources.values():
+                for relative in paths:
+                    try:
+                        with open(os.path.join(skill.root_dir, relative), "rb") as f:
+                            data = f.read()
+                    except OSError:
+                        unreadable += 1
+                        continue
+                    files[hashlib.sha256(data).hexdigest()] = data
     if unreadable:
         logger.warning("skill_packs.files_unreadable", extra={"file_count": unreadable})
     return files
