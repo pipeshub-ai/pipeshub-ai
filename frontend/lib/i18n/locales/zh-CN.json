@@ -207,6 +207,7 @@
     "sandboxWait": "正在等待空闲的沙箱…",
     "engineVersionWait": "已暂停：正在等待兼容的编码引擎版本…",
     "storeWait": "文件存储暂无响应；恢复后任务会继续…",
+    "capabilityWait": "正在等待此智能体使用的已连接应用或工具恢复可用…",
     "remoteImageBlocked": "未加载外部图片",
     "remoteImageFrom": "来自 {{host}}",
     "remoteImageLoad": "加载图片",
@@ -586,7 +587,10 @@
     "applyFilters": "应用筛选",
     "sort": "排序",
     "sortAscending": "升序",
-    "sortDescending": "降序"
+    "sortDescending": "降序",
+    "otherMembers": "其他成员",
+    "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
+    "authorsMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
   },
   "form": {
     "leaveBlankToKeep": "留空则保留现有值。",
@@ -957,7 +961,8 @@
     "selectionActionsNoticeEnterprise": "选择先为哪些已选项目建立索引属于企业版。",
     "uploadExtrasNotice": "优先索引这些文件",
     "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
-    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。"
+    "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。",
+    "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1531,8 +1536,8 @@
         "updatePinFailed": "更新置顶状态失败",
         "updateArchiveFailed": "更新归档状态失败",
         "shareRefreshFailed": "刷新共享详情失败",
-        "removeFileConfirmTitle": "Remove file",
-        "removeFileConfirmDescription": "Are you sure you want to remove \"{{fileName}}\" from this project? This cannot be undone.",
+        "removeFileConfirmTitle": "移除文件",
+        "removeFileConfirmDescription": "确定要从此项目中移除“{{fileName}}”吗？此操作无法撤销。",
         "heroTitle": "我们要处理什么？",
         "heroSubtitle": "您在这里发起的每个聊天都会沿用此项目的指令、文件和工具。",
         "addDescription": "添加描述",
@@ -2298,7 +2303,10 @@
       "cleared": "筛选已清除",
       "clearedDescription": "您的下一个问题不再受作者限制。",
       "removeChip": "移除 {{name}}",
-      "selectedCount_other": "已选择 {{count}} 项"
+      "selectedCount_other": "已选择 {{count}} 项",
+      "groupOtherMembers": "其他成员",
+      "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
+      "peopleMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
     },
     "quickFilters": {
       "tab": "快速筛选",
@@ -4315,7 +4323,7 @@
       "refreshInstance": "刷新实例详情",
       "saveConfig": "保存配置",
       "continueToConfiguration": "继续进行配置",
-      "createConnector": "Create connector",
+      "createConnector": "创建连接器",
       "oauthSigningIn": "请完成您的提供商登录…",
       "oauthNotConfirmed": "无法确认登录。如果您关闭了窗口，请选择“登录”重试。如果您已完成登录，请关闭此面板并重新打开，查看是否显示“已连接”。",
       "oauthTimedOut": "登录在 5 分钟后超时。请选择“登录”重试。",
@@ -4469,6 +4477,7 @@
         },
         "methodLabel": "认证方式",
         "methodPlaceholder": "选择认证类型...",
+        "instanceNamePlaceholder": "例如：Production {{name}}",
         "credentialsHeading": "{{name}} 凭证",
         "credentialsSubtext": "输入您的 {{name}} 认证信息",
         "oauthCreateHelperAdmin": "如果已有保存的 OAuth 应用，请在上方选择一个；或选择“创建新 OAuth 应用”并在下方输入客户端凭证。请先在您的身份提供商中注册此重定向/回调 URL。",
@@ -4746,9 +4755,9 @@
         "title": "索引与同步筛选条件",
         "description": "索引筛选条件始终生效——可按需切换布尔值或调整取值。同步筛选条件只需添加所需的项；列表和日期筛选条件使用运算符和取值，不需要某项约束时可以清除该同步筛选条件。",
         "syncTitle": "同步筛选条件",
-        "syncDescription": "Limits what is imported. With no filters, everything you have access to is synced, unless the connector applies a default limit of its own. Add a filter to narrow it, for example to certain locations or a date range.",
+        "syncDescription": "限制导入的内容。如果不设置筛选条件，您有权访问的所有内容都会同步，除非连接器自身应用了默认限制。添加筛选条件可缩小范围，例如限定某些位置或日期范围。",
         "indexingTitle": "索引筛选条件",
-        "indexingDescription": "Chooses which synced content types become searchable in chat and search. Untick a type to skip it.",
+        "indexingDescription": "选择哪些已同步的内容类型可在聊天和搜索中被检索到。取消勾选某个类型即可跳过它。",
         "add": "添加筛选条件",
         "incomplete": "请为下方每个筛选条件填写运算符和取值，此处才会显示摘要。",
         "empty": "尚无筛选条件。请使用「添加筛选条件」从支持的筛选条件中选择一个。",
@@ -5338,11 +5347,11 @@
         "headerName": "标头名称",
         "authorizationUrl": "授权 URL",
         "dcrHint": "留空即可 — 当服务器支持时，PipesHub 会自动检测并使用动态客户端注册",
-        "tokenUrl": "Token URL",
+        "tokenUrl": "令牌 URL",
         "scopes": "权限范围",
         "scopesPlaceholder": "添加权限范围",
         "headerValue": "{{headerName}}",
-        "apiToken": "API token",
+        "apiToken": "API 令牌",
         "credentialsHeading": "凭证（可选）",
         "credentialsHint": "现在添加，或稍后在服务器页面登录。",
         "multiEnvIncomplete": "请填写所有必需的环境变量，或全部留空以便稍后连接。",
@@ -5732,6 +5741,7 @@
         "createTitle": "新建技能",
         "reviewTitle": "审核并编辑候选技能",
         "bodyHint": "编写智能体使用此技能时要遵循的指令。可使用 Markdown 标题、列表和代码块。",
+        "bodySourceMode": "以 Markdown 源码显示：此文本包含编辑器会更改的格式（如表格、图片、任务列表或 HTML）。将按原样保存。",
         "uploading": "正在上传 {{percent}}%",
         "creating": "正在创建…",
         "closeWhileSaving": "正在保存技能，完成后即可关闭。",
@@ -7766,6 +7776,7 @@
       "samlSignInFailedTitle": "登录失败",
       "samlSignInFailedDescription": "SAML 单点登录无法完成。请重试。",
       "samlAccountChangedDescription": "您登录的账号与您输入的邮箱不一致。请使用对应的账号登录，或返回并输入该账号的邮箱。",
+      "samlIdpInitiatedUnavailableDescription": "您的组织需从 PipesHub 登录页面登录，而不是从身份提供商的应用列表登录。请从登录页面开始。",
       "orgEmailVerifiedTitle": "组织已验证",
       "orgEmailVerifiedDescription": "您的组织现已激活。请登录以继续。",
       "orgEmailVerifyFailedTitle": "验证失败",
@@ -7805,8 +7816,8 @@
       "hidePassword": "隐藏密码",
       "accountDisabled": "您的账号已被停用。",
       "tooManyIncorrectCredentials": "您输入错误凭据的次数过多",
-      "showOtp": "Show OTP",
-      "hideOtp": "Hide OTP"
+      "showOtp": "显示 OTP",
+      "hideOtp": "隐藏 OTP"
     },
     "desktopHandoff": {
       "title": "登录已发送到 PipesHub",
@@ -8652,10 +8663,6 @@
       "apps": "从应用开始",
       "none": "没有你可以查看的匹配项。",
       "searchFailed": "无法完成搜索。",
-      "related": "相关",
-      "relatedLoading": "正在查找相邻项…",
-      "relatedFailed": "无法加载相邻项。",
-      "relatedEmpty": "一步之内没有其他你可以查看的内容。",
       "open": "在图中打开",
       "group": {
         "in": "入链",
@@ -8681,8 +8688,7 @@
         "team": "团队",
         "group": "群组",
         "role": "角色"
-      },
-      "retry": "重试"
+      }
     }
   },
   "accessNotice": {

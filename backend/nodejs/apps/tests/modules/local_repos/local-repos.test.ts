@@ -138,7 +138,7 @@ describe('Local repositories gateway', () => {
       await uploadLocalRepoFiles({ connectorBackend: 'x' } as never)(
         { user: { userId: 'u1' }, headers: {}, params: { repoKey: 'repo-key-0001' }, body: {} } as never,
         res as never,
-        sinon.stub(),
+        sinon.stub() as never,
       )
       expect(mark.calledOnce).to.equal(true)
       expect(mark.firstCall.args[0]).to.equal(res)

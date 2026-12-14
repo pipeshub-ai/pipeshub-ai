@@ -753,12 +753,13 @@ config:
   # connectorPublicBackend: "https://pipeshub-connector.example.com"
   frontendPublicUrl: "" # Fill
   # frontendPublicUrl: "https://pipeshub.dyn.example.com"
-  # "log" records public requests to /internal/ routes; "deny" answers them with 404.
+  # "deny" answers public requests to /internal/ routes with 404; "log" records them and lets them through.
+  # Empty is deny, whatever `hardened` says.
   # A request is internal only from a loopback peer (or one in internalRoutesTrustedCidrs) with no
   # forwarded header. The chart runs its services in one pod, so they call over loopback and need
   # nothing; set the list before "deny" if services call across a network. A proxy or sidecar
   # that reaches the API over loopback must set X-Forwarded-For.
-  internalRoutesPublicAccess: "log"
+  internalRoutesPublicAccess: ""
   # Comma-separated CIDRs of peers treated as internal, e.g. "10.20.0.0/16,fd00::/8". Empty by default.
   internalRoutesTrustedCidrs: ""
 
@@ -1320,6 +1321,9 @@ vectorDb:
   qdrantDenseDatatype: ""
 
 zookeeper:
+  # The JVM options (KAFKA_HEAP_OPTS). Empty: the heap is half resources.limits.memory (-Xmx = -Xms), so the process
+  # fits its container; the image's own default is a fixed 512 MB heap.
+  heapOpts: ""
   replicaCount: 3  # Minimum odd number for ZK quorum — 2 nodes cannot elect a leader
   image:
     repository: confluentinc/cp-zookeeper
@@ -1350,6 +1354,9 @@ zookeeper:
       - ALL
 
 kafka:
+  # The JVM options (KAFKA_HEAP_OPTS). Empty: the heap is half resources.limits.memory (-Xmx = -Xms), the rest is left
+  # for metaspace, direct buffers and the page cache; the image's own default is a fixed 1 GB heap, the whole default limit.
+  heapOpts: ""
   replicaCount: 2  # 2 brokers: one can die without data loss (RF=2, minISR=1)
   # How long a broker's init container waits for every ZooKeeper pod to accept connections before the pod restarts.
   zookeeperWaitSeconds: 600
