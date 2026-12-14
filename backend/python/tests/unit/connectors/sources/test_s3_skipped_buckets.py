@@ -373,6 +373,20 @@ class TestRemovalChecks:
         assert s3_connector.data_entities_processor.get_nodes_by_filters.await_args.kwargs["raise_on_error"] is True
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("lookup", ["_group_is_stored", "_unwritten_group_is_stored"])
+    async def test_a_failed_group_lookup_logs_no_database_text(self, s3_connector, caplog, lookup) -> None:  # noqa: F811
+        s3_connector._bucket_groups_written = set()
+        s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(
+            side_effect=RuntimeError("query failed at graph.internal:8529 for user ops")
+        )
+        with caplog.at_level(logging.WARNING):
+            assert await getattr(s3_connector, lookup)("a") is True
+        fields = failure_line(
+            caplog.records, "connector.bucket_group_check_failed", "internal", logging.WARNING, "graph.internal", "ops",
+        )
+        assert fields["bucket"] == "a"
+
+    @pytest.mark.asyncio
     async def test_only_the_exact_no_such_bucket_code_removes_a_bucket(self, s3_connector) -> None:  # noqa: F811
         source = _source()
         source.list_objects_v2 = AsyncMock(

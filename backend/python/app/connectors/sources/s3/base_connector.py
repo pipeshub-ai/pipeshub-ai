@@ -1052,7 +1052,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                 raise_on_error=True,
             )
         except Exception as e:
-            self.logger.warning(f"Could not check for a stored group of bucket {bucket_name}: {e}")
+            # A graph driver's error text can name hosts and users; the line carries its class only.
+            log_failure(
+                self.logger, "connector.bucket_group_check_failed", e, level=logging.WARNING, include_error_text=False,
+                connector_id=self.connector_id, bucket=bucket_name,
+            )
             return True
         return bool(groups)
 
@@ -1070,7 +1074,11 @@ class S3CompatibleBaseConnector(BaseConnector):
                 },
             )
         except Exception as e:
-            self.logger.warning(f"Could not check for a stored group of bucket {bucket_name}: {e}")
+            # A graph driver's error text can name hosts and users; the line carries its class only.
+            log_failure(
+                self.logger, "connector.bucket_group_check_failed", e, level=logging.WARNING, include_error_text=False,
+                connector_id=self.connector_id, bucket=bucket_name,
+            )
             return True
         return bool(groups)
 
