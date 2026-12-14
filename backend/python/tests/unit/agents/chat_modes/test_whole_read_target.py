@@ -392,3 +392,22 @@ def test_a_short_quarter_in_the_title_matches_the_spelled_request() -> None:
 def test_a_short_quarter_joined_to_another_title_is_two_documents() -> None:
     titles = {"a": QUARTER_PRESS, "b": SOC_REPORT}
     assert _whole_read_target("Summarize the Q3 results and the SOC report", _order("9A1B"), titles) is None
+
+
+def test_another_quarter_is_not_named_by_the_word_quarter() -> None:
+    # A Q4 release does not answer a Q3 request: only "report" names a record (the SOC report), so nothing is read.
+    titles = {"a": "Asana Announces Record Fourth Quarter Fiscal 2023 Revenues.pdf", "b": SOC_REPORT}
+    assert _whole_read_target("Summarize Asana Q3 report", _order("9A1B"), titles) is None
+
+
+def test_one_quarter_written_two_ways_names_neither_title() -> None:
+    # Both titles are the third quarter, so the quarter names neither; the share rule decides.
+    titles = {"a": "Third Quarter Fiscal Results", "b": "Q3 Launch Plan"}
+    assert _named_records("Summarize Q3", titles) == set()
+    assert _whole_read_target("Summarize Q3", _order("9A1B"), titles) == "a"
+
+
+@pytest.mark.parametrize("request_text", ["Summarize the 3rd report", "Summarize the notes from the meeting on the 3rd"])
+def test_an_ordinal_without_quarter_is_not_a_quarter(request_text: str) -> None:
+    titles = {"a": "Third Quarter Revenues", "b": "SOC 3 Report"}
+    assert "a" not in _named_records(request_text, titles)

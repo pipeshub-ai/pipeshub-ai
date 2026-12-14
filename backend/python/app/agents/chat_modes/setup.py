@@ -799,25 +799,31 @@ def _word(raw: str) -> str:
     return raw[:-1] if len(raw) > 3 and raw.endswith("s") and raw[:-1].isalpha() else raw
 
 
-# A quarter written short reads as the words a title spells it with: "Q3" and "3rd quarter" are "third quarter".
-_QUARTER_WORDS: Final = {"1": "first", "2": "second", "3": "third", "4": "fourth"}
-_QUARTER_RE = re.compile(r"q([1-4])")
-_ORDINAL_RE = re.compile(r"([1-4])(?:st|nd|rd|th)")
+# Every way of writing a quarter is one word, "q1" to "q4": "Q3", "third quarter" and "3rd quarter" name the same
+# quarter, and no other quarter. An ordinal is a quarter only before "quarter" ("the 3rd report" is not one).
+_QUARTER_OF: Final = {
+    "first": "1", "second": "2", "third": "3", "fourth": "4", "1st": "1", "2nd": "2", "3rd": "3", "4th": "4",
+}
 
 
-def _spelled(word: str) -> list[str]:
-    if m := _QUARTER_RE.fullmatch(word):
-        return [_QUARTER_WORDS[m.group(1)], "quarter"]
-    if m := _ORDINAL_RE.fullmatch(word):
-        return [_QUARTER_WORDS[m.group(1)]]
-    return [word]
+def _quarters(words: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(words):
+        if words[i] in _QUARTER_OF and i + 1 < len(words) and words[i + 1] == "quarter":
+            out.append("q" + _QUARTER_OF[words[i]])
+            i += 2
+            continue
+        out.append(words[i])
+        i += 1
+    return out
 
 
 def _word_list(text: str) -> list[str]:
-    """``text``'s words in order, lower case, a file extension dropped, a plural ``s`` dropped, a short quarter
-    spelled out (`_spelled`); one letter only when it is a digit."""
+    """``text``'s words in order, lower case, a file extension dropped, a plural ``s`` dropped, a quarter as one word
+    (`_quarters`); one letter only when it is a digit."""
     raw = _TITLE_TOKEN_RE.findall(_FILE_EXTENSION_RE.sub("", text.strip()).casefold())
-    return [s for w in raw if len(w) > 1 or w.isdigit() for s in _spelled(_word(w))]
+    return _quarters([_word(w) for w in raw if len(w) > 1 or w.isdigit()])
 
 
 def _words(text: str) -> set[str]:
@@ -862,7 +868,7 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
     """Whether the request joins a word of ``first`` and a word of ``second`` as two things ("the plan and the
     report"), not one inside the other's phrase ("the leave section of the employee handbook")."""
     pieces = regex.findall(r"\d+(?:\.\d+)+|[\p{L}\p{M}\p{N}\u200d]+|[,&+/;]", request.casefold())
-    words = [s for p in pieces for s in ([p] if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _spelled(_word(p)))]
+    words = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in pieces])
     # One pass: a word of one title, then a joiner, then a word of the other (in either order) is a join.
     seen_first = seen_second = first_then_joiner = second_then_joiner = False
     for word in words:
