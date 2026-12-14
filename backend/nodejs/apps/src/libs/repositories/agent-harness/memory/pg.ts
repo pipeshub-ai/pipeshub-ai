@@ -267,6 +267,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
               FROM harness.memories
              WHERE status = 'pending' AND created_at < $1 AND run_id IS NOT NULL AND NOT (org_id = ANY($3::text[]))
                AND (org_id, run_id) NOT IN (SELECT * FROM unnest($5::text[], $6::text[]))
+               AND (org_id, owner_id) NOT IN (SELECT * FROM unnest($7::text[], $8::text[]))
              GROUP BY org_id, run_id
           ) runs
           WHERE $4::int IS NULL OR rank <= $4::int
@@ -278,6 +279,8 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           options.perOrg === undefined ? null : Math.max(options.perOrg, 1),
           (options.skipRuns ?? []).map((run) => run.orgId),
           (options.skipRuns ?? []).map((run) => run.runId),
+          (options.skipOwners ?? []).map((who) => who.orgId),
+          (options.skipOwners ?? []).map((who) => who.ownerId),
         ],
       );
       return rows.map((row) => ({ orgId: row.org_id, runId: row.run_id }));

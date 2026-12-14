@@ -137,6 +137,12 @@ const personKey = (orgId: string, userId: string): string =>
   `${orgId}\u0000${userId}`;
 
 /** `runs` taken in turn by org (each org's first, then each org's second, ...), each org's own order kept. */
+/** The org and person of a person's back-off key. */
+const ownerOf = (key: string): { orgId: string; ownerId: string } => {
+  const [orgId = '', ownerId = ''] = key.split('\u0000');
+  return { orgId, ownerId };
+};
+
 const inTurnByOrg = (runs: readonly PendingRun[]): PendingRun[] => {
   const byOrg = new Map<string, PendingRun[]>();
   for (const run of runs) {
@@ -999,6 +1005,13 @@ export class MemoryService {
           ...[...deferred.keys()].filter((key) => !key.includes('\u0000')),
         ],
         skipRuns: tried,
+        // A person backing off, or deferred in this tick, is left out before each org's share is taken.
+        skipOwners: [
+          ...[...this.settleBackoff]
+            .filter(([key, wait]) => wait.until > now && key.includes('\u0000'))
+            .map(([key]) => key),
+          ...[...deferred.keys()].filter((key) => key.includes('\u0000')),
+        ].map(ownerOf),
       });
       // Never the same run twice in a tick, whatever the store answered.
       const fresh = due.filter(

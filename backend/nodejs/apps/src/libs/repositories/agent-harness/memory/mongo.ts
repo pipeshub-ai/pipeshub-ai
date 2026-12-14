@@ -163,6 +163,10 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     options: PendingRunsOptions = {},
   ): Promise<PendingRun[]> {
     const skipOrgs = [...(options.skipOrgs ?? [])].map(String);
+    const skipOwners = (options.skipOwners ?? []).map((who) => ({
+      orgId: who.orgId,
+      ownerId: who.ownerId,
+    }));
     const skipRuns = (options.skipRuns ?? []).map((run) => ({
       orgId: run.orgId,
       runId: run.runId,
@@ -178,7 +182,9 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
           ...(skipOrgs.length > 0
             ? { orgId: idOperator({ $nin: skipOrgs }) }
             : {}),
-          ...(skipRuns.length > 0 ? { $nor: skipRuns } : {}),
+          ...(skipRuns.length + skipOwners.length > 0
+            ? { $nor: [...skipRuns, ...skipOwners] }
+            : {}),
         },
       },
       {

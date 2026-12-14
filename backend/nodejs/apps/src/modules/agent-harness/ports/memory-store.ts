@@ -46,6 +46,8 @@ export interface PendingRunsOptions {
   skipOrgs?: readonly string[];
   /** Runs left out (the sweeper already looked at them in this tick). */
   skipRuns?: readonly PendingRun[];
+  /** People whose runs are left out, each in their org (the sweeper is backing off them). */
+  skipOwners?: readonly { orgId: string; ownerId: string }[];
 }
 
 /**

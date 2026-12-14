@@ -163,6 +163,9 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     const skipRuns = new Set(
       (options.skipRuns ?? []).map((run) => key(run.orgId, run.runId)),
     );
+    const skipOwners = new Set(
+      (options.skipOwners ?? []).map((who) => key(who.orgId, who.ownerId)),
+    );
     const first = new Map<string, { run: PendingRun; createdAt: number }>();
     for (const entry of this.entries.values()) {
       if (
@@ -170,7 +173,8 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
         entry.runId === null ||
         entry.createdAt >= before ||
         skip.has(entry.orgId) ||
-        skipRuns.has(key(entry.orgId, entry.runId))
+        skipRuns.has(key(entry.orgId, entry.runId)) ||
+        skipOwners.has(key(entry.orgId, entry.ownerId))
       ) {
         continue;
       }

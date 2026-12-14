@@ -329,6 +329,11 @@ export function describeMemoryStoreContract(
         { orgId: MEMORY_ORG, runId: 'busy-2' },
         { orgId: MEMORY_OTHER_ORG, runId: 'quiet' },
       ]);
+      await store.propose(memoryFixture({ orgId: MEMORY_ORG, ownerId: 'someone-else', runId: 'other-person', status: 'pending', label: null, createdAt: 50 }));
+      expect(
+        (await store.pendingRuns(100, 10, { skipOwners: [{ orgId: MEMORY_ORG, ownerId: memoryFixture({}).ownerId }] })).map((run) => run.runId),
+        'a person left out is left out in their org only',
+      ).to.deep.equal(['quiet', 'other-person']);
     });
 
     it('AM-1 (H2): agent erasure removes every memory of that agent, any status, and nothing else', async () => {

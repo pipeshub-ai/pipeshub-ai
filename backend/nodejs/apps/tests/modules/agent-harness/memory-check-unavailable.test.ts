@@ -235,7 +235,7 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
   describe('the sweep shares its batch between orgs', () => {
     const MIN = 60_000;
     const silent: HarnessLogger = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
-    const sweeper = (bad: { orgs?: Set<string>; people?: Set<string> }, log: HarnessLogger = silent) =>
+    const sweeper = (bad: { orgs?: Set<string>; people?: Set<string>; running?: Set<string> }, log: HarnessLogger = silent) =>
       new MemoryService({
         store,
         settings: {
@@ -248,10 +248,11 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
         runs: {
           readClaimSubject: async () => null,
           // The run's person is the part of its id before the colon.
-          readEnding: async (orgId: string, runId: string) => ({
-            run: { ...RUN, orgId, runId, actorId: runId.split(':')[0] } as HarnessRun,
-            label: CLEAN,
-          }),
+          // A running person's run has not ended: it stays due, tick after tick.
+          readEnding: async (orgId: string, runId: string) =>
+            bad.running?.has(runId.split(':')[0] ?? '') === true
+              ? null
+              : { run: { ...RUN, orgId, runId, actorId: runId.split(':')[0] } as HarnessRun, label: CLEAN },
         },
         choices: Object.assign(Object.create(choices) as InMemoryCodingEnginePreferences, {
           memoryOff: async (orgId: string, userId: string) => {
@@ -369,7 +370,23 @@ describe('memory fails closed: an unreadable policy or switch makes memory unava
       expect(await sweeper({ people: new Set(['carol']) }, log).settleDue(100)).to.equal(1);
       expect(await statusIn(bobs!)).to.equal('accepted');
       expect(await statusIn(carols[0]!)).to.equal('pending');
-      expect(warned.map((w) => [w.meta['orgId'], w.meta['actorId'], w.meta['runs']])).to.deep.equal([['org', 'carol', 10]]);
+      // Her switch is read once: her other runs are left out of the batch as soon as she is deferred.
+      expect(warned.map((w) => [w.meta['orgId'], w.meta['actorId'], w.meta['runs']])).to.deep.equal([['org', 'carol', 1]]);
+    });
+
+    it("one person's unreadable switch does not hold their org's slots while many orgs stay due: the rest of that org settles within 2 ticks", async () => {
+      // 60 other orgs each with a run still going (due every tick): each pass takes only a run or two of any one org.
+      for (let o = 0; o < 60; o += 1) await stuck(`other${String(o)}`, 'runner', 1);
+      await stuck('org', 'carol', 30);
+      const [bobs] = await stuck('org', 'bob', 1);
+      const service = sweeper({ people: new Set(['carol']), running: new Set(['runner']) });
+      let ticks = 0;
+      while ((await statusIn(bobs!)) === 'pending' && ticks < 20) {
+        now += MIN;
+        await service.settleDue(100);
+        ticks += 1;
+      }
+      expect(ticks).to.be.at.most(2);
     });
 
     it('orgs are served in turn, and a batch fills with every org that fits', async () => {
