@@ -505,7 +505,8 @@
       "titleAgent": "{{name}}님이 에이전트 채팅을 공유했습니다",
       "body": "이제 \"{{chat}}\"을(를) 열 수 있습니다.",
       "bodyNoTitle": "이제 \"{{place}}\"에서 열 수 있습니다.",
-      "someone": "동료"
+      "someone": "동료",
+      "open": "채팅 열기"
     },
     "loadFailed": "알림을 불러오지 못했습니다",
     "updateFailed": "알림을 업데이트할 수 없습니다",

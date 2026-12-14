@@ -516,7 +516,8 @@
       "titleAgent": "{{name}} ha condiviso una chat con un agente con te",
       "body": "Ora puoi aprire \"{{chat}}\".",
       "bodyNoTitle": "Ora puoi aprirla da \"{{place}}\".",
-      "someone": "Un collega"
+      "someone": "Un collega",
+      "open": "Apri chat"
     },
     "loadFailed": "Impossibile caricare le notifiche",
     "updateFailed": "Impossibile aggiornare la notifica",

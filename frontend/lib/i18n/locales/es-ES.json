@@ -499,7 +499,8 @@
       "titleAgent": "{{name}} ha compartido un chat de agente contigo",
       "body": "Ahora puedes abrir «{{chat}}».",
       "bodyNoTitle": "Ahora puedes abrirlo desde «{{place}}».",
-      "someone": "Un compañero"
+      "someone": "Un compañero",
+      "open": "Abrir chat"
     },
     "loadFailed": "No se pudieron cargar las notificaciones",
     "updateFailed": "No se pudo actualizar la notificación",
