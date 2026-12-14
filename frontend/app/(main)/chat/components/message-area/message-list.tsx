@@ -1710,7 +1710,8 @@ export function MessageList({
               </Box>
             )}
             */}
-            {isLast && !pair.isStreaming && <FollowupChips citationMaps={pair.citationMaps} />}
+            {/* A hidden answer's suggested follow-ups would say what it said. */}
+            {isLast && !pair.isStreaming && !pair.answerHidden && <FollowupChips citationMaps={pair.citationMaps} />}
             {/* A hidden answer's choices would say what it said. */}
             {isLast && !pair.isStreaming && !pair.answerHidden && pair.answerChoices && (
               <AnswerChoicesSlot block={pair.answerChoices} citationMaps={pair.citationMaps} />

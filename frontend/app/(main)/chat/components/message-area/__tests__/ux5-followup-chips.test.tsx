@@ -18,6 +18,7 @@ type ThreadMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: { type: 'text'; text: string }[];
+  metadata?: { custom?: Record<string, unknown> };
 };
 
 const thread = vi.hoisted(() => ({ messages: [] as ThreadMessage[], append: vi.fn() }));
@@ -260,6 +261,20 @@ describe('FU-6: suggested next steps', () => {
     await screen.findAllByRole('article');
     await Promise.resolve();
     expect(screen.queryByTestId('answer-choices')).toBeNull();
+  });
+
+  it('none under a hidden answer: its suggestions would say what it said, and they are not asked for', async () => {
+    thread.messages[3] = {
+      ...thread.messages[3]!,
+      metadata: { custom: { answerHidden: { redacted: true, reason: 'no_longer_accessible' } } },
+    };
+    openConversation();
+    renderChat();
+    await screen.findAllByRole('article');
+    await Promise.resolve();
+    expect(screen.queryByTestId('followup-chips')).toBeNull();
+    expect(getTimeline).not.toHaveBeenCalled();
+    expect(getFollowups).not.toHaveBeenCalled();
   });
 
   it('CTL-5: shown whatever an older Labs page stored for the retired switch', async () => {

@@ -883,7 +883,12 @@ const redactForViewer = async <M extends object>(
         known,
         ...(chat?.initiator !== undefined && { ownerId: chat.initiator }),
         perRecordFor: unlabelledAnswers,
-        perRecordView: async <R extends object>(list: R[], settled: Readable) =>
+        perRecordView: async <R extends object>(
+          list: R[],
+          settled: Readable,
+          _appConfig: AppConfig | undefined,
+          chat: { agentChat: boolean },
+        ) =>
           redactWithTurns(
             appConfig,
             viewerOf(
@@ -895,7 +900,7 @@ const redactForViewer = async <M extends object>(
             ownerOf as unknown as (
               message: ViewerMessage,
             ) => string | undefined,
-            { known: settled, run: rows, sessionId: sid },
+            { known: settled, run: rows, sessionId: sid, ...chat },
           ),
       },
     );
@@ -985,7 +990,12 @@ const redactPageForViewer = async <M extends object>(
       // The per-record view for the answers no label decided alone, each with its turn; the rest as their label and
       // the reader check have them.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        chat: { agentChat: boolean },
+      ) =>
         pickFrom(
           list,
           all,
@@ -1006,6 +1016,7 @@ const redactPageForViewer = async <M extends object>(
               trailUnknown: edges.trailUnknown,
               checkFailed,
               provenance: true,
+              ...chat,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -3915,6 +3926,7 @@ export const updateTitle = async (
     if (!conversation) {
       throw new NotFoundError('Conversation not found');
     }
+    await conversationExtensions().events.conversationRenamed(req);
 
     const response = {
       conversation: {
@@ -4120,6 +4132,7 @@ const runFork = async (
         tx,
         artifacts,
         rowFilter,
+        callerIdentityOf(req),
       ),
     );
     // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is

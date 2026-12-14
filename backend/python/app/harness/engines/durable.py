@@ -692,7 +692,10 @@ class PipesHubEngineAssembler:
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
-                    _pins(claim) if self._engines.skill_bundles_for is not None else (),
+                    # The run's own narrowing (a room's run withholds the asker's own skills) holds for what it mounts too.
+                    tuple(p for p in _pins(claim) if p.name in tools.run.skills)
+                    if self._engines.skill_bundles_for is not None
+                    else (),
                     env.context.graph_provider,
                     claim,
                     log,

@@ -443,8 +443,7 @@
     "inboxUnread": "Doručené, nepřečtené: {{count}}",
     "inboxTooltip": "Doručené: co se stalo a co potřebuje vaši pozornost",
     "home": "Domů",
-    "needsYou": "Čeká na vás",
-    "jobs": "Úlohy",
+    "tasks": "Úkoly",
     "jobsWorkingAria_one": "{{count}} úloha právě běží",
     "jobsWorkingAria_few": "{{count}} úlohy právě běží",
     "jobsWorkingAria_many": "{{count}} úloh právě běží",
@@ -9330,8 +9329,8 @@
       "label": "Cena",
       "spent": "Utraceno {{spent}}",
       "spentOf": "Utraceno {{spent}} z {{cap}}",
-      "tokens": "Tokeny: {{tokens}}",
-      "tokensOf": "Tokeny: {{tokens}} z {{cap}}",
+      "tokens": "Tokeny: {{tokens}} (vstup z mezipaměti se počítá méně)",
+      "tokensOf": "Tokeny: {{tokens}} z {{cap}} (vstup z mezipaměti se počítá méně)",
       "exhausted": "Rozpočet vyčerpán"
     },
     "child": {

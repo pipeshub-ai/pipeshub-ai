@@ -1417,7 +1417,7 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
     for (const leaked of HIDDEN) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
-  it("keeps a background job's card, without its steps or the asker's run ids, and drops any other sub-agent", async () => {
+  it("keeps a background job's card, without its steps, its task or the asker's run ids, and drops any other sub-agent", async () => {
     stubAccess(ALL)
     const job = { type: 'sub_agent', runId: 'job-1', parentRunId: 'turn-1', goal: 'Summarise the pages', status: 'completed', parts: [{ type: 'tool_call', toolName: 'read', resultPreview: TOOL_TEXT }] }
     stubConversation([{ ...richAnswer(), parts: [...richAnswer().parts, job] }])
@@ -1425,9 +1425,10 @@ describe("a viewer never sees another person's reasoning or tool steps", () => {
 
     expect(message.parts).to.deep.equal([
       { type: 'text', content: 'visible answer text', isFinal: true },
-      { type: 'sub_agent', goal: 'Summarise the pages', status: 'completed', parts: [] },
+      // The goal is the task the asker's run gave the job: theirs, as its steps are.
+      { type: 'sub_agent', status: 'completed', parts: [] },
     ])
-    for (const leaked of [...HIDDEN, 'job-1', 'turn-1']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
+    for (const leaked of [...HIDDEN, 'job-1', 'turn-1', 'Summarise the pages']) expect(JSON.stringify(message), leaked).to.not.contain(leaked)
   })
 
   it("a turn's response to a collaborator reads a message without a sender as the initiator's", async () => {

@@ -467,9 +467,9 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       expect(String(failure?.['authorUserId'])).to.equal(answered);
     });
 
-    it('a run without them writes its rows as before', async () => {
-      const maker = () => ({ authorUserId: new Types.ObjectId().toString() });
-      setHostAnswerFields(maker);
+    it("a run without them writes no host's fields; only its answer gets the maker's", async () => {
+      const answered = new Types.ObjectId().toString();
+      setHostAnswerFields(() => ({ authorUserId: answered }));
       const sessionId = await newSession();
       runs = 0;
       await inMongoTransaction((tx) =>
@@ -481,8 +481,11 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       const rows = await rowsOf(sessionId);
       expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
       for (const row of rows) {
-        expect(row).to.not.have.any.keys('requestedBy', 'inReplyTo', 'authorUserId');
+        expect(row).to.not.have.any.keys('requestedBy', 'inReplyTo');
       }
+      expect(String(rows[1]?.['authorUserId'])).to.equal(answered);
+      expect(rows[0]).to.not.have.property('authorUserId');
+      expect(rows[2]).to.not.have.property('authorUserId');
     });
 
     it("a question keeps the host's fields, under the harness's own", async () => {

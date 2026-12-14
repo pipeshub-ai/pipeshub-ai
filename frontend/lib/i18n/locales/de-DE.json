@@ -408,8 +408,7 @@
     "inboxUnread": "Posteingang, {{count}} ungelesen",
     "inboxTooltip": "Posteingang: was passiert ist und was Ihre Aufmerksamkeit braucht",
     "home": "Startseite",
-    "needsYou": "Braucht dich",
-    "jobs": "Jobs",
+    "tasks": "Aufgaben",
     "jobsWorkingAria_one": "{{count}} Job läuft",
     "jobsWorkingAria_other": "{{count}} Jobs laufen"
   },
@@ -9126,8 +9125,8 @@
       "label": "Kosten",
       "spent": "{{spent}} ausgegeben",
       "spentOf": "{{spent}} von {{cap}} ausgegeben",
-      "tokens": "{{tokens}} Tokens",
-      "tokensOf": "{{tokens}} von {{cap}} Tokens",
+      "tokens": "{{tokens}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
+      "tokensOf": "{{tokens}} von {{cap}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
       "exhausted": "Budget aufgebraucht"
     },
     "child": {

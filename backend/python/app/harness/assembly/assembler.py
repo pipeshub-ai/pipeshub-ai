@@ -1228,6 +1228,46 @@ class RunTools:
     workspace: RunCodeWorkspace | None = None
 
 
+async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, log: HarnessLog | None = None) -> RunContext:
+    """``run`` without the asker's own skills when others read its answer (the edition's ``reads_own_skills``, as the
+    loop's skill manager reads it): admission pins the person's offer without knowing who reads the answer, so such a
+    pin is withheld here, not lost. A skill that no longer holds for the person stays, and the run still reports it."""
+    if not run.skills:
+        return run
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    if get_chat_extension().reads_own_skills(env.context):
+        return run
+    from app.agents.agent_loop.skills.bundle_source import SKILL_READER_IDENTITY
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.agent_loop.skills.offer import skill_viewers
+
+    store = GraphSkillStore(env.context.graph_provider, run.org_id, SKILL_READER_IDENTITY)
+    agent_key = run.agent.agent_key if run.agent is not None else None
+    viewers = skill_viewers(env.context)
+
+    async def own(name: str) -> bool:
+        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
+        so it is theirs when they wrote it."""
+        if not await store.in_force(name, agent_key, viewers):
+            return False
+        if agent_key is None:
+            return await store.created_by(name) in {v for v in viewers if v}
+        return not await store.in_force(name, agent_key)
+
+    withheld = {name for name in run.skills if await own(name)}
+    if not withheld:
+        return run
+    if log is not None:
+        log.info("run.skills_withheld", skills=sorted(withheld), reason="read_by_others")
+    return run.model_copy(
+        update={
+            "skills": tuple(name for name in run.skills if name not in withheld),
+            "skill_digests": {name: d for name, d in run.skill_digests.items() if name not in withheld},
+        }
+    )
+
+
 async def load_run_tools(
     services: RunServices,
     container: RunContainer,
@@ -1250,6 +1290,7 @@ async def load_run_tools(
     it mounts its pinned skills rather than reading them through the loop's skill tools, so the skills source's
     catalog is not what it uses. The item load holds its pinned skills to their pins as it does the loop's.
     """
+    run = await without_room_withheld_skills(env, run, log)
     registry = ToolRegistry()
     # Before the sources load: a connector toolset's calls spend the vendor budget at the run's priority (G-31): its
     # class as the claim named it (G-45), else as its run kind gives it.

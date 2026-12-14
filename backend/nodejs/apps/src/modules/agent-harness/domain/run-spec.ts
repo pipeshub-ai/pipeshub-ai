@@ -611,10 +611,13 @@ function grantedTools(
     if (kept.length === 0 || !ID.test(server.instanceId)) continue;
     mcp.push(mcpPin(server, kept, bind));
   }
+  // The assistant's tool pickers never list web search: its Web search switch decides, as on today's loop
+  // (`agent.py` `_is_web_search_enabled(..., is_universal_agent=True)`).
   if (
     definition.webSearch !== null &&
     input.agentCapabilities?.webSearch !== false &&
-    webSearchRequested(input.tools)
+    (definition.agentKey === ASSISTANT_AGENT_DEFINITION_KEY ||
+      webSearchRequested(input.tools))
   ) {
     add(
       toolId(

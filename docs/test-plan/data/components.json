@@ -715,6 +715,7 @@
         "backend/nodejs/apps/tests/modules/agent-harness/legacy-header.bench.ts",
         "backend/nodejs/apps/tests/modules/control-plane/me-capabilities.http.test.ts",
         "backend/nodejs/apps/tests/modules/control-plane/routing.test.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/group-chat-first-turn-routing.test.ts",
         "backend/python/tests/unit/harness/test_qa8_routing_vectors.py",
         "backend/nodejs/apps/tests/modules/agent-harness/session-controller.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/session-routes.test.ts",
@@ -3701,6 +3702,7 @@
         "backend/python/harness_core/lazy_exports.py"
       ],
       "tests": [
+        "backend/nodejs/apps/tests/modules/agent-harness/harness-mongo-connect.test.ts",
         "backend/python/tests/unit/harness_core/test_manual_clock.py",
         "backend/python/tests/unit/harness_core/test_virtual_time.py",
         "backend/python/tests/unit/harness_core/test_scripted_model.py",

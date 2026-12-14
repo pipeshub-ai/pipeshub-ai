@@ -224,13 +224,13 @@ async def test_renaming_a_project_does_not_duplicate_its_files(harness, gitlab, 
     assert len(code) == 2
 
 
-async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, repo_backoff) -> None:
+async def test_a_rate_limited_tree_page_waits_as_long_as_gitlab_asks(harness, gitlab, db, rate_waits) -> None:
     build_acme(gitlab)
     gitlab.fail("POST", r"^/api/graphql$", 429, times=1, headers={"Retry-After": "30"})
 
     await harness.sync()
 
-    assert repo_backoff and max(repo_backoff) >= 30
+    assert len(rate_waits) == 1 and 31 <= rate_waits[0] <= 32
 
 
 @pytest.mark.xfail(strict=True, reason=(

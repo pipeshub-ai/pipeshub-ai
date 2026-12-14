@@ -5,6 +5,7 @@ import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { InboxItem } from '@/lib/contracts/harness/generated/ext/pipeshub/api/inbox-item';
 import { closeInbox, openNeedsYou, reloadInbox, useInboxStore } from '@/lib/harness-jobs/inbox-store';
+import type { NeedsYouExtra } from '@/app/(main)/notifications/notification-extension';
 import { jobRowOfPersonRun } from '@/lib/harness-jobs/jobs-list';
 import { JOBS_HREF } from '../url-params';
 import { usePersonJobs } from '../use-person-jobs';
@@ -40,9 +41,10 @@ function Group({ title, items, jobs, now }: { title: string; items: InboxItem[];
 
 /**
  * The Needs you tab: every ask the server counts (D7), read with `filter=waiting` when the tab opens and again on
- * each push that changes the count while it is open. Nothing is removed before the server says it is settled.
+ * each push that changes the count while it is open. Nothing is removed before the server says it is settled. An
+ * extension's own asks (`extra`, the Inbox's Needs you) come first, so the two places named Needs you list the same.
  */
-export function NeedsYouList() {
+export function NeedsYouList({ extra }: { extra: NeedsYouExtra }) {
   const { t } = useTranslation();
   const items = useInboxStore((s) => s.items);
   const loading = useInboxStore((s) => s.loading);
@@ -68,13 +70,25 @@ export function NeedsYouList() {
 
   const { fromChats, reviews } = needsYouGroups(items);
 
-  if (loading && items.length === 0) return <JobsMessage text={t('needsYou.loading')} busy />;
-  if (failed && items.length === 0) return <JobsMessage text={t('needsYou.loadFailed')} action={{ label: t('jobsPage.retry'), onClick: () => void reloadInbox() }} />;
-  if (fromChats.length + reviews.length === 0)
-    return <JobsMessage text={t('needsYou.empty')} link={{ label: t('needsYou.seeJobs'), href: JOBS_HREF.all }} />;
+  const message =
+    loading && items.length === 0 ? (
+      <JobsMessage text={t('needsYou.loading')} busy />
+    ) : failed && items.length === 0 ? (
+      <JobsMessage text={t('needsYou.loadFailed')} action={{ label: t('jobsPage.retry'), onClick: () => void reloadInbox() }} />
+    ) : fromChats.length + reviews.length + extra.count === 0 ? (
+      <JobsMessage text={t('needsYou.empty')} link={{ label: t('needsYou.seeJobs'), href: JOBS_HREF.all }} />
+    ) : null;
+  if (message)
+    return (
+      <Flex direction="column" gap="5">
+        {extra.section}
+        {message}
+      </Flex>
+    );
 
   return (
     <Flex direction="column" gap="5">
+      {extra.section}
       {partial.length > 0 && (
         <Text size="1" color="gray" role="note">
           {t('needsYou.partial')}

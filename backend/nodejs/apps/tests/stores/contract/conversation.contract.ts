@@ -1677,6 +1677,19 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'absent', { sessions: 10, answers: 10 })).sessionIds).to.deep.equal([]);
     });
 
+    it('findContentCandidates: a participant\'s harness turn (named by senderId alone) is never the owner\'s words or answer (NB-16)', async () => {
+      const org = fx.newId(), owner = fx.newId(), other = fx.newId();
+      const chat = await open(org, owner, {}, { ...userMsg('nothing here'), authorUserId: owner });
+      await repo.appendMessages(chat._id, org, [
+        { ...userMsg('what is HERON-5151'), senderId: other },
+        botMsg('the gate code is HERON-5151', { senderId: other }),
+      ]);
+      const part: ConversationListPart = { scope: { access: access({ kind: 'any' }) }, archived: 'no' };
+      const found = await repo.findContentCandidates({ orgId: org, userId: owner, parts: [part] }, 'HERON-5151', { sessions: 10, answers: 10 });
+      expect(found.sessionIds).to.deep.equal([]);
+      expect(found.answers).to.deep.equal([]);
+    });
+
     it('findContentCandidates says when its chat cap cut the search short, and ignores the part\'s own title search', async () => {
       const org = fx.newId(), owner = fx.newId();
       await open(org, owner, { title: 'Other' }, { ...userMsg('budget one'), authorUserId: owner });
