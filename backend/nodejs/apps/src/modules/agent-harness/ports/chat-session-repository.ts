@@ -22,6 +22,7 @@ export interface SessionExecutionBinding extends SessionExecutionScope {
  */
 export interface SessionStreamAccess {
   audience: 'owner' | 'shared';
+  /** The owner's alone: a member's view of the title may differ ("From now on"), and their app already has it. */
   title?: string;
 }
 
@@ -84,6 +85,8 @@ export interface SessionPlacement {
   projectId?: string;
   /** A durable run was admitted here before: its turns must not split across loops. */
   durable: boolean;
+  /** Unpinned and nothing answered yet (a group chat made empty): its first turn chooses its loop, as a new chat's does. */
+  unanswered?: true;
 }
 
 /** The session a durable admission bound, as its transaction read it. */

@@ -54,6 +54,11 @@ export interface ForkRequest {
   actorId: string;
   agentKey?: string;
   requestKey: string;
+  /**
+   * Every other participant's turn is a stub, whatever its label: a group chat's reader rules (who joined when, what
+   * was shared with whom) are its edition's, which no label carries.
+   */
+  stubOthers?: boolean;
   /** The caller's own credential, for the checks of their own turns. */
   authorization?: string;
   requestId?: string;
@@ -152,14 +157,17 @@ export class SessionForkService<Tx> {
     };
     // Another participant's turn is copied only when its label passes for the
     // forker, decided now with the forker's own credential (P2.5a).
-    const passing = await this.options.citations.passingTurns(
-      forker,
-      foreignAnswers(
-        source.messages,
-        request.actorId,
-        source.participants.ownerId,
-      ),
-    );
+    const passing =
+      request.stubOthers === true
+        ? new Set<string>()
+        : await this.options.citations.passingTurns(
+            forker,
+            foreignAnswers(
+              source.messages,
+              request.actorId,
+              source.participants.ownerId,
+            ),
+          );
     const transcript = forkTranscript(
       source.messages,
       request.actorId,
