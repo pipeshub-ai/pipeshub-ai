@@ -946,8 +946,9 @@ class _ClaimedRun:
                 await self._sync()
                 if self.run.cancel_requested:
                     return await self._terminate(Cancelled(), "cancelled", "stopped")
-            except Exception:
-                pass  # the re-sync or the cancel failed: fall back to the Fail(commit_rejected) below
+            except Exception as exc:
+                # The re-sync or the cancel failed: fall back to the Fail(commit_rejected) below.
+                self.log.warning("run.late_stop_check_failed", errorType=type(exc).__name__)
             return await self._fail_safely(COMMIT_REJECTED, str(refused))
         except Exception as exc:
             self.log.error("run.kernel_error", exc=exc, errorType=type(exc).__name__)
