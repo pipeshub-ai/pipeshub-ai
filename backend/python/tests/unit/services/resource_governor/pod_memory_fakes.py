@@ -69,8 +69,8 @@ class FixedFootprint:
         self.unmeasured = unmeasured
         self.measured_max = measured_max
 
-    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None) -> int | None:
+    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> int | None:
         return self.table.get(reader or "")
 
-    def measured(self, reader: str | None, size_bytes: int, pages: int | None) -> bool:
+    def measured(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> bool:
         return reader not in self.unmeasured and size_bytes <= self.measured_max

@@ -4,8 +4,10 @@ Every figure is the governor probe's unit (``memory.current`` minus all page cac
 table of ``docs/parse-memory-estimate.md`` by ``test_pod_footprint.py``. A reader without a measured row has no
 footprint (``None``): the guard does not refuse it and only counts it as running.
 
-A PDF is priced by the route it takes: up to ``docling_max_pages()`` pages (or an unknown count) the Docling service, over
-the page limit the PdfPlumber parse pool. Docling is the lightest path and the only one such a PDF takes unless Docling
+A PDF is priced by the route it takes. The parser that will run says which (``SmartPDFParser.pdf_route``: an explicit
+Docling provider sends every text PDF to Docling, ``ENABLE_PDFPLUMBER_PROCESSOR`` sends every one to PdfPlumber); without
+it, up to ``docling_max_pages()`` pages (or an unknown count) the Docling service, over the page limit the PdfPlumber parse
+pool. Docling is the lightest path and the only one such a PDF takes unless Docling
 cannot serve it; that fallback is priced when it starts, by ``fallback_pdf_bytes`` (docs/parse-memory-estimate.md, "Parse
 pod").
 """
@@ -17,6 +19,16 @@ from app.config.file_types import Route
 from app.services.resource_governor import shape_estimate
 
 MIB: Final = 2**20
+
+PDF_ROUTE_DOCLING: Final = "docling"
+PDF_ROUTE_POOL: Final = "pool"
+
+
+def default_pdf_route(size_bytes: int, pages: int | None) -> str:
+    """The route of a text PDF when the default parser may hand it to PdfPlumber: over Docling's limits, the pool."""
+    from app.services.docling.client import docling_takes
+
+    return PDF_ROUTE_DOCLING if docling_takes(size_bytes, pages) else PDF_ROUTE_POOL
 
 # The Docling service's growth over its loaded-models reading for one conversion: an intercept and a slope per MiB of
 # file (every page batch carries the whole file). Measured at +265 and +427 MiB for a 42 KB and a 4.6 MiB PDF; the
@@ -74,12 +86,10 @@ def layout_pdf_bytes(size_bytes: int) -> int:
 class TableFootprint:
     """The one footprint table, as the guard's ``Footprint``."""
 
-    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None) -> int | None:
+    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> int | None:
         key = shape_estimate.table_reader(reader)
         if key == Route.PDF.value:
-            from app.services.docling.client import docling_takes
-
-            if docling_takes(size_bytes, pages):
+            if (pdf_route or default_pdf_route(size_bytes, pages)) == PDF_ROUTE_DOCLING:
                 return docling_pdf_bytes(size_bytes)
             return layout_pdf_bytes(size_bytes)
         if key in _ROWS:
@@ -91,15 +101,13 @@ class TableFootprint:
             return est.tree_bytes
         return None
 
-    def measured(self, reader: str | None, size_bytes: int, pages: int | None) -> bool:
+    def measured(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> bool:
         """Whether this file's price rests on a measurement: its row was measured at this size or larger, and is a pod
         measurement (not the XLSX tree-RSS shape table). A price beyond that is an extrapolation: it protects a pod that
         runs other parses, but never fails a file for good and never holds one back on a pod that runs nothing."""
         key = shape_estimate.table_reader(reader)
         if key == Route.PDF.value:
-            from app.services.docling.client import docling_takes
-
-            route = "docling" if docling_takes(size_bytes, pages) else "pool"
+            route = pdf_route or default_pdf_route(size_bytes, pages)
             return size_bytes <= MEASURED_MAX_MIB[route] * MIB
         if key in (Route.DOCX.value, Route.PPTX.value):
             return size_bytes <= MEASURED_MAX_MIB["office"] * MIB

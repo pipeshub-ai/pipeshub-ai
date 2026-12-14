@@ -47,6 +47,8 @@ async def main() -> None:
     corpus = sys.argv[1]
     lg = logging.getLogger("rp")
     registry = pm._build_registry(MagicMock(), lg)
+    # What the parsing service's startup does (parsing_main): without it the DOCX converts in this process, not a worker.
+    pm.enable_recycled_conversions(pm.recycled_local_docling())
     governor = ResourceGovernor(logger=lg, env_parse=messaging_env.env_max_concurrent_parsing, worker_count=1, reserve_embedding_cpus=False)
     task = asyncio.create_task(governor.run())
     guard = await build_pod_memory_guard(governor, worker_count=1, logger=lg, environ={**os.environ, "PIPESHUB_ROLE": "parsing"})

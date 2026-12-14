@@ -186,9 +186,10 @@ class _StageDeadlineExceeded(Exception):
         self.limit_s = limit_s
 
 
-# Verdicts, stops and waits that say nothing about the file's content.
+# Verdicts, stops and waits that say nothing about the file's content (a pod with no memory now answers 429).
 _NOT_A_REJECTION = (
     PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
+    PodMemoryFull,
 )
 
 
@@ -336,6 +337,18 @@ async def _pdf_page_count(fmt: str | None, content: bytes, guard: PodMemoryGuard
         return await asyncio.to_thread(get_pdf_page_count, content)
     except Exception:  # an unreadable or encrypted file is priced as a short PDF
         return None
+
+
+def _pdf_route(registry: ParserRegistry, mime_type: str, extension: str, provider: ParserProvider, size_bytes: int,
+               pages: int | None) -> str | None:
+    """The route the resolved PDF parser takes for this file (``SmartPDFParser.pdf_route``): the guard prices that one,
+    not the default provider's. ``None`` when the parser does not say (the footprint's default route applies)."""
+    try:
+        route_of = getattr(registry.resolve(mime_type, extension, provider), "pdf_route", None)
+    except ParseError:
+        return None  # the parse answers the missing parser itself
+    route = route_of(size_bytes, pages) if callable(route_of) else None
+    return route if isinstance(route, str) else None
 
 
 def _count_pool_rejection(pool: str, reason: str) -> None:
@@ -610,8 +623,11 @@ async def _parse_file(
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
         if guard is not None:
+            pages = await _pdf_page_count(fmt, content, guard)
             admission = await guard.admit(
-                fmt, len(content), await _pdf_page_count(fmt, content, guard), request_key=(request_key or "")[:128] or None,
+                fmt, len(content), pages, request_key=(request_key or "")[:128] or None,
+                pdf_route=_pdf_route(registry, mime_type, extension, provider_enum, len(content), pages)
+                if fmt == "pdf" and guard.mode is Mode.ENFORCE else None,
             )
             if isinstance(admission, Ticket):
                 memory_ticket = admission

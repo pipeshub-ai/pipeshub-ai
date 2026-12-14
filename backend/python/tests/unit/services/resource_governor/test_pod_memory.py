@@ -773,26 +773,21 @@ async def test_an_unpriced_file_admitted_alone_is_charged_so_a_second_file_waits
 
 
 @pytest.mark.asyncio
-async def test_an_unpriced_admission_is_logged_even_just_after_a_refusal() -> None:
+async def test_an_unpriced_admission_is_logged_even_just_after_a_refusal(caplog: pytest.LogCaptureFixture) -> None:
     import logging
 
-    records: list[str] = []
+    from tests.support.log_capture import logged_line
 
-    class Capture(logging.Handler):
-        def emit(self, record: logging.LogRecord) -> None:
-            records.append(record.getMessage())
-
+    caplog.set_level(logging.WARNING, logger="pod_memory_test")
     logger = logging.getLogger("pod_memory_test")
-    logger.addHandler(Capture())
-    logger.setLevel(logging.DEBUG)
     clock = Clock()
     pod = PodMemoryGuard(FakeView(2560 * MIB, 1600 * MIB), TableFootprint(), FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, clock=clock, logger=logger)
     with pod.unguarded():
         assert isinstance(await pod.admit("pdf", 157_000, 49), Full)  # a refusal, logged
     clock.advance(1)
     assert isinstance(await pod.admit("xlsx", 32 * MIB, None), Ticket)
-    assert any(r.startswith("parse.refused_memory") for r in records)
-    assert any(r.startswith("parse.admitted_unpriced") for r in records)
+    assert logged_line(caplog.records, logging.WARNING, "parse.refused_memory").reason == "full"
+    logged_line(caplog.records, logging.WARNING, "parse.admitted_unpriced")
 
 
 @pytest.mark.asyncio
@@ -1057,3 +1052,119 @@ async def test_twins_in_the_stream_do_not_starve_a_waiter_for_hours() -> None:
             held.release()
             held = None
     assert waited is not None and waited < 600, waited
+
+
+@pytest.mark.parametrize(
+    ("fraction", "mib", "want"),
+    [
+        ("1", "256", (0.05, 256 * MIB)),  # a fraction of 1 leaves no limit that holds anything (and divides by zero)
+        ("1.5", "inf", (0.05, 256 * MIB)),
+        ("nan", "nan", (0.05, 256 * MIB)),
+        ("0.1", "300", (0.1, 300 * MIB)),
+        ("0", "0", (0.0, 0)),
+    ],
+)
+def test_headroom_settings_are_finite_and_below_the_whole_limit(monkeypatch: pytest.MonkeyPatch, fraction: str, mib: str, want: tuple) -> None:
+    monkeypatch.setenv(pod_memory.HEADROOM_FRACTION_ENV, fraction)
+    monkeypatch.setenv(pod_memory.HEADROOM_MIB_ENV, mib)
+    got = PodMemoryGuard.headroom_settings()
+    assert got == want
+    guard = PodMemoryGuard(FakeView(4 * GIB, GIB), FOOT, FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, fraction=got[0], floor_bytes=got[1])
+    assert guard.stats()["documented_minimum_limit_bytes"] > 0
+
+
+@pytest.mark.asyncio
+async def test_memory_is_read_after_docling_says_its_models_are_loaded() -> None:
+    view = FakeView(2560 * MIB, 300 * MIB)  # the models are still loading when nothing has asked Docling yet
+
+    class Loading(FakeDocling):
+        async def view(self) -> DoclingView:
+            view.used = 1600 * MIB  # loaded by the time Docling answers
+            return self.state
+
+    guard = PodMemoryGuard(view, FOOT, FakeReclaimer(), Loading(), mode=Mode.ENFORCE, clock=Clock())
+    assert isinstance(await _admit(guard, "long"), Full)
+
+
+@pytest.mark.asyncio
+async def test_a_release_during_the_read_does_not_settle_an_older_reading() -> None:
+    guard, view, _ = _guard(8 * GIB, SETTLED_WARM)
+    held = await _admit(guard, "mid")
+    assert isinstance(held, Ticket)
+    read = view.read
+
+    async def releasing_read() -> object:
+        held.release()  # the reading below still holds the released parse's memory
+        return await read()
+
+    view.read = releasing_read  # type: ignore[method-assign]
+    view.used = SETTLED_WARM + 1000 * MIB
+    assert isinstance(await _admit(guard, "mid"), Ticket)
+    assert guard.stats()["settled_bytes"] == SETTLED_WARM  # the reading that still held the released parse is not the base
+
+
+@pytest.mark.asyncio
+async def test_a_reclaim_that_does_not_finish_does_not_hold_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pod_memory, "RECLAIM_TIMEOUT_SECONDS", 0.05)
+
+    class Stalled(FakeReclaimer):
+        async def reclaim(self) -> None:
+            self.calls += 1
+            await asyncio.sleep(3600)
+
+    reclaimer = Stalled()
+    guard, view, _ = _guard(2560 * MIB, 2000 * MIB, reclaimer=reclaimer)
+    with guard.unguarded():
+        decision = await asyncio.wait_for(_admit(guard, "long"), timeout=5)
+        assert isinstance(decision, Full) and reclaimer.calls == 1
+        assert view.reads == 1  # nothing was confirmed given back: no second read
+
+
+@pytest.mark.asyncio
+async def test_with_no_headroom_configured_the_terminal_answer_uses_the_same_idle_headroom_as_admission() -> None:
+    clock = Clock()
+    view = FakeView(1700 * MIB, 1200 * MIB)
+    guard = PodMemoryGuard(view, TableFootprint(), FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, fraction=0.0, floor_bytes=0, clock=clock)
+    # A fresh 1700 MiB pod at 1118 MiB admits this PDF with no headroom: one holding 1200 after reclaim is full, not too small.
+    decision = await guard.admit("pdf", 157_000, 10)
+    assert isinstance(decision, Full)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_fallback_keeps_its_place_through_the_requests_next_admission() -> None:
+    clock = Clock()
+    view = FakeView(5120 * MIB, SETTLED_WARM)
+    guard = PodMemoryGuard(view, FOOT, FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, clock=clock)
+    first = await guard.admit("mid", 1, None, request_key="a")
+    other = await guard.admit("mid", 2, None, request_key="b")
+    assert isinstance(first, Ticket) and isinstance(other, Ticket)
+    assert isinstance(await guard.extend(first, 2900 * MIB), Full)  # the fallback does not fit beside the other parse
+    first.release()  # the route answers 429 and frees the ticket
+    clock.advance(1)
+    again = await guard.admit("mid", 1, None, request_key="a")  # the retry gets its initial ticket
+    assert isinstance(again, Ticket)
+    clock.advance(39)
+    assert isinstance(await guard.extend(again, 2900 * MIB), Full)
+    clock.advance(21)
+    assert isinstance(await guard.admit("mid", 3, None, request_key="c"), Full)  # a newcomer makes way
+    assert guard.refused["full"] >= 3
+
+
+@pytest.mark.asyncio
+async def test_a_terminal_answer_gives_up_the_requests_place_and_is_logged_after_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    from tests.support.log_capture import logged_line
+
+    caplog.set_level(logging.WARNING, logger="pod_memory_terminal")
+    foot = FixedFootprint({"huge": 3000 * MIB})
+    guard = PodMemoryGuard(FakeView(4096 * MIB, SETTLED_WARM), foot, FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE,
+                           clock=Clock(), logger=logging.getLogger("pod_memory_terminal"))
+    with guard.unguarded():
+        assert isinstance(await guard.admit("huge", 1, None, request_key="x"), Full)
+    assert guard._waiting is not None
+    assert isinstance(await guard.admit("huge", 1, None, request_key="x"), NeverFits)
+    assert guard._waiting is None
+    full = logged_line(caplog.records, logging.WARNING, "parse.refused_memory")
+    terminal = logged_line(caplog.records, logging.ERROR, "parse.refused_memory")
+    assert full.reason == "full" and terminal.reason == "never_fits"

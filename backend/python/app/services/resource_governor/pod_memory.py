@@ -24,6 +24,7 @@ import contextlib
 import contextvars
 import enum
 import logging
+import math
 import os
 import threading
 import time
@@ -37,6 +38,7 @@ from app.services.resource_governor.pod_footprint import (
     documented_minimum_limit_bytes,
     min_limit_bytes,
 )
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -67,6 +69,9 @@ WAITER_MAX_SECONDS = 600.0
 # is seconds, its record budget minutes), so a slow caller still gets the final answer.
 FULL_RUN_GAP_SECONDS = 1800.0
 ERROR_LOG_INTERVAL_SECONDS = 600.0
+# Reclaim runs under the admission lock: a worker that does not stop in this long is not waited for (the decision then
+# goes on as if nothing was given back), so a stalled join cannot hold every admission behind it.
+RECLAIM_TIMEOUT_SECONDS = 10.0
 
 
 class Mode(enum.StrEnum):
@@ -91,15 +96,16 @@ class DoclingView:
 
 
 class ProbeMemoryView:
-    """``MemoryView`` over the governor's own probe: the same read ``_sample_once`` makes, not a second reader.
-    Inline: a snapshot is a few small file reads, and the conversions' executor must not be shared with it."""
+    """``MemoryView`` over the governor's own probe: the same memory read ``_sample_once`` makes, not a second reader.
+    A ``peek``: a full snapshot between two governor ticks would shorten the next tick's CPU window. Inline: a few small
+    file reads, and the conversions' executor must not be shared with it."""
 
     def __init__(self, probe: object) -> None:
         self._probe = probe
 
     async def read(self) -> MemoryReading | None:
         try:
-            snap = self._probe.snapshot()  # type: ignore[attr-defined]
+            snap = self._probe.peek()  # type: ignore[attr-defined]
         except Exception:
             return None
         used = snap.mem_working_set_raw_bytes
@@ -123,9 +129,9 @@ class DoclingState(Protocol):
 
 
 class Footprint(Protocol):
-    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None) -> int | None: ...
+    def peak_bytes(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> int | None: ...
 
-    def measured(self, reader: str | None, size_bytes: int, pages: int | None) -> bool: ...
+    def measured(self, reader: str | None, size_bytes: int, pages: int | None, pdf_route: str | None = None) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -185,9 +191,10 @@ async def request_fallback_memory(extra_bytes: int) -> None:
 class Ticket:
     """A parse's promised footprint. ``release`` is synchronous, never reads memory, and is idempotent."""
 
-    def __init__(self, guard: PodMemoryGuard, nbytes: int) -> None:
+    def __init__(self, guard: PodMemoryGuard, nbytes: int, key: object = None) -> None:
         self._guard = guard
         self.nbytes = nbytes
+        self.key = key  # the admitted request: a fallback it is refused keeps its place in line
         self._released = False
 
     def release(self) -> None:
@@ -235,12 +242,19 @@ def resolve_mode(environ: dict[str, str], *, role: str, source: str | None, work
     return Mode.OBSERVE, "not a parsing-role pod"
 
 
-def _env_float(name: str, default: float) -> float:
+def _env_float(name: str, default: float, *, below: float = math.inf) -> float:
+    """A finite setting in ``[0, below)``; anything else (unset, not a number, negative, infinite, too large) is the
+    default, and a value that was set but refused is logged."""
+    raw = os.environ.get(name)
     try:
-        value = float(os.environ.get(name, ""))
+        value = float(raw if raw is not None else "")
     except ValueError:
-        return default
-    return value if value >= 0 else default
+        value = math.nan
+    if math.isfinite(value) and 0 <= value < below:
+        return value
+    if raw is not None and raw.strip():
+        log_event(_log, "pod_memory.setting_ignored", level=logging.WARNING, setting=name, default=default)
+    return default
 
 
 class PodMemoryGuard:
@@ -279,7 +293,8 @@ class PodMemoryGuard:
         self.docling_stuck = False
         self._blind = False
         self._last_log: dict[str, float] = {}
-        self._waiting: tuple[object, float, float] | None = None  # request key, first refused, last seen: the oldest refused request
+        # The oldest refused request: its key, first refused, last seen, and whether it waits for a fallback's room.
+        self._waiting: tuple[object, float, float, bool] | None = None
         self._unloaded_since: float | None = None
         self.docling_models_unreported = False
         self.refused = {"full": 0, "never_fits": 0, "fallback_declined": 0}
@@ -292,12 +307,29 @@ class PodMemoryGuard:
     @classmethod
     def headroom_settings(cls) -> tuple[float, int]:
         return (
-            _env_float(HEADROOM_FRACTION_ENV, DEFAULT_HEADROOM_FRACTION),
+            _env_float(HEADROOM_FRACTION_ENV, DEFAULT_HEADROOM_FRACTION, below=1.0),
             int(_env_float(HEADROOM_MIB_ENV, DEFAULT_HEADROOM_MIB) * MIB),
         )
 
     def _headroom(self, limit: int) -> int:
         return max(self._floor, int(limit * self._fraction))
+
+    def _idle_headroom(self, limit: int) -> int:
+        """The headroom of a pod that runs nothing and gave back what it could: never more than the configured one, and
+        the same figure for admission, the terminal answer and the limit that answer names."""
+        return min(self._headroom(limit), IDLE_HEADROOM_BYTES)
+
+    async def _reclaim(self) -> bool:
+        """Give back what the pod only keeps warm. False when it did not finish in ``RECLAIM_TIMEOUT_SECONDS``: nothing
+        was confirmed given back, so the caller does not read again as if it had been."""
+        try:
+            await asyncio.wait_for(self._reclaimer.reclaim(), timeout=RECLAIM_TIMEOUT_SECONDS)
+        except TimeoutError:
+            self._log_warn("parse.memory_reclaim_slow", seconds=RECLAIM_TIMEOUT_SECONDS)
+            return False
+        except Exception:  # a reclaim that failed gave back what it could; the next read says how much
+            return True
+        return True
 
     def _release(self, nbytes: int) -> None:
         with self._lock:
@@ -337,10 +369,12 @@ class PodMemoryGuard:
         return None
 
     def _log_event(self, level: int, event: str, interval: float, **fields: object) -> None:
+        # Throttled per event and level: a capacity warning must not hide the terminal error that follows it.
+        key = f"{event}:{level}"
         now = self._clock()
-        if now - self._last_log.get(event, float("-inf")) >= interval:
-            self._last_log[event] = now
-            self._logger.log(level, "%s %s", event, " ".join(f"{k}={v}" for k, v in fields.items()))
+        if now - self._last_log.get(key, float("-inf")) >= interval:
+            self._last_log[key] = now
+            log_event(self._logger, event, level=level, **fields)
 
     def _log_error(self, event: str, **fields: object) -> None:
         self._log_event(logging.ERROR, event, ERROR_LOG_INTERVAL_SECONDS, **fields)
@@ -354,13 +388,17 @@ class PodMemoryGuard:
         except Exception:
             return DoclingView(ready=False, models_loaded=False, start_id=None)
 
-    async def admit(self, reader: str | None, size_bytes: int, pages: int | None = None, *, request_key: str | None = None) -> Admission:
+    async def admit(
+        self, reader: str | None, size_bytes: int, pages: int | None = None, *, request_key: str | None = None,
+        pdf_route: str | None = None,
+    ) -> Admission:
+        """*pdf_route* is the route the resolved PDF parser will take (``pod_footprint.PDF_ROUTE_*``), when known."""
         if self.mode is Mode.OFF:
             return None
-        footprint = self._footprint.peak_bytes(reader, size_bytes, pages)
+        footprint = self._footprint.peak_bytes(reader, size_bytes, pages, pdf_route)
         if footprint is None:
             return None
-        measured = self._footprint.measured(reader, size_bytes, pages)
+        measured = self._footprint.measured(reader, size_bytes, pages, pdf_route)
         # A request is known by the key its caller sent (one per record), else by what it asks for: the same file from two
         # callers is then two requests, and one's admission does not give up the other's place.
         key = ("request", request_key) if request_key else (reader, size_bytes, pages)
@@ -383,16 +421,13 @@ class PodMemoryGuard:
             tickets = self._tickets
         if tickets + reading.used_bytes + footprint + self._headroom(reading.limit_bytes) <= reading.limit_bytes:
             return
-        kind = "never_fits" if measured and POD_BASE_BYTES + footprint + IDLE_HEADROOM_BYTES > reading.limit_bytes else "full"
+        kind = "never_fits" if measured and POD_BASE_BYTES + footprint + self._idle_headroom(reading.limit_bytes) > reading.limit_bytes else "full"
         self.would_refuse[kind] += 1
         self._log_warn("parse.would_refuse_memory", reason=kind, footprint_bytes=footprint)
         return
 
     async def _decide(self, footprint: int, *, measured: bool, key: object = None) -> Admission:
-        reading = await self._read()
-        if reading is None:
-            self._log_error("parse.memory_blind")
-            return self._issue(footprint)
+        # Docling first, memory after: a reading taken before Docling said its models are loaded may not hold them yet.
         dview = await self._docling_view()
         # A failed or timed-out health read has no start id; it is not a restart, or one blip would start the five
         # minutes over twice (once on the blip, once when the same Docling answers again).
@@ -406,6 +441,12 @@ class PodMemoryGuard:
             self._docling_id = dview.start_id
             with self._lock:
                 self._generation += 1
+        with self._lock:
+            read_generation = self._generation
+        reading = await self._read()
+        if reading is None:
+            self._log_error("parse.memory_blind")
+            return self._issue(footprint, key)
         with self._lock:
             idle_of_ours = self._tickets == 0 and self._unguarded == 0
         now0 = self._clock()
@@ -447,7 +488,8 @@ class PodMemoryGuard:
             headroom = self._headroom(limit)
             with self._lock:
                 tickets, generation = self._tickets, self._generation
-                quiet = self._tickets == 0 and self._unguarded == 0 and not dview.busy
+                # A release or a parse that started or ended during the read makes the reading older than the ledger.
+                quiet = self._tickets == 0 and self._unguarded == 0 and not dview.busy and generation == read_generation
             if quiet and loaded:
                 self._settled = (used, self._clock(), generation)
                 self._floor_seen = used if self._floor_seen is None else min(self._floor_seen, used)
@@ -456,15 +498,17 @@ class PodMemoryGuard:
             base = max(used, settled[0] + tickets) if fresh and settled is not None else used + tickets
             occupied = base + model_term
             if attempt == 1 and quiet and loaded:
-                headroom = min(headroom, IDLE_HEADROOM_BYTES)  # reclaim ran and nothing else runs: waiting would free nothing
+                headroom = self._idle_headroom(limit)  # reclaim ran and nothing else runs: waiting would free nothing
             if occupied + footprint + headroom <= limit:
                 self.persistently_full = False  # the pod admits again: the flags describe now, not the past
                 self.undersized = False
                 self._waiting_done(key)
-                return self._issue(footprint)
+                return self._issue(footprint, key)
             if attempt == 0:
-                with contextlib.suppress(Exception):
-                    await self._reclaimer.reclaim()
+                if not await self._reclaim():
+                    break
+                with self._lock:
+                    read_generation = self._generation
                 again = await self._read()
                 if again is None:
                     break
@@ -473,13 +517,15 @@ class PodMemoryGuard:
         with self._lock:
             quiet = self._tickets == 0 and self._unguarded == 0 and not dview.busy
         pod_floor = min(self._floor_seen if self._floor_seen is not None else POD_BASE_BYTES, POD_BASE_BYTES)
-        if quiet and loaded and measured and pod_floor + footprint + IDLE_HEADROOM_BYTES > limit:
+        idle_headroom = self._idle_headroom(limit)
+        if quiet and loaded and measured and pod_floor + footprint + idle_headroom > limit:
             # Nothing runs, the pod gave back what it could, and a freshly started pod of this size would refuse the file
             # as well (its base plus the price does not fit): this is decided from the pod's base, never from a reading
-            # that holds leftovers, and the price is the one admission used.
+            # that holds leftovers, and the price and headroom are the ones admission used.
             self.undersized = True
-            need = max(min_limit_bytes(footprint, 0.0, IDLE_HEADROOM_BYTES), documented_minimum_limit_bytes(self._fraction, self._floor))
+            need = max(min_limit_bytes(footprint, 0.0, idle_headroom), documented_minimum_limit_bytes(self._fraction, self._floor))
             self._log_error("parse.refused_memory", reason="never_fits", limit_bytes=limit, min_limit_bytes=need)
+            self._waiting_done(key, force=True)  # a final answer: the request is not coming back for its place
             return NeverFits(footprint, limit, need)
         if quiet and loaded:
             # The pod runs nothing, gave back what it could, and a freshly started pod of this size would hold the file:
@@ -499,7 +545,7 @@ class PodMemoryGuard:
                     self.admitted_alone["unpriced"] += 1
                     self._log_warn("parse.admitted_unpriced", footprint_bytes=footprint, used_bytes=reading.used_bytes)
                 self._waiting_done(key)
-                return self._issue(footprint)  # as before the guard existed: the pod is alone, nothing else can be asked of it
+                return self._issue(footprint, key)  # as before the guard existed: the pod is alone, nothing else can be asked of it
         if not (idle_of_ours and (dview.busy or not loaded)):
             # Docling is converting for nobody, or does not have its models: making way cannot help this request, and a
             # place it kept would hold the pod empty for others (it may keep coming back for hours).
@@ -507,18 +553,21 @@ class PodMemoryGuard:
         self._log_warn("parse.refused_memory", reason="full", footprint_bytes=footprint)
         return Full(footprint, occupied, limit)
 
-    def _note_waiting(self, key: object) -> None:
+    def _note_waiting(self, key: object, *, fallback: bool = False) -> None:
         """The oldest refused request keeps its place: a file that only fits when the pod is alone would otherwise starve
-        behind another caller's steady stream. A request is known by what it asks for (reader, size, pages)."""
+        behind another caller's steady stream. A request is known by the key its caller sent, else by what it asks for.
+        A place earned by a refused fallback is kept through the request's next initial admission (it is the fallback
+        that needs the room), until the fallback starts or the request stays away."""
         now = self._clock()
         held = self._waiting
         if held is None or now - held[2] > WAITER_FORGET_SECONDS:
-            self._waiting = (key, now, now)
+            self._waiting = (key, now, now, fallback)
         elif held[0] == key:
-            self._waiting = (key, held[1], now)
+            self._waiting = (key, held[1], now, held[3] or fallback)
 
-    def _waiting_done(self, key: object) -> None:
-        if self._waiting is not None and self._waiting[0] == key:
+    def _waiting_done(self, key: object, *, force: bool = False) -> None:
+        held = self._waiting
+        if held is not None and held[0] == key and (force or not held[3]):
             self._waiting = None
 
     def _must_make_way(self, key: object) -> bool:
@@ -534,11 +583,11 @@ class PodMemoryGuard:
             return False
         return now - held[1] >= WAITER_AFTER_SECONDS
 
-    def _issue(self, footprint: int) -> Ticket:
+    def _issue(self, footprint: int, key: object = None) -> Ticket:
         self._busy_since = None  # a conversion that began after our own parse did is not the one that has run for ten minutes
         with self._lock:
             self._tickets += footprint
-        return Ticket(self, footprint)
+        return Ticket(self, footprint, key)
 
     async def extend_unguarded(self, parse: UnguardedParse, extra_bytes: int) -> Full | FallbackDeclined | None:
         """The same for a parse that holds no ticket (a Markdown conversion that starts the recycled worker)."""
@@ -572,17 +621,18 @@ class PodMemoryGuard:
                 fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
                 occupied = max(reading.used_bytes, settled[0] + others) if fresh and settled is not None else reading.used_bytes + others
                 if attempt == 1 and alone:
-                    headroom = min(headroom, IDLE_HEADROOM_BYTES)
+                    headroom = self._idle_headroom(reading.limit_bytes)
                 if occupied + extra_bytes + headroom <= reading.limit_bytes:
                     with self._lock:
                         if ticket._released:
                             return None
                         self._tickets += extra_bytes
                         ticket.nbytes += extra_bytes
+                    self._waiting_done(ticket.key, force=True)
                     return None
                 if attempt == 0:
-                    with contextlib.suppress(Exception):
-                        await self._reclaimer.reclaim()
+                    if not await self._reclaim():
+                        break
                     again = await self._read()
                     if again is None:
                         return None
@@ -594,8 +644,11 @@ class PodMemoryGuard:
                         return None
                     self._tickets += extra_bytes
                     ticket.nbytes += extra_bytes
+                self._waiting_done(ticket.key, force=True)
                 self.refused["fallback_declined"] += 1
                 return FallbackDeclined()
+            if ticket.key is not None:
+                self._note_waiting(ticket.key, fallback=True)
             self.refused["full"] += 1
             return Full(extra_bytes, reading.used_bytes, reading.limit_bytes)
 

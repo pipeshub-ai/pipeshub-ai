@@ -655,6 +655,21 @@ class _DoclingExecutor:
             self._inflight -= 1
             self._last_used = self._clock()
 
+    @contextlib.contextmanager
+    def pinned(self) -> Iterator[bool]:
+        """Keep the worker from being reaped (idle timer or the guard's reclaim) until the block ends; yields whether a
+        worker is running now. A caller that skips asking for the worker's memory because one is warm must submit inside
+        this block, or a reap between the check and the submit starts a new worker nobody priced."""
+        with self._lock:
+            self._inflight += 1
+            warm = bool(getattr(self._executor, "_processes", None))
+        try:
+            yield warm
+        finally:
+            with self._lock:
+                self._inflight -= 1
+                self._last_used = self._clock()
+
     def _run_timer(self) -> None:
         while not self._stopped.wait(self._tick):
             self.reap_if_idle()
@@ -736,9 +751,10 @@ def _recycled_lock() -> asyncio.Lock:
 
 async def _convert_recycled(processor: "DoclingProcessor", doc_name: str, raw: bytes, page_range: tuple[int, int] | None) -> DoclingDocument:
     async with _recycled_lock():
-        await _ask_for_recycled_worker(processor)
         executor = _get_auto_executor(1)
-        cf = executor.submit(run_and_release, _parse_document_in_worker, doc_name, raw, page_range)
+        with executor.pinned() as warm:
+            await _ask_for_recycled_worker(processor, warm=warm)
+            cf = executor.submit(run_and_release, _parse_document_in_worker, doc_name, raw, page_range)
         try:
             serialized_doc = await asyncio.wrap_future(cf)
         except asyncio.CancelledError:
@@ -784,11 +800,11 @@ def unmark_worker_priced(token: contextvars.Token) -> None:
 RECYCLED_WORKER_BYTES = 460 * 2**20
 
 
-async def _ask_for_recycled_worker(processor: "DoclingProcessor") -> None:
+async def _ask_for_recycled_worker(processor: "DoclingProcessor", *, warm: bool) -> None:
     """Starting the worker costs 440 to 456 MiB: a Markdown, HTML or OCR-text conversion holds no ticket for it, so it asks
     the pod's memory guard (when one is bound to this request) before the worker starts. Alone in the pod and no room: it
     goes on (the document cannot be skipped) and says so; with other parses in flight: ``PodMemoryFull``, answered 429."""
-    if _worker_priced.get() or _auto[0] is not None and _auto[0].children() > 0:
+    if _worker_priced.get() or warm:
         return
     from app.services.resource_governor.pod_memory import (
         FallbackDeclined,

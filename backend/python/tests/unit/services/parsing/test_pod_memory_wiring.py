@@ -13,24 +13,40 @@ from tests.unit.services.resource_governor.pod_memory_fakes import Clock
 
 
 class _Snap:
-    def __init__(self, limit=4096 * 2**20, raw=1200 * 2**20, adjusted=900 * 2**20, source="mem=cgroup_v2,cpu=cgroup_v2") -> None:
+    def __init__(self, limit=4096 * 2**20, raw=1200 * 2**20, adjusted=900 * 2**20, source="mem=cgroup_v2,peek") -> None:
         self.mem_limit_bytes, self.mem_working_set_raw_bytes = limit, raw
         self.mem_working_set_bytes, self.source = adjusted, source
 
 
 @pytest.mark.asyncio
-async def test_the_view_reads_the_probe_it_is_given_and_prefers_the_raw_figure() -> None:
+async def test_the_view_peeks_at_the_probe_it_is_given_and_prefers_the_raw_figure() -> None:
     probe = MagicMock()
-    probe.snapshot.return_value = _Snap()
+    probe.peek.return_value = _Snap()
     reading = await ProbeMemoryView(probe).read()
     assert reading is not None and reading.used_bytes == 1200 * 2**20 and reading.source.startswith("mem=cgroup")
-    assert probe.snapshot.call_count == 1
-    probe.snapshot.return_value = _Snap(raw=None)
+    assert probe.peek.call_count == 1 and probe.snapshot.call_count == 0
+    probe.peek.return_value = _Snap(raw=None)
     assert (await ProbeMemoryView(probe).read()).used_bytes == 900 * 2**20
-    probe.snapshot.return_value = _Snap(limit=None)
+    probe.peek.return_value = _Snap(limit=None)
     assert await ProbeMemoryView(probe).read() is None
-    probe.snapshot.side_effect = OSError
+    probe.peek.side_effect = OSError
     assert await ProbeMemoryView(probe).read() is None
+
+
+@pytest.mark.asyncio
+async def test_a_memory_read_between_governor_ticks_leaves_the_cpu_window_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.resource_governor import probe as probe_mod
+
+    monkeypatch.setattr(probe_mod, "_resolve_memory", lambda: (4096 * 2**20, 1200 * 2**20, "cgroup_v2"))
+    monkeypatch.setattr(probe_mod, "_resolve_cpu_usage_usec", lambda: (1_000_000, "cgroup_v2"))
+    clock = Clock()
+    probe = probe_mod.SystemResourceProbe(clock=clock)
+    probe.snapshot()
+    window = (probe._prev_time, probe._prev_cpu_usec)
+    clock.advance(1)
+    reading = await ProbeMemoryView(probe).read()
+    assert reading is not None and reading.used_bytes == 1200 * 2**20
+    assert (probe._prev_time, probe._prev_cpu_usec) == window
 
 
 @pytest.mark.asyncio
@@ -80,7 +96,7 @@ async def test_the_reclaimer_retires_idle_workers_off_the_loop(monkeypatch: pyte
 @pytest.mark.asyncio
 async def test_the_guard_is_built_from_the_governors_probe_and_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
     probe = MagicMock()
-    probe.snapshot.return_value = _Snap()
+    probe.peek.return_value = _Snap()
     governor = MagicMock()
     governor.memory_view.return_value = ProbeMemoryView(probe)
     guard = await pw.build_pod_memory_guard(

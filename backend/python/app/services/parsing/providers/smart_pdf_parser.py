@@ -34,7 +34,11 @@ from app.services.parsing.interface import (
     ParserProvider,
 )
 from app.services.parsing.providers.ocr_parser import OCRParser
-from app.services.resource_governor.pod_footprint import fallback_pdf_bytes
+from app.services.resource_governor.pod_footprint import (
+    PDF_ROUTE_DOCLING,
+    PDF_ROUTE_POOL,
+    fallback_pdf_bytes,
+)
 from app.services.resource_governor.pod_memory import (
     FallbackDeclined,
     request_fallback_memory,
@@ -162,10 +166,20 @@ class SmartPDFParser:
         primary_parser: IParser,
         ocr_parser: OCRParser,
         large_pdf_parser: IParser | None = None,
+        *,
+        primary_route: str = PDF_ROUTE_DOCLING,
     ) -> None:
         self._primary = primary_parser
         self._ocr = ocr_parser
         self._large = large_pdf_parser
+        self._primary_route = primary_route
+
+    def pdf_route(self, size_bytes: int, page_count: int | None) -> str:
+        """The parser a text PDF of this size and page count goes to (``PDF_ROUTE_DOCLING`` or ``PDF_ROUTE_POOL``), as
+        ``_parse_text`` picks it: what the pod memory guard prices before the parse."""
+        if self._large is not None and not docling_takes(size_bytes, page_count):
+            return PDF_ROUTE_POOL
+        return self._primary_route
 
     def supported_formats(self) -> list[str]:
         return ["pdf"]
@@ -241,7 +255,7 @@ class SmartPDFParser:
         ocr_fallback: bool = True,
     ) -> ParseResult:
         primary = self._primary
-        if self._large is not None and not docling_takes(len(content), page_count):
+        if self._large is not None and self.pdf_route(len(content), page_count) == PDF_ROUTE_POOL:
             logger.info(
                 "SmartPDFParser: '%s' (%s pages, %d bytes) is over Docling's limits "
                 "(%s=%d), using the PdfPlumber+OpenCV parser",

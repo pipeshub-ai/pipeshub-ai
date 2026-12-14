@@ -100,6 +100,7 @@ from app.services.parsing.shutdown_gate import (
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.lanes import lanes_health
+from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
 from app.services.resource_governor.probe import (
     effective_cpu_count,
     effective_cpu_source,
@@ -202,7 +203,7 @@ def _build_registry(config_service: ConfigurationService, app_logger: logging.Lo
     # Same flag as the in-process indexing path (app/events/events.py).
     use_pdfplumber = os.environ.get("ENABLE_PDFPLUMBER_PROCESSOR", "false").lower() == "true"
     if use_pdfplumber:
-        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser)
+        smart_pdf_default = SmartPDFParser(pdfplumber_parser, default_ocr_parser, primary_route=PDF_ROUTE_POOL)
     else:
         smart_pdf_default = SmartPDFParser(
             docling_svc_parser, default_ocr_parser, large_pdf_parser=pdfplumber_parser

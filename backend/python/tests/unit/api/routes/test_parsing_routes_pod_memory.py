@@ -178,9 +178,9 @@ def test_the_request_key_reaches_the_guard_and_is_bounded() -> None:
     seen: list[object] = []
     original = guard.admit
 
-    async def spy(reader, size, pages=None, *, request_key=None) -> object:
+    async def spy(reader, size, pages=None, *, request_key=None, pdf_route=None) -> object:
         seen.append(request_key)
-        return await original(reader, size, pages, request_key=request_key)
+        return await original(reader, size, pages, request_key=request_key, pdf_route=pdf_route)
 
     guard.admit = spy  # type: ignore[method-assign]
     with TestClient(app) as client:
@@ -220,3 +220,44 @@ def test_only_a_ticket_that_includes_the_recycled_worker_marks_it_priced(name: s
         )
     assert r.status_code == 200 and seen == [priced]
     assert dp._worker_priced.get() is False
+
+
+def test_a_markdown_parse_the_pod_has_no_memory_for_is_a_429_not_plain_text() -> None:
+    from app.services.resource_governor.pod_memory import PodMemoryFull
+
+    parser = MagicMock()
+    parser.parse = AsyncMock(side_effect=PodMemoryFull(460 * MIB, 1700 * MIB, 2560 * MIB))
+    app, guard, _, _ = _app(4096, int(SETTLED_WARM / MIB), parser=parser)
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/parse", files={"file": ("a.md", b"# title\n\ntext", "text/markdown")},
+            data={"mime_type": "text/markdown", "extension": "md", "provider": "docling"},
+        )
+    assert r.status_code == 429 and r.json()["error"]["details"]["reason"] == "pod_memory"
+    assert guard.stats()["unguarded_in_flight"] == 0
+
+
+@pytest.mark.parametrize(
+    ("provider", "pdfplumber", "pages", "route"),
+    [
+        ("docling", False, 49, "docling"),  # an explicit Docling provider sends a long PDF to Docling in batches
+        ("default", False, 49, "pool"),  # the default provider hands it to PdfPlumber
+        ("default", False, 10, "docling"),
+        ("default", True, 10, "pool"),  # ENABLE_PDFPLUMBER_PROCESSOR: every text PDF goes to PdfPlumber
+    ],
+)
+def test_the_guard_prices_the_pdf_route_the_resolved_parser_takes(provider: str, pdfplumber: bool, pages: int, route: str) -> None:
+    from app.services.parsing.interface import ParserProvider
+    from app.services.parsing.providers.smart_pdf_parser import SmartPDFParser
+    from app.services.resource_governor.pod_footprint import PDF_ROUTE_POOL
+
+    docling, plumber, ocr = MagicMock(), MagicMock(), MagicMock()
+    if provider == "docling":
+        parser = SmartPDFParser(docling, ocr)
+    elif pdfplumber:
+        parser = SmartPDFParser(plumber, ocr, primary_route=PDF_ROUTE_POOL)
+    else:
+        parser = SmartPDFParser(docling, ocr, large_pdf_parser=plumber)
+    registry = MagicMock(spec=ParserRegistry)
+    registry.resolve = MagicMock(return_value=parser)
+    assert parsing_route._pdf_route(registry, "application/pdf", "pdf", ParserProvider(provider), 157_000, pages) == route

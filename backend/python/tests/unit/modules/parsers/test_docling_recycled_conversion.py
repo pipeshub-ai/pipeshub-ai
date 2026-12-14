@@ -63,8 +63,12 @@ async def test_a_recycled_parse_runs_in_the_executor_not_in_this_process(monkeyp
     seen: list[tuple] = []
 
     class Ex:
+        @contextlib.contextmanager
+        def pinned(self):  # noqa: ANN202
+            yield True
+
         def submit(self, fn, *args) -> Future:
-            seen.append((fn.__name__ if hasattr(fn, "__name__") else str(fn), args))
+            seen.append((fn, args))
             future = Future()
             future.set_result("{\"serialized\": true}")
             return future
@@ -81,7 +85,7 @@ async def test_a_recycled_parse_runs_in_the_executor_not_in_this_process(monkeyp
     monkeypatch.setattr(dp, "ensure_docling", no_import)
     out = await dp.DoclingProcessor(logger=MagicMock(), config=MagicMock()).parse_document("a.docx", b"PK", recycled=True)
     assert out == (sentinel, "{\"serialized\": true}") and called == []
-    assert seen and seen[0][1][1:] == ("a.docx", b"PK", None) or seen[0][1][0] is not None
+    assert seen == [(dp.run_and_release, (dp._parse_document_in_worker, "a.docx", b"PK", None))]
 
 
 @pytest.mark.asyncio
@@ -177,6 +181,10 @@ async def test_a_cancelled_conversion_stops_its_worker_so_the_memory_is_really_f
     killed: list[str] = []
 
     class Ex:
+        @contextlib.contextmanager
+        def pinned(self):  # noqa: ANN202
+            yield False
+
         def submit(self, fn, *args) -> Future:
             future = Future()
             future.set_running_or_notify_cancel()  # a conversion the worker is running: cancelling the future cannot stop it
@@ -247,6 +255,10 @@ class _OneWorker:
 
     def children(self) -> int:
         return 0
+
+    @contextlib.contextmanager
+    def pinned(self):  # noqa: ANN202
+        yield False
 
 
 @pytest.mark.asyncio
@@ -328,13 +340,10 @@ async def test_the_worker_is_asked_for_when_it_starts_and_not_when_the_caller_pr
     token = pm.bind_fallback_memory(extend)
     monkeypatch.setattr(dp, "_auto", [None])
     try:
-        await dp._ask_for_recycled_worker(MagicMock())
+        await dp._ask_for_recycled_worker(MagicMock(), warm=False)
         with dp.worker_priced_by_caller():
-            await dp._ask_for_recycled_worker(MagicMock())
-        alive = MagicMock()
-        alive.children.return_value = 1
-        monkeypatch.setattr(dp, "_auto", [alive])
-        await dp._ask_for_recycled_worker(MagicMock())
+            await dp._ask_for_recycled_worker(MagicMock(), warm=False)
+        await dp._ask_for_recycled_worker(MagicMock(), warm=True)
     finally:
         pm.unbind_fallback_memory(token)
     assert asked == [dp.RECYCLED_WORKER_BYTES]
@@ -356,13 +365,13 @@ async def test_a_refused_worker_start_is_a_429_when_others_run_and_goes_on_when_
     token = pm.bind_fallback_memory(busy)
     try:
         with pytest.raises(pm.PodMemoryFull):
-            await dp._ask_for_recycled_worker(MagicMock())
+            await dp._ask_for_recycled_worker(MagicMock(), warm=False)
     finally:
         pm.unbind_fallback_memory(token)
     token = pm.bind_fallback_memory(alone)
     logger = MagicMock()
     try:
-        await dp._ask_for_recycled_worker(logger)
+        await dp._ask_for_recycled_worker(logger, warm=False)
     finally:
         pm.unbind_fallback_memory(token)
     logger.logger.warning.assert_called()
@@ -385,3 +394,44 @@ async def test_the_local_parser_does_not_claim_the_worker_is_priced(monkeypatch:
     processor.parse_document = parse_document
     await ldp.LocalDoclingParser(processor).parse(b"PK", "a.docx", {})
     assert seen == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_reap_between_the_warm_check_and_the_submit_cannot_start_an_unpriced_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard's reclaim (or the idle timer) reaping the warm worker while a Markdown conversion skips its memory request
+    would start a new worker nobody priced: the worker is pinned from the check until the submit."""
+    import app.services.resource_governor.pod_memory as pm
+
+    ex, fake = _auto_executor()
+    fake._processes = {1: object()}  # a warm worker
+    monkeypatch.setattr(dp, "_auto", [ex])
+    monkeypatch.setattr(dp, "_get_auto_executor", lambda width: ex)
+    monkeypatch.setattr(dp.DoclingDocument, "model_validate_json", classmethod(lambda cls, raw: raw))
+    asked: list[int] = []
+    started: list[int] = []
+    original_submit = ex.submit
+
+    def submit(fn, *args) -> Future:
+        if ex.children() == 0:
+            started.append(1)  # no warm worker any more: this submit starts one
+        return original_submit(fn, *args)
+
+    monkeypatch.setattr(ex, "submit", submit)
+
+    async def extend(extra: int) -> None:
+        asked.append(extra)
+
+    original_ask = dp._ask_for_recycled_worker
+
+    async def ask_then_reap(processor, **kw) -> None:
+        await original_ask(processor, **kw)
+        dp.reap_recycled_docling_workers()  # the reclaim runs while this request is between its check and its submit
+
+    monkeypatch.setattr(dp, "_ask_for_recycled_worker", ask_then_reap)
+    token = pm.bind_fallback_memory(extend)
+    try:
+        await dp._convert_recycled(MagicMock(), "a.md", b"# a", None)
+    finally:
+        pm.unbind_fallback_memory(token)
+    assert not started or asked == [dp.RECYCLED_WORKER_BYTES]
+    assert fake.shut == 0  # the warm worker was not taken from under the request

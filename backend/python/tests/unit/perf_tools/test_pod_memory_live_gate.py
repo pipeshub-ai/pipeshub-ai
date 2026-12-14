@@ -82,8 +82,32 @@ def test_idle_2560_requires_every_file_to_be_parsed() -> None:
 
 
 def test_below_the_minimum_the_three_answers_pass_and_nothing_else() -> None:
-    answers = [{"file": "a", "status": s} for s in (200, 429, 422)]
+    answers = [
+        {"file": "a", "status": 200},
+        {"file": "b", "status": 429, "reasons": ["pod_memory"]},
+        {"file": "c", "status": 422, "code": "POD_MEMORY_TOO_SMALL"},
+    ]
     assert gate.judge(answers, "one-at-a-time-below-minimum", 0, 0)["verdict"] == "pass"
+
+
+def test_a_refusal_counts_only_when_it_is_the_memory_guards() -> None:
+    profile = "one-at-a-time-below-minimum"
+    assert gate.judge([{"file": "a", "status": 422, "code": "PARSE_FAILED"}], profile, 0, 0)["verdict"] == "fail"
+    assert gate.judge([{"file": "a", "status": 422}], profile, 0, 0)["verdict"] == "fail"
+    assert gate.judge([{"file": "a", "status": 429, "reasons": ["gate_timeout"]}], profile, 0, 0)["verdict"] == "fail"
+    assert gate.judge([{"file": "a", "status": 429}], profile, 0, 0)["verdict"] == "fail"
+
+
+def test_no_try_starts_after_the_wait_budget(tmp_path: Path) -> None:
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"%PDF")
+    now = [0.0]
+
+    def sleep(seconds: float) -> None:
+        now[0] += seconds
+
+    result = gate.post_one(_client([_full(), _full(), _full(), _full(), _ok()]), "http://x", f, None, 10, sleep=sleep, clock=lambda: now[0])
+    assert result["status"] == 429 and result["tries"] == 4 and result["seconds"] <= 10
 
 
 def test_at_the_minimum_a_terminal_answer_fails() -> None:
@@ -107,8 +131,8 @@ def test_the_control_passes_and_says_whether_a_kill_was_reproduced() -> None:
 
 def test_the_tiny_pod_profile_wants_422_with_a_sentence_for_pdf_and_docx_and_200_for_the_rest() -> None:
     good = [
-        {"file": "a.pdf", "kind": "pdf", "status": 422, "user_reason": True},
-        {"file": "b.docx", "kind": "docx", "status": 422, "user_reason": True},
+        {"file": "a.pdf", "kind": "pdf", "status": 422, "code": "POD_MEMORY_TOO_SMALL", "user_reason": True},
+        {"file": "b.docx", "kind": "docx", "status": 422, "code": "POD_MEMORY_TOO_SMALL", "user_reason": True},
         {"file": "c.xlsx", "kind": "xlsx", "status": 200},
     ]
     assert gate.judge(good, "tiny-1536", 0, 0)["verdict"] == "pass"
@@ -176,3 +200,11 @@ def test_the_control_fails_on_nothing_posted_and_run_refuses_an_empty_corpus(tmp
     empty = tmp_path / "empty"
     empty.mkdir()
     assert gate.main(["run", "--url", "http://x", "--corpus", str(empty), "--out", str(tmp_path / "o.jsonl")]) == 1
+
+
+def test_the_recycle_probe_turns_recycled_conversions_on_as_the_service_does() -> None:
+    """The probe builds the registry without the service's startup: unless it sets the recycled flag itself, its DOCX
+    converts in the measuring process and the reclaim it measures has no worker to retire."""
+    source = (Path(gate.__file__).parent / "recycle_probe.py").read_text()
+    enable = source.index("pm.enable_recycled_conversions(pm.recycled_local_docling())")
+    assert enable < source.index("await parser.parse(docx")

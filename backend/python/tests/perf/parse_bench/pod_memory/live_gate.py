@@ -40,6 +40,7 @@ MIME = {
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 }
 TERMINAL_KINDS = {"pdf", "docx"}
+MEMORY_TOO_SMALL = "POD_MEMORY_TOO_SMALL"
 
 
 def _pod_memory(client: httpx.Client, health_url: str | None) -> dict | None:
@@ -76,9 +77,10 @@ def post_one(client: httpx.Client, url: str, path: Path, token: str | None, max_
         details = error.get("details") or {}
         if status == 429:
             reasons.append(str(details.get("reason") or error.get("code")))
-            if clock() - start >= max_wait:
+            wait = float(response.headers.get("Retry-After", "5"))
+            if clock() - start + wait > max_wait:  # the next try would start after the budget
                 return {"file": path.name, "kind": ext, "status": 429, "tries": tries, "seconds": clock() - start, "reasons": reasons}
-            sleep(float(response.headers.get("Retry-After", "5")))
+            sleep(wait)
             continue
         return {
             "file": path.name, "kind": ext, "status": status, "code": error.get("code"), "tries": tries,
@@ -118,6 +120,10 @@ def judge(results: list[dict], profile: str, oom_before: int, oom_after: int, re
             problems.append(f"{r['file']}: connection error {r.get('error')}")
         elif r["status"] not in ALLOWED:
             problems.append(f"{r['file']}: status {r['status']}")
+        elif r["status"] == 422 and r.get("code") != MEMORY_TOO_SMALL:
+            problems.append(f"{r['file']}: 422 {r.get('code')}, not the guard's {MEMORY_TOO_SMALL}")  # a parser failure is also a 422
+        elif r["status"] == 429 and (r.get("reasons") or [None])[-1] != "pod_memory":
+            problems.append(f"{r['file']}: 429 for {(r.get('reasons') or [None])[-1]}, not pod_memory")
     if profile in ("every-file-200", "at-minimum", "concurrent"):
         problems += [f"{r['file']}: not 200 (status {r.get('status')})" for r in results if r.get("status") != 200]
     if profile == "at-minimum":
