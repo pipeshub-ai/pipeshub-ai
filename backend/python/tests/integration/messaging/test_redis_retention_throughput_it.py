@@ -11,6 +11,7 @@ Requires (the messaging compose services; ports as in backend-matrix.yml):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import uuid
@@ -333,10 +334,8 @@ async def test_retention_works_on_a_redis_that_replicates_scripts_by_their_comma
     """Redis 6.2 can be set to replicate a script verbatim, and then refuses a write after a non-deterministic command: the
     script must ask for replication of its effects (a no-op where that is the only way, from 7)."""
     previous = None
-    try:
+    with contextlib.suppress(Exception):  # the setting is gone from 7
         previous = (await client.config_get("lua-replicate-commands"))["lua-replicate-commands"]
-    except Exception:  # noqa: BLE001  (gone from 7)
-        pass
     if previous:
         await client.config_set("lua-replicate-commands", "no")
     try:

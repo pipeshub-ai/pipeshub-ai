@@ -7,7 +7,6 @@ The real-Redis counterpart is tests/integration/messaging/test_redis_retention_t
 """
 import asyncio
 import logging
-import random
 from collections.abc import AsyncIterator
 
 import fakeredis

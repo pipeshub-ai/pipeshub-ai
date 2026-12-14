@@ -70,7 +70,7 @@ async def client(request: pytest.FixtureRequest) -> AsyncIterator[Redis]:
     yield r
     try:  # give the freed pages back before the next case fills the Redis again (6.2's allocator keeps them)
         await r.execute_command("MEMORY", "PURGE")
-    except Exception:  # noqa: BLE001 - not every engine has it
+    except Exception:  # not every engine has it
         log.debug("MEMORY PURGE is not available")
     await r.aclose()
 
@@ -112,7 +112,7 @@ async def _acked_stream(r: Redis, shape: str) -> str:
     return name
 
 
-async def _worst_ping_during(client: Redis, work) -> float:  # noqa: ANN001
+async def _worst_ping_during(client: Redis, work) -> float:
     pinger = Redis(host=client.connection_pool.connection_kwargs["host"], port=client.connection_pool.connection_kwargs["port"])
     worst, stop = 0.0, False
 
@@ -135,7 +135,7 @@ async def _worst_ping_during(client: Redis, work) -> float:  # noqa: ANN001
     return worst
 
 
-async def _longest_hold(client: Redis, work) -> float:  # noqa: ANN001
+async def _longest_hold(client: Redis, work) -> float:
     """Seconds Redis ran trim scripts back to back during ``work``, from its own slow log (every command logged):
     the scripts of one pipeline follow each other in the log with no other client's command between them."""
     old_max = (await client.config_get("slowlog-max-len"))["slowlog-max-len"]
@@ -323,7 +323,7 @@ async def test_a_call_that_grows_to_fit_a_large_node_still_stops_at_the_byte_bud
         await client.config_set("stream-node-max-entries", before)
 
 
-async def _xtrim_limits(client: Redis, work) -> list[int]:  # noqa: ANN001
+async def _xtrim_limits(client: Redis, work) -> list[int]:
     """The LIMIT of every XTRIM a script called, in order, from the slow log (every command logged)."""
     old_max = (await client.config_get("slowlog-max-len"))["slowlog-max-len"]
     old_threshold = (await client.config_get("slowlog-log-slower-than"))["slowlog-log-slower-than"]
@@ -409,7 +409,10 @@ async def test_a_script_goes_on_after_a_grown_call_that_removed_less_than_half_i
 async def test_a_head_node_of_more_than_the_script_limit_is_removed_and_no_call_exceeds_the_maximum_limit(client: Redis) -> None:
     """node-max-entries 20,000 with 256 KB nodes: a head node of about 20,000 tiny entries, more than the 10,000 of a
     script. The growth goes on up to MAX_TRIM_LIMIT, so the stream drains; nothing is called with more than that."""
-    from app.services.messaging.redis_streams.retention import MAX_TRIM_LIMIT, TRIM_LIMIT
+    from app.services.messaging.redis_streams.retention import (
+        MAX_TRIM_LIMIT,
+        TRIM_LIMIT,
+    )
 
     saved = {k: (await client.config_get(k))[k] for k in ("stream-node-max-entries", "stream-node-max-bytes")}
     name = f"g35-lat-{uuid.uuid4().hex[:10]}.0"

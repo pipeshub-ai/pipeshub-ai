@@ -492,9 +492,9 @@ class StreamRetention:
                 self._skip(work.stream, e)
                 work.done = True
                 continue
-            self._advance(work, trimmed, kind, removed, more)
+            self._advance(work, trimmed, kind, removed, more=more)
 
-    def _advance(self, work: _Work, trimmed: dict[str, int], kind: str, removed: int, more: bool = False) -> None:
+    def _advance(self, work: _Work, trimmed: dict[str, int], kind: str, removed: int, *, more: bool = False) -> None:
         if kind == "none":
             work.done, work.capped = True, False
             return
