@@ -870,12 +870,13 @@ class _EngineAttemptRun:
                 if withdrawn is not None:
                     return withdrawn
                 return await self._loop(runtime, profile)
-            except CommitRejected:
+            except CommitRejected as refused:
                 # A stop that landed after the last cancel check made Node refuse the Complete: the run ends as any
                 # stop does, its progress closed and its drafts dropped, while the runtime is still open.
                 if await self._stop_landed_late():
                     return await self._cancelled(runtime)
-                raise
+                # Decided once: a re-read after the runtime closed could find the stop and skip what _cancelled does.
+                return await self._commit_rejected(refused, late_stop_checked=True)
             finally:
                 if runtime.close is not None:
                     try:
@@ -2419,13 +2420,13 @@ class _EngineAttemptRun:
             return False
         return self.state.cancel_requested
 
-    async def _commit_rejected(self, refused: CommitRejected) -> Disposition:
+    async def _commit_rejected(self, refused: CommitRejected, *, late_stop_checked: bool = False) -> Disposition:
         """A commit the journal refuses for good: the run fails once, with nothing more journaled than its end.
         Released, the next attempt would run the engine's whole turn again to be refused the same way."""
         self.log.error("engine.kernel.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
         try:
             # A stop that landed after the last cancel check, outside a turn: it ends cancelled, not failed.
-            if await self._stop_landed_late():
+            if not late_stop_checked and await self._stop_landed_late():
                 return await self.terminate(Cancelled(), "cancelled")
             return await self.terminate(Fail(COMMIT_REJECTED, str(refused)[:500] or None), "failed")
         except Exception as exc:
