@@ -41,6 +41,7 @@ from app.utils.url_fetcher import (
     literal_ip,
     private_addresses_blocked,
 )
+from app.utils.url_redaction import redact_url
 
 logger = create_logger(__name__)
 
@@ -241,7 +242,9 @@ def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str |
             guard cannot be installed. Failing here beats calling the endpoint unguarded.
     """
     if not isinstance(client, (httpx.Client, httpx.AsyncClient)):
-        logger.error("Cannot guard the connections of %s for model endpoint %r", type(client).__name__, endpoint)
+        # Scheme, host and path only: a user name, password or token in the endpoint stays out of the log.
+        shown = redact_url(endpoint if _URL_SCHEME.match(endpoint) else f"http://{endpoint}") if endpoint else endpoint
+        logger.error("Cannot guard the connections of %s for model endpoint %r", type(client).__name__, shown)
         return
     client.follow_redirects = False
     pool = getattr(client._transport, "_pool", None)

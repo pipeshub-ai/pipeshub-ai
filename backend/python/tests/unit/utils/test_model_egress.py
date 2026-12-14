@@ -310,6 +310,18 @@ def test_a_client_without_botocores_session_is_refused_not_left_unguarded() -> N
         guard_botocore_client(MagicMock(), BEDROCK_ENDPOINT)
 
 
+@pytest.mark.parametrize("endpoint", ["https://user:pw-in-url@models.example/v1?api_key=k-in-url", "user:pw-in-url@models.example:8000"])
+def test_an_unguardable_client_logs_the_endpoint_without_its_credentials(monkeypatch: pytest.MonkeyPatch, endpoint: str) -> None:
+    from app.utils import model_egress
+
+    log = MagicMock()
+    monkeypatch.setattr(model_egress, "logger", log)
+    guard_httpx_client(object(), endpoint)  # type: ignore[arg-type]
+    logged = repr(log.error.call_args)
+    assert "models.example" in logged
+    assert "pw-in-url" not in logged and "k-in-url" not in logged
+
+
 async def test_name_is_looked_up_once_per_connection(dns: dict, connects: list) -> None:
     dns["models.example"] = [PUBLIC]
     await _call(MODEL_CALLS["ollama-embedding"])
