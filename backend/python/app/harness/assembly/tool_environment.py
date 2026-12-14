@@ -711,7 +711,8 @@ async def _agent_environment(
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,
         "knowledge": agent_knowledge,
-        "skills": list(run.skills) or None,
+        # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
+        "skills": list(run.skills),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,

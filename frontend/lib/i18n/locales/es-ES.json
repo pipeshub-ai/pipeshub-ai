@@ -6461,6 +6461,7 @@
         "createTitle": "Nueva Skill",
         "reviewTitle": "Revisar y editar la candidata",
         "bodyHint": "Escriba las instrucciones que seguirá el agente al usar esta skill. Puede usar encabezados, listas y bloques de código en markdown.",
+        "bodySourceMode": "Se muestra como código markdown: este texto tiene formato que el editor cambiaría (como una tabla, una imagen, una lista de tareas o HTML). Se guarda exactamente como está escrito.",
         "uploading": "Subiendo {{percent}} %",
         "creating": "Creando…",
         "closeWhileSaving": "La skill se está guardando. Podrás cerrar esto cuando termine.",

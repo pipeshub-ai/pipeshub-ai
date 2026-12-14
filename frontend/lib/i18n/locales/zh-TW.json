@@ -5742,6 +5742,7 @@
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
         "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "bodySourceMode": "以 Markdown 原始碼顯示：此文字包含編輯器會變更的格式（例如表格、圖片、工作清單或 HTML）。將依原樣儲存。",
         "uploading": "正在上傳 {{percent}}%",
         "creating": "正在建立…",
         "closeWhileSaving": "正在儲存技能，完成後即可關閉。",

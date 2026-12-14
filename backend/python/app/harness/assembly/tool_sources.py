@@ -444,7 +444,11 @@ class SkillsSource:
         manager = LabelledSkillManager(manager, env.context.tool_state)
         self._manager, self._skills, self._digests = manager, run.skills, run.skill_digests
         before = set(registry.names())
-        register_skill_tools(registry, manager)  # type: ignore[arg-type]  # a wrapper with the manager's read surface
+        # SandboxSource loads first (default_sources): without run_code the skill tools say plainly that bundled
+        # files can't be used here, instead of pointing the model at a sandbox the run does not have.
+        register_skill_tools(  # type: ignore[arg-type]  # a wrapper with the manager's read surface
+            registry, manager, code_execution=registry.has("run_code")
+        )
         return [
             _platform(name, f"{PLATFORM}@skills/{name}")
             for name in sorted(set(registry.names()) - before)

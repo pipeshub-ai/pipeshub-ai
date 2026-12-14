@@ -6377,6 +6377,7 @@
         "createTitle": "Neuer Skill",
         "reviewTitle": "Vorschlag prüfen und bearbeiten",
         "bodyHint": "Beschreiben Sie die Anweisungen, die der Agent bei der Verwendung dieses Skills befolgen soll. Verwenden Sie Markdown-Überschriften, Listen und Codeblöcke.",
+        "bodySourceMode": "Als Markdown-Quelltext angezeigt: Dieser Text enthält Formatierungen, die der Editor ändern würde (z. B. eine Tabelle, ein Bild, eine Aufgabenliste oder HTML). Er wird genau so gespeichert, wie er geschrieben ist.",
         "uploading": "Wird hochgeladen: {{percent}} %",
         "creating": "Wird erstellt…",
         "closeWhileSaving": "Der Skill wird gespeichert. Sie können dies schließen, sobald es fertig ist.",
