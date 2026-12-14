@@ -637,9 +637,10 @@ async def _parse_file(
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
         if guard is not None:
-            pages, pdf_route, look_token = await _pdf_pricing(
-                registry, mime_type, extension, provider_enum, fmt, content, guard,
-            )
+            with track(thread_work):  # the look runs in a thread: a cancel keeps the permit until it returns
+                pages, pdf_route, look_token = await _pdf_pricing(
+                    registry, mime_type, extension, provider_enum, fmt, content, guard,
+                )
             admission = await guard.admit(
                 fmt, len(content), pages, request_key=(request_key or "")[:128] or None, pdf_route=pdf_route,
             )

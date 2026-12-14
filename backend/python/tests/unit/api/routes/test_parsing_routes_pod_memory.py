@@ -313,6 +313,24 @@ def test_the_guard_prices_the_pdf_route_the_resolved_parser_takes_in_either_mode
     assert asked == [(pages, route)] and ran == [route] and looks == [1]
 
 
+@pytest.mark.parametrize("mode", [Mode.ENFORCE, Mode.OBSERVE])
+def test_the_look_before_admission_is_thread_work_of_the_parse(monkeypatch: pytest.MonkeyPatch, mode: Mode) -> None:
+    from app.services.parsing import thread_work
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    app, asked, ran, _ = _pdf_route_app(monkeypatch, mode, "default", False, 10, 10)
+    tracked: list[bool] = []
+
+    def look(content: bytes) -> tuple[bool, int | None]:
+        tracked.append(thread_work._current.get() is not None)  # a cancel then holds the permit until this returns
+        return False, 10
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", look)
+    with TestClient(app) as client:
+        assert _post(client).status_code == 200
+    assert tracked == [True] and ran == ["docling"]
+
+
 def test_an_off_guard_takes_no_look_before_the_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.OFF, "default", False, 49, 49)
     with TestClient(app) as client:
