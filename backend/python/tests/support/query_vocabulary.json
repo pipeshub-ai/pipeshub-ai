@@ -18,17 +18,6 @@
   ]
  },
  "neo4j/kh_scope.py": {
-  "by_id": [
-   "imports",
-   "key",
-   "labels",
-   "v"
-  ],
-  "by_ids": [
-   "by_id(v, labels, key)",
-   "ids",
-   "key"
-  ],
   "write": [
    "label"
   ]
@@ -122,22 +111,12 @@
    "self._kh_placeholder(v, state=state)",
    "v"
   ],
-  "_kh_inherits": [
-   "child",
-   "probe"
-  ],
   "_kh_refresh_ends": [
    "_cypher_kh_tree_state('khEnd')",
    "_cypher_kh_tree_state('n')"
   ],
-  "_kh_split_admitted_by_hop": [
-   "self._kh_v3_check_hop(\"kh_x\", \"start\", \"kh_e\", grant_once=probe)",
-   "self._kh_v3_reached(\"start\", self._kh_v3_check_hop(\"kh_c\", \"kh_p\", \"kh_h\", grant_once=probe), \"r\", child=\"kh_c\", parent=\"kh_p\", rel=\"kh_h\", hops=49)"
-  ],
   "_kh_split_children_cypher": [
-   "_cypher_by_ids(\"kh_p\", \"App|RecordGroup|Record\", \"$ids\")",
-   "self._kh_v3_hidden_above(\"kh_c\", \"a\")",
-   "self._kh_v3_in_hidden_group(\"kh_c\", \"g\")"
+   "_cypher_by_ids(\"kh_p\", \"App|RecordGroup|Record\", \"$ids\")"
   ],
   "_kh_split_group_ids": [
    "_cypher_by_ids(\"g\", \"RecordGroup\", \"$ids\")"
@@ -160,9 +139,7 @@
   "_kh_split_window": [
    "_cypher_by_id(\"kh_c\", \"Record|RecordGroup\", \"kh_wid\")",
    "_cypher_by_ids(\"start\", \"App|RecordGroup|Record\", \"[$start_id]\")",
-   "order",
-   "self._kh_v3_hidden_above(\"kh_c\", \"a\")",
-   "self._kh_v3_in_hidden_group(\"kh_c\", \"g\")"
+   "order"
   ],
   "_kh_v2_sort_cypher": [
    "id_dir",
@@ -177,34 +154,17 @@
    "in_declared_scope('kh_s', 'x')",
    "in_declared_scope('t', 't')",
    "seed('kh_s')",
-   "seed('t')",
-   "self._kh_v3_check_hop('t', 'kh_q', 'kh_e', grant_once=probe)",
-   "self._kh_v3_reached(\"kh_q\", open_hop, \"sq\", child=\"kh_cs\", parent=\"kh_ps\", rel=\"kh_hs\", hops=49)",
-   "self._kh_v3_reached(\"kh_q\", self._kh_v3_check_hop(\"kh_cq\", \"kh_pq\", \"kh_hq\", grant_once=probe), \"q\", child=\"kh_cq\", parent=\"kh_pq\", rel=\"kh_hq\", hops=49)",
-   "self._kh_v3_reached('t', open_hop, 's', child='kh_cs', parent='kh_ps', rel='kh_hs')",
-   "self._kh_v3_seed_hop('kh_cs', 'kh_ps', state=False)",
-   "self._kh_v3_seed_hop('t', 'kh_q', state=False)"
+   "seed('t')"
   ],
   "_kh_v3_app_declared_scope": [
-   "self._kh_deleted(\"cb\", state=state)",
-   "self._kh_deleted(\"dg\", state=state)",
-   "self._kh_hides(\"dg\", state=state)",
-   "self._kh_hides(\"pb\", state=state)",
-   "self._kh_v3_hidden_above(\"dg\", \"d\")",
    "self._kh_v3_row_from_app( \"dg\", hop=self._kh_v3_granted_hop(\"kh_oc\", \"kh_op\", state=state, opens=_CYPHER_APP_OPENS), hierarchy=hierarchy)"
   ],
   "_kh_v3_app_seeds": [
    "_cypher_by_id(\"s\", \"Record|RecordGroup\", \"kh_gid\")",
-   "self._kh_deleted(\"s\", state=state)",
    "self._kh_v3_row_from_app(\"s\", hop=hop, hierarchy=hierarchy)"
   ],
   "_kh_v3_below_a_seed": [
-   "eligible('b')",
-   "eligible(p)",
-   "gate",
-   "self._kh_v3_granted_hop('kh_zc', 'kh_zp', navigation=False, opens=_CYPHER_APP_OPENS)",
-   "self._kh_v3_reached(p, hop, 'bs', child='kh_yc', parent='kh_yp', rel='kh_yh', hops=49)",
-   "self._kh_v3_seed_hop('kh_yc', 'kh_yp', state=state)"
+   "gate"
   ],
   "_kh_v3_chain_top_groups": [
    "_cypher_by_id(\"c\", \"Record|RecordGroup\", \"kh_gid\")"
@@ -212,23 +172,12 @@
   "_kh_v3_chain_top_groups_by_probe": [
    "_cypher_by_id(\"kh_og0\", \"RecordGroup\", \"$only_group\")"
   ],
-  "_kh_v3_chain_top_hidden": [
-   "self._kh_v3_hidden_above(\"c\", \"ct\")",
-   "self._kh_v3_in_hidden_group(\"c\", \"cg\")"
-  ],
-  "_kh_v3_check_hop": [
-   "h",
-   "p",
-   "self._kh_v3_granted_hop(c, p, navigation=False, grant_once=grant_once)"
-  ],
   "_kh_v3_child_rule": [
    "_cypher_read_by_app(c)",
    "deleted(c, state=state)",
    "from_app",
    "hides(p, state=state)",
-   "hop",
    "self._kh_v3_below_a_seed(p, state=state, inline=grant_once if inline_seeds is None else inline_seeds, reached=parent_reached)",
-   "self._kh_v3_seed_hop(c, p, state=state)",
    "visible"
   ],
   "_kh_v3_declared_scope": [
@@ -238,7 +187,6 @@
    "_cypher_read_by_app('kh_jv')",
    "rule",
    "self._kh_held_stub('kh_fy', state=state)",
-   "self._kh_hides(v, state=state)",
    "self._kh_placeholder('kh_fs', state=state)",
    "self._kh_placeholder('kh_jv', state=state)",
    "self._kh_v3_undecided('kh_fy')",
@@ -250,34 +198,12 @@
    "self._kh_v3_frontier(\"node\", \"kh_rfa\", state=state, grant_once=grant_once, inline_seeds=probe is not None)",
    "walked"
   ],
-  "_kh_v3_granted_hop": [
-   "child",
-   "hide",
-   "inherits",
-   "rule",
-   "self._kh_deleted(child, state=state)",
-   "self._kh_hides(parent, state=state)",
-   "self._kh_inherits(child, parent, state=state)"
-  ],
   "_kh_v3_grants_and_chain_top_groups": [
    "granted"
   ],
-  "_kh_v3_hidden_above": [
-   "hid",
-   "path",
-   "rel",
-   "v"
-  ],
   "_kh_v3_hidden_elsewhere": [
    "c",
-   "p",
-   "self._kh_hides('kh_q', state=state)",
-   "self._kh_v3_hidden_above('kh_q', 'q')"
-  ],
-  "_kh_v3_in_hidden_group": [
-   "cls._kh_v3_hidden_above(og, tag, from_depth=0)",
-   "og",
-   "v"
+   "p"
   ],
   "_kh_v3_name_first_scope": [
    "_cypher_by_id(\"kh_n\", \"Record|RecordGroup\", \"kh_cid\")",
@@ -291,36 +217,17 @@
    "from_app(\"kh_n\", \"a\")",
    "hides(\"dg\", state=state)",
    "hides(\"pb\", state=state)",
-   "seed(\"kh_n\", \"c\")",
-   "self._kh_v3_hidden_above(\"dg\", \"d\")"
-  ],
-  "_kh_v3_name_matches": [
-   "self._kh_deleted(\"kh_c\", state=state)"
+   "seed(\"kh_n\", \"c\")"
   ],
   "_kh_v3_reach_pattern": [
-   "hop",
    "v"
-  ],
-  "_kh_v3_reached": [
-   "child",
-   "hop",
-   "parent",
-   "rel"
   ],
   "_kh_v3_row_from_app": [
    "Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)"
   ],
-  "_kh_v3_seed_hop": [
-   "c",
-   "rule",
-   "self._kh_deleted(c, state=state)",
-   "self._kh_inherits(c, p, state=state)"
-  ],
   "_kh_v3_undecided": [
    "f\"WITH DISTINCT kh_u AS node, app {order} LIMIT $kh_uread RETURN {{id: node.id, sortKey: sortKey, nullRank: nullRank}}\" if order else f\"WITH DISTINCT kh_u.id AS kh_uid ORDER BY kh_uid LIMIT {self._KH_UNDECIDED_MAX} RETURN kh_uid\"",
    "order",
-   "self._kh_v3_hidden_above(v, \"ku\", from_depth=0)",
-   "self._kh_v3_in_hidden_group(\"kh_u\", \"kv\")",
    "self._kh_v3_opens_below_hidden(\"kh_u\", v)"
   ],
   "_metadata_filter": [
@@ -336,8 +243,7 @@
    "self._entity_candidate_order"
   ],
   "_record_linked_entities": [
-   "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
-   "fields"
+   "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")"
   ],
   "_record_query_cypher": [
    "carry",
@@ -351,11 +257,6 @@
   ],
   "_record_query_entity_condition": [
    "param"
-  ],
-  "_record_query_row": [
-   "links",
-   "organizations",
-   "people"
   ],
   "_replace_edges_to_cypher": [
    "\"\".join(creates)",
@@ -383,11 +284,6 @@
   ],
   "add_taxonomy_aliases": [
    "label"
-  ],
-  "arm": [
-   "alias",
-   "outgoing",
-   "pattern"
   ],
   "backfill_hierarchy": [
    "_cypher_kh_tree_refresh(rel, \"parent\", \"child\")",
@@ -428,24 +324,13 @@
   "batch_upsert_records": [
    "statement"
   ],
-  "before": [
-   "condition"
-  ],
   "below_declared": [
    "deleted(v, state=state)",
-   "hides(mg, state=state)",
-   "mg",
-   "v"
+   "hides(mg, state=state)"
   ],
   "below_seed": [
-   "c",
    "hides(p, state=state)",
-   "p",
-   "r",
-   "s",
-   "seed(s, tag + 'x')",
-   "self._kh_v3_seed_hop(c, p, state=state)",
-   "v"
+   "seed(s, tag + 'x')"
   ],
   "check_collection_has_document": [
    "label"
@@ -496,7 +381,6 @@
   ],
   "delete_edge": [
    "from_label",
-   "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")",
    "to_label"
   ],
@@ -507,7 +391,6 @@
    "to_label"
   ],
   "delete_edges_by_relationship_types": [
-   "from_label",
    "rel_type",
    "self._kh_after_edge_delete(rel_type, \"rel\", \"r\", \"to\", count_as=\"deleted_count\")"
   ],
@@ -517,7 +400,6 @@
    "where_clause"
   ],
   "delete_edges_from": [
-   "from_label",
    "relationship_type",
    "self._kh_after_edge_delete(relationship_type, \"r\", \"from\", \"to\")"
   ],
@@ -547,9 +429,6 @@
   "delete_parent_child_edge_to_record": [
    "_cypher_kh_tree_refresh(rel_type, \"parent\", \"child\")"
   ],
-  "delete_record_entity_relations": [
-   "to_label"
-  ],
   "drop_redundant_group_edges": [
    "_cypher_kh_tree_refresh(\"NODE_RELATION|INHERIT_PERMISSIONS\", \"child\")",
    "int(batch_size)",
@@ -558,11 +437,6 @@
   "edge_neighbors": [
    "self._edge_pattern(match)",
    "self._quoted(collection_to_label(collection))"
-  ],
-  "eligible": [
-   "self._kh_deleted(v, state=state)",
-   "self._kh_v3_reached(v, check_hop, 'bf', child='kh_zc', parent='kh_zp', rel='kh_zh')",
-   "v"
   ],
   "ensure_app_membership": [
    "principal_label"
@@ -584,15 +458,6 @@
   "find_taxonomy_nodes": [
    "label"
   ],
-  "from_app": [
-   "c",
-   "declared_stop",
-   "hop",
-   "p",
-   "r",
-   "top",
-   "v"
-  ],
   "get_all_documents": [
    "label"
   ],
@@ -613,7 +478,6 @@
   ],
   "get_edge": [
    "from_label",
-   "relationship_type",
    "to_label"
   ],
   "get_edges_by_target_keys": [
@@ -641,12 +505,6 @@
    "org_rel",
    "where_clause"
   ],
-  "get_folder_children": [
-   "sort_direction"
-  ],
-  "get_kb_children": [
-   "sort_direction"
-  ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
    "\"CASE WHEN sentinel OR node IS NULL THEN false ELSE \" + own_from_app() + \" END\" if scoped_start and not flatten else \"false\"",
@@ -668,7 +526,6 @@
    "deleted(\"dg\", state=state)",
    "deleted(\"mb\", state=state)",
    "deleted(\"sd\", state=state)",
-   "direct_hop",
    "enrich",
    "filter_clause",
    "has_children(\"$kh_fa\", row=True, parent_reached=\"kh_row_from_app\")",
@@ -677,7 +534,6 @@
    "hides(\"mg\", state=state)",
    "hides(\"pb\", state=state)",
    "hides(\"pc\", state=state)",
-   "hop",
    "listing",
    "placeholder_test(\"n\", walked_from_app(\"n\"), listing=True)",
    "probe_withs(\"app\")",
@@ -687,16 +543,7 @@
    "row",
    "scope",
    "self._kh_v2_sort_cypher( sort_field, sort_dir, carry=(\"sentinel\", \"fromApp\", \"khUndecided\", *probe_carry), where=(\"sentinel OR (\" + keyset + \")\") if keyset else \"\", reverse=direction == \"prev\", lowered=state, )",
-   "self._kh_v3_granted_hop('kh_sn', 'app', state=state, grant_once=probe is not None and listing_by_probe, opens=app_opens)",
-   "self._kh_v3_hidden_above(\"dg\", \"d\")",
-   "self._kh_v3_hidden_above(\"sd\", \"s\")",
-   "self._kh_v3_hidden_above(\"start\", \"a\")",
-   "self._kh_v3_hidden_above(\"start\", \"v\")",
-   "self._kh_v3_in_hidden_group(\"sd\", \"sm\")",
-   "self._kh_v3_in_hidden_group(\"start\", \"g\")",
-   "self._kh_v3_in_hidden_group(\"start\", \"vm\")",
    "self._kh_v3_reach_pattern(\"start\", hop=hop, hierarchy=hierarchy, child=\"ca\", parent=\"pa\", rel=\"kh_ru\", top=\"top\")",
-   "self._kh_v3_seed_hop(\"cc\", \"pc\", state=state)",
    "sort",
    "tail",
    "undecided",
@@ -713,10 +560,6 @@
    "filter_clause",
    "row",
    "sort"
-  ],
-  "get_knowledge_hub_warm_samples": [
-   "collection_hidden",
-   "hidden"
   ],
   "get_message_id_header_by_key": [
    "label"
@@ -755,8 +598,7 @@
   ],
   "get_record_query_rows": [
    "', '.join(named)",
-   "entities",
-   "row"
+   "entities"
   ],
   "get_record_taxonomy_links": [
    "relationships"
@@ -782,9 +624,6 @@
    "_cypher_by_ids(\"sr\", \"Record\", \"$record_ids\")"
   ],
   "get_structure_of_nodes": [
-   "label"
-  ],
-  "get_sync_point": [
    "label"
   ],
   "get_uploaded_document_ids": [
@@ -818,7 +657,6 @@
   "held": [
    "(stub_filed or stub)(var) if exact else ''",
    "_cypher_read_by_app(var)",
-   "cond",
    "var"
   ],
   "in_declared_scope": [
@@ -834,9 +672,6 @@
   ],
   "list_accessible_artifacts": [
    "match + extra"
-  ],
-  "list_user_knowledge_bases": [
-   "sort_direction"
   ],
   "lock_external_app_memberships": [
    "holder",
@@ -927,10 +762,7 @@
   "seed": [
    "below_declared(v, tag)",
    "deleted(v, state=state)",
-   "from_app(v, tag)",
-   "self._kh_v3_hidden_above(v, tag + 's')",
-   "self._kh_v3_in_hidden_group(v, tag + 'm')",
-   "v"
+   "from_app(v, tag)"
   ],
   "soft_delete_records": [
    "_cypher_by_id(\"rec\", \"Record\", \"rid\")"
@@ -992,9 +824,7 @@
   ],
   "window": [
    "_cypher_by_id(\"kh_c\", \"Record|RecordGroup\", \"kh_wid\")",
-   "hint",
-   "self._kh_v3_hidden_above(\"kh_c\", \"a\")",
-   "self._kh_v3_in_hidden_group(\"kh_c\", \"g\")"
+   "hint"
   ],
   "write_attempt_start": [
    "run_patch",
