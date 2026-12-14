@@ -162,7 +162,7 @@ class RenameFilter(unittest.TestCase):
                 self.assertIn('"ph-pipeshub-ai"', out.stderr)
 
     def test_rr_4_the_app_deployment_alone_refuses(self) -> None:
-        # QA-G63-1: the Deployment is matched by the label it really carries, so it guards without any store StatefulSet.
+        # The Deployment is matched by the label it really carries, so it guards without any store StatefulSet.
         self.assertRefused(self.upgrade("ph", self.ph[0], [], "--set", "fullnameOverride=renamed"))
 
     def test_rr_4_each_store_statefulset_alone_refuses(self) -> None:
@@ -196,7 +196,7 @@ class RenameFilter(unittest.TestCase):
         self.assertEqual(self.upgrade("ph", self.other[0], []).returncode, 0)
 
     def test_rr_4_a_release_named_like_a_store_is_not_refused(self) -> None:
-        # QA-G63-3: the Mongo StatefulSet of release "mongodb-qdrant" is named "mongodb-qdrant"; the role is the label.
+        # The Mongo StatefulSet of release "mongodb-qdrant" is named "mongodb-qdrant"; the role is the label.
         deps, stss = self.mongo_named
         self.assertTrue(any(s["metadata"]["name"] == "mongodb-qdrant" for s in stss))
         self.assertEqual(self.upgrade("mongodb-qdrant", deps, stss).returncode, 0)
