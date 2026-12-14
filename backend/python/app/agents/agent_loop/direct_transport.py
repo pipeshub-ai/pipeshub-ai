@@ -40,6 +40,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def meters_spend_through_callbacks(llm: Any) -> bool:  # noqa: ANN401
+    """Whether `llm` carries a callback that must see every call, such as one that
+    records token usage (it sets `meters_model_spend`).
+
+    Callbacks fire only on LangChain calls; a direct SDK transport would skip them.
+    Such a model stays on LangChain whatever `PIPESHUB_AGENT_TRANSPORT` says.
+    """
+    callbacks = getattr(llm, "callbacks", None)
+    handlers = getattr(callbacks, "handlers", callbacks) or []
+    try:
+        return any(getattr(handler, "meters_model_spend", False) is True for handler in handlers)
+    except TypeError:
+        return False
+
+
 def build_direct_transport(
     llm: Any,
     model_name: str = "",
@@ -137,4 +152,4 @@ def build_direct_transport(
     return None
 
 
-__all__ = ["build_direct_transport"]
+__all__ = ["build_direct_transport", "meters_spend_through_callbacks"]

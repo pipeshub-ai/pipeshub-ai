@@ -21,6 +21,12 @@ SERVICES = [
     ("app.extraction_main", 8093),
 ]
 PORT_VARS = ("EMBEDDING_SERVER_PORT", "PARSING_SERVICE_PORT", "EXTRACTION_SERVICE_PORT")
+# Called only from inside their own container, so they listen on loopback unless told otherwise.
+LOOPBACK_BY_DEFAULT = {"app.embedding_main"}
+
+
+def _default_host(module_name: str) -> str:
+    return "127.0.0.1" if module_name in LOOPBACK_BY_DEFAULT else "0.0.0.0"
 
 
 @pytest.fixture(autouse=True)
@@ -42,8 +48,8 @@ def _bound(module_name: str) -> tuple[str, int]:
 
 
 @pytest.mark.parametrize(("module_name", "port"), SERVICES)
-def test_defaults_are_every_interface_on_the_fixed_port(module_name, port) -> None:
-    assert _bound(module_name) == ("0.0.0.0", port)
+def test_defaults_are_the_default_host_on_the_fixed_port(module_name, port) -> None:
+    assert _bound(module_name) == (_default_host(module_name), port)
 
 
 @pytest.mark.parametrize(("module_name", "port"), SERVICES)
@@ -57,7 +63,7 @@ def test_bind_host_and_port_from_the_environment(monkeypatch, module_name, port)
 def test_a_blank_or_malformed_value_keeps_the_default(monkeypatch, module_name, port) -> None:
     monkeypatch.setenv("PIPESHUB_BIND_HOST", "  ")
     monkeypatch.setenv("PIPESHUB_BIND_PORT", "not-a-port")
-    assert _bound(module_name) == ("0.0.0.0", port)
+    assert _bound(module_name) == (_default_host(module_name), port)
 
 
 @pytest.mark.parametrize("var", PORT_VARS)
