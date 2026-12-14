@@ -444,6 +444,12 @@ has no mentions by design and is never swept: it holds the redirect that its old
 key and stored ids follow. Hard delete
 of an organization is not covered: `orgDeleted` only deactivates the org.
 
+The entity index rebuild also keeps the vector points in step with the graph
+(docs/entity-resolution.md, "Named entities in the rebuild"): while extraction is
+on, its org pass restores the points from the nodes after the index was emptied
+or recreated, and its sweep, whatever the flag, deletes a point whose node is
+gone, merged or another org's.
+
 Value rows go with their record: reindexing replaces them and a cleared
 record has none. A record deleted by any other path leaves its rows behind,
 but every read joins the record, so they are never returned; the sweep

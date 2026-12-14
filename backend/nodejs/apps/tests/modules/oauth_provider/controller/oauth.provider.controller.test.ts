@@ -51,6 +51,12 @@ function stubOrgLookup(org: unknown) {
   return sinon.stub(Org, 'findOne').returns(chainable as any)
 }
 
+import {
+  CLIENT_CREDENTIALS_TOKEN_WITH_LIMIT_MESSAGE,
+  CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE,
+  clientCredentialsKnowledgeLimitDefault,
+  setClientCredentialsKnowledgeLimit,
+} from '../../../../src/modules/oauth_provider/services/client-credentials-knowledge-limit'
 const basic = (clientId: string, secret: string): string =>
   `Basic ${Buffer.from(`${clientId}:${secret}`).toString('base64')}`
 
@@ -1644,6 +1650,72 @@ describe('OAuthProviderController', () => {
   // token – client_credentials grant additional branches
   // -----------------------------------------------------------------------
   describe('token - client_credentials grant (extended)', () => {
+    describe('knowledge limit', () => {
+      const storedLimit = { apps: ['a1'], recordGroups: [], records: [] }
+
+      function grant(knowledgeLimit?: typeof storedLimit) {
+        mockOAuthAppService.verifyClientCredentials.resolves({
+          clientId: 'cid',
+          orgId: { toString: () => 'org-1' },
+          allowedScopes: ['org:read'],
+          isConfidential: true,
+          createdBy: { toString: () => 'owner-1' },
+          knowledgeLimit,
+        })
+        mockOAuthAppService.isGrantTypeAllowed.returns(true)
+        mockOAuthTokenService.generateTokens.resolves({
+          accessToken: 'at', tokenType: 'Bearer', expiresIn: 3600, scope: 'org:read',
+        })
+        const identity = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves({ fullName: 'Owner' }) }
+        const chainable = { select: sinon.stub().returnsThis(), lean: sinon.stub().returnsThis(), exec: sinon.stub().resolves(null) }
+        sinon.stub(Users, 'findOne').returns(identity as any)
+        sinon.stub(Org, 'findOne').returns(chainable as any)
+        return controller.token(
+          tokenRequest({ grant_type: 'client_credentials', client_id: 'cid', client_secret: 'secret' }),
+          mockRes,
+          mockNext,
+        )
+      }
+
+      afterEach(() => setClientCredentialsKnowledgeLimit(clientCredentialsKnowledgeLimitDefault))
+
+      it('refuses a token while the app stores a limit, and mints nothing', async () => {
+        await grant(storedLimit)
+
+        expect(mockOAuthTokenService.generateTokens.called).to.equal(false)
+        expect(mockRes.status.calledWith(400)).to.equal(true)
+        expect(mockRes.json.firstCall.args[0].error_description).to.equal(CLIENT_CREDENTIALS_TOKEN_WITH_LIMIT_MESSAGE)
+      })
+
+      it('refuses a stored limit that names nothing, even under a policy that passes limits on', async () => {
+        const tokenLimit = sinon.stub().callsFake((stored) => stored)
+        setClientCredentialsKnowledgeLimit({ checkSave: () => Promise.resolve(), tokenLimit })
+
+        await grant({ apps: [], recordGroups: [], records: [] })
+
+        expect(tokenLimit.called).to.equal(false)
+        expect(mockOAuthTokenService.generateTokens.called).to.equal(false)
+        expect(mockRes.status.calledWith(400)).to.equal(true)
+        expect(mockRes.json.firstCall.args[0].error_description).to.equal(CLIENT_CREDENTIALS_UNREADABLE_LIMIT_MESSAGE)
+      })
+
+      it('mints a token without a limit when the app stores none', async () => {
+        await grant(undefined)
+
+        expect(mockOAuthTokenService.generateTokens.calledOnce).to.equal(true)
+        expect(mockOAuthTokenService.generateTokens.firstCall.args[0].knowledgeLimit).to.equal(undefined)
+      })
+
+      it('signs the limit the client_credentials policy gives, not the stored one', async () => {
+        const given = { apps: ['given'], recordGroups: [], records: [] }
+        setClientCredentialsKnowledgeLimit({ checkSave: () => Promise.resolve(), tokenLimit: () => given })
+
+        await grant(storedLimit)
+
+        expect(mockOAuthTokenService.generateTokens.firstCall.args[0].knowledgeLimit).to.deep.equal(given)
+      })
+    })
+
     it('should filter user-specific scopes', async () => {
       const mockApp = {
         clientId: 'cid',

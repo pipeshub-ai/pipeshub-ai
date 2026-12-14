@@ -60,6 +60,7 @@ from app.services.messaging.config import (
 )
 from app.services.messaging.consumer_concurrency import (
     RELEASE_TIMEOUT_S,
+    ParseAdmissionTimeout,
     ProgressRequeue,
     RequeueWithoutAttempt,
     backstop_give_up_reason,
@@ -592,13 +593,19 @@ class PgMessagingConsumer(IMessagingConsumer):
             self.logger.debug("%s handed back without counting an attempt (%d so far, retry in %.1fs): %s", d.message_id, n, delay, e)
             if self.stage_admission is not None and e.pauses_consumer and not isinstance(e, ProgressRequeue):
                 self._paused_until = max(self._paused_until, time.monotonic() + delay)     # stop claiming until the stage can run
-            if e.counts_toward_backstop and n > _handback_limit():
-                if e.give_up_label:
-                    # A hand-back that names itself (a same-bytes update whose skip cannot finish) is given up on here,
-                    # with the reason the other brokers use, so what handles an abandoned message can tell it apart.
-                    self._handbacks.pop(key, None)
+            # A hand-back that bounds itself by a start carried in the message cannot here (the row's value is not rewritten): this broker's
+            # own limit bounds it instead.
+            if (e.counts_toward_backstop or bool(e.requeue_payload)) and n > _handback_limit():
+                if e.give_up_label or isinstance(e, ParseAdmissionTimeout):
+                    # A hand-back that names itself (a same-bytes update whose skip cannot finish), or a record that never got
+                    # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
+                    # message can tell it apart (a busy server, not a failing file).
                     timing.note(reason="backstop")
-                    await self._abandon(d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()))
+                    await self._abandon(
+                        d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()),
+                        user_reason=getattr(e, "give_up_user_reason", None),
+                    )
+                    self._handbacks.pop(key, None)  # only once the message is settled: a failed settle keeps its count
                     return "failed"
                 # handed back for ever (a lease that is never freed): charged as a failure, so the delivery limit ends it
                 with _queue_write("nack_failed"):
@@ -872,14 +879,16 @@ class PgMessagingConsumer(IMessagingConsumer):
             return None
 
     async def _abandon(
-        self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False
+        self, d: Delivery, parsed: StreamMessage | None, reason: str, *, claim_first: bool = False, user_reason: str | None = None
     ) -> None:
         if claim_first:
             if not await self.queue.dead(self.config.group_id, d, reason):
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
                 self.logger.info("Claim on %s was lost before it was dead-lettered; it belongs to another consumer", d.message_id)
                 return
-            await notify_abandoned(self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts)
+            await notify_abandoned(
+                self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts, user_reason=user_reason
+            )
             self.logger.warning("Dead-lettered %s (%s): %s", d.message_id, describe_message(parsed), reason)
             return
         await notify_abandoned(
@@ -888,6 +897,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             parsed,
             reason=reason,
             attempts=d.attempts,
+            user_reason=user_reason,
         )
         with _queue_write("dead_letter_failed"):
             dead = await self.queue.dead(self.config.group_id, d, reason)

@@ -13,7 +13,7 @@ import { Link } from '@/lib/navigation';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { useNotificationStore } from '@/app/(main)/notifications/store';
-import { useFeatureFlagsStore, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
+import { useFeatureFlagsStore, selectKnowledgeGraphEnabled, selectProjectsEnabled } from '@/lib/store/feature-flags-store';
 import { usePathname, useRouter } from 'next/navigation';
 import { readRailMemory, writeRailMemory } from './rail-memory';
 import { JobsNavEntries } from './jobs-nav-entries';
@@ -30,7 +30,8 @@ interface NavItem {
   beta?: boolean;
 }
 
-const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.title', route: '/graph/', beta: true };
+/** Shown only while Labs has the knowledge graph on; the code graph lives on the same page. */
+const GRAPH_NAV_ITEM: NavItem = { icon: 'hub', labelKey: 'graph.knowledgeTitle', route: '/graph/?tab=knowledge', beta: true };
 
 /** Primary navigation items — labels resolved via i18n */
 const MAIN_NAV_ITEMS: NavItem[] = [
@@ -197,6 +198,12 @@ export function StaticNavSection() {
   useEffect(() => {
     if (projectsFlag !== null) writeRailMemory('projects', projectsFlag ? 1 : 0);
   }, [projectsFlag]);
+  const graphFlag = useFeatureFlagsStore((s) => (s.flags === null ? null : selectKnowledgeGraphEnabled(s)));
+  const [graphLastTime] = useState(() => readRailMemory('graph') === 1);
+  const graphEnabled = graphFlag ?? graphLastTime;
+  useEffect(() => {
+    if (graphFlag !== null) writeRailMemory('graph', graphFlag ? 1 : 0);
+  }, [graphFlag]);
   const pathname = usePathname();
   const router = useRouter();
 
@@ -234,7 +241,7 @@ export function StaticNavSection() {
           onClick={closeOnMobile}
         />
       )}
-      {MAIN_NAV_ITEMS.map((item) => (
+      {MAIN_NAV_ITEMS.filter((entry) => graphEnabled || entry !== GRAPH_NAV_ITEM).map((item) => (
         <NavRow
           key={item.route}
           icon={item.icon}

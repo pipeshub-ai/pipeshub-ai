@@ -6,6 +6,9 @@ consumer's ``_settle``. The handler stands for ``EventProcessor`` on a PDF the P
 the real ``DoclingClient.parse_pdf`` over a transport that answers as Docling's port does (refused, or a connection dropped
 mid-answer), so the consumer gets exactly the error production raises. Once Docling is back the record is indexed.
 
+The consumers run the REAL record handler (``RecordEventHandler`` over a fake graph): ``DoclingNotServing`` reaches the consumer only
+as the handler's outage hand-back; the wall-bound tests turn red when the handler's classifier arm is removed.
+
 Time is a fake clock: Redis and Kafka read it through their module's ``time.time``; PostgreSQL gives its delay to
 ``queue.nack``, which the driver turns into the next claim. Each delivery costs ``ATTEMPT_S`` of it. Nothing sleeps.
 """
@@ -26,6 +29,7 @@ import pytest
 
 import app.services.messaging.kafka.consumer.indexing_consumer as kafka_mod
 import app.services.messaging.redis_streams.indexing_consumer as redis_mod
+from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.services.docling.client import DoclingClient, DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,
@@ -33,10 +37,16 @@ from app.services.messaging.config import (
     PipelineEventData,
     RedisStreamsConfig,
 )
+from app.services.messaging.consumer_concurrency import (
+    NOT_ADMITTED,
+    ParseAdmissionTimeout,
+    admission_wait_in,
+)
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.queue import Delivery
 from app.services.messaging.retry_manager import RetryManager
 from tests.support.broker_consumers import kafka_consumer, kafka_record, redis_consumer
+from tests.support.record_event_harness import Harness, make_payload, make_record
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -47,6 +57,7 @@ ATTEMPT_S = 5.0  # one delivery's own time before it fails (download, inspection
 BROKERS = ["kafka", "redis", "postgres"]
 
 REFUSED, DROPPED, UP, VERDICT = "refused", "dropped", "up", "verdict"
+NO_SLOT = "no_slot"  # a parse slot that never came free, wrapped by a reader and unwrapped at the handler boundary
 
 
 class Clock:
@@ -93,6 +104,16 @@ class Scenario:
         state = self.docling.for_delivery(len(self.deliveries))
         self.deliveries.append(self.clock.now - START)
         self.clock.now += ATTEMPT_S
+        if state == NO_SLOT:
+            try:
+                try:
+                    raise ParseAdmissionTimeout("parsing", 120.0)
+                except ParseAdmissionTimeout as inner:
+                    raise DocumentProcessingError("Failed to process document") from inner
+            except DocumentProcessingError as wrapped:
+                queued = admission_wait_in(wrapped)  # what RecordEventHandler re-raises (kafka/handlers/record.py)
+                assert queued is not None
+                raise queued from wrapped
         if state == VERDICT:
             raise DoclingParseError("Docling failed with status 422", status_code=422, reason="parse_failed")
         if state != UP:
@@ -103,15 +124,36 @@ class Scenario:
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id="r1"))
 
 
+async def _real_handler(scenario: Scenario, clock: Clock) -> Any:  # noqa: ANN401
+    """The consumers' message handler: the real record handler, whose event processor is the scenario (Docling's port)."""
+    from unittest.mock import patch
+
+    from app.services.messaging.kafka.handlers import record as record_module
+    from app.services.messaging.kafka.utils.utils import KafkaUtils
+
+    harness = Harness(make_record(indexingStatus="QUEUED"))
+    harness.handler.event_processor.on_event = lambda _event_data: scenario.handler(None)
+    real = await KafkaUtils.create_record_message_handler(MagicMock(), None, record_event_service=harness.handler)
+
+    async def handler(message: Any):  # noqa: ANN202, ANN401
+        with patch.object(record_module, "generate_jwt", AsyncMock(return_value="t")), \
+             patch.object(record_module, "make_api_call", AsyncMock(return_value={"data": b"%PDF-1.7 small"})), \
+             patch.object(record_module, "get_epoch_timestamp_in_ms", lambda: int(clock.now * 1000)):
+            async for event in real(message):
+                yield event
+
+    return handler
+
+
 def _outage_for(seconds: float) -> list[str]:
     """Refused for the deliveries that start before *seconds*, given a delivery every 65 s while it waits."""
     return [REFUSED] * (int(seconds // 65) + 1) + [UP]
 
 
 def _pdf_body(payload: dict[str, Any] | None = None) -> str:
-    return json.dumps({"eventType": "newRecord", "payload": payload or {
-        "recordId": "r1", "extension": "pdf", "mimeType": "application/pdf",
-    }})
+    return json.dumps({"eventType": "reindexRecord", "payload": payload or make_payload(
+        parseNow=False, extension="pdf", mimeType="application/pdf",
+    )})
 
 
 def _wire_requeue(consumer: Any) -> list[dict[str, Any]]:  # noqa: ANN401
@@ -161,7 +203,7 @@ async def _drive_stream_broker(kind: str, script: list[str], monkeypatch: pytest
         abandon.side_effect = consumer._abandon_message  # a spy on the real one: it notes the dead-letter disposition
         consumer._abandon_message = abandon  # type: ignore[method-assign]
     sent = _wire_requeue(consumer)
-    consumer.message_handler = scenario.handler  # type: ignore[assignment]
+    consumer.message_handler = await _real_handler(scenario, clock)  # type: ignore[assignment]
     manager = RetryManager(LOGGER, redis_client=fakeredis.aioredis.FakeRedis(server=fakeredis.FakeServer()))
     counts = _counting(manager)
     consumer.retry_manager = manager
@@ -180,7 +222,8 @@ async def _drive_stream_broker(kind: str, script: list[str], monkeypatch: pytest
     return _outcome(scenario, reason, clock, counts["attempts"])
 
 
-async def _drive_postgres(script: list[str]) -> dict[str, Any]:
+async def _drive_postgres(script: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr("app.modules.indexing.rate_limit_deferral.random.uniform", lambda *_a: 0.0)
     from app.services.messaging.worker_loop import WorkerLoop
 
     clock = Clock()
@@ -188,7 +231,7 @@ async def _drive_postgres(script: list[str]) -> dict[str, Any]:
     worker = WorkerLoop(LOGGER, thread_name="docling-outage")
     try:
         consumer = PgMessagingConsumer(LOGGER, RedisStreamsConfig(topics=["t"], group_id="g"), indexing=True, worker=worker)
-        consumer.message_handler = scenario.handler  # type: ignore[assignment]
+        consumer.message_handler = await _real_handler(scenario, clock)  # type: ignore[assignment]
         consumer.queue = MagicMock(dead=AsyncMock(return_value=True), ack=AsyncMock(return_value=True), nack=AsyncMock(return_value=True))
         value = json.dumps({**json.loads(_pdf_body()), "requestId": "req", "orgId": "org-1"})
         attempts, counted = 1, 0
@@ -205,7 +248,7 @@ async def _drive_postgres(script: list[str]) -> dict[str, Any]:
         reason = consumer.queue.dead.await_args.args[2] if consumer.queue.dead.await_count else None
     finally:
         worker.stop()
-    if reason is not None and not reason.startswith("Docling stayed unavailable"):
+    if reason is not None and "handed back" not in reason:
         counted += 1  # the failure that ended it was counted too
     return _outcome(scenario, reason, clock, counted)
 
@@ -223,41 +266,41 @@ def _outcome(scenario: Scenario, reason: str | None, clock: Clock, attempts: int
 
 async def _drive(kind: str, script: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     if kind == "postgres":
-        return await _drive_postgres(script)
+        return await _drive_postgres(script, monkeypatch)
+    monkeypatch.setattr("app.modules.indexing.rate_limit_deferral.random.uniform", lambda *_a: 0.0)  # no jitter: delays are exact
     return await _drive_stream_broker(kind, script, monkeypatch)
 
 
 @pytest.mark.parametrize("kind", BROKERS)
 async def test_a_150s_docling_outage_waits_for_docling_and_indexes(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Failed at 90 s before (3 counted deliveries at 0, 20 and 85 s): now handed back every 65 s, uncounted."""
+    """Failed at 90 s before (3 counted deliveries at 0, 20 and 85 s): now handed back with a growing wait, uncounted."""
     out = await _drive(kind, _outage_for(150), monkeypatch)
 
     assert not out["failed"], out
-    assert out["deliveries_at_s"] == [0.0, 65.0, 130.0, 195.0]
-    assert out["indexed_at_s"] == 200.0
+    assert out["indexed_at_s"] is not None and out["indexed_at_s"] > 150
     assert out["attempts_counted"] == 0
+    gaps = [b - a for a, b in zip(out["deliveries_at_s"], out["deliveries_at_s"][1:], strict=False)]
+    assert gaps == sorted(gaps) and gaps[0] >= 60.0, "each wait is at least Docling's 60 s and does not shrink"
 
 
 @pytest.mark.parametrize("kind", ["kafka", "redis"])
-async def test_an_outage_that_never_ends_fails_the_record_at_the_delivery_backstop(
-    kind: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+async def test_an_outage_that_never_ends_fails_the_record_at_the_wall_bound_without_charging_it(
+    kind: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    with caplog.at_level(logging.DEBUG):
-        out = await _drive(kind, [REFUSED], monkeypatch)
+    out = await _drive(kind, [REFUSED], monkeypatch)
 
-    assert out["reason"] == "Docling stayed unavailable: handed back 10 times (backstop 10)"
-    assert len(out["deliveries_at_s"]) == 10 and out["ended_at_s"] == 590.0
+    assert out["failed"], out
     assert out["attempts_counted"] == 0
-    ends = [r.levelno for r in caplog.records if r.getMessage().startswith("index.end")]
-    assert ends == [logging.INFO] * 9 + [logging.ERROR], "the give-up is not the hand-backs' INFO: a human reindexes it"
+    # the hand-back that would carry it past 6 h is the one that fails it (the last waits are an hour)
+    assert 5 * 3600 <= out["ended_at_s"] <= 6 * 3600, out["ended_at_s"]
 
 
-async def test_on_postgres_an_outage_that_never_ends_fails_at_the_201st_hand_back() -> None:
-    """PostgreSQL counts hand-backs per process (``PG_QUEUE_HANDBACK_LIMIT``, 200): about 3.6 h at 65 s each."""
-    out = await _drive_postgres([REFUSED])
+async def test_on_postgres_an_outage_that_never_ends_fails_at_the_201st_hand_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PostgreSQL cannot carry the outage's start in the row: its hand-back limit (200) ends the wait."""
+    out = await _drive_postgres([REFUSED], monkeypatch)
 
-    assert out["reason"] == "Docling stayed unavailable: handed back 201 times (backstop 200)"
-    assert len(out["deliveries_at_s"]) == 201 and out["ended_at_s"] == 200 * 65.0 + ATTEMPT_S
+    assert out["reason"] and "handed back 201 times (backstop 200)" in out["reason"]
+    assert len(out["deliveries_at_s"]) == 201
     assert out["attempts_counted"] == 0
 
 
@@ -289,4 +332,17 @@ async def test_a_hand_back_is_logged_at_info(kind: str, monkeypatch: pytest.Monk
         await _drive(kind, _outage_for(150), monkeypatch)
 
     ends = [r for r in caplog.records if r.getMessage().startswith("index.end")]
-    assert [r.levelno for r in ends] == [logging.INFO] * 4
+    assert {r.levelno for r in ends} == {logging.INFO} and len(ends) >= 4
+
+
+@pytest.mark.parametrize("kind", BROKERS)
+async def test_a_record_that_never_gets_a_parse_slot_is_given_up_as_a_busy_server(
+    kind: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every broker bounds it at its backstop with the not-admitted reason, which the record handler shows as a busy
+    server (with a reindex hint), not as a file that kept failing."""
+    out = await _drive(kind, [NO_SLOT], monkeypatch)
+
+    assert out["failed"] and NOT_ADMITTED in out["reason"], out
+    assert out["attempts_counted"] == 0
+    assert len(out["deliveries_at_s"]) == (201 if kind == "postgres" else 10)

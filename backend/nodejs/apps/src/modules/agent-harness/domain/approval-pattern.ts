@@ -28,7 +28,8 @@ export type BatchExclusion =
   | 'external_policy'
   | 'data_flow'
   | 'edition_rule'
-  | 'read_context';
+  | 'read_context'
+  | 'not_approvable';
 
 /** The org's policy webhook asked (G-40): its own system's ask, weighed one call at a time. */
 export const EXTERNAL_POLICY_RULE = 'external_policy';
@@ -56,6 +57,7 @@ const SUBJECT_FIELDS: ReadonlySet<string> = new Set([
   'editable',
   'fieldOrder',
   'ruleGrant',
+  'notApprovable',
 ]);
 
 export function batchExclusion(subject: PatternSubject): BatchExclusion | null {
@@ -63,6 +65,8 @@ export function batchExclusion(subject: PatternSubject): BatchExclusion | null {
   // A reason written before layers explained themselves cannot be told apart from a data-flow ask.
   if (reason === undefined) return 'unexplained';
   if (reason.rule === EXTERNAL_POLICY_RULE) return 'external_policy';
+  // 8f: nobody may approve it, so no batch decides it.
+  if (reason['notApprovable'] !== undefined) return 'not_approvable';
   if (Object.keys(reason).some((field) => !SUBJECT_FIELDS.has(field)))
     return 'edition_rule';
   if (!BATCHABLE_RULES.has(reason.rule)) return 'data_flow';

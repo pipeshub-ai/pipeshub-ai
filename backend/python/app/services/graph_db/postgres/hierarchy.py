@@ -25,6 +25,7 @@ from app.services.graph_db.postgres.base import (
     _VALIDATOR,
     PgBase,
     _arango,
+    _check_type_edge,
     _doc,
     _edge,
     _edge_scope,
@@ -148,6 +149,7 @@ class HierarchyMixin(PgBase):
         rows: dict[tuple, dict] = {}
         for e in edges:
             fc, fi, tc, ti, props = _edge(e)
+            _check_type_edge(collection, fc)
             _VALIDATOR.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE
@@ -822,7 +824,7 @@ class HubMixin(PgBase):
                                               updated_at: dict[str, int | None] | None = None, size: dict[str, int | None] | None = None,
                                               connector_ids: list[str] | None = None, direction: str = "next", include_ids: bool = False,
                                               transaction: str | None = None, names_only: bool = False,
-                                              exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
+                                              exclude_app_ids: frozenset[str] = frozenset(), author_ids: list[str] | None = None) -> dict[str, Any]:
         """The root listing: the apps among ``user_app_ids`` (a hidden connector left out), filtered, sorted and paged by keyset, in the partitioned shape.
         A read that fails raises: an empty listing would read as "you may see nothing". The apps of one user are few, so the page is cut here, not in SQL."""
         org = current_org_id()
@@ -868,6 +870,7 @@ class HubMixin(PgBase):
         wanted = [r for r in rows if not r["isPlaceholder"]
                   and (query is None or query in name_query_key(r["name"] or ""))
                   and (not node_types or r["nodeType"] in node_types) and not record_types and not indexing_status
+                  and not author_ids      # an app has no author
                   and window(r, "createdAt", created_at) and window(r, "updatedAt", updated_at)
                   and not (size and (size.get("gte") is not None or size.get("lte") is not None))      # an app has no size: a size window rules it out
                   and (not origins or r["origin"] in origins) and (not connector_ids or r["id"] in connector_ids)]

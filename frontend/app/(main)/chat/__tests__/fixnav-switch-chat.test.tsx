@@ -85,8 +85,8 @@ function twoChats() {
   const store = useChatStore.getState();
   const slotA = store.createSlot('conv-a');
   const slotB = store.createSlot('conv-b');
-  store.updateSlot(slotA, { messages: answered('conv-a', 'run-a1'), hasLoaded: true, isInitialized: true });
-  store.updateSlot(slotB, { messages: answered('conv-b', 'run-b1'), hasLoaded: true, isInitialized: true });
+  store.updateSlot(slotA, { messages: answered('conv-a', 'run-a1'), hasLoaded: true, isInitialized: true, durable: true });
+  store.updateSlot(slotB, { messages: answered('conv-b', 'run-b1'), hasLoaded: true, isInitialized: true, durable: true });
   store.setActiveSlot(slotA);
   return { slotA, slotB };
 }

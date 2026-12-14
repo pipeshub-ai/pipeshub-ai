@@ -17,6 +17,7 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import * as errorClass from '../../../../src/libs/utils/error-class'
 import type { IAIResponse } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import {
   ChatStreamRun,
   logBadFrame,
@@ -271,6 +272,14 @@ describe('ChatStreamRun', () => {
         expect(end.meta).to.not.have.property('error')
       })
     }
+
+    it('a run whose lease a removal or Stop cleared is INFO fenced, not an internal error (L6 P6)', () => {
+      const run = new ChatStreamRun(req, makeRes())
+      run.end({ kind: 'failed', error: new LeaseLostError('run-1') })
+      expect(onlyEnd().level).to.equal('info')
+      expect(onlyEnd().meta).to.include({ reason: 'fenced', outcome: 'partial' })
+      expect(onlyEnd().meta).to.not.have.property('error_class')
+    })
 
     it('a thrown non-error is ERROR internal_error without a type', () => {
       const run = new ChatStreamRun(req, makeRes())

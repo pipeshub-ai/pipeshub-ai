@@ -456,9 +456,9 @@ class CommentsHelper:
             ):
                 yield chunk
         except ValueError as e:
-            # The data source raises ValueError only for the size ceiling. 413
-            # classifies TERMINAL at the indexing consumer, so the record fails
-            # once with a clear reason instead of a transient retry storm.
+            # The data source raises ValueError only for the size ceiling. A 413
+            # from the stream ends the record AUTO_INDEX_OFF at indexing (no
+            # retry, not failed), with indexing's own reason: no refusal header.
             raise HTTPException(
                 status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
                 detail=f"Attachment for record {record.id} is over the size limit: {e}",

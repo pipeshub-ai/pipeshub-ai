@@ -34,6 +34,10 @@ from app.agents.actions.code_graph.repos import (
     suggest_code_repos,
 )
 from app.agents.actions.code_graph.results import with_repo_commit
+from app.agents.actions.knowledge_graph.listing_citations import (
+    LISTING_CITATIONS_OFF_KEY,
+)
+from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.api.connection_limit import groups_outside_limit
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
@@ -220,8 +224,10 @@ async def _target(
             return _response({"error": repo_not_found_message(None, record_id)}, 404)
         if not repo:
             return found
-    matches = await matching_code_repos(graph_provider, org_id, user_id, repo or "")
-    matches = await _inside_limit(request, graph_provider, org_id, user_id, matches)
+    matches = await matching_code_repos(
+        graph_provider, org_id, user_id, repo or "",
+        keep=lambda repos: _inside_limit(request, graph_provider, org_id, user_id, repos),
+    )
     if not matches:
         # Only in the not-found path, and only readable repos inside the caller's limit.
         near = await suggest_code_repos(graph_provider, org_id, user_id, repo or "")
@@ -248,6 +254,8 @@ def _toolset(
             logger=logger, config_service=container.config_service(), graph_provider=graph_provider,
         ),
         "retrieval_service": retrieval_service,
+        # An API caller gets no answer to cite into.
+        LISTING_CITATIONS_OFF_KEY: True,
     })
 
 
@@ -273,6 +281,8 @@ async def _run(request: Request, body: RepoRef, record_id: str | None, call: Too
     except Exception:
         container.logger().exception("code-graph tool call failed")
         return _response({"error": "graph unavailable"}, 503)
+    if isinstance(result, dict):
+        result.pop(PUBLIC_ERROR_KEY, None)  # the agent's marker for a card-safe error; not part of this API
     if isinstance(result, dict) and "error" not in result:
         result.setdefault("repo", repo.name)
         with_repo_commit(result, repo.synced_commit)

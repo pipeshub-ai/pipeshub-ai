@@ -65,6 +65,7 @@ from app.services.paid_cache.orphan import (
 )
 from app.services.parsing.drain import until_drain_deadline
 from app.services.parsing.interface import (
+    AI_SETTINGS_UNAVAILABLE_REASON,
     DOCLING_UNAVAILABLE_REASON,
     ParseError,
     ParseErrorCode,
@@ -418,7 +419,7 @@ async def _parse_file(
           "error": null
         }
     """
-    service_token_org(claims, org_id)
+    token_org = service_token_org(claims, org_id)
     registry = _get_registry(request)
 
     # Resolve provider enum if supplied
@@ -448,7 +449,8 @@ async def _parse_file(
     if not extension and "." in record_name:
         extension = record_name.rsplit(".", 1)[-1]
 
-    config: dict = {"extension": extension}
+    # The org from the verified token: the OCR parser decides by its AI mode.
+    config: dict = {"extension": extension, "org_id": token_org}
     if skip_table_enrichment:
         config["skip_table_enrichment"] = True
     if file_path:
@@ -659,7 +661,7 @@ async def _parse_file(
                     "error": {
                         "code": ParseErrorCode.PARSE_BACKPRESSURE.value,
                         "message": "The workspace's AI settings could not be read; retry later",
-                        "details": {"requestId": message_id},
+                        "details": {"requestId": message_id, "reason": AI_SETTINGS_UNAVAILABLE_REASON},
                     },
                 },
             )

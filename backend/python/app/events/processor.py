@@ -71,6 +71,8 @@ from app.modules.indexing.parse_now_marker import (
     shape_status_write,
     store_only_active,
 )
+from app.modules.ocr.images import CAP_REASONS, UnreadableImageError, read_image
+from app.modules.ocr.result import MEMORY_LIMIT
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser import engine as code_parser_engine
 from app.modules.parsers.code_parser.lang_config import detect_language
@@ -79,7 +81,11 @@ from app.modules.parsers.code_parser.routing import (
     plan_code_file,
     repository_text_skip,
 )
-from app.modules.parsers.csv.csv_parser import CSVParser
+from app.modules.parsers.csv.csv_parser import (
+    CSVParser,
+    cap_tables,
+    delimited_text,
+)
 from app.modules.parsers.email.msg_to_html import msg_to_html
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
@@ -91,6 +97,11 @@ from app.modules.parsers.pdf.docling_processor import DoclingProcessor
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import (
     PDFPlumberOpenCVProcessor,
+)
+from app.modules.parsers.plain_table_layout import (
+    is_row_cap_note,
+    row_cap_note,
+    table_row_cap,
 )
 from app.modules.parsers.push_origin import (
     assert_images_inline,
@@ -104,6 +115,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
     DOWNLOADED_REV,
@@ -156,13 +168,22 @@ from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_errors import (
+    IMAGE_HAS_NO_TEXT,
+    IMAGE_TEXT_NOT_READ,
+    IMAGE_TOO_LARGE_FOR_MEMORY,
+    IMAGE_TOO_WIDE,
+    INDEXING_NOTE_FIELD,
     SCANNED_DOCUMENT_NEEDS_OCR,
+    image_over_its_caps,
+    image_partly_read,
     page_detection_failed_note,
     text_file_too_large,
     unreadable_pages_note,
 )
 
 if TYPE_CHECKING:
+    from app.modules.ocr.limits import OcrLimits
+    from app.modules.ocr.provider import OcrProvider
     from app.modules.pipeline.ingress import StageIngress
 
 
@@ -455,6 +476,59 @@ class Processor:
             ) from e
 
 
+    async def process_image_with_ocr(
+        self, record_id: str, content: bytes, virtual_record_id: str, *, provider: "OcrProvider", limits: "OcrLimits",
+        extension: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+    ) -> AsyncGenerator[PipelineEvent, None]:
+        """A picture in a Private AI mode: its text read by the org's local OCR provider (``ocr.images``) and indexed
+        as plain text. A picture with no text, or one the caps or the engines left unread, ends EMPTY with a reason."""
+        record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
+        if record is None:
+            raise RecordDeletedError(record_id)
+        try:
+            read = await read_image(content, provider, limits, self.logger)
+        except UnreadableImageError:
+            raise UnreadableFileError(extension, damaged_file_reason(extension)) from None
+        content = None
+        text = read.text
+        if not text.strip():
+            reasons = set(read.skipped.values())
+            if reasons == {"image_too_wide"}:
+                reason = IMAGE_TOO_WIDE
+            elif MEMORY_LIMIT in reasons and reasons <= CAP_REASONS:
+                reason = IMAGE_TOO_LARGE_FOR_MEMORY
+            elif reasons and reasons <= CAP_REASONS:
+                reason = image_over_its_caps(reasons, limits.max_page_mpixels, limits.max_pages)
+            elif reasons:
+                reason = IMAGE_TEXT_NOT_READ
+            else:
+                reason = IMAGE_HAS_NO_TEXT
+            await self._mark_record(
+                record_id, ProgressStatus.EMPTY, extra_fields={"reason": reason},
+                event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+            )
+            yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+            return
+        async for event in self.process_plain_text_document(
+            str(record.get("recordName") or "image"), record_id, text, virtual_record_id,
+            event_type=event_type, prev_virtual_record_id=prev_virtual_record_id,
+        ):
+            if event.event == IndexingEvent.INDEXING_COMPLETE and read.skipped:
+                # A fresh note: the end of the run keeps it (a full read later drops it, as a parse's note).
+                # Registered before the write, so a failed write leaves the note already stored in place.
+                self.__dict__.setdefault("fallback_noted", set()).add(record_id)
+                try:
+                    await self.graph_provider.update_node(
+                        record_id, CollectionNames.RECORDS.value,
+                        {INDEXING_NOTE_FIELD: image_partly_read(
+                            read.frames - len(read.skipped), read.frames, read.skipped.values(), limits.max_page_mpixels,
+                        )},
+                    )
+                except Exception as exc:
+                    self.logger.warning("Could not note the unread pages of %s: %s", record_id, type(exc).__name__)
+            yield event
+
     async def process_gmail_message(
         self,
         recordName: str,
@@ -504,7 +578,8 @@ class Processor:
             # Phase 1: Parse PDF layout (no LLM calls)
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
-            parsed = await processor.parse_document_with_page_ocr(record_name, source)
+            # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
+            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
@@ -1598,9 +1673,12 @@ class Processor:
 
         try:
             self.logger.debug("Processing Excel content")
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # An org whose AI mode turns table summaries off indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM, orgId):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
             parser = cast(ExcelParser, self.parsers[ExtensionTypes.XLSX.value])
             if not excel_binary and spool_handle is None:
                 self.logger.debug(f"No Excel binary found for record: {recordId}")
@@ -1624,21 +1702,28 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for summaries)
-            blocks_containers = await document_parser.create_blocks(llm)
+            # The org's mode, not the table-summary setting: a cloud org may turn table summaries off too.
+            private = (await indexing_mode(orgId)).private
+            if llm is None:
+                blocks_containers = await document_parser.create_blocks_plain(private=private)
+            else:
+                # Only a Private mode asks for the row cap's note: the cloud call stays as it was.
+                blocks_containers = await document_parser.create_blocks(llm, **({"private_mode": True} if private else {}))
             document_parser = None
 
-            record = await self.graph_provider.get_document(
+            record_doc = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
+            if record_doc is None:
                 raise RecordDeletedError(recordId)
-            record = self._convert_record(record)
+            record = self._convert_record(record_doc)
             record.block_containers = blocks_containers
             record.virtual_record_id = virtual_record_id
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, blocks_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1706,20 +1791,30 @@ class Processor:
             else:
                 parser = cast(CSVParser, self.parsers[extension])
 
-            llm, _ = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
+            # A Private AI mode reads a long table only up to the row cap, and reads a comma file written with
+            # another separator; the cloud reads it as before.
+            private = (await indexing_mode()).private
+            # A workbook or PDF named .csv decodes to no rows and would read as an empty file: refused here.
+            text = delimited_text(file_binary, extension or ExtensionTypes.CSV.value, private=private)
+
+            # The org bound to the work (this path has no org argument): an AI mode that turns table summaries off
+            # indexes plain rows, with no model built or called.
+            llm = None
+            if await indexing_allows(TABLE_LLM):
+                llm, _ = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
 
             # A large file is read, and its tables found, in a parse worker
             # process: both steps hold the GIL, so a thread would not free the loop.
             in_worker = parse_pool.should_offload(len(file_binary))
             if in_worker:
-                tables = await parser.read_tables_in_worker(file_binary, recordName)
+                tables = await parser.read_tables_in_worker(text, recordName, **({"sniff": True} if private else {}))
                 has_rows = tables is not None
             else:
                 try:
                     all_rows = await offload_if_large(
-                        parser.read_raw_rows, io.StringIO(decode_text(file_binary)), sized_arg=file_binary
+                        parser.read_raw_rows, io.StringIO(text), *((True,) if private else ()), sized_arg=file_binary
                     )
                     self.logger.debug(f"Successfully parsed delimited file. Rows: {len(all_rows)}")
                 except Exception as e:
@@ -1746,13 +1841,16 @@ class Processor:
                     parser.find_tables_in_csv, all_rows, sized_arg=file_binary
                 )
             self.logger.debug(f"Detected {len(tables)} table(s) in delimited file")
+            # A Private mode indexes the first rows of a very long table: each row is a passage to embed.
+            if private:
+                cap_tables(tables, table_row_cap())
 
-            record = await self.graph_provider.get_document(
+            record_doc = await self.graph_provider.get_document(
                 recordId, CollectionNames.RECORDS.value, raise_on_error=True
             )
-            if record is None:
+            if record_doc is None:
                 raise RecordDeletedError(recordId)
-            record = self._convert_record(record)
+            record = self._convert_record(record_doc)
             record.virtual_record_id = virtual_record_id
 
             # Signal parsing complete after delimited file is parsed (before LLM block creation)
@@ -1760,13 +1858,18 @@ class Processor:
 
             # Process all tables using unified multi-table logic
             self.logger.debug(f"Processing {len(tables)} table(s)")
-            block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
+            if llm is None:
+                # Every row of every table becomes a block: off the event loop, as the file's own parse is.
+                block_containers = await asyncio.to_thread(parser.build_plain_blocks, tables, private=private)
+            else:
+                block_containers = await parser.get_blocks_from_csv_with_multiple_tables(tables, llm)
 
             record.block_containers = block_containers
 
             ctx = self._create_transform_context(record, event_type, prev_virtual_record_id)
             pipeline = self._pipeline()
             await pipeline.apply(ctx)
+            await self._note_row_cap(recordId, record_doc, block_containers)
 
             # Signal indexing complete
             yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -1781,6 +1884,17 @@ class Processor:
                 doc_id=recordId,
                 details={"error": str(e)},
             ) from e
+
+    async def _note_row_cap(self, record_id: str, record_doc: Mapping[str, Any], container: BlocksContainer) -> None:
+        """Say on the record which tables the row cap cut ("Indexed the first N of M rows"), or drop a cap note an
+        earlier version of the file left. Best effort: the record is indexed either way."""
+        note = row_cap_note(container.block_groups)
+        if note is None and not is_row_cap_note(record_doc.get(INDEXING_NOTE_FIELD)):
+            return
+        try:
+            await self.graph_provider.update_node(record_id, CollectionNames.RECORDS.value, {INDEXING_NOTE_FIELD: note})
+        except Exception as exc:
+            self.logger.warning("Could not note the row cap on %s: %s", record_id, type(exc).__name__)
 
     async def _mark_record(
         self, record_id, indexing_status: ProgressStatus, reason: str | None = None,

@@ -38,12 +38,13 @@ from app.agents.run_definition import (
     pin_skill_content,
     with_offered_skills,
 )
+from app.config.constants.arangodb import CollectionNames
 from app.harness.assembly.tool_sources import SkillsSource
 from app.harness.engines.durable import _pins  # pyright: ignore[reportPrivateUsage]
 from app.harness.skills.bundles import SkillBundleService
 from app.harness.skills.pinned_labels import mounted_skills, mounted_skills_instructions
 from harness_core.sandbox.types import LeaseRef
-from harness_core.skills import TarSkillMaterializer, skills_mount
+from harness_core.skills import SkillRef, TarSkillMaterializer, skills_mount
 from harness_core.testing.clock import ManualClock
 from harness_core.testing.sandbox import FakeContractEnv, FakeSandboxBroker
 from harness_core.testing.sandbox.contract import run as run_in
@@ -90,16 +91,34 @@ def _builtins() -> set[str]:
     return {pack.metadata.name for pack in seeder.packs if pack.metadata.invocation_model}
 
 
+class _UsersGraph(FakeGraphProvider):
+    """The graph with its users: a run resolves the runner's user key from their ``userId``, as the routes do."""
+
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        return next(
+            (dict(u) for u in self._col(CollectionNames.USERS.value).values()
+             if u["userId"] == user_id and org_id in (None, u["orgId"])),
+            None,
+        )
+
+
 async def _world() -> FakeGraphProvider:
-    graph = FakeGraphProvider()
+    graph = _UsersGraph()
+    for who in (ME, COLLEAGUE):
+        graph._col(CollectionNames.USERS.value)[who.key] = {"_key": who.key, "userId": who.user_id, "orgId": ORG}
+    # Agent "a" is the colleague's, who assigns it their own skills.
+    graph._col(CollectionNames.AGENT_INSTANCES.value)["a"] = {"_key": "a", "orgId": ORG, "createdBy": COLLEAGUE.key}
     _ = await GraphSkillStore(graph, ORG, ME.key).create_skill("my-notes", _md("my-notes", "My meeting notes"))  # type: ignore[arg-type]
     _ = await GraphSkillStore(graph, ORG, COLLEAGUE.key).create_skill("col-secret", _md("col-secret", "Not mine"))  # type: ignore[arg-type]
     return graph
 
 
-async def _disable(graph: FakeGraphProvider, name: str) -> None:
+async def _disable(graph: FakeGraphProvider, name: str, by: str = SEED_IDENTITY) -> None:
+    """Disables ``name`` as ``by``: the seeder for a built-in, the creator for a custom skill (the only one who may)."""
     store = GraphSkillStore(  # type: ignore[arg-type]
-        graph, ORG, SEED_IDENTITY, visibility=SkillVisibility.everyone(), allow_builtin_writes=True
+        graph, ORG, by, visibility=SkillVisibility.everyone(), allow_builtin_writes=True
     )
     assert await store.set_skill_status(name, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE)
 
@@ -167,6 +186,47 @@ class TestTheOffer:
 
         assert {s.name for s in definition.skills} == _builtins() | {"col-secret"}
         assert definition.skills[0].name == "col-secret", "the agent's own come first, as it lists them"
+
+    async def test_an_assigned_skill_that_is_disabled_or_was_never_written_is_not_granted(self) -> None:
+        graph = await _world()
+        await _disable(graph, "col-secret", by=COLLEAGUE.key)
+        agent = AgentRunDefinition(
+            agentKey="a", definitionVersion=1,
+            skills=(RunDefinitionSkill(name="col-secret"), RunDefinitionSkill(name="never-written")),
+        )
+
+        definition = await with_offered_skills(agent, graph, ORG, VIEWERS, enabled=True)
+
+        names = [s.name for s in definition.skills]
+        assert "col-secret" not in names, "an engine mounts every granted skill, so a disabled one is not granted"
+        assert "never-written" not in names, "a skill that does not exist would hold the run in re-checks"
+
+    async def test_an_assigned_skill_deleted_since_is_not_granted(self) -> None:
+        """A published version still names a skill deleted (and detached) since: the run goes on without it."""
+        graph = await _world()
+        assert await GraphSkillStore(graph, ORG, COLLEAGUE.key).delete_skill("col-secret")  # type: ignore[arg-type]
+        agent = AgentRunDefinition(agentKey="a", definitionVersion=1, skills=(RunDefinitionSkill(name="col-secret"),))
+
+        definition = await with_offered_skills(agent, graph, ORG, VIEWERS, enabled=True)
+
+        assert "col-secret" not in [s.name for s in definition.skills], "its archived versions do not make it exist"
+        assert {s.name for s in definition.skills} == _builtins()
+
+    async def test_a_deleted_assignment_naming_an_archived_version_is_not_pinned(self) -> None:
+        graph = await _world()
+        store = GraphSkillStore(graph, ORG, COLLEAGUE.key)  # type: ignore[arg-type]
+        skill = await store.get_skill("col-secret")
+        assert skill is not None
+        assert await store.delete_skill("col-secret")
+        assigned = RunDefinitionSkill(name="col-secret", version=skill.metadata.version)
+        assert await GraphSkillSource(graph).content_digest(ORG, SkillRef("col-secret", assigned.version)), (
+            "the version log still holds the deleted skill's content"
+        )
+        agent = AgentRunDefinition(agentKey="a", definitionVersion=1, skills=(assigned,))
+
+        definition = await _pinned(graph, agent)
+
+        assert "col-secret" not in [s.name for s in definition.skills], "a deleted skill's archive is not mounted"
 
 
 class TestTheEngineMountsThePins:
@@ -279,6 +339,34 @@ class TestTheLoopOffersThemToo:
         assert catalog == _builtins() | {"my-notes"}
         assert source.missing(run) == []  # type: ignore[arg-type]
         assert (await manager.activate_skill("pdf")).metadata.name == "pdf"
+
+
+    @pytest.mark.parametrize("has_run_code", [False, True])
+    async def test_the_skill_tools_say_whether_the_run_can_run_code(
+        self, monkeypatch: pytest.MonkeyPatch, has_run_code: bool
+    ) -> None:
+        # Without run_code (no proven sandbox) load_skill must not point the model at a sandbox.
+        monkeypatch.setenv("PIPESHUB_ENABLE_SKILLS", "true")
+        graph = await _world()
+        definition = await _pinned(graph, _assistant())
+        skills = tuple(s.name for s in definition.skills)
+        context = AgentContext(
+            org_id=ORG, user_id=ME.user_id, user_email="me@example.com",
+            user_info={"userId": ME.user_id, "orgId": ORG, "_key": ME.key},
+            graph_provider=graph, config_service=FakeConfigurationService(), agent_skills=list(skills),
+        )
+        run = SimpleNamespace(
+            org_id=ORG, run_id="run-1", session_id=SESSION, agent=SimpleNamespace(agent_key=ASSISTANT_AGENT_KEY),
+            skills=skills, skill_digests={s.name: s.bundle_digest for s in definition.skills},
+        )
+        registry = ToolRegistry()
+        has = registry.has
+        monkeypatch.setattr(registry, "has", lambda name: (has_run_code and name == "run_code") or has(name))
+
+        _ = await SkillsSource().load(SimpleNamespace(context=context), run, registry)  # type: ignore[arg-type]
+
+        for name in ("load_skill", "load_skill_resource"):
+            assert registry.resolve_by_name(name)._code_execution is has_run_code  # pyright: ignore[reportAttributeAccessIssue]
 
 
 class TestTheRoute:

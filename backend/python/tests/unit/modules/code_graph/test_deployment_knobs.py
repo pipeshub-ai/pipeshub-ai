@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[6]
 KNOBS = [
     "CODE_EDGE_BUILD_RECONCILE_INTERVAL_SECONDS", "CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS",
     "CODE_EDGE_BUILD_MAX_CONCURRENT", "CODE_EDGE_BUILD_MAX_PER_ORG", "CODE_EDGE_BUILD_MAX_BLOCKS",
+    "CODE_EDGE_BUILD_CHUNK_FILES",
     "CODE_EDGE_BUILD_MAX_FAILURES", "PARSE_MAX_ORG_SHARE", "CODE_GRAPH_ENABLED",
     "CODE_GRAPH_BACKFILL",
 ]
@@ -33,4 +34,4 @@ def test_each_deployment_passes_every_knob(path: str) -> None:
 def test_an_empty_value_from_compose_means_the_default(monkeypatch) -> None:
     """Compose passes `${X:-}` as an empty string, which int() would reject at import."""
     monkeypatch.setenv("CODE_EDGE_BUILD_MAX_BLOCKS", "")
-    assert env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 300000) == 300000
+    assert env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 3000000) == 3000000

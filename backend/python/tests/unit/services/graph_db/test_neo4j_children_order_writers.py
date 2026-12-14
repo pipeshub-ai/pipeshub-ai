@@ -18,6 +18,7 @@ import re
 from typing import TYPE_CHECKING
 
 from app.services.graph_db.neo4j import neo4j_provider
+from tests.support import edition_defaults
 from tests.support.function_sources import functions_of_source, segment, split_lines
 from tests.unit.schema.test_writer_payload_audit import _AUDITED_CYPHER_WRITERS
 
@@ -107,6 +108,7 @@ UNTOUCHED = {
     "upsert_person_by_email": "Person nodes",
     "upsert_person_by_source_key": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
+    **edition_defaults.neo4j_untouched_writers_extra(),
 }
 
 
@@ -149,6 +151,12 @@ def test_no_writer_is_listed_as_untouched_once_it_keeps_the_stamps_or_is_gone() 
     sources = _sources()
     assert sorted(set(UNTOUCHED) & _keeping(sources)) == []
     assert sorted(set(UNTOUCHED) - set(_AUDITED_CYPHER_WRITERS)) == []
+
+
+def test_a_writer_this_build_lists_as_untouched_is_one_it_audited() -> None:
+    """An edition's writers enter the audited set through ``edition_defaults.neo4j_audited_writers_extra``; one it lists as
+    untouched must be among them, as an OSS one must be in the audited literal."""
+    assert sorted(set(edition_defaults.neo4j_untouched_writers_extra()) - edition_defaults.neo4j_audited_writers_extra()) == []
 
 
 def test_a_writer_that_stamps_apart_does_so_on_every_way_out() -> None:
@@ -228,6 +236,8 @@ _BOUND = re.compile(r"\((\w+):(?:Record|RecordGroup|\{[^}]*\})[^)]*\)|\[(\w+):(?
 # Public methods the scan flags whose result carries no whole document of those, and why.
 NO_DOCUMENT_HANDED_OUT = {
     "update_node": "returns whether a node was written",
+    "find_named_nodes": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
+    "find_nodes_by_emails": "returns named fields (id, names, email) of users and people; the subquery's node never leaves the statement",
     "batch_update_nodes": "returns whether every node was written",
     "split_link_edges": "a migration: returns counts",
     "migrate_legacy_kb_to_app": "a migration: returns counts",

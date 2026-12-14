@@ -20,7 +20,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from app.utils.not_indexed import is_not_indexed, not_indexed_note
+from app.utils.not_indexed import (
+    is_not_indexed,
+    is_readable_on_request,
+    not_indexed_note,
+)
 
 from .models import LookupMatch, LookupResult, NavigationView, NodeRef, NodeRow
 
@@ -200,6 +204,10 @@ def render_navigation_view_with_ids(
     cite_refs = cite_refs or {}
     lines: list[str] = []
     owners: list[tuple[int, str]] = []
+    # A folder has no content of its own, so no read parses it whatever its status says.
+    status = view.indexing_status
+    if view.current and view.current.node_type == "folder" and is_not_indexed(status):
+        status = "FOLDER"
 
     if page == 1:
         # Breadcrumbs line
@@ -230,8 +238,8 @@ def render_navigation_view_with_ids(
                 lines.extend(block_lines)
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
-                if is_not_indexed(view.indexing_status):
-                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
+                if is_not_indexed(status):
+                    lines.extend(not_indexed_note(status, name=cur.name, listing=True).split("\n"))
             else:
                 lines.append(f"Node: {_trunc(cur.name)}")
                 type_str = f"{cur.node_type}/{cur.sub_type}" if cur.sub_type else cur.node_type
@@ -251,9 +259,9 @@ def render_navigation_view_with_ids(
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if unindexed:
-                    # Same note as with a context block: the read hint is
-                    # withheld below, so this is what explains why.
-                    lines.extend(not_indexed_note(view.indexing_status, name=cur.name).split("\n"))
+                    # Same note as with a context block: it says whether the read
+                    # hint below is offered.
+                    lines.extend(not_indexed_note(status, name=cur.name, listing=True).split("\n"))
 
     # Children listing
     pag = view.pagination
@@ -261,7 +269,10 @@ def render_navigation_view_with_ids(
     if cited_rows:
         lines.append("\n" + CITE_NOTE.format(ref=cited_rows[0]))
     if view.rows:
-        shown_start = (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None)) if pag else None
+        shown_start = (
+            (pag.start_index or ((pag.page - 1) * pag.limit + 1 if pag.page else None))
+            if pag and not view.rows_filtered else None
+        )
         if shown_start:
             shown_end = shown_start + len(view.rows) - 1
             total_label = f" of {'at least ' if pag.total_capped else ''}{pag.total}" if pag.total > 0 else ""
@@ -273,6 +284,8 @@ def render_navigation_view_with_ids(
             lines.append(_row_line(row, shortener, cite=cite_refs.get(row.id)))
     elif view.preparing:
         lines.append(f"\n({PREPARING})")
+    elif view.rows_filtered and pag and pag.has_next:
+        lines.append("\n(no matching children on this page; later pages may hold matches)")
     elif view.current:
         lines.append("\n(no children)")
     else:
@@ -297,8 +310,8 @@ def render_navigation_view_with_ids(
     readable: list[str] = []
     if (
         page == 1 and view.current and view.current.is_record and view.current.id
-        # Nothing to read yet; the header already says why.
-        and not is_not_indexed(view.indexing_status)
+        # Nothing to read yet, unless a read parses it now; the header already says why.
+        and (not is_not_indexed(status) or is_readable_on_request(status))
     ):
         readable.append(view.current.id)
     for row in view.rows:
@@ -323,7 +336,7 @@ def render_navigation_view_with_ids(
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
         at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
-        hints.append(f"navigate({at}{more}) for more")
+        hints.append(f"navigate({at}{more}) for more" + (" (later pages may hold matches)" if view.rows_filtered else ""))
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(
@@ -370,10 +383,11 @@ def _render_match(
         lines.append(f"Citation ID: {cite}")
     next_hint = f'Next: navigate(node_id="{_short(m.id, shortener)}") to list children and linked records'
     if is_not_indexed(m.indexing_status):
+        lines.append(not_indexed_note(m.indexing_status, name=m.name, listing=True))
+    if is_not_indexed(m.indexing_status) and not is_readable_on_request(m.indexing_status):
         # The record exists; only its content is missing. Pointing at a read
         # that cannot succeed sends the model to search instead, which cannot
         # find it either, and "not found" then reads as "does not exist".
-        lines.append(not_indexed_note(m.indexing_status, name=m.name))
         lines.append(next_hint)
     else:
         lines.append(f"{next_hint} | {_read_hint([m.id], shortener)}")
@@ -407,6 +421,7 @@ def render_lookup_result_with_ids(
     """
     lines: list[str] = []
     owners: list[tuple[int, str]] = []
+    starts: list[int] = []
 
     if result.matches:
         for m in result.matches:
@@ -415,6 +430,7 @@ def render_lookup_result_with_ids(
             id_line = _name_line(block) if m.context_block else next(
                 i for i, line in enumerate(block) if line.startswith("Record ID: ")
             )
+            starts.append(len(lines))
             owners.append((len(lines) + id_line, m.id))
             lines.extend(block)
             if len(result.matches) > 1:
@@ -438,4 +454,32 @@ def render_lookup_result_with_ids(
             else:
                 lines.append(f"Not found (or no access): {ident}")
 
-    return _cap(lines, owners, strip=True)
+    return _cap_whole_matches(lines, owners, starts)
+
+
+def _cap_whole_matches(
+    lines: list[str], owners: list[tuple[int, str]], starts: list[int],
+) -> tuple[str, list[str]]:
+    """`_cap` for a lookup, which never shows part of a match: a match the cap
+    cuts before its own line (its `Record ID:` and `Name:` lines, or its
+    `Found:` name and `Record ID:` line) is left out whole, with everything
+    after it.
+
+    The ids returned as shown are the ones the answer's label names and the
+    model may fetch, so the text must hold no other match's id or name.
+    """
+    text, emitted = _cap(lines, owners, strip=True)
+    shown = set(emitted)
+    cut = next((i for i, (_, rid) in enumerate(owners) if rid not in shown), None)
+    if cut is None:
+        return text, emitted
+    joined = "\n".join(lines)
+    lead = len(joined.encode("utf-8")) - len(joined.lstrip().encode("utf-8"))
+    before = "\n".join(lines[: starts[cut]])
+    if starts[cut] and len(before.encode("utf-8")) + 1 - lead >= _MAX_RESPONSE_BYTES:
+        # The cap fell before this match's first line: nothing of it shows, and `_cap`'s text already holds the cap.
+        return text, emitted
+    kept = before.strip()
+    if not kept:
+        return _TRUNCATION_LINE, []
+    return kept + "\n" + _TRUNCATION_LINE, emitted

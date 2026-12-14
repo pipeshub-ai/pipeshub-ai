@@ -27,7 +27,7 @@ Direction = Literal["inbound", "outbound", "any"]
 
 
 class ExpandRequest(BaseModel):
-    source: Literal["code"]
+    source: Literal["code", "knowledge"]
     nodeIds: list[_Id] = Field(min_length=1, max_length=MAX_ANCHORS)
     direction: Direction = "any"
     edgeTypes: list[Annotated[str, StringConstraints(max_length=40)]] | None = Field(default=None, max_length=20)
@@ -41,7 +41,7 @@ class ExpandRequest(BaseModel):
 class PathRequest(BaseModel):
     """How one symbol reaches another: the hops, as nodes and edges a graph explorer can draw."""
 
-    source: Literal["code"]
+    source: Literal["code", "knowledge"]
     fromId: _Id
     toId: _Id
     includeTests: bool = False
@@ -51,24 +51,38 @@ class PathRequest(BaseModel):
 class ResolveRequest(BaseModel):
     """The address a code search hit or a record page has, which the explorer turns into a node id."""
 
-    source: Literal["code"]
+    source: Literal["code", "knowledge"]
     repo: Annotated[str, StringConstraints(max_length=300)] | None = None
     recordId: _Id | None = None
     filePath: Annotated[str, StringConstraints(min_length=1, max_length=2000)] | None = None
     qualifiedName: Annotated[str, StringConstraints(min_length=1, max_length=2000)] | None = None
     includeTests: bool = False
+    virtualRecordId: _Id | None = None
 
     @model_validator(mode="after")
     def _names_a_place(self) -> "ResolveRequest":
-        if not self.recordId and not (self.repo and self.filePath):
+        if not self.recordId and not (self.repo and self.filePath) and not self.virtualRecordId:
             raise ValueError("Give recordId, or repo and filePath.")
         return self
 
 
 class RevalidateRequest(BaseModel):
-    source: Literal["code"]
+    source: Literal["code", "knowledge"]
     nodeIds: list[_Id] = Field(min_length=1, max_length=MAX_REVALIDATE_IDS)
     includeTests: bool = False
+
+
+class AccessPathRequest(BaseModel):
+    """Why the caller can see this node: only the caller's own chain."""
+
+    source: Literal["code", "knowledge"]
+    nodeId: _Id
+
+
+class KnowledgeSearchRequest(BaseModel):
+    source: Literal["code", "knowledge"]
+    query: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    limit: int = Field(default=20, ge=1, le=50)
 
 
 class GraphNode(BaseModel):
@@ -81,6 +95,7 @@ class GraphNode(BaseModel):
     # The owner-qualified name ("method:Emitter.fire"), so two `fire`s can be told apart.
     qualifiedName: str | None = None
     endLine: int | None = None
+    properties: dict | None = None
 
 
 class GraphEdge(BaseModel):
