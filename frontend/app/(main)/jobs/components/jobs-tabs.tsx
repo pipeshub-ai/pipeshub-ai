@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_HAMBURGER_GUTTER_PX } from '@/app/components/sidebar';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
+import type { NeedsYouExtra } from '@/app/(main)/notifications/notification-extension';
 import type { JobsView } from '../url-params';
 import { JobsList } from './jobs-list';
 import { NeedsYouList } from './needs-you-list';
@@ -13,7 +14,17 @@ import { NeedsYouList } from './needs-you-list';
  * The page's two questions as two Radix tabs, with the URL as their source (D6): what is waiting on me, and what is
  * running. Only the tab showing is mounted, so each reads only when it is opened.
  */
-export function JobsTabs({ view, waiting, onViewChange }: { view: JobsView; waiting: number; onViewChange: (view: JobsView) => void }) {
+export function JobsTabs({
+  view,
+  waiting,
+  extra,
+  onViewChange,
+}: {
+  view: JobsView;
+  waiting: number;
+  extra: NeedsYouExtra;
+  onViewChange: (view: JobsView) => void;
+}) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   return (
@@ -73,7 +84,7 @@ export function JobsTabs({ view, waiting, onViewChange }: { view: JobsView; wait
       <div className="no-scrollbar" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <div style={{ maxWidth: 880, margin: '0 auto', padding: isMobile ? 'var(--space-4) var(--space-3)' : 'var(--space-5) var(--space-5)' }}>
           <Tabs.Content value="needs-you">
-            <NeedsYouList />
+            <NeedsYouList extra={extra} />
           </Tabs.Content>
           <Tabs.Content value="all">
             <JobsList />

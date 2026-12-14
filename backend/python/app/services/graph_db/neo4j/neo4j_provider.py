@@ -12347,6 +12347,23 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         except Exception:
             raise
 
+    # The labels a permission holder is looked up from. Each has a unique index on `id`.
+    _PERMISSION_START_LABELS = frozenset({
+        Neo4jLabel.RECORDS.value, Neo4jLabel.RECORD_GROUPS.value, Neo4jLabel.GROUPS.value, Neo4jLabel.APPS.value,
+    })
+
+    def _permission_start(self, node_key: str, collection: str) -> tuple[str, str]:
+        """The MATCH that binds `start` for a permission lookup, and the bare key.
+
+        Neo4j seeks a node by `id` only under a label: without one it reads every node in the graph. The label comes
+        from the key's own collection ("records/123") or else from `collection`. Any other collection (the default is
+        the permission edge collection) keeps the unlabelled match, which is slow but finds the node."""
+        collection_name, key = self._parse_arango_id(node_key)
+        label = self._get_label(collection_name or collection)
+        if label in self._PERMISSION_START_LABELS:
+            return f"MATCH (start:{label} {{id: $node_key}})", key or node_key  # vocabulary: closed (label is checked against _PERMISSION_START_LABELS on the line above, a set of four constant labels)
+        return "MATCH (start) WHERE start.id = $node_key", key or node_key
+
     async def get_first_user_with_permission_to_node(
         self,
         node_key: str,
@@ -12355,20 +12372,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> User | None:
         """Get first user with permission to node"""
         try:
-            query = """
-            MATCH (start)
-            WHERE start.id = $node_key
+            start, key = self._permission_start(node_key, collection)
+            query = f"""
+            {start  # vocabulary: closed (from _permission_start: MATCH on one of the four constant labels in _PERMISSION_START_LABELS, or the unlabelled match)
+            }
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
             MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
             WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
             RETURN u
             LIMIT 1
             """
-
-            # Extract key from node_key (may be "records/123" or just "123")
-            collection_name, key = self._parse_arango_id(node_key)
-            if not key:
-                key = node_key
 
             results = await self.client.execute_query(
                 query,
@@ -12398,18 +12411,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     ) -> list[User]:
         """Get users with permission to node"""
         try:
-            query = """
-            MATCH (start)
-            WHERE start.id = $node_key
+            start, key = self._permission_start(node_key, collection)
+            query = f"""
+            {start  # vocabulary: closed (from _permission_start: MATCH on one of the four constant labels in _PERMISSION_START_LABELS, or the unlabelled match)
+            }
             MATCH (start)-[:INHERIT_PERMISSIONS*0..8]->(ancestor)
             MATCH (u:User|SourceAccount)-[:PERMISSION]->(ancestor)
             WHERE NOT (u:SourceAccount AND coalesce(u.state, '') = 'withdrawn')      // a withdrawn account holds for nobody
             RETURN DISTINCT u
             """
-
-            collection_name, key = self._parse_arango_id(node_key)
-            if not key:
-                key = node_key
 
             results = await self.client.execute_query(
                 query,

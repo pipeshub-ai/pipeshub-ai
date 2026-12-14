@@ -102,6 +102,7 @@ spec:
               value: "60"
             - name: ZOOKEEPER_SERVER_ID
               value: "1"
+            {{- include "pipeshub-ai.jvmHeapEnv" (dict "opts" .Values.zookeeper.heapOpts "limit" (dig "limits" "memory" "" (.Values.zookeeper.resources | default dict)) "what" "zookeeper") | nindent 12 }}
           command:
             - bash
             - -ec
