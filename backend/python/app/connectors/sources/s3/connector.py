@@ -18,6 +18,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -233,7 +234,6 @@ class S3Connector(S3CompatibleBaseConnector):
                 self.data_source = await self._build_data_source()
             except ValueError as e:
                 # Settings the client refuses (no or malformed role ARN): the toggle shows this reason, not a generic one.
-                self.logger.error(f"S3 connection settings refused: {e}")
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,
                     severity=NotificationSeverity.ERROR,
@@ -281,13 +281,15 @@ class S3Connector(S3CompatibleBaseConnector):
             try:
                 await rest_client._assume_role()
             except ClientError as e:
+                if is_source_outage(e):
+                    # STS throttled or down: says nothing about the role, so not reported as a credentials problem.
+                    raise
                 # The code only: STS's message names the caller's ARN and account.
                 code = e.response.get("Error", {}).get("Code") or "Error"
                 reason = (
                     f"could not assume the IAM role ({code}). Check the access key, that the role's "
                     "trust policy lets this key assume it, and the External ID."
                 )
-                self.logger.error(f"S3 connection test failed: could not assume the IAM role ({code})")
                 await self.notify(
                     type=NotificationType.CONNECTOR_AUTH_ERROR,
                     severity=NotificationSeverity.ERROR,
