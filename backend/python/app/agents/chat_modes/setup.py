@@ -890,23 +890,30 @@ def _joined(request: str, first: set[str], second: set[str]) -> bool:
     return False
 
 
-def _joined_whole(request: str, target: set[str], other: set[str]) -> bool:
-    """`_joined` on two titles' whole words, shared ones included: a word of the target, then a joiner, then a word of
-    the other title ("Q3 Results and Third Quarter Results Board Pack"); the other way round only on words each title
-    has alone, so a shared word before the joiner does not make the target's own words after it a second document
-    ("the Q3 Results Board Pack and the board decisions")."""
-    words = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
-    other_only, target_only = other - target, target - other
-    seen_target = seen_other_only = target_then_joiner = other_only_then_joiner = False
-    for word in words:
-        if word in _JOINERS or _JOINER_MARK_RE.fullmatch(word):
-            target_then_joiner |= seen_target
-            other_only_then_joiner |= seen_other_only
+def _visible_words(title: str) -> set[str]:
+    """A title's words as a request can use them (a quarter as one word), less function words."""
+    words = _words(title)
+    return (words - _TITLE_STOP) or words
+
+
+def _contained_title_joined(request: str, target: set[str], contained: set[str]) -> bool:
+    """Whether the request asks for a title whose words all sit in the target's ("Employee Handbook" in "Employee
+    Handbook 2024 Benefits Addendum") as a document of its own: split at a joiner, one side holds every word of it the
+    request uses and none of the target's own words, and the other side has one of those own words ("the Employee
+    Handbook and the addendum"). Not when the far side only repeats some of its words ("…, especially the
+    results")."""
+    own = target - contained
+    pieces = _quarters([p if _JOINER_MARK_RE.fullmatch(p) or p in _JOINERS else _word(p) for p in _request_pieces(request)])
+    used = contained & set(pieces)
+    if not used:
+        return False
+    for i, piece in enumerate(pieces):
+        if not (piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)):
             continue
-        if (word in other and target_then_joiner) or (word in target_only and other_only_then_joiner):
-            return True
-        seen_target |= word in target
-        seen_other_only |= word in other_only
+        left, right = set(pieces[:i]), set(pieces[i + 1:])
+        for near, far in ((left, right), (right, left)):
+            if used <= near and not own & near and own & far:
+                return True
     return False
 
 
@@ -948,10 +955,13 @@ def _whole_read_target(request: str, records: list[str], titles: Mapping[str, st
             # than the first record's, is not enough ("the travel policy (यात्रा नीति)" names an English and a Hindi
             # title, "the Q3 earnings call transcript" a transcript and a quarter's press release).
             return None
-        # A title whose words all sit in another's ("Employee Handbook" in "Employee Handbook 2024 Benefits
-        # Addendum") is never named, so a join to it is also judged on every retrieved title's whole words.
-        whole = {record: _title_tokens(title) for record, title in (titles or {}).items()}
-        if any(_joined_whole(request, whole[target], words) for other, words in whole.items() if other != target):
+        # A title whose words all sit in the target's is never named, so a join to it is judged on how the request
+        # splits their words around a joiner (`_contained_title_joined`).
+        visible = {record: _visible_words(title) for record, title in (titles or {}).items()}
+        if any(
+            _contained_title_joined(request, visible[target], words)
+            for other, words in visible.items() if other != target and words <= visible[target]
+        ):
             return None
         if any(_joined(request, named[target], words) for other, words in named.items() if other != target):
             # Two documents named as two ("the policy and the handbook"), however many title words each matched.

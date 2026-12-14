@@ -424,7 +424,7 @@ def test_a_quarter_outweighs_one_title_word_but_not_two(
 
 @pytest.mark.parametrize(("request_text", "titles"), [
     # The first record's title has no word of its own (its words all sit in the other's), so it is never named; the
-    # join is still seen on the titles' whole words, and the read does not move off the ranking.
+    # request splits their words around "and", so it reads neither.
     ("Summarize Third Quarter Results and Q3 Results Board Pack.",
      {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}),
     ("Summarize Q3 Results and Third Quarter Results Board Pack.",
@@ -448,8 +448,6 @@ def test_two_documents_asked_for_together_never_move_the_read_off_the_first(
     "Please also summarize the Q3 Results Board Pack.",
     "Summarize the Q3 Results Board Pack, please.",
     "Summarize the Q3 Results Board Pack and note the dates.",
-    # A shared word before the joiner does not make the target's own words after it a second document.
-    "Summarize the Q3 Results Board Pack and the board decisions.",
 ])
 def test_one_document_named_alone_moves_the_read_off_the_first(request_text: str) -> None:
     titles = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
@@ -462,9 +460,37 @@ def test_a_joiner_word_inside_a_request_about_one_document_moves_nothing() -> No
     assert _whole_read_target("Please also summarize Asana Q3 report", ["b", "a"] + ["b"] * 7, live) == "a"
     titles = {"a": "Harbourline Services Overview", "b": "Well-being Policy"}
     assert _whole_read_target("Summarize the well-being policy", _order("9A1B"), titles) == "b"
-    handbook = {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"}
-    request = "Summarize the Employee Handbook 2024 Benefits Addendum and its 2024 updates."
-    assert _whole_read_target(request, _order("9A1B"), handbook) == "b"
+
+
+_TQ = {"a": "Third Quarter Results", "b": "Q3 Results Board Pack"}
+_EH = {"a": "Employee Handbook", "b": "Employee Handbook 2024 Benefits Addendum"}
+
+
+@pytest.mark.parametrize("order", ["9A1B", "1B1A8B"])
+@pytest.mark.parametrize(("request_text", "titles"), [
+    # A title whose words all sit in the target's, asked for on its own side of the joiner, the target's own words
+    # on the other: two documents, whichever the ranking leads with.
+    ("Summarize Q3 Results and the board pack.", _TQ),
+    ("Summarize the Employee Handbook and the 2024 benefits addendum.", _EH),
+    ("Summarize the Employee Handbook and the addendum.", _EH),
+    ("Summarize the handbook and the addendum.", _EH),
+])
+def test_a_contained_title_asked_for_beside_the_target_is_a_second_document(
+    request_text: str, titles: dict[str, str], order: str,
+) -> None:
+    assert _whole_read_target(request_text, _order(order), titles) is None
+
+
+@pytest.mark.parametrize(("request_text", "titles", "order"), [
+    # The contained title's words on both sides, or only the target's own words after the joiner: one document.
+    ("Summarize the Q3 Results Board Pack, especially the results.", _TQ, "1B1A8B"),
+    ("Summarize the Q3 Results Board Pack and note the results.", _TQ, "1B1A8B"),
+    ("Summarize the Q3 Results Board Pack and the Q3 outlook.", _TQ, "1B1A8B"),
+    ("Summarize the Q3 Results Board Pack and the board decisions.", _TQ, "9A1B"),
+    ("Summarize the Employee Handbook 2024 Benefits Addendum and its 2024 updates.", _EH, "9A1B"),
+])
+def test_a_request_about_the_longer_title_alone_is_read(request_text: str, titles: dict[str, str], order: str) -> None:
+    assert _whole_read_target(request_text, _order(order), titles) == "b"
 
 
 @pytest.mark.parametrize("request_text", ["Summarize Q3", "Summarize the third quarter", "Summarize the 3rd quarter"])
