@@ -150,6 +150,7 @@ class ReservationLedger:
         self._turned = 0  # records released since the ratio was last read
         self._sized = False  # a reading has seen the first cohort's memory stop moving
         self._extra = 0.0  # bytes memory is still expected to rise by, from its rate at the last reading
+        self._extra_gb = 0.0  # declared size of the records that reading saw: the rise is theirs, and leaves with them
         self._rising_age = 0.0  # age of the youngest overdue record when the last reading saw memory rising that the younger records cannot explain (0: none)
         self._ever_reserved = False
 
@@ -256,7 +257,7 @@ class ReservationLedger:
                 and raw - previous > FLAT_FRACTION * limit
             )
             self._rising_age = max(by_overdue, max(now - v.admitted_at for v in live) if alone else 0.0)
-            self._extra = 0.0
+            self._extra, self._extra_gb = 0.0, sum(v.declared_gb for v in live)
             if previous is not None and live and now > before and raw > previous:
                 mean_age = sum(now - v.admitted_at for v in live) / len(live)
                 # This worker's share of the cgroup's rise: its outstanding is charged against its share of the room.
@@ -344,13 +345,16 @@ class ReservationLedger:
         """Reservations at the time of the reading the room comes from; a record admitted after it counts whole."""
         own = self._ratio.value
         ratio = own if ratio is None else min(own, max(MIN_COMMITTED_RATIO, ratio))
-        ref, before, fresh, horizons = self._read_at, 0.0, 0.0, self._horizons()
+        ref, before, fresh, held_gb, horizons = self._read_at, 0.0, 0.0, 0.0, self._horizons()
         for v in self._open.values():
             if v.admitted_at >= ref:
                 fresh += ratio * v.declared_gb
             else:
+                held_gb += v.declared_gb
                 before += ratio * v.declared_gb * max(0.0, 1.0 - (ref - v.admitted_at) / horizons[v.pool])
-        return max(before * GIB, self._extra * ratio / own) + fresh * GIB
+        # The carried-on rise is the records' that reading saw: a released record's share leaves with it instead of still arriving.
+        still_held = min(1.0, held_gb / self._extra_gb) if self._extra_gb > 0 else 0.0
+        return max(before * GIB, self._extra * still_held * ratio / own) + fresh * GIB
 
     def _holds_bytes(self, now: float) -> int:
         self._holds = [(t, b) for t, b in self._holds if now - t < RELIEF_HOLD_SECONDS]

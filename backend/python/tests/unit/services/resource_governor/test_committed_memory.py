@@ -322,6 +322,24 @@ def test_memory_still_rising_is_carried_on_even_when_the_reservations_have_decay
     assert ledger.outstanding_bytes() >= int(1.0 * GIB)  # 0.04 GiB/s carried on for half the mean age, not just what is left of the decay
 
 
+def test_memory_still_rising_is_carried_on_only_for_the_records_still_held() -> None:
+    """The carried-on rise belongs to the records the reading saw: once they are released, their memory leaves, it does not keep arriving."""
+    ledger = _ledger(first=3.0)
+    for key in range(4):
+        ledger.reserve(HEAVY, key, 1.0)
+    ledger.observe(_snap(3.2), 10.0)
+    ledger.observe(_snap(3.8), 20.0)  # rising fast: the rise is carried on
+    carried = ledger.outstanding_bytes()
+    assert carried > 0
+    ledger.settle(HEAVY, 0, 21.0, released=True)
+    ledger.settle(HEAVY, 1, 21.0, released=True)
+    assert ledger.outstanding_bytes() <= carried // 2 + 1  # half the records gone: at most half the carried rise left
+    ledger.settle(HEAVY, 2, 21.0, released=True)
+    ledger.settle(HEAVY, 3, 21.0, released=True)
+    assert ledger.outstanding_bytes() == 0  # nothing admitted is still held: nothing is still to come
+    assert ledger.admits(HEAVY, 21.0)
+
+
 def test_two_workers_in_one_cgroup_learn_half_the_ratio_from_the_same_rise() -> None:
     one, two = _ledger(1, first=3.0), _ledger(2, first=3.0)
     for ledger in (one, two):
