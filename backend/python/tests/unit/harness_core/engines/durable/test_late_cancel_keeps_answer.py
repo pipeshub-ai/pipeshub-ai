@@ -5,13 +5,13 @@ The run ends ``cancelled`` as any stop does, its progress closed as cancelled, n
 
 from __future__ import annotations
 
-from typing import Any
-
-import pytest
+from typing import TYPE_CHECKING, Any
 
 from harness_core.engines.durable.kernel import _EngineAttemptRun
-
 from harness_core.testing.engines.durable import EngineWorld
+
+if TYPE_CHECKING:
+    import pytest
 
 RUN = "run-late-cancel"
 
