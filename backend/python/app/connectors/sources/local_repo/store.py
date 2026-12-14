@@ -1492,7 +1492,10 @@ class Repo:
                 self._call_published(run, requested)  # an epoch that is published is told at once, whatever a later one does
         except BaseException as exc:  # the failure is recorded and raised to whoever waits; the thread must not die silently
             run.error = exc
-            log_failure(logger, "local_repo.commit_failed", exc, include_error_text=False, repo_key=self.key, reason=exc.reason if isinstance(exc, StoreError) else None)  # no text: it can be the repository directory (the org and the user) or a driver's
+            if isinstance(exc, FileNotFoundError) and not self.exists():
+                logger.info("local_repo.commit_removed | repo_key=%s outcome=removed", self.key)  # a removal the user asked for, not a failure: no traceback
+            else:
+                log_failure(logger, "local_repo.commit_failed", exc, include_error_text=False, repo_key=self.key, reason=exc.reason if isinstance(exc, StoreError) else None)  # no text: it can be the repository directory (the org and the user) or a driver's
             try:
                 with self._lock:
                     failed_db = self._db()
@@ -1761,7 +1764,7 @@ class Repo:
         Returns the name, the staged ``(path, sha)`` that were placed, and the committed paths whose file was not in the current generation (their
         rows become missing, so the diff asks for them again). A staged row whose object is gone fails the commit: it is never served from the
         older copy of the path."""
-        self.generations.mkdir(parents=True, exist_ok=True)
+        self.generations.mkdir(exist_ok=True)  # not parents: a repository removed meanwhile (FileNotFoundError) is never made again
         for stale in self.generations.glob(".build-*"):  # left by a commit that died
             shutil.rmtree(stale, ignore_errors=True)
         numbers = [int(p.name[1:]) for p in self.generations.iterdir() if GENERATION_RE.fullmatch(p.name)]
