@@ -17,7 +17,7 @@ const listUserTeams = vi.hoisted(() => vi.fn());
 vi.mock('../api', () => ({ ShareCommonApi: { listUserTeams, getAllUsers: vi.fn(async () => []) } }));
 
 import { ShareSidebar } from '../share-sidebar';
-import type { ShareAdapter, ShareUser } from '../types';
+import type { ShareAdapter, SharedMember, ShareUser } from '../types';
 
 const people = (from: number, count: number): ShareUser[] =>
   Array.from({ length: count }, (_, i) => ({
@@ -27,7 +27,7 @@ const people = (from: number, count: number): ShareUser[] =>
     isInOrg: true,
   }));
 
-function adapter(firstPage: ShareUser[], totalCount: number) {
+function adapter(firstPage: ShareUser[], totalCount: number, members: SharedMember[] = []) {
   const getSharingUsersPaginated = vi.fn(async ({ page }: { page: number }) =>
     page === 1 ? { users: firstPage, totalCount } : { users: people(page * 100, 25), totalCount },
   );
@@ -37,7 +37,7 @@ function adapter(firstPage: ShareUser[], totalCount: number) {
     sidebarTitle: 'Share Collection',
     supportsRoles: true,
     supportsTeams: true,
-    getSharedMembers: vi.fn().mockResolvedValue([]),
+    getSharedMembers: vi.fn().mockResolvedValue(members),
     share: vi.fn(),
     removeMember: vi.fn(),
     getSharingUsersPaginated,
@@ -82,5 +82,25 @@ describe('share panel: loading more people on scroll', () => {
     await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
     expect(getSharingUsersPaginated.mock.calls[1][0]).toMatchObject({ page: 2 });
     expect(await screen.findByText('Person 200')).toBeTruthy();
+  });
+
+  it('loads the next page when people who already have access fill most of a full page', async () => {
+    const members: SharedMember[] = people(1, 22).map((p) => ({
+      id: p.id,
+      type: 'user',
+      name: `Member ${p.id}`,
+      role: 'READER',
+      isOwner: false,
+      isCurrentUser: false,
+    }));
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200, members);
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await screen.findByText('Person 25');
+    expect(screen.queryByText('Person 1')).toBeNull();
+
+    fireEvent.scroll(scrollBody('Person 23'));
+
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
+    expect(getSharingUsersPaginated.mock.calls[1][0]).toMatchObject({ page: 2 });
   });
 });
