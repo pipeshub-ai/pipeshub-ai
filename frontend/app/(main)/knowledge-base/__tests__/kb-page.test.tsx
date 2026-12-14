@@ -2051,6 +2051,23 @@ describe('Knowledge base page — All Records', () => {
     expect(screen.getByText('All records')).toBeTruthy();
   });
 
+  it("says the list is shorter than the connector's count only once the listing that link asked for has answered", async () => {
+    const fewer = /This list is shorter than the connector's count/;
+    withCollections();
+    // The listing the page showed last is still on the store when the link opens.
+    useKnowledgeBaseStore.getState().setAllRecordsTableData(hubResponse([CONNECTOR_FILE]));
+    const answers: ((value: unknown) => void)[] = [];
+    api.hub.getAllRootItems.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    openAt('/knowledge-base?view=all-records&connectorIds=conn-1&indexingStatus=FAILED&expected=3');
+    await waitFor(() => expect(answers.length).toBeGreaterThan(0));
+
+    expect(screen.queryByText(fewer)).toBeNull();
+
+    const failed = hubNode({ id: 'rec-failed', name: 'Failed.xlsx', origin: 'CONNECTOR', indexingStatus: 'FAILED' });
+    await act(async () => answers.forEach((answer) => answer(hubResponse([failed]))));
+    expect(await screen.findByText(fewer)).toBeTruthy();
+  });
+
   it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
     withCollections();
     vi.spyOn(console, 'error').mockImplementation(() => {});

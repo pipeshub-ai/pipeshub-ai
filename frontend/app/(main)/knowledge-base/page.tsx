@@ -49,6 +49,7 @@ import type {
   KnowledgeHubNode,
   RecordDetailsResponse,
   Breadcrumb,
+  AllRecordsFilter,
 } from './types';
 import {
   effectiveHasChildrenAfterSidebarExpand,
@@ -160,6 +161,8 @@ function KnowledgeBasePageContent() {
   const searchParams = useSearchParams();
   // Read once: the URL sync rewrites the address from the filters and drops it.
   const [overviewCount] = useState(() => parseOverviewCount(searchParams));
+  // What the All Records listing on the store answered; a listing left there before this page opened answered nothing here.
+  const [allRecordsAnswered, setAllRecordsAnswered] = useState<{ filter: AllRecordsFilter; searchQuery: string } | null>(null);
   const canCreateCollection = useUserPermission('createCollection');
   const canEditCollection = useUserPermission('editCollection');
   const canDeleteCollection = useUserPermission('deleteCollection');
@@ -716,6 +719,7 @@ function KnowledgeBasePageContent() {
       }
       allRecordsEmptyHops.current = 0;
       setAllRecordsTableData(data);
+      setAllRecordsAnswered({ filter: currentAllRecordsFilter, searchQuery: currentAllRecordsSearchQuery });
       settlePreparing(preparingKey(true, nodeType, nodeId), data.preparing, () => void fetchAllRecordsTableDataRef.current?.(nodeType, nodeId, page, true, fetchGeneration));
       // An app's tree lives in the app children cache, which this does not fill.
       if (nodeType && nodeId && nodeType !== 'app') {
@@ -3307,8 +3311,9 @@ function KnowledgeBasePageContent() {
           </Flex>
         )}
 
-        {isAllRecordsMode &&
-          listsFewerThanOverview(overviewCount, allRecordsFilter, allRecordsSearchQuery, allRecordsTableData?.pagination) && (
+        {/* Judged on the listing on screen and the filters it was asked for, never on one still loading. */}
+        {isAllRecordsMode && !isLoadingAllRecordsTable && allRecordsAnswered &&
+          listsFewerThanOverview(overviewCount, allRecordsAnswered.filter, allRecordsAnswered.searchQuery, allRecordsTableData?.pagination) && (
           <Flex role="status" px="4" py="2">
             <Text size="2" color="gray">{t('kb.fewerThanOverview')}</Text>
           </Flex>
