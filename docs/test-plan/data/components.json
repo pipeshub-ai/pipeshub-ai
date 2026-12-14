@@ -1515,6 +1515,7 @@
         "backend/python/tests/unit/harness_core/gateway/fixtures/codex_responses_request.json",
         "backend/python/harness_core/gateway/priority_gate.py",
         "backend/python/harness_core/gateway/cut_calls.py",
+        "backend/python/harness_core/gateway/usage.py",
         "backend/python/app/harness/provider_gate.py",
         "backend/python/app/harness/run_chat_model.py",
         "backend/python/app/harness/run_image_model.py",
