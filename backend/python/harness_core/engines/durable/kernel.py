@@ -2408,6 +2408,10 @@ class _EngineAttemptRun:
         Released, the next attempt would run the engine's whole turn again to be refused the same way."""
         self.log.error("engine.kernel.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
         try:
+            # A stop that landed after the last cancel check made Node refuse the Complete: it ends cancelled, not failed.
+            await self.sync()
+            if self.state.cancel_requested:
+                return await self.terminate(Cancelled(), "cancelled")
             return await self.terminate(Fail(COMMIT_REJECTED, str(refused)[:500] or None), "failed")
         except Exception as exc:
             # Nothing could be recorded: the lease runs out, and a run that keeps failing so is quarantined.

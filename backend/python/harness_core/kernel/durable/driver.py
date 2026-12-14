@@ -941,6 +941,13 @@ class _ClaimedRun:
         except CommitRejected as refused:
             # Refused for good (a 4xx validation): another attempt would repeat the run's work to be refused again.
             self.log.error("run.commit_rejected", refusal=type(refused).__name__, reason=str(refused)[:200])
+            try:
+                # A stop that landed after the last cancel check made Node refuse the Complete: it ends cancelled, not failed.
+                await self._sync()
+                if self.run.cancel_requested:
+                    return await self._terminate(Cancelled(), "cancelled", "stopped")
+            except Exception:
+                pass  # the re-sync or the cancel failed: fall back to the Fail(commit_rejected) below
             return await self._fail_safely(COMMIT_REJECTED, str(refused))
         except Exception as exc:
             self.log.error("run.kernel_error", exc=exc, errorType=type(exc).__name__)
