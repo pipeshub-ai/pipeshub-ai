@@ -631,7 +631,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               overscrollBehavior: 'contain',
               background: 'linear-gradient(180deg, var(--gray-2) 0%, var(--gray-1) 100%)',
             }}
-            className="no-scrollbar"
+            className="keep-scrollbar"
           >
             {hasError ? (
               <Flex direction="column" align="center" justify="center" gap="3" style={{ padding: 'var(--space-6)' }}>
@@ -745,10 +745,13 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
               <div
                 style={{
                   zoom: zoomLevel,
+                  ['--preview-zoom' as string]: zoomLevel,
                   display: 'flex',
                   alignItems: 'stretch',
                   justifyContent: 'center',
                   flex: 1,
+                  // Without this a wide image widens the wrapper and its left edge is cut off.
+                  minWidth: 0,
                 }}
               >
                 <FilePreviewRenderer

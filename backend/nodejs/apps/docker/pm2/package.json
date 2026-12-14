@@ -4,5 +4,8 @@
   "description": "The standalone Node image's pm2, installed with npm ci from this lock.",
   "dependencies": {
     "pm2": "7.1.1"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }

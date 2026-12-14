@@ -3359,6 +3359,7 @@ class EventProcessor:
                     "Parsing service circuit breaker is open; failing fast",
                     status_code=503,
                     service_name="ParsingService",
+                    delivered=False,  # nothing was sent: the record waits for the service, it is not charged an attempt
                 )
 
             if self._use_service_pipeline():

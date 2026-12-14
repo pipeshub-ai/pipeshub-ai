@@ -210,6 +210,74 @@ def _is_connectivity_error(exc: BaseException) -> bool:
     )
 
 
+_NAME_RESOLUTION_TOKENS = (
+    # The wording of the guarded dialers (model_egress, ai_mode.guard), which not every lookup failure chains a gaierror to.
+    "does not resolve",
+    "name or service not known",
+    "nameresolutionerror",
+    "getaddrinfo",
+    "nodename nor servname provided",
+)
+# A lookup that ran out of time (both guarded dialers' wording) or that the resolver failed for now (EAI_AGAIN).
+_LOOKUP_UNFINISHED_TOKENS = (
+    "timed out looking up",
+    "temporary dns failure",
+    "temporary failure in name resolution",
+)
+_LOOKUP_UNFINISHED_DETAIL = (
+    "The hostname in these settings could not be looked up just now, so no connection was attempted. "
+    "The name may be right: check that DNS answers where PipesHub runs, then try again."
+)
+
+
+def _name_lookup_unfinished(exc: BaseException) -> bool:
+    """Whether the hostname's lookup timed out or failed for now. The name may be right, so advice about its
+    spelling is wrong, and no port was dialled, so advice about a firewall or the server is wrong too."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror) and current.errno == socket.EAI_AGAIN:
+            return True
+        if any(token in str(current).lower() for token in _LOOKUP_UNFINISHED_TOKENS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _name_resolution_failed(exc: BaseException) -> bool:
+    """Whether the endpoint's hostname never resolved, as opposed to resolving and then refusing the connection.
+
+    The two have different fixes: a name that is wrong or unknown here, versus a server that is down or
+    firewalled off at an address that is fine. Also true of a lookup that only failed for now, so ask
+    ``_name_lookup_unfinished`` first.
+    """
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror):
+            return True
+        if any(token in str(current).lower() for token in _NAME_RESOLUTION_TOKENS):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _connect_timed_out(exc: BaseException) -> bool:
+    """Whether the call ran out of time before any connection was made, as opposed to connecting and then
+    waiting on a slow model. Packets dropped by a firewall look like this; a refused connection does not."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        # By name as well: httpcore's and urllib3's are separate classes from httpx's.
+        if isinstance(current, httpx.ConnectTimeout) or type(current).__name__ in ("ConnectTimeout", "ConnectTimeoutError"):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
 async def _probe_outbound_connectivity(timeout: float = _OUTBOUND_PROBE_TIMEOUT_S) -> bool:
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
@@ -324,8 +392,13 @@ _HOSTED_PROVIDER_KEYS = frozenset(
 )
 # The SDKs those providers answer through; an exception from any other package is not their answer.
 _PROVIDER_SDK_PACKAGES = ("openai", "anthropic", "google", "botocore", "azure")
+# Also a local file path: google-auth's "File <path> was not found", an absolute path to a file (last segment has an
+# extension) or under a system root, or a Windows drive path. API paths such as /v1/chat/completions or /app/usage stay.
 _INTERNAL_TEXT = re.compile(
-    r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b",
+    r"traceback|\bfile \"|\blocalhost\b|\.(?:internal|local|lan|svc|corp|intranet)\b"
+    r"|\bfile \S+ (?:was not found|does not exist)"
+    r"|(?<![\w/.:])(?:/[\w.-]+)*/[\w.-]*\.[a-z][a-z0-9]{0,5}(?![\w.-])"
+    r"|(?<![\w/.:])/(?:home|root|etc|var|tmp|usr|opt|srv|proc|run|mnt|Users)/|\b[a-z]:[\\/](?!/)",
     re.IGNORECASE,
 )
 # Candidate IP literals, v4 or v6 (bracketed or with a port); `ipaddress` decides which are addresses.
@@ -586,27 +659,69 @@ async def _model_setup_failed_response(
             _with_provider_reason(_rejected_settings_message(code, kind, model_config, model, e), provider, reason),
             model_config, model, error_code=code, reason=shown,
         )
-    if _timed_out(e):
+    # A model on this machine or network that never accepted the connection is unreachable, not slow:
+    # "try again" cannot help, so it is answered below with what blocks a connection instead.
+    # A lookup that timed out is a connect timeout too, but it never dialled the port: it stays a timeout.
+    lookup_unfinished = _name_lookup_unfinished(e)
+    never_connected = (
+        _connect_timed_out(e)
+        and not lookup_unfinished
+        and not _llm_health_check_needs_outbound(provider or "", configuration)
+    )
+    if _timed_out(e) and not never_connected:
+        if lookup_unfinished:
+            timeout_message = (
+                f"Couldn't reach {_provider_display_name(provider)} at the endpoint in these settings. "
+                f"{_LOOKUP_UNFINISHED_DETAIL}"
+            )
+        else:
+            timeout_message = (
+                f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
+                "The settings may be fine: try again, and check that the endpoint is up and not overloaded."
+            )
         return JSONResponse(
             status_code=504,
             content={
                 "status": "error",
-                "message": _with_provider_reason(
-                    f"{_provider_display_name(provider)} did not answer the test call for {name} in time. "
-                    "The settings may be fine: try again, and check that the endpoint is up and not overloaded.",
-                    provider, reason,
-                ),
+                "message": _with_provider_reason(timeout_message, provider, reason),
                 "details": {"provider": provider, "model": model, "error_code": "timeout", "reason": shown},
             },
         )
     if _looks_like_connectivity_error(e):
+        needs_outbound = _llm_health_check_needs_outbound(provider or "", configuration)
         # With no egress at all, re-typing the endpoint won't help, so say that instead.
-        if _llm_health_check_needs_outbound(provider or "", configuration) and not await _probe_outbound_connectivity():
+        if needs_outbound and not await _probe_outbound_connectivity():
             return _outbound_connectivity_error_response(provider or "", model)
+        provider_name = _provider_display_name(provider)
+        # Which step of connecting failed decides what the admin should go and change.
+        if lookup_unfinished:
+            detail = _LOOKUP_UNFINISHED_DETAIL
+        elif _name_resolution_failed(e):
+            detail = (
+                "The hostname in these settings did not resolve, so no connection was attempted. "
+                "Check its spelling, and that the name resolves where PipesHub runs."
+            )
+        elif never_connected:
+            detail = (
+                "The connection attempt got no reply at all, which points to a blocked or wrong address rather than "
+                "a slow model. A firewall is the usual cause: on a Docker host, the host firewall often drops traffic "
+                "from Docker's bridge network, so allow Docker's address range to reach the model's port."
+            )
+        else:
+            detail = (
+                "The address was found, but no connection could be made on that port. "
+                "Check that the server is running and that PipesHub can connect to it."
+            )
+            if not needs_outbound:
+                # The two usual causes for a model on the same machine as a containerised PipesHub.
+                detail += (
+                    " From a container, localhost is the container itself, and a model server that listens only on "
+                    "127.0.0.1 turns containers away: point the endpoint at the host (host.docker.internal) and have "
+                    "the server listen beyond 127.0.0.1."
+                )
         return _config_error(
             _with_provider_reason(
-                f"Couldn't reach {_provider_display_name(provider)} at the endpoint in these settings. "
-                "Check the endpoint address and that PipesHub can connect to it, then try again.",
+                f"Couldn't reach {provider_name} at the endpoint in these settings. {detail}",
                 provider, reason,
             ),
             model_config, model, error_code="endpoint_unreachable", reason=shown,

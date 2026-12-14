@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiokafka import TopicPartition
 
+from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging import consumer_concurrency as concurrency
 from app.services.messaging.config import (
     IndexingEvent,
@@ -78,9 +79,9 @@ def _environment(monkeypatch) -> None:
 
     async def unfinished(_host, work_key: str) -> int:
         # Every record of connector A has an unfinished earlier attempt.
-        return 1 if work_key.startswith("a-") else 0
+        return ATTEMPT_UNIT if work_key.startswith("a-") else 0
 
-    monkeypatch.setattr(concurrency, "unfinished_attempts", unfinished)
+    monkeypatch.setattr(concurrency, "unfinished_score", unfinished)
 
 
 class _Run:

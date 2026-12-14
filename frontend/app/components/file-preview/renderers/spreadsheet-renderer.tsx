@@ -661,7 +661,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
           flex: 1,
           overflow: 'auto',
         }}
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
       >
         <table
           ref={tableElRef}
@@ -825,7 +825,7 @@ function SheetTabs({
         backgroundColor: isDark ? '#1e2125' : 'white',
         flexShrink: 0,
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {sheets.map((name) => {
         const isActive = name === selected;
