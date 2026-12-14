@@ -1,5 +1,6 @@
 import { RequestHandler } from 'express';
 import { BlockList, isIP } from 'node:net';
+import { EDITION_INTERNAL_ROUTE_NAMESPACES } from '../../edition';
 import { Logger } from '../services/logger.service';
 
 export type InternalRouteMode = 'log' | 'deny';
@@ -24,7 +25,40 @@ export const resolveInternalRouteMode = (
   return 'deny';
 };
 
-const INTERNAL_SEGMENT = /\/internal(\/|$)/i;
+/**
+ * Where the service-only routes live: an `/internal` segment straight after one of these mounts (`:id` stands for one
+ * segment). A public route whose id reads "internal" (a skill named so: /api/v1/skills/internal) is not one of them.
+ * tests/libs/middlewares/internal-route-namespaces.test.ts fails on a router with an /internal route mounted elsewhere.
+ */
+export const INTERNAL_ROUTE_NAMESPACES: readonly string[] = [
+  '/api/v1/agent-harness',
+  '/api/v1/agents/:id/conversations',
+  '/api/v1/configurationManager',
+  '/api/v1/connectors',
+  '/api/v1/control-plane',
+  '/api/v1/conversations',
+  '/api/v1/desktop',
+  '/api/v1/document',
+  '/api/v1/org',
+  '/api/v1/projects',
+  '/api/v1/userAccount',
+  '/api/v1/users',
+];
+
+/** Express matches paths without regard to case, so this does too. */
+export const internalPathPattern = (namespaces: readonly string[]): RegExp => {
+  const escape = (seg: string): string =>
+    seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const alternatives = namespaces.map((ns) =>
+    ns.split('/').map(escape).join('/'),
+  );
+  return new RegExp(`^(?:${alternatives.join('|')})/internal(?:/|$)`, 'i');
+};
+
+const INTERNAL_PATH = internalPathPattern([
+  ...INTERNAL_ROUTE_NAMESPACES,
+  ...EDITION_INTERNAL_ROUTE_NAMESPACES,
+]);
 
 const loopback = new BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -144,7 +178,7 @@ export const createInternalRouteGuard = (
   };
 
   return (req, res, next) => {
-    if (!INTERNAL_SEGMENT.test(req.path)) {
+    if (!INTERNAL_PATH.test(req.path)) {
       next();
       return;
     }
