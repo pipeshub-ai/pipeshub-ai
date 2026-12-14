@@ -236,7 +236,7 @@ class _Recorded:
 
 
 def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool,
-                   plumber_pages: int | None, pdfium_pages: object) -> tuple[object, list, list, list]:
+                   plumber_pages: int | None, pdfium_pages: object, docling_seconds: float = 0.0) -> tuple[object, list, list, list]:
     """The real route and a real SmartPDFParser. pdfplumber's look returns *plumber_pages*; pdfium (a second counter, if
     the route still used one) returns or raises *pdfium_pages*. Returns the app, what the guard was asked, what ran, and
     how many looks were taken."""
@@ -253,7 +253,8 @@ def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, p
 
     monkeypatch.setattr(parsing_route, "get_pdf_page_count", pdfium, raising=False)
     ran: list[str] = []
-    docling, pool, ocr = _Recorded("docling", ran), _Recorded("pool", ran), _Recorded("ocr", ran)
+    docling = _Slow("docling", ran, docling_seconds) if docling_seconds else _Recorded("docling", ran)
+    pool, ocr = _Recorded("pool", ran), _Recorded("ocr", ran)
     if provider == "docling":
         parser = SmartPDFParser(docling, ocr)
     elif pdfplumber:
@@ -349,7 +350,39 @@ def test_a_pdf_that_needs_a_password_is_answered_by_the_parse(monkeypatch: pytes
         raise PasswordProtectedError("needs a password")
 
     monkeypatch.setattr(spp, "_detect_needs_ocr", locked)
+    view = app.state.pod_memory._view
+    view.limit, view.used = 1536 * MIB, 1100 * MIB  # a quiet pod that would answer POD_MEMORY_TOO_SMALL for any PDF price
     with TestClient(app) as client:
         r = _post(client)
     assert r.status_code == 422 and r.json()["error"]["code"] == ParseErrorCode.PASSWORD_REQUIRED.value
-    assert ran == [] and asked == [(None, None)] and looks == [1, 1]  # the route's look failed; the parse's answers it
+    # The look's password verdict is kept: the guard is not asked, and the parse answers it.
+    assert ran == [] and asked == [] and looks == [1, 1]
+
+
+class _Slow(_Recorded):
+    def __init__(self, name: str, ran: list[str], seconds: float) -> None:
+        super().__init__(name, ran)
+        self.seconds = seconds
+
+    async def parse(self, content: bytes, record_name: str, config: object) -> object:
+        await asyncio.sleep(self.seconds)
+        return await super().parse(content, record_name, config)
+
+
+@pytest.mark.parametrize("mode", [Mode.OBSERVE, Mode.ENFORCE])
+@pytest.mark.parametrize(("look_s", "parse_s"), [(0.4, 0.0), (0.15, 0.15)])
+def test_the_look_and_the_parse_share_one_stage_deadline(
+    monkeypatch: pytest.MonkeyPatch, mode: Mode, look_s: float, parse_s: float,
+) -> None:
+    import time
+
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    app, _, ran, _ = _pdf_route_app(monkeypatch, mode, "default", False, 10, 10, docling_seconds=parse_s)
+    monkeypatch.setattr(parsing_route.lock_limits, "stage_deadline_for", lambda budget: 0.25)
+    monkeypatch.setattr(spp, "_detect_needs_ocr", lambda content: time.sleep(look_s) or (False, 10))
+    with TestClient(app) as client:
+        r = _post(client)
+    # A look that outlives the deadline, or a look and a parse that together do, is the 504 a slow parse gets.
+    assert r.status_code == 504 and r.json()["error"]["message"] == "Parsing took longer than the service allows"
+    assert ran == []

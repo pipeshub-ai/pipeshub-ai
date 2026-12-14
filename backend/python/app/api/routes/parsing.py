@@ -22,7 +22,7 @@ import logging
 import threading
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile, status
 from fastapi.responses import JSONResponse
@@ -335,33 +335,61 @@ def _get_registry(request: Request) -> ParserRegistry:
 # ---------------------------------------------------------------------------
 
 
+class _PdfPricing(NamedTuple):
+    pages: int | None = None
+    route: str | None = None
+    token: Token | None = None
+    needs_password: bool = False  # the look's verdict: the parse answers PASSWORD_REQUIRED, nothing is priced
+    timed_out: bool = False  # the look outlived the stage deadline: the request answers 504
+
+
 async def _pdf_pricing(
     registry: ParserRegistry, mime_type: str, extension: str, provider: ParserProvider, fmt: str | None, content: bytes,
-    guard: PodMemoryGuard,
-) -> tuple[int | None, str | None, Token | None]:
+    guard: PodMemoryGuard, deadline_s: float,
+) -> _PdfPricing:
     """The page count and route the guard prices a PDF by, and the token that carries them to the parse.
 
     The resolved parser looks at the file once (``SmartPDFParser.look``: pdfplumber's count); the look is bound for the
     parse, which routes on that same count, so the guard prices the parser that runs. The parse would take the look
-    anyway: observe mode does nothing base does not. ``(None, None, None)`` when the guard is off, the file is not a PDF,
-    or the parser does not say (the footprint's default route applies); a look that raises (a password) is left to the
-    parse, which answers it.
+    anyway: observe mode does nothing base does not. The look counts against the stage deadline (*deadline_s*), as it
+    did inside the parse. Nothing is priced when the guard is off, the file is not a PDF, or the parser does not say
+    (the footprint's default route applies).
     """
     if guard.mode is Mode.OFF or fmt != "pdf":
-        return None, None, None
+        return _PdfPricing()
     try:
         parser = registry.resolve(mime_type, extension, provider)
     except ParseError:
-        return None, None, None  # the parse answers the missing parser itself
+        return _PdfPricing()  # the parse answers the missing parser itself
     look_at, route_of = getattr(parser, "look", None), getattr(parser, "pdf_route", None)
     if not callable(look_at) or not callable(route_of):
-        return None, None, None
+        return _PdfPricing()
     try:
-        look = await look_at(content)
-    except Exception:  # a password: the parse looks again and answers it
-        return None, None, None
+        async with asyncio.timeout(deadline_s):
+            look = await look_at(content)
+    except TimeoutError:
+        return _PdfPricing(timed_out=True)
+    except PasswordProtectedError:
+        return _PdfPricing(needs_password=True)
+    except Exception:  # an unreadable file is priced as an unknown count; the parse answers it
+        return _PdfPricing()
     route = route_of(len(content), look.page_count)
-    return look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look)
+    return _PdfPricing(look.page_count, route if isinstance(route, str) else None, bind_pdf_look(content, look))
+
+
+def _stage_deadline_response(record_name: str, provider: ParserProvider, limit_s: float, message_id: str) -> JSONResponse:
+    logger.warning("Parse stopped: record='%s' provider=%s ran longer than %s s", record_name, provider.value, limit_s)
+    return JSONResponse(
+        status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+        content={
+            "success": False,
+            "error": {
+                "code": ParseErrorCode.PARSE_FAILED.value,
+                "message": "Parsing took longer than the service allows",
+                "details": {"requestId": message_id},
+            },
+        },
+    )
 
 
 def _count_pool_rejection(pool: str, reason: str) -> None:
@@ -634,15 +662,23 @@ async def _parse_file(
     unguarded_parse: UnguardedParse | None = None
     worker_priced_token = None
     look_token = None
+    look_seconds = 0.0  # spent by the look before admission: the parse gets the rest of the stage deadline
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
         if guard is not None:
+            look_limit = lock_limits.stage_deadline_for(record_budget_s)
+            look_start = time.monotonic()
             with track(thread_work):  # the look runs in a thread: a cancel keeps the permit until it returns
-                pages, pdf_route, look_token = await _pdf_pricing(
-                    registry, mime_type, extension, provider_enum, fmt, content, guard,
+                pricing = await _pdf_pricing(
+                    registry, mime_type, extension, provider_enum, fmt, content, guard, look_limit,
                 )
-            admission = await guard.admit(
-                fmt, len(content), pages, request_key=(request_key or "")[:128] or None, pdf_route=pdf_route,
+            look_seconds = time.monotonic() - look_start
+            look_token = pricing.token
+            if pricing.timed_out:  # the permit is held below until the look's thread returns
+                return _stage_deadline_response(record_name, provider_enum, look_limit, message_id)
+            # A PDF that needs a password is answered by the parse (PASSWORD_REQUIRED), never by its memory.
+            admission = None if pricing.needs_password else await guard.admit(
+                fmt, len(content), pricing.pages, request_key=(request_key or "")[:128] or None, pdf_route=pricing.route,
             )
             if isinstance(admission, Ticket):
                 memory_ticket = admission
@@ -721,7 +757,7 @@ async def _parse_file(
                 # outlive what the delayed re-purge after a delete covers. The bound is the longest record budget
                 # configured (never shorter than the client's own read timeout for the record), and only this
                 # timeout is the stage deadline: a TimeoutError raised inside the parser is the parser's.
-                stage_timer = asyncio.timeout(stage_limit)
+                stage_timer = asyncio.timeout(max(0.0, stage_limit - look_seconds))  # one deadline for the look and the parse
                 try:
                     with track(thread_work):
                         async with stage_timer:
@@ -851,21 +887,7 @@ async def _parse_file(
                 },
             )
         except _StageDeadlineExceeded as exc:
-            logger.warning(
-                "Parse stopped: record='%s' provider=%s ran longer than %s s",
-                record_name, provider_enum.value, exc.limit_s,
-            )
-            return JSONResponse(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                content={
-                    "success": False,
-                    "error": {
-                        "code": ParseErrorCode.PARSE_FAILED.value,
-                        "message": "Parsing took longer than the service allows",
-                        "details": {"requestId": message_id},
-                    },
-                },
-            )
+            return _stage_deadline_response(record_name, provider_enum, exc.limit_s, message_id)
         except DoclingNotServing:
             # Docling never received the file: the caller's record waits for it. 424, not 5xx, as extraction answers a
             # provider outage: a 5xx is retried and counted by the caller's breaker, which then fails every parse type.

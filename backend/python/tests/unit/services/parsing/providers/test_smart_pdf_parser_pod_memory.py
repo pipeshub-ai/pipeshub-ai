@@ -172,7 +172,7 @@ async def test_a_declined_fallback_logs_one_static_event_without_the_file_name(
     import logging
 
     from app.services.docling.client import DoclingUnavailableError
-    from tests.support.log_capture import log_record_fields
+    from tests.support.log_capture import assert_not_logged, log_record_fields
 
     caplog.set_level(logging.WARNING, logger="app.services.parsing.providers.smart_pdf_parser")
     pod = _Pod(2560, 1156)
@@ -187,5 +187,4 @@ async def test_a_declined_fallback_logs_one_static_event_without_the_file_name(
     lines = [r for r in caplog.records if r.getMessage() == "parse.fallback_declined"]
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
     assert log_record_fields(lines[0])["after"] == ("docling_unavailable" if unavailable else "docling_failed")
-    declined = [r for r in caplog.records if "headroom" in r.getMessage() or "fallback_declined" in r.getMessage()]
-    assert all("secret-name" not in r.getMessage() for r in declined)
+    assert_not_logged(lines, "secret-name")  # message, fields and stack of the declined event
