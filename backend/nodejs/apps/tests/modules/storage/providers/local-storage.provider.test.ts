@@ -471,6 +471,14 @@ describe('LocalStorageAdapter', () => {
         const url = (adapter as any).getFileUrl('folder\\file.pdf')
         expect(url).to.equal('file:///C:/data/mount/folder/file.pdf')
       })
+
+      it('reads a Windows URL back with Windows path rules, whatever host runs the test', () => {
+        setPlatform('win32')
+        const adapter = createAdapter()
+        ;(adapter as any).mountPath = 'C:\\data\\mount'
+        const url = (adapter as any).getFileUrl('folder\\file.pdf')
+        expect((adapter as any).getLocalPathFromUrl(url)).to.equal('folder\\file.pdf')
+      })
     })
   })
 

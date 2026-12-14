@@ -1440,8 +1440,13 @@ class LocalStorageAdapter implements StorageServiceInterface {
         localPath = localPath.replace(/^\//, '');
       }
 
-      // Get the relative path by removing the mount path
-      const relativePath = path.relative(this.mountPath, localPath);
+      // Get the relative path by removing the mount path, with the same
+      // platform's path rules getFileUrl used to build the URL.
+      const relative =
+        process.platform === 'win32'
+          ? path.win32.relative
+          : path.posix.relative;
+      const relativePath = relative(this.mountPath, localPath);
 
       return relativePath;
     } catch {
