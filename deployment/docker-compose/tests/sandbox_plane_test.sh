@@ -57,7 +57,8 @@ extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exi
 D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_service_healthy
   remove_legacy_socket_proxies migrate_sandbox_to_broker gvisor_arch runsc_runtime_args runsc_runtime_path runsc_filters_syscalls
   gvisor_plan gvisor_sha512 runsc_release gvisor_release_normal gvisor_release_key gvisor_release_verdict
-  gvisor_release_problem download_gvisor fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate harden_gvisor
+  gvisor_release_problem download_gvisor fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate
+  refuse_gvisor_engines engines_env_get harden_gvisor
   gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
   ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
 for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val gen_secret; do
@@ -80,6 +81,8 @@ info()    { echo "info: $*" >>"$LOG"; }
 success() { echo "success: $*" >>"$LOG"; }
 warn()    { echo "warn: $*" >>"$LOG"; }
 BOLD="" RESET=""
+# No sandbox broker runs unless a case starts one (BROKER_ENV: its environment).
+engines_service_env() { ENGINES_ENV="${BROKER_ENV:-}"; ENGINES_CID=""; [[ -z "$ENGINES_ENV" ]] || ENGINES_CID=c-sandbox-broker; }
 
 echo "== IN-1 sandbox_plan =="
 while IFS='|' read -r deploy mode expected; do
@@ -475,7 +478,32 @@ eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release
   : >"$LOG"; GVISOR_RELEASE=20261130; ( preflight_gvisor_engines ); rc=$?
   eq "a download that fails stops the run before the walk" "$rc" "3"
   contains "saying so" "$(cat "$LOG")" "its download failed (see above). Nothing was stopped or changed."
+  : >"$LOG"; ( PIPESHUB_ENGINES_WITHOUT_GVISOR=true preflight_gvisor_engines ); rc=$?
+  eq "the dev/test override goes on when the upgrade's download fails" "$rc" "0"
+  contains "with its warning" "$(cat "$LOG")" "coding engines run on hardened runc instead"
   download_gvisor() { echo "download $1" >>"$LOG"; }
+  RUNSC_AT="$FOREIGN_AT"; : >"$LOG"
+  (
+    BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261130.0"
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*) echo sha256:running ;;
+      esac
+    }
+    engines_compose() { echo "compose $* image=${PIPESHUB_APP_PINNED:-} release=${SANDBOX_RUNSC_RELEASE:-}" >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
+  eq "a broker started with another release: the run still stops" "$rc" "3"
+  contains "after the broker is recreated on its own image with the refused release" "$(cat "$LOG")" \
+    "compose up -d --no-deps sandbox-broker image=sha256:running release=20261109.0"
+  contains "which .env keeps" "$(cat "$ENV_FILE")" "SANDBOX_RUNSC_RELEASE=20261109.0"
+  contains "saying only the broker was restarted" "$(cat "$LOG")" "Only the sandbox broker was restarted"
+  printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"; : >"$LOG"
+  ( BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261109.0"; engines_compose() { echo compose >>"$LOG"; }; preflight_gvisor_engines ); rc=$?
+  eq "a broker that already reports the refused release: the run stops" "$rc" "3"
+  eq "and the broker is left alone" "$(grep -c "^compose" "$LOG")" "0"
+  RUNSC_AT="$OWN_AT"
   FLAG_SKIP_GVISOR=true; ( preflight_gvisor_engines ); rc=$?
   eq "under --skip-gvisor it is not upgraded, so it stops here" "$rc" "3"
   FLAG_SKIP_GVISOR=false; gvisor_privilege() { echo none; }; ( preflight_gvisor_engines ); rc=$?

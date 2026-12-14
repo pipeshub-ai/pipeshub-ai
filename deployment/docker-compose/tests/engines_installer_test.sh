@@ -306,6 +306,7 @@ if [[ "$1" == compose ]]; then
             # Every start of the app, in order, with what it ran with.
             grep '^HARNESS_ENGINE_RUNS=' "$STATE/cenv.$cid" >>"$STATE/app-starts" ;;
           sandbox-broker)
+            echo "${PIPESHUB_APP_PINNED:-}" >"$STATE/broker-image"
             printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\nSANDBOX_RUNSC_RELEASE=%s\n' \
               "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" "${SANDBOX_RUNSC_RELEASE-$(envval SANDBOX_RUNSC_RELEASE "$envfile" "")}" \
               >"$STATE/cenv.$cid" ;;
@@ -335,6 +336,7 @@ case "$1" in
       *Health*)
         if [[ "$cid" == c-sandbox-broker && -n "${BROKER_HEALTH:-}" ]]; then echo "$BROKER_HEALTH"; else echo healthy; fi ;;
       *Config.Image*) cat "$STATE/cimage.$cid" 2>/dev/null ;;
+      *'{{.Image}}'*) echo "sha256:$cid" ;;
       *Config.Env*)
         # FAIL_INSPECT_FROM=<service>@<n>: reading that service's environment fails from the n-th time on.
         if [[ "${FAIL_INSPECT_FROM:-}" == "${cid#c-}@"* ]]; then
@@ -1166,11 +1168,11 @@ lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
 
 echo "== EN-27b the gVisor release floor: an affected runsc refuses engines; a new release restarts the broker =="
 new_install runsc-affected repo
+printf 'SANDBOX_RUNSC_RELEASE=20261109.0\n' >"$STATE/cenv.c-sandbox-broker"
 cp "$WORK/.env" "$TMP_ROOT/env.before"
 # Docker's runsc is one this installer did not put there (a package's, say): it is not replaced.
 RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor")
 run_install --enable-engines
-RUN_ENV=()
 lacks "--enable-engines on gVisor 20261109.0: refused (non-zero exit)" "$RC" "0"
 contains "naming the release and the escape range" "$OUT" \
   "Coding engines: Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2, releases with a published sandbox escape to the host"
@@ -1179,7 +1181,23 @@ contains "and that engines stay as they were" "$OUT" "Coding engines stay as the
 lacks "the runsc it did not install is not replaced" "$(cat "$CURL_LOG")" "gvisor"
 eq ".env is unchanged" "$(cmp -s "$WORK/.env" "$TMP_ROOT/env.before" && echo same)" "same"
 eq "nothing is built" "$(cat "$BUILD_LOG")" ""
-eq "nothing is started or restarted" "$(ups)" ""
+eq "nothing is started or restarted: the broker already reports that release" "$(ups)" ""
+# A broker started on 20261130.0 whose runsc was then replaced by an affected one would stamp new sandboxes 20261130.0.
+for args in "--enable-engines" "--upgrade --no-pull"; do
+  new_install runsc-downgraded repo
+  upgrade_ready
+  printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >>"$WORK/.env"
+  printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  # shellcheck disable=SC2086
+  run_install $args
+  lacks "$args, broker on 20261130.0, runsc now 20261109.0: refused" "$RC" "0"
+  eq "and only the broker is recreated" "$(ups)" "-d --no-deps sandbox-broker"
+  eq "on the image it runs" "$(cat "$STATE/broker-image")" "sha256:c-sandbox-broker"
+  contains "reporting the refused release" "$(cat "$STATE/cenv.c-sandbox-broker")" "SANDBOX_RUNSC_RELEASE=20261109.0"
+  eq "which .env records" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$WORK/.env")" "1"
+  contains "saying so" "$OUT" "Only the sandbox broker was restarted"
+done
+RUN_ENV=()
 : >"$DOCKER_LOG"
 RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" PIPESHUB_ENGINES_WITHOUT_GVISOR=true)
 run_install --enable-engines

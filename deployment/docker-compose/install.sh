@@ -1648,6 +1648,23 @@ gvisor_engines_gate() { # args: engines_wanted(true|false) -> 0 to go on, 1 with
   return 1
 }
 
+# A refused release stops the run, but a broker started with another one would go on stamping the sandboxes it
+# starts on this runsc with that release, and adopt them once runsc is upgraded. So a running broker that reports
+# another release is first recreated, on the image it runs, with the refused one, which takes gVisor from engines.
+refuse_gvisor_engines() { # args: reason tail(what the run left as it was)
+  local image
+  engines_service_env sandbox-broker
+  if [[ -z "$ENGINES_CID" || "$(engines_env_get "$ENGINES_ENV" "$GVISOR_RELEASE_ENV")" == "${GVISOR_RUNSC_RELEASE:-}" ]]; then
+    die "Coding engines: $1.${2:+ $2}"
+  fi
+  persist_gvisor_release
+  image="$(docker inspect --format '{{.Image}}' "$ENGINES_CID" 2>/dev/null)" || image=""
+  if [[ -n "$image" ]] && PIPESHUB_APP_PINNED="$image" engines_compose up -d --no-deps sandbox-broker; then
+    die "Coding engines: $1. Only the sandbox broker was restarted, with ${GVISOR_RELEASE_ENV}=${GVISOR_RUNSC_RELEASE:-}, so it starts no engine on that gVisor."
+  fi
+  die "Coding engines: $1. The sandbox broker still reports another gVisor release and could not be restarted (output above): stop it (docker compose ${COMPOSE_FILES_SHOWN:-} -p ${PROJECT_NAME:-} stop sandbox-broker) until runsc is upgraded."
+}
+
 # Before anything is stopped (the Qdrant walk stops the app): a registered runsc
 # this run will not upgrade, at a release the engine floor refuses, stops the
 # run here, with the running stack untouched. One the installer upgrades in place
@@ -1661,11 +1678,13 @@ preflight_gvisor_engines() {
     # The upgrade itself comes after the walk (runsc does not change before a
     # prompt that can still be declined); its download, the step that can fail,
     # is done and checked now.
-    download_gvisor "$ARCH" \
-      || die "Coding engines: the installer's gVisor needs upgrading to ${GVISOR_RELEASE} and its download failed (see above). Nothing was stopped or changed."
-    return 0
+    download_gvisor "$ARCH" && return 0
+    # The dev/test override goes on without the upgrade, as it does on a runsc the installer does not upgrade.
+    gvisor_engines_gate true && return 0
+    refuse_gvisor_engines "the installer's gVisor needs upgrading to ${GVISOR_RELEASE} and its download failed (see above)" \
+      "Nothing was stopped or changed."
   fi
-  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Nothing was stopped or changed."
+  gvisor_engines_gate true || refuse_gvisor_engines "${GVISOR_GATE_REASON}" "Nothing was stopped or changed."
 }
 
 # Re-registers an installed runsc with its syscall filter, keeping the
@@ -1808,7 +1827,7 @@ prepare_sandbox_plane() {
     broker|migrate)
       ensure_gvisor true
       record_gvisor_release
-      gvisor_engines_gate "$(engines_wanted)" || die "Coding engines: ${GVISOR_GATE_REASON}."
+      gvisor_engines_gate "$(engines_wanted)" || refuse_gvisor_engines "${GVISOR_GATE_REASON}" ""
       persist_gvisor_release
       if [[ "$SANDBOX_PLAN" == "migrate" ]]; then
         migrate_sandbox_to_broker
@@ -3536,7 +3555,7 @@ if $ENGINES_ONLY; then
   # nothing changed.
   ensure_gvisor true
   record_gvisor_release
-  gvisor_engines_gate true || die "Coding engines: ${GVISOR_GATE_REASON}. Coding engines stay as they were."
+  gvisor_engines_gate true || refuse_gvisor_engines "${GVISOR_GATE_REASON}" "Coding engines stay as they were."
 
   engines_ensure_images || die "Coding engines: ${ENGINES_FAIL}. No setting was changed."
   if [[ -n "$ENGINES_BUILT" ]]; then success "Built ${ENGINES_BUILT}."; fi

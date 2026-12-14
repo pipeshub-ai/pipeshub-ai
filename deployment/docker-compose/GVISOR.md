@@ -53,6 +53,8 @@ What to do on an existing install:
 2. A `runsc` installed some other way (a package, another path) is left alone, and a run with coding engines on
    stops with its release and what to do: upgrade it to 20261130.0 or later (the package manager, or
    [By hand](#by-hand) below), check `runsc --version`, then run `./install.sh` again so the new release is recorded.
+   A running broker that still reports another release is first restarted with the refused one, so it starts no
+   engine on that `runsc` and labels no sandbox with a release it does not run.
    To go on without engines meanwhile, `./install.sh --disable-engines`.
 3. After any change to `runsc` outside the installer, run `./install.sh` again: until then the broker reports the
    release recorded last. A Compose setup that does not use `install.sh` sets `SANDBOX_RUNSC_RELEASE` itself to what
