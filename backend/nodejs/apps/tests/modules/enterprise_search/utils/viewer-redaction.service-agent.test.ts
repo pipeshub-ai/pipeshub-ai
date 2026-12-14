@@ -23,7 +23,8 @@ import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/con
  * own answer is not hidden for what the run read as the agent (its label's `saVrids`) or for the agent's own knowledge
  * in its question's filters (`mentioned: false`), which the asker may never have been able to open. What the asker
  * brought themself still counts: a source named with @, a file. Any other run's answer, and another reader, are judged
- * as before.
+ * as before. Read as an agent's chat (`agentChat`), the asker's own answer of any agent is judged without the agent's
+ * knowledge in its question's filters too: the run only narrowed its search to it.
  */
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -90,8 +91,8 @@ const answer = (over: Record<string, unknown> = {}): ViewerMessage & Record<stri
 const citing = (recordId: string) => [{ citationData: { metadata: { recordId } } }]
 
 const hiddenOf = (m: object | undefined) => (m as { answerHidden?: unknown } | undefined)?.answerHidden
-const asker = async (rows: ViewerMessage[], known = knownFor(), viewer = ASKER) =>
-  (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known }))[1]
+const asker = async (rows: ViewerMessage[], known = knownFor(), viewer = ASKER, agentChat = false) =>
+  (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), rows, ownerOf, { known, ...(agentChat && { agentChat }) }))[1]
 
 describe("the per-record view of a service agent's answer, read by its asker", () => {
   it('shows the answer when only the agent’s own knowledge in its question’s filters is unreadable to them', async () => {
@@ -142,16 +143,41 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     expect(hiddenOf(out)).to.deep.equal(LOST)
   })
 
-  it('hides an ordinary agent’s answer whose question’s filters the asker cannot open, as before', async () => {
+  it('hides an ordinary agent’s answer whose question’s filters the asker cannot open, read as no agent’s chat', async () => {
     expect(hiddenOf(await asker([question(), answer({ provenance: label(CONFIG) })]))).to.deep.equal(LOST)
   })
 
-  it('hides an answer with no label whose question’s filters the asker cannot open, as before', async () => {
+  it('hides an answer with no label whose question’s filters the asker cannot open, read as no agent’s chat', async () => {
     expect(hiddenOf(await asker([question(), answer({ provenance: undefined })]))).to.deep.equal(LOST)
   })
 
   it('still hides it from another reader who cannot open the agent’s knowledge', async () => {
     expect(hiddenOf(await asker([question(), answer()], knownFor(), OTHER))).to.deep.equal(LOST)
+  })
+
+  describe('read as an agent’s chat (`agentChat`)', () => {
+    // As the harness stores any answer: its label names no agent.
+    const harnessLabel = { ...label([]), complete: false, incomplete: ['harness_label_incomplete'] }
+
+    for (const [name, provenance] of [
+      ['an ordinary agent’s', label(CONFIG)],
+      ['the harness’s (no agent named)', harnessLabel],
+      ['an unlabelled', undefined],
+    ] as const) {
+      it(`shows the asker ${name} answer when only the agent’s knowledge in its question’s filters is unreadable`, async () => {
+        expect(hiddenOf(await asker([question(), answer({ provenance })], knownFor(), ASKER, true))).to.equal(undefined)
+      })
+    }
+
+    it('still hides a record the answer cites that the asker cannot open', async () => {
+      const out = await asker([question(), answer({ citations: citing(NOT_LABELLED), provenance: harnessLabel })], knownFor(), ASKER, true)
+
+      expect(hiddenOf(out)).to.deep.equal(LOST)
+    })
+
+    it('still hides it from another reader who cannot open the agent’s knowledge', async () => {
+      expect(hiddenOf(await asker([question(), answer({ provenance: harnessLabel })], knownFor(), OTHER, true))).to.deep.equal(LOST)
+    })
   })
 
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
@@ -214,7 +240,10 @@ describe("a service agent's answer in its asker's conversation (redactConversati
     expect(shown?.content).to.equal(TEXT)
   })
 
-  it('hides an ordinary agent’s answer the same way as before (control)', async () => {
-    expect((await read(CONFIG))?.answerHidden).to.deep.equal(LOST)
+  it('shows the asker an ordinary agent’s answer too: in an agent’s chat its filters are the agent’s knowledge', async () => {
+    const shown = await read(CONFIG)
+
+    expect(shown).to.not.have.property('answerHidden')
+    expect(shown?.content).to.equal(TEXT)
   })
 })

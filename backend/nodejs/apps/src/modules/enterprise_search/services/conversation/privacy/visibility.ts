@@ -6568,6 +6568,8 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
+    /** What the read knows of the chat that the per-record view needs: whether it is an agent's (`RedactOptions.agentChat`). */
+    chat: { agentChat: boolean },
   ) => Promise<M[]>;
   /**
    * Which rows pass the per-record view; every row unless said. A channel with its own check of a question's
@@ -6625,6 +6627,7 @@ export async function readerView<M extends object>(
       : verdicts.get(id)?.absent === true;
   };
   const appConfig = opts.appConfig ?? appConfigOf?.();
+  const chat = { agentChat: idOf(session?.agentKey) !== undefined };
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>
@@ -6635,7 +6638,7 @@ export async function readerView<M extends object>(
         list as unknown as ViewerMessage[],
         (m) =>
           rowAuthorOf(m as ReaderRow, turnOwnerOf(m as ReaderRow, ownerId)),
-        { known: settled },
+        { known: settled, ...chat },
       )) as unknown as R[]);
   if (judged.perRecord) {
     const deps = { ...configured, ...opts.deps };
@@ -6649,7 +6652,7 @@ export async function readerView<M extends object>(
     );
     // Whether an answer before the rows is hidden from the reader is read beside the rows' own view.
     const [shown, before] = await Promise.all([
-      perRecord(rows, known, appConfig),
+      perRecord(rows, known, appConfig, chat),
       asRows.some((row) => answerOfAnother(row, viewer, ownerId))
         ? hiddenBefore(viewer, asRows, {
             deps,
@@ -6741,6 +6744,7 @@ export async function readerView<M extends object>(
       through.map(({ m }) => m),
       known,
       appConfig,
+      chat,
     );
     through.forEach(({ i }, n) => {
       viewed[i] = out[n];

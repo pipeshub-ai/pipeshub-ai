@@ -878,6 +878,13 @@ export interface RedactOptions<M> {
    * goes by its label (`unemptiedServiceAnswers`).
    */
   agentReadsCount?: boolean;
+  /**
+   * The rows are an agent's chat: what its questions' filters name that their asker did not name with @ is the agent's
+   * own knowledge (`namedByAsker`), which the run only narrowed its search to. The viewer's own answer is judged without
+   * it, as a service agent's is: a run never read past what its asker (or the agent) could open, so the asker has lost
+   * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
+   */
+  agentChat?: boolean;
 }
 
 /**
@@ -1306,14 +1313,17 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   }
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
-    // judged without what its label says the run read as the agent and without the agent's own knowledge in its
-    // turn's question filters. Sources the asker named with @, files, and anything else the answer names still count.
+    // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
+    // agent's answer, the viewer's own answer is judged without the agent's own knowledge in its turn's question
+    // filters. Sources the asker named with @, files, and anything else the answer names still count.
     const agentRead =
       opts.agentReadsCount !== true && !isOthers(m)
         ? readAsServiceAgent(m)
         : undefined;
     const own = usedBy(m, agentRead);
-    const deps = (agentRead === undefined ? turnDeps : namedDeps)[t];
+    const named =
+      agentRead !== undefined || (opts.agentChat === true && !isOthers(m));
+    const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     // A settled denial hides the answer whatever else could not be checked.
@@ -1507,6 +1517,8 @@ export interface TurnViewOptions {
   deadline?: number;
   /** Add the viewer's display provenance to the shown citations (`RedactOptions.provenance`): a read, never history. */
   provenance?: boolean;
+  /** The rows are an agent's chat (`RedactOptions.agentChat`). */
+  agentChat?: boolean;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -1631,6 +1643,7 @@ export const redactWithTurns = async <M extends object>(
       ...(opts.fresh && { fresh: opts.fresh }),
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
+      ...(opts.agentChat === true && { agentChat: true }),
     });
   const placed = msgs.every(
     (m) => seqOf(m) !== undefined && sessionOf(m) !== undefined,
@@ -2028,7 +2041,12 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
       // The answers no label decided alone pass the per-record view, each with its turn (its question's sources
       // count); questions, notes and cards are shaped for the reader where the frame is built.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        view: { agentChat: boolean },
+      ) =>
         redactWithTurns(
           appConfig,
           viewer,
@@ -2043,6 +2061,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
               m._id !== undefined &&
               fresh.has((m._id as { toString(): string }).toString()),
             provenance: true,
+            ...view,
           },
         ),
     },

@@ -765,7 +765,12 @@ export const redactRunConversationFor = async (
       appConfig,
       ownerId: owner,
       known: settled,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        chat: { agentChat: boolean },
+      ) =>
         (await redactMessagesFor(
           appConfig,
           // The viewer as given: their connection limit too, which the provenance of what they read is narrowed by.
@@ -779,6 +784,7 @@ export const redactRunConversationFor = async (
             ...(opts.citationsDecided && { citationsDecided: () => true }),
             checkFailed: opts.checkFailed,
             provenance: true,
+            ...chat,
           },
         )) as unknown as R[],
     },
