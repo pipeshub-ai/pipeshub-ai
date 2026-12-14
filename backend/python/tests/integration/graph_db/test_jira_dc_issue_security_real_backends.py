@@ -28,7 +28,6 @@ from app.connectors.core.base.connector.source_user_listing import SourceUserLis
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
-from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.ee.permission_sync.jira_issue_security import (
     IssueSecurityContext,
