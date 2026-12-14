@@ -374,6 +374,17 @@ class TestRemovalChecks:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lookup", ["_group_is_stored", "_unwritten_group_is_stored"])
+    async def test_a_group_lookup_asks_the_store_to_raise_so_a_failed_read_counts_as_stored(
+        self, s3_connector, lookup,  # noqa: F811
+    ) -> None:
+        # Without raise_on_error the graph providers log and return [], and an outage would read as "no group".
+        s3_connector._bucket_groups_written = set()
+        s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(return_value=[])
+        assert await getattr(s3_connector, lookup)("a") is False
+        assert s3_connector.data_entities_processor.get_nodes_by_filters.await_args.kwargs.get("raise_on_error") is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lookup", ["_group_is_stored", "_unwritten_group_is_stored"])
     async def test_a_failed_group_lookup_logs_no_database_text(self, s3_connector, caplog, lookup) -> None:  # noqa: F811
         s3_connector._bucket_groups_written = set()
         s3_connector.data_entities_processor.get_nodes_by_filters = AsyncMock(

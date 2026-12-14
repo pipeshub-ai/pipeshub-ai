@@ -1072,6 +1072,7 @@ class S3CompatibleBaseConnector(BaseConnector):
                     "groupType": RecordGroupType.BUCKET.value,
                     "externalGroupId": bucket_name,
                 },
+                raise_on_error=True,
             )
         except Exception as e:
             # A graph driver's error text can name hosts and users; the line carries its class only.
