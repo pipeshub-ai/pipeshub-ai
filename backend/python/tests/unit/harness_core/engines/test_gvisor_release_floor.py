@@ -439,3 +439,20 @@ async def test_gv16_a_run_s_reap_copies_a_stale_sandbox_out_before_removing_it_a
         api.listed = listed
         assert await broker.reap(labels=labels, older_than_s=0) == 1
     assert copies == [] and api.removed == ["c-old", "c-old"]
+
+    # Copied out, but the daemon is slow to remove it: it still holds that tree, so the reap still holds the run.
+    copies.clear()
+    api.removed.clear()
+    copy_ok = True
+    api.listed = [stale]
+    removing = broker._remove
+
+    async def _slow(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        raise TimeoutError("removal still running")
+
+    broker._remove = _slow  # type: ignore[method-assign]
+    with pytest.raises(SandboxReleaseIncomplete):
+        await broker.reap(labels=run, older_than_s=0)
+    broker._remove = removing  # type: ignore[method-assign]
+    assert await broker.reap(labels=run, older_than_s=0) == 1
+    assert len(copies) == 2 and api.removed == ["c-old"]

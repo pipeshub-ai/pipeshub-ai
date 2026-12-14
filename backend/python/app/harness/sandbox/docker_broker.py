@@ -1209,15 +1209,15 @@ class DockerSandboxBroker:
         writable = [[m.source, m.target] for m in spec.mounts if m.source is not None and not m.read_only]
         return {self._labels.copied: json.dumps(writable)} if self._copy_mounts and writable else {}
 
+    def _unsaved_stale(self, labels: Mapping[str, str]) -> bool:
+        return self._labels.copied in labels and not self._on_current_runsc(labels)
+
     async def _saved_stale(self, info: Mapping[str, Any], labels: Mapping[str, str]) -> bool:
         """A run's sandbox of another runsc release is never adopted again: its next attempt starts another over the
         same persistent folders. So the run's reap, which comes before that acquire, copies its changes out first;
         False when that failed and it is kept."""
-        copied = labels.get(self._labels.copied)
-        if not copied or self._on_current_runsc(labels):
-            return True
         try:
-            for source, target in cast("list[list[str]]", json.loads(copied)):
+            for source, target in cast("list[list[str]]", json.loads(labels[self._labels.copied])):
                 await self._copy_out(cast("str", info["Id"]), cast("str", info.get("Image", "")), source, target)
         except Exception as exc:
             self._log.error(
@@ -2020,12 +2020,21 @@ class DockerSandboxBroker:
             if not old(container_labels):
                 continue
             sandbox_id = container_labels.get(self._labels.sandbox_id, "")
-            if RUN_LABEL in labels and not await self._saved_stale(info, container_labels):
+            saving = RUN_LABEL in labels and self._unsaved_stale(container_labels)
+            if saving and not await self._saved_stale(info, container_labels):
                 kept.append(sandbox_id)
                 continue
             # A lifetime past or a crash loop's reap: whoever held it is gone, so the broker says its farewell (GAPS-2).
             await self._farewell(sandbox_id, cast("str", info["Id"]), container_labels, reason="reaped")
-            await self._forget_and_remove(sandbox_id, cast("str", info["Id"]))
+            try:
+                await self._forget_and_remove(sandbox_id, cast("str", info["Id"]))
+            except Exception as exc:
+                if not saving:
+                    raise
+                # Still there, its tree copied out: the next reap copies it again, so no sandbox may start meanwhile.
+                self._log.warning("sandbox.remove_deferred", sandboxId=sandbox_id, errorType=type(exc).__name__)
+                kept.append(sandbox_id)
+                continue
             reaped += 1
         for marker in await self._markers(filters):
             marker_labels = cast("dict[str, str]", marker.get("Labels") or {})
@@ -2050,7 +2059,7 @@ class DockerSandboxBroker:
             ),
         )
         if kept:
-            raise SandboxReleaseIncomplete(f"sandboxes {', '.join(kept)} are kept: their changes could not be copied out yet")
+            raise SandboxReleaseIncomplete(f"sandboxes {', '.join(kept)} are kept: their changes are not saved and gone yet")
         return reaped
 
     async def reap_expired(self) -> int:
