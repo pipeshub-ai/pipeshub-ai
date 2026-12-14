@@ -6,6 +6,14 @@ To learn more about the release, try:
 
   $ helm get all {{ .Release.Name }}
 
+{{- if and .Values.podDisruptionBudget.enabled (le (int (ternary .Values.autoscaling.minReplicas .Values.replicaCount (not (empty .Values.autoscaling.enabled)))) 1) }}
+
+The application can run as a single replica (its minimum is one), and then its
+disruption budget lets a node drain or upgrade evict the pod: expect a short
+outage while it restarts elsewhere. Run two or more replicas, with a budget that
+leaves at least one of them up, to keep it available.
+{{- end }}
+
 == IMPORTANT SECURITY NOTE ==
 {{- if ne (include "pipeshub-ai.hardened" .) "true" }}
 
@@ -287,13 +295,39 @@ pods can run). Set sandbox.capacity.maxTotal to override.
   config.dockerHost and setting config.sandboxMode=broker.
 {{- end }}
 {{- end }}
-{{- $delayOverridden := false }}
-{{- range .Values.parsing.extraEnv }}{{- if and (eq .name "PARSING_DRAIN_DELAY_SECONDS") (hasKey . "value") (ne (toString .value) "") }}{{- $delayOverridden = true }}{{- end }}{{- end }}
-{{- if and .Values.parsing.enabled (not $delayOverridden) (eq (toString ((.Values.parsing.drain | default dict).delaySeconds) | replace "<nil>" "") "") (lt (int .Values.parsing.terminationGracePeriodSeconds) 55) }}
+{{- if .Values.parsing.enabled }}
+{{- $drainDelay := include "pipeshub-ai.parsingDrainSettings" . | fromJson }}
+{{- $window := int $drainDelay.window }}
+{{- $delaySet := $drainDelay.delay }}
+{{- /* One fix for every drain note, in one change, with as few choices as possible: each value can live in two places
+(an extraEnv entry wins over parsing.drain), so the fix moves everything to parsing.drain and lets the chart compute the
+delay and the in-flight bound. What is left to choose then meets every check templates/parsing.yaml makes: the delay is
+computed as the window once the grace period holds window + 30 s + the in-flight bound; the computed bound, grace - delay -
+30 s, is then at least the answer window + 10 s and at least 15 s; and an answer window kept at 5 s or more passes its own
+check. A pinned in-flight bound can be set again afterwards; the chart checks it. The figure is the rule applied to the
+answer window as it is now, so it is given only when that value is readable. */}}
+{{- $fix := printf "For the full window, in one change: remove every PARSING_DRAIN_* entry from parsing.extraEnv, leave\n  parsing.drain.delaySeconds and parsing.drain.inflightSeconds empty, set parsing.drain.answerSeconds to the answer window you\n  want (5 s or more; the number the pod reads, if it came from valueFrom) or leave it empty, and set\n  parsing.terminationGracePeriodSeconds to at least %d s + 30 s + the larger of 15 s and answerSeconds + 10 s" $window }}
+{{- if not (has "PARSING_DRAIN_ANSWER_SECONDS" ($drainDelay.unreadNames | default list)) }}{{- $fix = printf "%s: %d s with the values set now" $fix (int $drainDelay.graceForWindow) }}{{- end }}
+{{- if and (eq $delaySet "") $drainDelay.unread (lt (int $drainDelay.default) $window) }}
 
-  NOTE: parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) is too short for the 10 s stop delay that lets
-  the Service stop routing to a parsing pod before it stops accepting, so the delay was shortened to
-  {{ max 0 (sub (int .Values.parsing.terminationGracePeriodSeconds) 45) }} s. Raise the grace period to 55 s or more for the full delay.
+  NOTE: a PARSING_DRAIN_* entry of parsing.extraEnv takes its value from valueFrom, which the chart cannot read, so it sizes
+  the parsing stop sequence with the earlier {{ int $drainDelay.default }} s delay, shorter than the {{ $window }} s that lets the Service stop
+  routing to a parsing pod before it stops accepting.
+  {{ $fix }}.
+{{- else if and (eq $delaySet "") (lt (int $drainDelay.default) $window) }}
+
+  NOTE: parsing pods stop accepting too early: the delay was shortened to {{ int $drainDelay.default }} s, because parsing.terminationGracePeriodSeconds ({{ .Values.parsing.terminationGracePeriodSeconds }}) does not hold
+  the {{ $window }} s that lets the Service stop routing to a parsing pod before it stops accepting (the readiness probe's
+  failureThreshold x max(periodSeconds, timeoutSeconds), plus 10 s) together with the in-flight bound.
+  {{ $fix }}.
+{{- else if and (regexMatch "^[0-9]+$" $delaySet) (lt (int $delaySet) $window) }}
+
+  NOTE: the parsing stop delay ({{ $delaySet }} s) ends before the readiness probe takes a parsing pod out of the Service
+  ({{ $window }} s: failureThreshold x max(periodSeconds, timeoutSeconds), plus 10 s), which is how long the Service keeps routing
+  to the only pod, or the last one, while it stops, and to one the kubelet stops without deleting it. Requests it routes
+  there after the pod stops accepting are refused.
+  {{ $fix }}.
+{{- end }}
 {{- end }}
 
 For more information, visit: https://pipeshub.com

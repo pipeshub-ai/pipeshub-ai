@@ -46,6 +46,7 @@ import {
 } from '../../tokens_manager/utils/connector.utils';
 import { safeParsePagination } from '../../../utils/safe-integer';
 import {
+  BackendCallOptions,
   KB_BEING_DELETED_MESSAGE,
   unansweredKind,
 } from '../../../libs/errors/backend-error';
@@ -190,7 +191,7 @@ export async function readKnowledgeHub(
  * Supports browsing KBs, apps, folders, record groups, and records
  */
 export const getKnowledgeHubNodes =
-  (appConfig: AppConfig) =>
+  (appConfig: AppConfig, callOptions: BackendCallOptions = {}) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -219,6 +220,7 @@ export const getKnowledgeHubNodes =
         recordTypes: 'record_types',
         origins: 'origins',
         connectorIds: 'connector_ids',
+        authorIds: 'author_ids',
         kbIds: 'kb_ids',
         indexingStatus: 'indexing_status',
         createdAt: 'created_at',
@@ -265,6 +267,18 @@ export const getKnowledgeHubNodes =
         path,
         req.headers as Record<string, string>, // Forwards auth headers
       );
+      // handleConnectorResponse maps without the call options, so a refused
+      // credential Node minted is mapped here first.
+      if (
+        callOptions.credential !== undefined &&
+        (response.statusCode < 200 || response.statusCode >= 300)
+      ) {
+        throw handleBackendError(
+          response,
+          'get knowledge hub nodes',
+          callOptions,
+        );
+      }
 
       handleConnectorResponse(
         response,
@@ -2141,9 +2155,10 @@ export const getRecordBuffer =
     try {
       const { recordId } = req.params as { recordId: string };
       const { userId, orgId } = req.user || {};
-      const { convertTo, version } = req.query as {
+      const { convertTo, version, textLayer } = req.query as {
         convertTo: string;
         version?: string;
+        textLayer?: string;
       };
       if (!userId || !orgId) {
         throw new BadRequestError('User authentication is required');
@@ -2156,6 +2171,9 @@ export const getRecordBuffer =
       if (version !== undefined) {
         // Already validated as `^\d+$` by getRecordByIdSchema.
         queryParams.append('version', version);
+      }
+      if (textLayer === 'true') {
+        queryParams.append('textLayer', 'true');
       }
       const forwarded: Record<string, string> = {
         Authorization: req.headers.authorization as string,

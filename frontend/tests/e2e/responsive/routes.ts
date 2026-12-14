@@ -219,7 +219,6 @@ export const ROUTES: AuditRoute[] = [
       }
     },
   },
-  { id: 'kb-recently-deleted', path: (s) => `/knowledge-base/recently-deleted/?kbId=${s.kbId}` },
   { id: 'artifacts', path: '/artifacts/' },
   { id: 'projects', path: '/projects/' },
   { id: 'project-workspace', path: (s) => `/projects/?projectId=${s.projectId}`, skip: NO_PROJECT },

@@ -8,7 +8,7 @@ file that was already in the trash. A second file sits outside the folder.
 - A folder delete marks the folder and everything under it with one batch id,
   who deleted it and when, and keeps every node, edge and type doc.
 - The file already in the trash keeps its own batch.
-- Only ``softDeleteRecords`` is published, never ``deleteRecord``.
+- Nothing is published for indexing: no ``deleteRecord``, no ``softDeleteRecords``; vectors stay until the purge.
 - An attachments-only cascade and a single-record connector delete mark only
   what they reach.
 - A sync of an item the user deleted leaves it in the trash.
@@ -346,11 +346,7 @@ async def test_a_folder_delete_moves_its_subtree_to_the_trash_as_one_batch(
     assert typed is not None and typed.is_deleted is True
 
     assert world.producer.of_type(EventTypes.DELETE_RECORD.value) == []
-    (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert set(event["payload"]["virtualRecordIds"]) == {
-        f"vr-{world.ids[n]}" for n in ("file_a", "file_b", "attachment")
-    }
-    assert event["payload"]["batchId"] == batches.pop()
+    assert world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
 
 
 async def test_an_attachments_only_cascade_leaves_children_alone(
@@ -568,15 +564,14 @@ async def test_an_outlook_sync_delete_takes_the_message_and_its_attachments(
     docs = [await world.stored(n) for n in expected]
     assert {(d["deleteSource"], d.get("deletedByUserId")) for d in docs} == {("CONNECTOR", None)}
     assert len({d["deleteBatchId"] for d in docs}) == 1
-    (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-    assert set(event["payload"]["virtualRecordIds"]) == {f"vr-{world.ids[n]}" for n in expected}
+    assert world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value) == []
     assert world.producer.of_type(EventTypes.DELETE_RECORD.value) == []
 
     # The removal arriving again finds nothing live to act on.
     await world.processor.delete_record_by_external_id(
         world.mail_connector_id, f"ext-{world.ids['outlook_mail']}", world.user_id,
     )
-    assert len(world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)) == 1
+    assert {(await world.stored(n))["deleteBatchId"] for n in expected} == {docs[0]["deleteBatchId"]}
 
 
 @pytest.mark.parametrize("soft", [True, False], ids=["soft", "hard"])
@@ -655,8 +650,7 @@ async def test_a_folder_delete_takes_records_deeper_than_twenty_levels(
     assert result["success"] is True, result
     assert before - await _visible(world, names) == {"folder", "file_a", "file_b", "attachment", *levels, "deep_file"}
     if soft:
-        (event,) = world.producer.of_type(EventTypes.SOFT_DELETE_RECORDS.value)
-        assert f"vr-{world.ids['deep_file']}" in event["payload"]["virtualRecordIds"]
+        assert (await world.stored("deep_file"))["isDeleted"] is True
 
 
 # Neo4j only, and not collected for Arango at all: the graph jobs fail on any skip,

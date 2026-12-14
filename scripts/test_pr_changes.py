@@ -68,6 +68,19 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json")
         self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_node_files_the_python_filter_parity_tests_read_run_them(self) -> None:
+        # test_people_filter_contract.py, test_person_roles_contract.py and test_filter_schema.py pin these to Python.
+        for path in (
+            "backend/nodejs/apps/src/libs/validators/person-roles.ts",
+            "backend/nodejs/apps/src/libs/validators/request-filters.ts",
+            "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml",
+            "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
+            "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
+            "backend/nodejs/apps/tests/contract/people-filter-cases.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue({"node_unit", "python_unit"} <= runs(path))
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -197,6 +210,27 @@ class TestNothingTheOldTriggersCoveredIsDropped(unittest.TestCase):
                 self.assertTrue(
                     runs(_example(glob)) & {"node_unit", "python_unit", "redis_cluster", "sandbox_live"}
                 )
+
+    def test_a_change_to_a_shipped_mcp_scopes_list_runs_the_node_unit_tests_that_compare_them(self) -> None:
+        for path in (
+            "backend/env.template",
+            "deployment/docker-compose/env.template",
+            "deployment/docker-compose/hot-reload/docker-compose.dev.arango.yml",
+            "deployment/docker-compose/beta/docker-compose.build.neo4j.slim.yml",
+            "deployment/docker-compose/docker-compose.integration.neo4j.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("node_unit", runs(path))
+
+    def test_storage_backends_triggers_on_what_its_mongo_conversation_contract_imports(self) -> None:
+        itest = ROOT / "backend/nodejs/apps/tests/stores/mongo-conversation.itest.ts"
+        imported = re.findall(r"from '\.\./\.\./(src/[^']+)'", itest.read_text())
+        self.assertTrue(imported)
+        globs = self._paths("storage-backends.yml")
+        for module in imported:
+            path = f"backend/nodejs/apps/{module}.ts"
+            with self.subTest(path=path):
+                self.assertTrue(pc.matches(path, globs))
 
     def test_sandbox_live_runs_on_sandbox_changes_only(self) -> None:
         for path in (
@@ -860,6 +894,49 @@ def _shards_executing_each_file() -> dict[Path, set[str]]:
             executing[path] |= runs_on
     _EXECUTING.update(executing)
     return _EXECUTING
+
+class TestLoadtestJob(unittest.TestCase):
+    """The load-test harness's tests run on a pull request that changes the harness."""
+
+    def test_loadtest_output(self) -> None:
+        self.assertIn("loadtest", runs("loadtest/lt/soak.py"))
+        self.assertIn("loadtest", runs("loadtest/tests/test_series.py"))
+        for path in (
+            "backend/python/requirements/tools.lock",
+            "backend/python/requirements/build.lock",
+            "deployment/process_monitor.sh",
+            "scripts/assert_no_skips.py",
+        ):
+            self.assertIn("loadtest", runs(path), path)
+        self.assertNotIn("loadtest", runs("docs/logging.md"))
+        self.assertNotIn("loadtest", runs("backend/nodejs/apps/src/libs/errors/backend-error.ts"))
+
+    def test_main_workflow_runs_the_job_the_way_the_other_guarded_jobs_do(self) -> None:
+        workflow = _workflow("main.yml")
+        job = workflow["jobs"]["loadtest-tests"]
+        self.assertEqual(job["if"], "needs.changes.outputs.loadtest == 'true'")
+        self.assertEqual(workflow["jobs"]["changes"]["outputs"]["loadtest"], "${{ steps.changes.outputs.loadtest }}")
+        steps = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        # The install goes through the hashed tools lock, not a bare pip install (supply_chain.py PY-INSTALL).
+        self.assertIn("PYTHON=python3 backend/python/requirements/install.sh tools", steps)
+        self.assertNotIn("pip install", steps)
+        # The case list is written before the run and compared after it; no count is pinned.
+        self.assertIn("assert_no_skips.py --collect", steps)
+        self.assertIn("--collected", steps)
+        default = [str(st.get("run", "")) for st in job["steps"] if "loadtest.collected" in str(st.get("run", ""))]
+        self.assertTrue(default and not any("--min-tests" in run for run in default), "no count is pinned on the default step")
+        self.assertIn("-m 'not docker'", steps)
+        self.assertTrue(any(step.get("env", {}).get("LT_SOAK_LIVE") == "1" for step in job["steps"]))
+
+    def test_the_action_lists_the_output(self) -> None:
+        action = yaml.safe_load((ROOT / ".github/actions/pr-changes/action.yml").read_text())
+        self.assertIn("loadtest", action["outputs"])
+
+    def test_verify_lists_the_suite_without_docker(self) -> None:
+        text = (ROOT / "scripts" / "verify.sh").read_text()
+        self.assertIn('run python "load-test harness tests"', text)
+        self.assertIn("-m 'not docker'", text)
+
 
 if __name__ == "__main__":
     unittest.main()

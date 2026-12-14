@@ -49,6 +49,7 @@ from app.utils.table_enrichment import (
     enrich_table_grid,
     enrich_tables,
     normalize_grid,
+    tables_without_model,
 )
 from app.utils.table_row_memory import with_row_digest
 
@@ -273,7 +274,7 @@ class PDFPlumberOpenCVProcessor:
         return pages_data
 
     async def parse_document_with_page_ocr(
-        self, doc_name: str, content: bytes | BytesIO | SpoolHandle
+        self, doc_name: str, content: bytes | BytesIO | SpoolHandle, *, private_ocr_done: bool = False,
     ) -> PdfPagesParsed:
         """``parse_document``, then the pages without a text layer read by OCR: the one place that does both.
 
@@ -283,7 +284,7 @@ class PDFPlumberOpenCVProcessor:
         if isinstance(content, BytesIO):
             content.seek(0)
             content = content.read()
-        plan = await plan_page_ocr(content, self.config, self.logger)
+        plan = await plan_page_ocr(content, self.config, self.logger, private_ocr_done=private_ocr_done)
         pages = await self.parse_document(doc_name, content)
         return await plan.apply(content, pages)
 
@@ -310,6 +311,10 @@ class PDFPlumberOpenCVProcessor:
                 for region in pd.regions:
                     if region.type == LayoutRegionType.TABLE and region.table_grid:
                         table_regions.append(region)
+        if table_regions and await tables_without_model(None):
+            # The org's AI mode turns table summaries off: plain rows, no model built.
+            skip_llm_enrichment = True
+            table_regions = []
 
         table_enrichments: dict[int, TableEnrichmentResult] = {}
         if table_regions:

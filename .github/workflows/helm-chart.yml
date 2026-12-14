@@ -98,6 +98,36 @@ jobs:
       - name: Check the chart
         run: bash deployment/helm/tests/check_chart.sh
 
+  helm-3-18:
+    # Helm 3.18.0 alone decodes a number from a values file as json.Number (3.18.1 reverted it), a type the chart's
+    # helpers must read as a number. The default Helm above never produces one, so the budget's render tests run here too.
+    name: Render the disruption budget on Helm 3.18.0
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        with:
+          version: v3.18.0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: backend/python/requirements/install.sh tools
+
+      - name: Run the budget tests
+        env:
+          HELM_EXPECT_JSON_NUMBER: '1'
+        run: python3 -m unittest discover -s deployment/helm/tests -p test_pdb.py
+
   install:
     name: Install on kind (${{ matrix.variant }})
     if: >-

@@ -12,6 +12,9 @@ describe('KeyValueStoreService stored forms', () => {
   const C = `${'a1'.repeat(12)}:${'b2'.repeat(8)}:${'c3'.repeat(16)}`;
   let kept: Map<string, unknown>;
   let store: any;
+  // With SECRET_KEY set, a write to a secret-bearing key first reads the key fence through the same store. These tests
+  // are about the stored forms, so they run without a fence, whatever SECRET_KEY an earlier test left in the process.
+  let savedSecretKey: string | undefined;
 
   function service(): KeyValueStoreService {
     (KeyValueStoreService as any).instance = undefined;
@@ -25,6 +28,8 @@ describe('KeyValueStoreService stored forms', () => {
   }
 
   beforeEach(() => {
+    savedSecretKey = process.env.SECRET_KEY;
+    delete process.env.SECRET_KEY;
     kept = new Map();
     store = {
       createKey: sinon.stub().callsFake(async (k: string, v: unknown) => {
@@ -52,7 +57,11 @@ describe('KeyValueStoreService stored forms', () => {
       .returns(createMockLogger());
   });
 
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    if (savedSecretKey === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = savedSecretKey;
+  });
 
   it('reads a JSON-encoded ciphertext as its text, and everything else as kept', async () => {
     const s = service();

@@ -39,7 +39,6 @@ import pytest
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
-    EventTypes,
     OriginTypes,
     ProgressStatus,
 )
@@ -62,7 +61,8 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+# These cover the hard delete; the trash test below turns the flag on itself.
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
 NEO4J_PASSWORD = os.environ.get("NEO4J_IT_PASSWORD", "ensure-it-pass")
 ARANGO_PASSWORD = os.environ.get("ARANGO_IT_PASSWORD", "ensure-it-pass")
@@ -396,8 +396,4 @@ async def test_an_outlook_personal_delete_by_external_id_with_the_trash_on_trash
     docs = [await world.graph.get_document(world.ids[n], records) for n in ("personal_email", "personal_attachment")]
     assert {(d["deleteSource"], d.get("deletedByUserId")) for d in docs} == {("CONNECTOR", None)}
     assert len({d["deleteBatchId"] for d in docs}) == 1
-    (event,) = world.producer.events
-    assert event["eventType"] == EventTypes.SOFT_DELETE_RECORDS.value
-    assert set(event["payload"]["virtualRecordIds"]) == {
-        world.vrid("personal_email"), world.vrid("personal_attachment"),
-    }
+    assert world.producer.events == [], "the trash keeps the vectors until the purge"

@@ -277,6 +277,11 @@ class RecordTick:
             for pool in RECORD_POOLS
             if pool in loads and pool in previous.loads
         }
+        if period is not None:
+            # Each memory read reserves every index pool, so both pools' admissions this tick are owed before the first pool is sized.
+            # The memory sample only changes with the policy's, so the records admitted since it stay charged on every tick until then.
+            for pool, unlanded in unlanded_by_pool.items():
+                owed_after[pool] = owed_after.get(pool, 0) + unlanded
         plan: list[tuple[Pool, PoolSignals, GateLoad]] = []
         for pool in RECORD_POOLS:
             load, before = loads.get(pool), previous.loads.get(pool)
@@ -286,8 +291,6 @@ class RecordTick:
                 continue  # the first reading of a pool: nothing to difference yet
             state = policy.state.get(pool)
             unlanded = unlanded_by_pool[pool]
-            # The memory sample only changes with the policy's, so the records admitted since it stay charged on every tick until then.
-            owed_after[pool] = owed_after.get(pool, 0) + unlanded
             memory = self._memory.read(pool, owed_after)  # None: no figure, so the controller defers the pool
             limit_now = max(1, current[pool])
             signals = PoolSignals(

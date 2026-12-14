@@ -90,7 +90,10 @@ from app.agents.agent_loop.compact_prompt import (
     CompactPromptBuilder,
     grant_profile_tools,
 )
-from app.agents.agent_loop.direct_transport import build_direct_transport
+from app.agents.agent_loop.direct_transport import (
+    build_direct_transport,
+    meters_spend_through_callbacks,
+)
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
@@ -413,6 +416,19 @@ def _transport_provider() -> str:
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
 
+def _direct_skipped_for_metering(llm: Any) -> bool:  # noqa: ANN401
+    """True when `llm` has a callback that must see every call (`meters_spend_through_callbacks`),
+    which the direct transport would skip: the call then goes through LangChain, and the log says why once."""
+    if not meters_spend_through_callbacks(llm):
+        return False
+    if log_once("agent_wiring.direct_transport_metered"):
+        log_event(
+            logger, "agent_transport.direct_skipped", level=logging.WARNING,
+            reason="model_usage_metered_by_langchain_callbacks", using=LANGCHAIN_TRANSPORT,
+        )
+    return True
+
+
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
 # summarizes only the oldest portion. Phase-2 (aggressive): if still over
 # budget, shrinks tail to 40%, forcing more into the summary.
@@ -596,7 +612,10 @@ class PipesHubAgentFactory:
         configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
 
         def _private(transport: "LLMTransport") -> "LLMTransport":
-            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if chat_profile.private else transport
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
@@ -646,7 +665,7 @@ class PipesHubAgentFactory:
         # any LLMTransport, only build_langchain_opik_callbacks is LangChain-
         # specific, so leaving this bare simply lost the spans.
         def _direct_or_langchain() -> "LLMTransport":
-            direct = build_direct_transport(
+            direct = None if _direct_skipped_for_metering(llm) else build_direct_transport(
                 llm, model_name=model_name, model_key=model_key,
                 cache_settings=cache_settings, cache_scope=cache_scope,
             )
@@ -755,10 +774,11 @@ class PipesHubAgentFactory:
             _mark("f:pre_sandbox")
             try:
                 sandbox_manager = await build_coding_sandbox_manager(
-                    allow_network=network_enabled, ctx=context,
+                    allow_network=network_enabled, ctx=context, require_healthy=True,
                 )
             except SandboxUnavailableError as exc:
-                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo)
+                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo),
+                # or a backend that fails its health probe (Docker unreachable),
                 # means no code execution this turn, not an in-process
                 # fallback and not a 500.
                 code_exec_enabled = False
@@ -1135,8 +1155,16 @@ class PipesHubAgentFactory:
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
         if chat_profile.tools is not None:
-            tool_names = grant_profile_tools(tool_registry, chat_profile.tools, compact_schemas=chat_profile.compact)
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
             tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
         if chat_profile.compact:
             prompt_builder = CompactPromptBuilder(
                 context.custom_instructions, context.project_instructions, context.response_language,

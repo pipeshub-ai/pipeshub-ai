@@ -249,6 +249,49 @@ describe('license check: features, install and the permission sync answer', () =
         status: 'none',
         license: null,
         permissionSync: null,
+        hadDevelopmentKey: false,
+        hadPurchasedKey: false,
+      });
+    });
+
+    it('remembers a development key once installed: not yet started, or ended behind a later purchase', async () => {
+      const development = (overrides: Partial<LicensePayload>) =>
+        signed(payload({ licenseId: 'lic_dev', type: 'development', seats: 10, ...overrides }));
+      await installLicense(
+        store,
+        development({ startDate: at(NOW, DAY_MS).toISOString() }),
+        NOW,
+      );
+      expect(await licenseStatus(store, NOW)).to.deep.include({
+        license: null,
+        hadDevelopmentKey: true,
+      });
+
+      const later = new MemoryStore();
+      const bought = at(END, 40 * DAY_MS);
+      await installLicense(later, development({}), NOW);
+      await installLicense(
+        later,
+        signed(
+          payload({
+            licenseId: 'lic_pro',
+            startDate: at(bought, -DAY_MS).toISOString(),
+            endDate: at(bought, 30 * DAY_MS).toISOString(),
+          }),
+        ),
+        bought,
+      );
+      const lapsed = await licenseStatus(later, at(bought, 200 * DAY_MS));
+      expect(lapsed.status).to.equal('expired');
+      expect(lapsed.license?.type).to.equal('pro');
+      expect(lapsed.hadDevelopmentKey).to.equal(true);
+      expect(lapsed.hadPurchasedKey).to.equal(true);
+
+      const purchaseOnly = new MemoryStore();
+      await installLicense(purchaseOnly, signed(payload()), NOW);
+      expect(await licenseStatus(purchaseOnly, NOW)).to.deep.include({
+        hadDevelopmentKey: false,
+        hadPurchasedKey: true,
       });
     });
 

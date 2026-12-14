@@ -181,6 +181,16 @@ class InMemoryGraph:
                 out.append({f: view.get(f) for f in return_fields} if return_fields else view)
         return out
 
+    async def get_records_by_record_ids(
+        self, record_ids: list[str], org_id: str, visibility: str = "LIVE", *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_records_by_record_ids", record_ids, org_id)
+        return [
+            {**copy.deepcopy(doc), "id": doc["_key"]} for doc in self.nodes.get("records", {}).values()
+            if doc["_key"] in record_ids and doc.get("orgId") == org_id
+            and (visibility != "LIVE" or doc.get("isDeleted") is not True)
+        ]
+
     async def get_org_apps(
         self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
         app_ids: list[str] | None = None,
@@ -524,8 +534,10 @@ class InMemoryGraph:
         ]
         return before - len(self.edges[collection])
 
-    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
-        self._enter("get_edges_from_node", node_id, edge_collection)
+    async def get_edges_from_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_from_node", node_id, edge_collection, **({"raise_on_error": True} if raise_on_error else {}))
         return copy.deepcopy(self.edges_from(edge_collection, node_id))
 
     async def get_edges_to_node(

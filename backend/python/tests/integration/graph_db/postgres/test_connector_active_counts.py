@@ -19,8 +19,6 @@ import app.connectors_main as connectors_main
 from app.core.org_context import MissingOrgContext, current_org_id, for_org, system
 from app.utils.logger import log_record_fields
 
-from .test_legacy_migrations import orgs as orgs
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
 

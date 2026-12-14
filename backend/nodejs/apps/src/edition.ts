@@ -130,6 +130,12 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
 };
 
 /**
+ * Mounts this build adds whose `/internal` sub-path is service-only, beyond INTERNAL_ROUTE_NAMESPACES
+ * (libs/middlewares/internal-route-guard.middleware.ts). `:id` stands for one path segment.
+ */
+export const EDITION_INTERNAL_ROUTE_NAMESPACES: readonly string[] = [];
+
+/**
  * Throws to refuse, at start-up, a combination of settings this build does not
  * run. Each Node entry point calls it right after `applyStoreUmbrella()`, before
  * it opens a store or listens; it lives here, import-free, so the Slack bot can

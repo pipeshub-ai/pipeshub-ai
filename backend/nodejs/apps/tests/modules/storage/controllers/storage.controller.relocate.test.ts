@@ -9,6 +9,7 @@ import { StorageVendor } from '../../../../src/modules/storage/types/storage.ser
 import { AuthenticatedServiceRequest } from '../../../../src/libs/middlewares/types'
 import { StorageUploadError } from '../../../../src/libs/errors/storage.errors'
 import { vendorFailure } from '../../../../src/modules/storage/providers/vendor-failure'
+import { withTokenOrg } from '../../../helpers/request-org-context'
 
 type Row = Record<string, any>
 type Filter = Record<string, any>
@@ -128,7 +129,7 @@ describe('StorageController shared-content handover', () => {
   beforeEach(() => {
     rows = []
     logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 's')
+    controller = withTokenOrg(new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 's'))
     adapter = {
       renameObject: sinon.stub().resolves(),
       copyTree: sinon.stub().resolves(),

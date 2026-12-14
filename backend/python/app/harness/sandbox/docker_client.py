@@ -232,7 +232,8 @@ class DockerClientProvider:
             # with another body is a daemon that answered but is not one;
             # discarding the result would send the caller back to blaming the
             # image, which is the confusion this method exists to end.
-            return bool(await self.run_blocking(self.client.ping))
+            # The client is built in the executor too: docker-py contacts the daemon while building it.
+            return bool(await self.run_blocking(lambda: self.client.ping()))
         except Exception:
             return False
 

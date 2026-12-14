@@ -13,7 +13,10 @@ answered. One that would be too large isn't kept; the answer then uses the histo
 It goes back where its copy is, found by its own tool calls: other people may have written after it
 (a room), and their rows stay as the history gives them. A part of the turn whose copy the history no
 longer carries (removed, or blanked because the person can't read what it used any more) is never
-put back.
+put back. A chat others read gives each request the earlier replies' text alone, never their tool
+results (Node's `answersOnlyTurns`): there no copy of an approval card's turn holds a call, and the
+turn goes back in place of the person's own reply that closed it with that card's waiting line, right
+after their own question (`_own_closing_reply`). A blanked or removed reply has no such line.
 
 Its citation refs (`ref1`) are numbered per request, and the request that answers numbers its own
 afresh: the call the person allowed runs first, so its results take the numbers the turn's refs had.
@@ -175,6 +178,36 @@ def _span(messages: list[Any], ids: set[str], sender_ref: Optional[str]) -> Opti
     while stop < len(messages) and closes_a_stopped_turn(messages[stop]):
         stop += 1
     return start, stop
+
+
+def _is_own_question(message: Message, sender_ref: Optional[str]) -> bool:
+    """The person's own question (`history.render_user_turn` names their rows in a room), not an answer to a card."""
+    if not isinstance(message, UserMessage) or message.injected:
+        return False
+    text = _text(message.content).lstrip()
+    if sender_ref is not None:
+        named = next((n for n in (f"[{sender_ref}]:", f"[{sender_ref} · private]:") if text.startswith(n)), None)
+        if named is None:
+            return False
+        text = text[len(named):].lstrip()
+    return not text.startswith((ASK_USER_QUESTION_RESUME_PREFIX, _TOOL_APPROVAL_PREFIX))
+
+
+def _own_closing_reply(messages: list[Any], turn: list[Any], call_id: str, sender_ref: Optional[str]) -> Optional[int]:
+    """Where a history of the replies' text alone keeps the turn that stopped on the card for `call_id`: the person's
+    own reply right after their own question, closing with that card's waiting line (the call's result in the kept
+    turn). The newest such reply; None when there is none, as for a reply blanked or removed since."""
+    waiting = next(
+        (m.content for m in turn if isinstance(m, ToolMessage) and m.tool_call_id == call_id and isinstance(m.content, str)),
+        "",
+    ).strip()
+    if not waiting.startswith(WAITING_PREFIX):
+        return None
+    found: Optional[int] = None
+    for i in range(1, len(messages)):
+        if closes_a_stopped_turn(messages[i]) and waiting in _text(messages[i].content) and _is_own_question(messages[i - 1], sender_ref):
+            found = i
+    return found
 
 
 def _own_parts(context: "AgentContext", messages: list[Any]) -> list[list[Any]]:
@@ -402,13 +435,20 @@ async def restore(context: "AgentContext", history: "ContextManager", *, call_id
     messages = list(await history.messages())
     sender_ref = _sender_ref(context)
     placed: list[tuple[tuple[int, int], list[Any], set[str]]] = []
-    for part in _parts_of(turn, raw.get("parts")):
+    parts = _parts_of(turn, raw.get("parts"))
+    for part in parts:
         ids = _call_ids(part)
         span = _span(messages, ids, sender_ref) if ids else None
         if span is not None:
             placed.append((span, part, ids))
     spans = sorted(span for span, _, _ in placed)
     overlapping = any(spans[i][1] > spans[i + 1][0] for i in range(len(spans) - 1))
+    if not placed and len(parts) == 1:
+        # No call of the turn is in the history: a chat others read, whose history has the replies' text alone. A turn
+        # kept in parts had other people's rows between them, and is put back only where its copies are.
+        at = _own_closing_reply(messages, turn, call_id, sender_ref)
+        if at is not None:
+            placed = [((at, at + 1), turn, _call_ids(turn))]
     if overlapping or not any(call_id in ids for _, _, ids in placed):
         log_event(logger, "parked_turn.not_restored", reason="not_in_history")
         return None

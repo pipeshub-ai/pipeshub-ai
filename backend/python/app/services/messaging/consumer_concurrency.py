@@ -35,6 +35,7 @@ import random
 import threading
 import time
 import types
+import uuid
 from collections import defaultdict
 from concurrent.futures import CancelledError as FuturesCancelledError
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from app.config import file_types
 from app.core.org_context import spawn_in_request
 from app.modules.parse_engine import pools as class_pools
 from app.modules.parse_engine import wiring
+from app.services.distributed.interface import ATTEMPT_UNIT
 from app.services.messaging.config import messaging_env
 from app.services.messaging.distributed_concurrency import (
     DistributedLeaseSet,
@@ -731,6 +733,25 @@ async def clear_delivery_count(host: ConcurrencyHost, message_id: str) -> None:
 # clause, so the failure counter never sees them. A record with this many is
 # given up on rather than handed to the next process to crash.
 MAX_UNFINISHED_ATTEMPTS = 2
+# The same limit in the units a crash is charged in (``ATTEMPT_UNIT`` per attempt it ran alone for; a crash that found the
+# record among others charges less, see ``attempt_charge``). A record whose score is positive and below this is a suspect;
+# one at or above it is given up on.
+UNFINISHED_LIMIT = MAX_UNFINISHED_ATTEMPTS * ATTEMPT_UNIT
+
+
+class _Epoch:
+    """This process's epoch id and the pid it was made for (a forked worker is another process and makes its own)."""
+
+    pid: int | None = None
+    name: str = ""
+
+
+def process_epoch() -> str:
+    """This process's name for the records it is running: a crash is charged by who the epoch was running when it died."""
+    pid = os.getpid()
+    if _Epoch.pid != pid:
+        _Epoch.pid, _Epoch.name = pid, uuid.uuid4().hex[:16]
+    return _Epoch.name
 
 
 async def unfinished_attempts(host: ConcurrencyHost, work_key: str) -> int:
@@ -744,23 +765,39 @@ async def unfinished_attempts(host: ConcurrencyHost, work_key: str) -> int:
         return 0
 
 
-async def start_attempt(host: ConcurrencyHost, work_key: str) -> int:
-    """Count an attempt at ``work_key`` as started; returns the unfinished ones before it.
+async def unfinished_score(host: ConcurrencyHost, work_key: str) -> int:
+    """What unfinished attempts have charged ``work_key``, in ``ATTEMPT_UNIT``; 0 when unknown."""
+    if not host.retry_manager:
+        return 0
+    try:
+        return int(await host.retry_manager.unfinished_score(work_key, process_epoch()))
+    except Exception as exc:
+        log_distributed_error(host, "unfinished_score", exc)
+        return 0
 
-    Called only once the record's lease (or in-process claim) is held, so a
-    delivery waiting for a permit or a lock is never charged with a crash.
+
+def new_attempt_token() -> str:
+    """A name for one attempt, so that a finish takes back only the entries its own start wrote."""
+    return uuid.uuid4().hex[:12]
+
+
+async def start_charged_attempt(host: ConcurrencyHost, work_key: str, token: str = "") -> int:
+    """Count an attempt at ``work_key`` as started by this process; returns the score of the unfinished ones before it.
+
+    Called only once the record's lease (or in-process claim) is held, so a delivery waiting for a permit or a lock is
+    never charged with a crash. 0 when unknown.
     """
     if not host.retry_manager:
         return 0
     try:
-        return int(await host.retry_manager.start_attempt(work_key))
+        return int(await host.retry_manager.start_charged_attempt(work_key, process_epoch(), token))
     except Exception as exc:
-        log_distributed_error(host, "start_attempt", exc)
+        log_distributed_error(host, "start_charged_attempt", exc)
         return 0
 
 
-async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool) -> None:
-    """Count the attempt ``start_attempt`` began as finished; see ``IRetryTracker.finish_attempt``.
+async def finish_charged_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool, token: str = "") -> None:
+    """Count the attempt ``start_charged_attempt`` began as finished; see ``IRetryTracker.finish_charged_attempt``.
 
     A cancel that lands here (a stop releasing a record already on its way out) does not stop the write, and the
     task ends only once the write has landed, so the stop that waits for the task does not leave a finished attempt
@@ -769,7 +806,7 @@ async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool)
     """
     if not host.retry_manager:
         return
-    write = spawn_in_request(_finish_attempt(host, host.retry_manager, work_key, settled=settled))
+    write = spawn_in_request(_finish_charged_attempt(host, host.retry_manager, work_key, settled=settled, token=token))
     try:
         await asyncio.shield(write)
     except asyncio.CancelledError:
@@ -777,11 +814,13 @@ async def finish_attempt(host: ConcurrencyHost, work_key: str, *, settled: bool)
         raise
 
 
-async def _finish_attempt(host: ConcurrencyHost, tracker: IRetryTracker, work_key: str, *, settled: bool) -> None:
+async def _finish_charged_attempt(
+    host: ConcurrencyHost, tracker: IRetryTracker, work_key: str, *, settled: bool, token: str
+) -> None:
     try:
-        await tracker.finish_attempt(work_key, settled=settled)
+        await tracker.finish_charged_attempt(work_key, settled=settled, epoch=process_epoch(), token=token)
     except Exception as exc:
-        log_distributed_error(host, "finish_attempt", exc)
+        log_distributed_error(host, "finish_charged_attempt", exc)
 
 
 # A planned stop's cut-short records unwind within this (handler cleanup, lease release, finish_attempt). One still
@@ -1747,6 +1786,10 @@ class RequeueWithoutAttempt(Exception):
     # What a record handed back for this says it waits for, stored as its reason while it is queued
     # (None: the generic retry text).
     queued_reason: str | None = None
+    # True when the hand-back leaves the broker's delivery count alone (an uncounted hand-back otherwise starts it over).
+    keeps_delivery_count = False
+    # Fields the re-published message carries (None: none), for state that must outlive the hand-back on any transport.
+    requeue_payload: dict[str, int | str | None] | None = None
 
     def __init__(self, message: str = "", *, delay_s: float | None = None, log_level: int = logging.WARNING) -> None:
         super().__init__(message)
@@ -1756,11 +1799,15 @@ class RequeueWithoutAttempt(Exception):
         self.log_level = log_level
 
 
+# The give-up reason of a message that was never admitted (a wait for capacity each time).
+NOT_ADMITTED = "without being admitted"
+
+
 def backstop_give_up_reason(error: RequeueWithoutAttempt, cycles: int, backstop: int) -> str:
     """The reason a message is given up on when its hand-backs reach the delivery backstop."""
     if error.give_up_label:
         return f"{error.give_up_label}: handed back {cycles} times (backstop {backstop})"
-    return f"handed back {cycles} times without being admitted (backstop {backstop})"
+    return f"handed back {cycles} times {NOT_ADMITTED} (backstop {backstop})"
 
 
 class ProgressRequeue(RequeueWithoutAttempt):
@@ -1806,11 +1853,37 @@ class ParseAdmissionTimeout(RequeueWithoutAttempt):
     dead-lettered for having queued behind long parses.
     """
 
+    # Read by ``user_errors`` (which cannot import this module): a wait for capacity is not a fact about the file.
+    waits_for_capacity = True
+
     def __init__(self, pool: str, waited: float) -> None:
         super().__init__(f"no {pool} parse slot within {waited:.0f}s")
         self.pool = pool
         self.waited = waited
         self.queued_reason = WAITING_FOR_PARSING_CAPACITY
+
+
+def admission_wait_in(exc: BaseException | None) -> ParseAdmissionTimeout | None:
+    """The first wait for capacity in *exc*'s ``__cause__`` chain, or None: a ``ParseAdmissionTimeout``, or the
+    member budget's own ``AdmissionTimeout`` (as a ``ParseAdmissionTimeout``).
+
+    A reader that wraps every failure (``DocumentProcessingError(...) from e``, a PDF the inspection could not open)
+    hides it, and the record would then fail as a bad file. One walk at the handler boundary finds it again, so the
+    record goes back in line instead, as any admission wait does. Only explicit causes are followed: an error raised
+    while a wait was being handled (its ``__context__``) is its own verdict, such as a fallback that found the file
+    damaged."""
+    from app.capacity.member_budget import AdmissionTimeout
+
+    seen: set[int] = set()
+    current = exc
+    while current is not None and id(current) not in seen and len(seen) < 20:
+        if isinstance(current, ParseAdmissionTimeout):
+            return current
+        if isinstance(current, AdmissionTimeout):
+            return ParseAdmissionTimeout("parsing", 0.0)
+        seen.add(id(current))
+        current = current.__cause__
+    return None
 
 
 class BigAdmissionTimeout(ParseAdmissionTimeout):
@@ -2467,11 +2540,17 @@ def class_kwargs(ctx: "wiring.ClassContext | None", **extra: Any) -> dict[str, A
     return {} if ctx is None else {"ctx": ctx, **extra}
 
 
-def first_admission_kwargs(error: BaseException) -> dict[str, int]:
-    """``parse_enqueued_at_ms`` for the requeue of a big record that waited out its turn; nothing for any other
-    hand-back, so their requeue is unchanged."""
+def first_admission_kwargs(error: BaseException) -> dict[str, Any]:
+    """What the requeue of a hand-back adds: ``parse_enqueued_at_ms`` for a big record that waited out its turn, and the
+    ``requeue_payload`` the error names (an outage's start); nothing for any other hand-back, so their requeue is unchanged."""
+    out: dict[str, Any] = {}
     at = getattr(error, "parse_enqueued_at_ms", None) if isinstance(error, BigAdmissionTimeout) else None
-    return {"parse_enqueued_at_ms": at} if at else {}
+    if at:
+        out["parse_enqueued_at_ms"] = at
+    carried = getattr(error, "requeue_payload", None)
+    if carried:
+        out["extra_payload"] = dict(carried)
+    return out
 
 
 def record_shape(payload: "dict[str, Any] | None", data: Any, stage: str) -> RecordShape:  # noqa: ANN401 - PipelineEventData

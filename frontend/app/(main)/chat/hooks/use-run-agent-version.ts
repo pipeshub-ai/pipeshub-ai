@@ -10,7 +10,8 @@ const known = new Map<string, Promise<number | null>>();
 function versionOf(agentId: string, sessionId: string, runId: string): Promise<number | null> {
   let pending = known.get(runId);
   if (!pending) {
-    pending = AgentsApi.getAgentRun(agentId, sessionId, runId)
+    // A label beside the answer: a run that cannot be read (finished long ago, cleaned up) just shows none.
+    pending = AgentsApi.getAgentRun(agentId, sessionId, runId, { quiet: true })
       .then((run) => (typeof run?.agentVersion === 'number' && run.agentVersion >= 1 ? run.agentVersion : null))
       .catch(() => {
         // A failed read is not remembered: the next answer that asks tries again.

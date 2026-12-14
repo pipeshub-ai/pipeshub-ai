@@ -20,6 +20,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import derive_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.entity_permissions import (
@@ -83,7 +85,8 @@ async def load_entity_access_context(
     as content search does. Every app the turn touches is a source; a
     selection or bound that covers one only in part limits its records.
     ``source_ids`` replaces the apps and collections taken from the turn, for
-    a search the model narrowed to some of them.
+    a search the model narrowed to some of them. The turn's people
+    (``turn_people``) limit its records as well.
 
     Its app names are only the sources the run may name (`nameable_source_ids`): an entity tool shows any other
     app without its name."""
@@ -103,6 +106,13 @@ async def load_entity_access_context(
     except SelectionTooLargeError as exc:
         # Fail closed: a limit too large to resolve never widens to its whole apps.
         raise EntityAccessError("The conversation's limit is too large to check") from exc
+    try:
+        # The turn's people hold here as one more row scope, so no entity tool lists, counts or names a record outside them.
+        people = await turn_people_scope(state)
+    except PermissionVerificationUnavailableError as exc:
+        raise EntityAccessError("The conversation's people filter could not be checked") from exc
+    if people is not None:
+        context = replace(context, row_scopes=(*context.row_scopes, people))
     nameable = nameable_source_ids(state)
     if nameable is None:
         return context

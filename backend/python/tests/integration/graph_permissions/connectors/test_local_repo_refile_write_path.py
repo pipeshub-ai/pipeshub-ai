@@ -83,7 +83,7 @@ async def test_refile_changes_the_stored_type_once(backend, tmp_path) -> None:
 
     async def stored() -> dict:
         return {r.record_name: (getattr(r.record_type, "value", r.record_type), r.mime_type)
-                for r in await processor.get_records_by_status(cid, None, limit=200, offset=0)}
+                for r in await processor.get_records_by_status(cid, None, limit=200)}
 
     with patch.object(folder_mod, "_mime", _old_mime), patch.object(folder_mod, "detect_language", _old_detect):
         await c.run_sync()

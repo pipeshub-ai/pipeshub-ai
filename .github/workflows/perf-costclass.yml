@@ -89,11 +89,8 @@ jobs:
       name: ${{ github.event_name == 'schedule' && 'integration-test-daily' || 'integration-test-dev' }}
     env:
       DOCKERHUB_PULL_LOGIN: ${{ secrets.DOCKERHUB_PULL_TOKEN != '' }}
-      SECRET_KEY: ${{ secrets.SECRET_KEY }}
       DOCKER_BUILDKIT: "1"
       PIPESHUB_TEST_ENV: local
-      PIPESHUB_TEST_USER_EMAIL: ${{ secrets.PIPESHUB_TEST_USER_EMAIL }}
-      PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
 
     steps:
       - name: Checkout code
@@ -113,6 +110,21 @@ jobs:
             [ "$RUNNER_INPUT" != 4cpu-linux-x64 ] || { echo "the 4-CPU runner cannot host a tier: name a larger runner"; exit 1; }
           fi
 
+      # The stack is a throwaway one on this runner: its encryption key and the admin login are made fresh for each
+      # run and masked, so the job needs no repository secret for them (as in the e2e smoke and the page-OCR cost run).
+      - name: Make the stack's secrets
+        run: |
+          key=$(openssl rand -base64 32)
+          password="Bench-$(openssl rand -hex 12)-1aA"
+          echo "::add-mask::$key"
+          echo "::add-mask::$password"
+          {
+            echo "SECRET_KEY=$key"
+            echo "PIPESHUB_TEST_USER_EMAIL=cost-bench@example.com"
+            echo "PIPESHUB_TEST_USER_PASSWORD=$password"
+          } >> "$GITHUB_ENV"
+
+      # Only to lift Docker Hub's anonymous pull limit: skipped when the secret is not set.
       - name: Log in to Docker Hub (read-only)
         if: env.DOCKERHUB_PULL_LOGIN == 'true'
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0

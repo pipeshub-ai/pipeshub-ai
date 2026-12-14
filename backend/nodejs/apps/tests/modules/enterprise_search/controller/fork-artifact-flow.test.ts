@@ -5,6 +5,7 @@ import { Types } from 'mongoose'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import * as chatUtils from '../../../../src/modules/enterprise_search/utils/utils'
+import * as forkConversation from '../../../../src/modules/enterprise_search/utils/fork-conversation'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import {
   conversationExtensions,
@@ -14,6 +15,7 @@ import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-har
 import { ChatAnswerClosure } from '../../../../src/modules/enterprise_search/schema/chat.answer.closure.schema'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 /**
  * What the fork route does with the artifacts of a chat, from the caller's side:
@@ -77,10 +79,13 @@ describe('fork route: the artifacts of a forked chat', () => {
       user: { userId: OWNER, orgId: ORG, email: 'owner@example.com' },
       context: { requestId: 'req-fork-artifacts' },
     } as never
-    await behindGuard(realGuards(), 'fork', controller.forkConversation(appConfig) as (req: never, res: never, next: never) => Promise<unknown>)(
-      req,
-      res as never,
-      next as never,
+    // As the auth middleware runs it: in the org of the signed-in owner.
+    await asRequestUser({ userId: String(OWNER), orgId: String(ORG) }, () =>
+      behindGuard(realGuards(), 'fork', controller.forkConversation(appConfig) as (req: never, res: never, next: never) => Promise<unknown>)(
+        req,
+        res as never,
+        next as never,
+      ),
     )
     await settle()
     return {
@@ -142,6 +147,27 @@ describe('fork route: the artifacts of a forked chat', () => {
       expect(out.error).to.equal(undefined)
       expect(forked.calledOnce).to.equal(true)
     })
+  })
+
+  it('repairs the committed fork for a record deleted while it was copied, and fails closed when it cannot', async () => {
+    seed(`Done\n\n${card}`)
+    fetchStub.callsFake(async () => reply(200, { copies: [copied], failed: [] }))
+    const repair = sinon.stub(forkConversation, 'redactMarkedCitationRows').resolves()
+
+    const out = await fork()
+
+    expect(out.status).to.equal(201)
+    expect(repair.calledOnceWith(out.body?.id, ORG)).to.equal(true)
+
+    const sessionsBefore = store.sessions.length
+    repair.rejects(new Error('store down'))
+    const failed = await fork()
+
+    expect(failed.error).to.be.instanceOf(Error)
+    expect(failed.status).to.not.equal(201)
+    // No fork is kept with what its copy read, and its artifacts go with it.
+    expect(store.sessions).to.have.length(sessionsBefore)
+    expect(discard.called).to.equal(true)
   })
 
   it('copies them under the id of the fork it then creates, and keeps them', async () => {

@@ -750,7 +750,7 @@ contains "with how to start it" "$OUT" "start it with ./install.sh, then re-run 
 echo "== EN-12 the helpers =="
 (
   for fn in image_can engines_unsupported_reason engines_gvisor_line ensure_gvisor_tools engines_env_block \
-      _unquote get_existing_val env_unquoted; do
+      _unquote get_existing_val env_unquoted env_assignments; do
     eval "$(extract_fn "$fn" "$INSTALLER")"
   done
   all="sandbox-broker,secret-key-file,agent-harness"
@@ -777,6 +777,19 @@ echo "== EN-12 the helpers =="
   eq "an unquoted value with a comment after it" "$(env_unquoted U)" "a.yml:b.yml"
   eq "a single-quoted value with a comment after it" "$(env_unquoted S)" "x y"
   eq "a # inside a value is kept" "$(env_unquoted H)" "a#b"
+  # An exported setting is the operator's value too, and a line inside a quoted value is not a key.
+  ENV_FILE="$TMP_ROOT/export.env"
+  printf 'export X=on
+export	Y=tab
+M="line1
+Z=inside
+line3"
+Z=real
+' >"$ENV_FILE"
+  eq "an exported key is read" "$(get_existing_val X "")" "on"
+  eq "export with a tab is read" "$(get_existing_val Y "")" "tab"
+  eq "a line inside a quoted value is not a key" "$(get_existing_val Z "")" "real"
+  eq "a missing key falls back to the default" "$(get_existing_val NOPE "dflt")" "dflt"
   eq "no engine lines unless engines were turned on or off" "$(engines_env_block "")" ""
   eq "on lines" "$(engines_env_block on | grep -v '^#' | tr '\n' ' ')" "PIPESHUB_ENGINES=on HARNESS_ENGINE_RUNS=true "
   # bzip2/tar: installed with the package manager, or one line naming them.

@@ -9,8 +9,11 @@ overwritten.
 
   docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
     -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
-    up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
-  cd backend/python && pytest tests/integration/test_update_give_up_repair_e2e.py -m integration
+    -f deployment/docker-compose/integration/docker-compose.integration.messaging.yml \
+    up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it redis-messaging-it
+  cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 QDRANT_IT_HOST=localhost \
+    QDRANT_IT_PORT=6343 REDIS_IT_HOST=localhost REDIS_IT_PORT=6389 \
+    pytest tests/integration/test_update_give_up_repair_e2e.py -m integration
 """
 
 from __future__ import annotations
@@ -19,10 +22,12 @@ import contextlib
 import logging
 import os
 import uuid
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from redis.asyncio import Redis
 
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -58,6 +63,7 @@ from app.services.messaging.config import (
 from app.services.messaging.consumer_concurrency import backstop_give_up_reason
 from app.services.messaging.kafka.handlers import record as record_module
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
+from app.services.paid_cache import access as paid_cache_access
 from app.services.resource_governor.models import ParseTier
 from app.services.vector_db import membership as membership_module
 from app.services.vector_db.collection_manifest import CollectionManifestStore
@@ -78,6 +84,9 @@ from tests.support import it_backends
 from tests.support.vector_db import make_config_service
 from tests.unit.modules.pipeline.fakes import RecordingProducer
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 logger = logging.getLogger("qa-s7c-acl")
 DIM, CHUNKS = 8, 3
@@ -90,6 +99,17 @@ RECORDS, APPS, USERS, PERM = (CollectionNames.RECORDS.value, CollectionNames.APP
 async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
     monkeypatch.setattr(run_module, "EMPTY_CONFIRM_DELAY_SECONDS", 0)
     monkeypatch.setattr(membership_module, "EMPTY_CONFIRM_DELAY_SECONDS", 0)
+    # Before anything is written: an unset variable skips, and an unreachable Redis fails, here and not after the stores hold
+    # this test's rows. The cache swallows a Redis error and goes on without its markers and locks, so a Redis that is not
+    # answering would let the test pass without the path it is here to run.
+    redis_host, redis_port = it_backends.endpoint("REDIS_IT_HOST"), int(os.environ.get("REDIS_IT_PORT", "6389"))
+    probe = Redis(host=redis_host, port=redis_port, socket_connect_timeout=5, socket_timeout=5)
+    try:
+        await probe.ping()
+    except Exception as exc:
+        it_backends.unavailable("REDIS_IT_HOST", exc)
+    finally:
+        await probe.aclose()
     async with contextlib.AsyncExitStack() as cleanup:
         qdrant = QdrantService(QdrantConfig(host=it_backends.endpoint("QDRANT_IT_HOST"),
                                             port=int(os.environ.get("QDRANT_IT_PORT", "6343")), prefer_grpc=False, timeout=30))
@@ -197,11 +217,23 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
         w.points = points
         w.producer = AsyncMock()
-        w.handler = RecordEventHandler(logger=logger, config_service=AsyncMock(), event_processor=w.ep, producer=w.producer)
-        w.handler.config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": "http://connectors.invalid"}})
+        config_service = AsyncMock()
+        # The handler reads its delete markers and replay set, and takes its paid-result locks, on the Redis this config names.
+        # A bare AsyncMock answers with a made-up host: the client is built without connecting, so every one of those calls
+        # then failed only after its retries (1 s, 2 s, 4 s), 11 handler calls and 77 s in each test, and the failure was
+        # swallowed at debug level. Name the job's Redis, so those calls take the path they take in production, and fast.
+        config_service.get_redis_config = AsyncMock(return_value=SimpleNamespace(
+            host=redis_host, port=redis_port,
+        ))
+        config_service.get_config = AsyncMock(return_value={"connectors": {"endpoint": "http://connectors.invalid"}})
+        w.handler = RecordEventHandler(logger=logger, config_service=config_service, event_processor=w.ep, producer=w.producer)
         try:
             yield w
         finally:
+            # The paid-result cache of this world's config service is kept by the process for as long as the process lives; drop it with the world.
+            paid_cache_access._caches.pop(id(config_service), None)
+            with contextlib.suppress(Exception):
+                await w.handler.aclose()      # the handler's Redis clients (the replay set's and the delete markers'), on the loop that owns them
             await qdrant.delete_points(w.collection, await qdrant.filter_collection(must={"orgId": w.org}))
             with contextlib.suppress(Exception):
                 await graph.delete_nodes([w.rec], RECORDS)
@@ -211,10 +243,16 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
 
 
-def _failing(monkeypatch: pytest.MonkeyPatch) -> None:
+def _failing(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """The payload update fails from now on; the returned function makes it healthy again. It puts back that one function: a
+    ``monkeypatch.undo()`` would also undo the suite's own per-test patches (tests/conftest.py: the in-memory membership token store and the
+    unregistered refused-mark graph), and the repair's bump would dial a Redis that is not there and be refused with nowhere to leave its mark."""
+    healthy = run_module._sync_vector_membership
+
     async def failing_sync(*_a: object, **_k: object) -> None:
         raise RuntimeError("payload update rejected")
     monkeypatch.setattr(run_module, "_sync_vector_membership", failing_sync)
+    return lambda: monkeypatch.setattr(run_module, "_sync_vector_membership", healthy)
 
 
 async def _give_up(world, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -250,13 +288,13 @@ async def test_give_up_then_the_queued_sync_heals_an_app_grant(world, monkeypatc
     g = world.graph
     # The grant: the record moves to an app the viewer can read; its same-bytes update must carry it to the points.
     await g.update_node(world.rec, RECORDS, {"connectorId": world.conn2})
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     doc = await g.get_document(world.rec, RECORDS)
     events = _sync_events(world)
     after_give_up = {"status": doc["indexingStatus"], "reason": doc.get("reason"), "points": await world.points(),
                      "hits_new_app": await world.container_hits(world.conn2), "stamps": await world.stamps(), "sync_events": len(events)}
-    monkeypatch.undo()  # the store is healthy again
+    heal()  # the store is healthy again
     if scope_fields:
         monkeypatch.setenv("ACL_SCOPE_FIELDS", "true")
     await _deliver_sync(world, events[0]["payload"])
@@ -288,10 +326,10 @@ async def test_a_repair_that_fails_too_is_given_up_once_and_leaves_the_reason(wo
 
 @pytest.mark.parametrize("outcome", ["completes", "fails"])
 async def test_a_real_update_between_give_up_and_repair_is_not_clobbered(world, monkeypatch: pytest.MonkeyPatch, outcome: str) -> None:
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     [event] = _sync_events(world)
-    monkeypatch.undo()
+    heal()
     # A real content change lands before the queued sync runs: full path, new vrid (CSV is not reconciled).
     world.parse_mode = "write" if outcome == "completes" else "fail"
     payload = {**world.payload, "buffer": b"a,b\n9,9\n"}
@@ -313,10 +351,10 @@ async def test_a_real_update_between_give_up_and_repair_is_not_clobbered(world, 
 
 async def test_an_existing_reason_on_the_record_survives_the_repair(world, monkeypatch: pytest.MonkeyPatch) -> None:
     await world.graph.update_node(world.rec, RECORDS, {"reason": "Classification skipped: no LLM configured"})
-    _failing(monkeypatch)
+    heal = _failing(monkeypatch)
     await _give_up(world, monkeypatch)
     [event] = _sync_events(world)
-    monkeypatch.undo()
+    heal()
     await _deliver_sync(world, event["payload"])
     end = (await world.graph.get_document(world.rec, RECORDS)).get("reason")
     assert end == "Classification skipped: no LLM configured"
