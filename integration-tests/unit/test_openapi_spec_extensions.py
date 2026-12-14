@@ -215,6 +215,36 @@ def test_a_reference_cycle_is_not_closed(tmp_path: Path, schemas: str, ok: bool)
             validator.merged_spec(_shared_spec(), [], [fragment])
 
 
+@pytest.mark.parametrize(
+    "agent, schemas, ok",
+    [
+        ("{$ref: '#/components/schemas/Open', additionalProperties: false}", "Open: {type: object}", False),
+        ("{$ref: '#', additionalProperties: false}", "", False),
+        ("{$ref: 'other.yaml#/components/schemas/Closed', additionalProperties: false}", "", False),
+        ("{$ref: '#/components/schemas/a%25b'}", "a%b: {$ref: '#', additionalProperties: false}", False),
+        (
+            "{$ref: '#/components/schemas/Closed', additionalProperties: false}",
+            "Closed: {type: object, additionalProperties: false}",
+            True,
+        ),
+    ],
+    ids=["beside_a_ref_to_an_open_schema", "beside_a_ref_to_the_root", "beside_a_ref_to_another_file",
+         "beside_a_root_ref_reached_by_a_decoded_pointer", "beside_a_ref_to_a_closed_schema"],
+)
+def test_keywords_beside_a_reference_do_not_close_it(tmp_path: Path, agent: str, schemas: str, ok: bool) -> None:
+    """Draft 7 ignores keywords beside ``$ref``: only the schema the chain ends at decides, and a reference the check
+    cannot follow (``#`` itself, another document) is not closed."""
+    doc: dict[str, Any] = {"components": {"schemas": yaml.safe_load(schemas) or {}}}
+    doc["components"]["schemas"]["AgentCreateResponseAgent"] = {"type": None, "properties": None, **yaml.safe_load(agent)}
+    fragment = tmp_path / "fragment.yaml"
+    fragment.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
 def test_overlays_and_fragments_merge_as_the_app_merges_them() -> None:
     target: dict[str, Any] = {"a": {"list": [1, 2], "keep": "x"}, "s": "old"}
     validator.merge_overlay(target, {"a": {"list": [2, 3]}, "s": "new"})
