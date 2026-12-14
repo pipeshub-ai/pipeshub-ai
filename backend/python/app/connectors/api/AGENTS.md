@@ -26,7 +26,6 @@ Node forwards the request and passes a 4xx `detail` through word for word ([back
 | `permission_explain_router.py` | Why one person can or cannot read one record (admins only) |
 | `connector_resolvers.py` | `resolve_config_service`, `resolve_oauth_config(s)`, OAuth app masking and inheritance. The router imports them through `app.edition_config` |
 | `connector_stats_cache.py` | Shares the `GET /api/v1/stats` count per (org, connector) for a short TTL |
-| `middleware.py` | `WebhookAuthVerifier` for webhook routes |
 | `../core/base/token_service/oauth_service.py` | `read_oauth_config`, `OAuthStoreUnavailableError`, `OAuthStateError`, `OAuthProvider` |
 | `../../utils/user_messages.py` | Client-safe `detail` text: `action_failed`, `not_found`, `provider_failure`, `DATABASE_UNREACHABLE` |
 

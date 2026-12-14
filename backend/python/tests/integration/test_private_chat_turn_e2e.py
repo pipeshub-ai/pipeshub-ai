@@ -43,9 +43,10 @@ from tests.integration.test_chat_stream_agent_loop_e2e import (
 from tests.integration.test_chat_turn_layout_golden import _ConfigWithoutMode
 from tests.support import chat_turn_fixtures as fx
 from tests.support import scanned_po_turn as po
+from tests.support.edition_defaults import edition_chat_driver  # noqa: F401 - a fixture, used by name
 from tests.support.loop_caller import loop_caller_verified  # noqa: F401 - a fixture, used by name
 
-pytestmark = pytest.mark.usefixtures("loop_caller_verified")
+pytestmark = pytest.mark.usefixtures("loop_caller_verified", "edition_chat_driver")
 
 CPU = STARTING_BUDGETS["cpu"]
 _TIME = {"currentTime": "2026-12-04T10:00:00+00:00", "timezone": "UTC"}

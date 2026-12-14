@@ -554,14 +554,15 @@ def idle_write(graph: AsyncMock) -> dict[str, Any]:
 async def sync_fails(sync: Callable[[], Awaitable[None]]) -> None:
     """A run in which every bucket it tried was refused or failed ends as failed, its records kept.
 
-    Azure Blob and the S3-compatible connectors (S3, MinIO, R2) fail it; GCS returns.
+    Azure Blob, the S3-compatible connectors (S3, MinIO, R2) and GCS fail it.
     """
     import pytest
 
     from app.connectors.sources.azure_blob.connector import AzureBlobConnector
+    from app.connectors.sources.google_cloud_storage.connector import GCSConnector
     from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
 
-    if isinstance(sync.__self__, (AzureBlobConnector, S3CompatibleBaseConnector)):
+    if isinstance(sync.__self__, (AzureBlobConnector, GCSConnector, S3CompatibleBaseConnector)):
         with pytest.raises(RuntimeError, match="sync failed"):
             await sync()
     else:

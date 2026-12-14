@@ -19,6 +19,7 @@ from object_store_behaviour_fakes import (
     sync_with_failed_listing,
 )
 
+from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.sources.s3.base_connector import S3CompatibleBaseConnector
 
@@ -154,7 +155,7 @@ class TestRenameAcrossChosenFolders:
 
         store.rename("legal/a.txt", "reports/b.txt")
         store.fail_prefix = "reports/"
-        if isinstance(connector, S3CompatibleBaseConnector):
+        if isinstance(connector, S3CompatibleBaseConnector) or connector.connector_name == Connectors.GCS:
             # One folder of the bucket still lists, so the failed folder is skipped and the run ends partial.
             await connector.run_incremental_sync()
         else:
@@ -206,7 +207,7 @@ class TestFailedListing:
         # the next run lists only what follows it; only the full listing after that may delete.
         await self._synced_then_first_key_deleted(connector, store)
         store.fail_page = 1
-        await sync_fails(connector.run_incremental_sync)
+        await sync_with_failed_listing(connector)
         store.fail_page = None
 
         await connector.run_incremental_sync()

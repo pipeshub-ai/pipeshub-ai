@@ -18,6 +18,7 @@ export const SUPPORTED_LANGUAGES = {
   'zh-SG': { value: 'zh-SG', menuName: '中文（新加坡）' },
   'zh-CN': { value: 'zh-CN', menuName: '中文（简体，中国）' },
   'cs-CZ': { value: 'cs-CZ', menuName: 'Čeština (Česko)' },
+  'it-IT': { value: 'it-IT', menuName: 'Italiano (Italia)' },
 } as const;
 
 /** Union type of all supported language codes, e.g. 'en-US' | 'de-DE' */
