@@ -1,0 +1,240 @@
+/**
+ * The durable harness's row writes on MongoDB (`appendDurableRows`): a run's rows, its session's state and its history
+ * ledger, in one read and one write of the session (PERF-E2), batched with the transaction's other writes where the
+ * server can take them (`transactionWrites`).
+ */
+import { ClientSession, QueryFilter, Types } from 'mongoose';
+import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
+import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import Citation from '../../../../modules/enterprise_search/schema/citation.schema';
+import type {
+  IChatSessionDocument,
+  IChatSessionMessageDocument,
+  IMessage,
+} from '../../../../modules/enterprise_search/types/conversation.interfaces';
+import { storedForm } from '../../../../modules/enterprise_search/utils/utils';
+import { transactionWrites } from '../../agent-harness/transaction-writes/mongo';
+import { sessionOf } from '../../mongo';
+import { messageOf } from '../row-writer/mongo';
+import type { Tx } from '../../uow';
+import {
+  MAX_CONVERSATION_ERRORS,
+  type CitationDto,
+  type DurableRows,
+  type DurableRowsWrite,
+  type DurableRunState,
+  type DurableSessionScope,
+  type HarnessLedgerDto,
+  type MessageDto,
+  type NewMessage,
+} from '../types';
+
+/** What a durable write sets on the session besides the rows it appends. */
+interface SessionWrite {
+  $set?: Record<string, unknown>;
+  $unset?: Record<string, unknown>;
+  $push?: Record<string, unknown>;
+}
+
+interface LedgerRow {
+  nextSeq?: number;
+  harnessLedger?: HarnessLedgerDto | null;
+  rev?: number;
+}
+
+/** The key a transaction attempt records, with `transactionWrites.own`, for a session it created or bound in its org. */
+export const ownedSessionKey = (ref: {
+  orgId: string;
+  sessionId: string;
+}): string => `chatSession:${ref.orgId}/${ref.sessionId}`;
+
+const plainLedger = (ledger: HarnessLedgerDto): HarnessLedgerDto => ({
+  seq: ledger.seq,
+  digest: ledger.digest,
+  ...(ledger.diverged === true ? { diverged: true } : {}),
+});
+
+/** The run's durable session, as its actor may write it. */
+const durableSessionFilter = (
+  ref: { sessionId: string; orgId: string },
+  scope: DurableSessionScope,
+): QueryFilter<IChatSessionDocument> => ({
+  _id: ref.sessionId,
+  orgId: ref.orgId,
+  // A collaborator's run writes the session admission bound it to (SS2).
+  ...(scope.collaborator ? {} : { userId: scope.actorId }),
+  ...(scope.agentKey !== undefined
+    ? { agentKey: scope.agentKey, sessionType: 'agent' }
+    : { sessionType: 'chat' }),
+  harnessVersion: 'durable-v1',
+  isDeleted: false,
+});
+
+const MODEL_FIELDS = [
+  'modelKey',
+  'modelName',
+  'modelProvider',
+  'chatMode',
+  'modelFriendlyName',
+  'reasoningEffort',
+] as const;
+
+/** The run's state as a session update: the model field by field, as the legacy save sets it. */
+const sessionWriteOf = (state: DurableRunState | undefined): SessionWrite => {
+  if (state === undefined) return {};
+  const $set: Record<string, unknown> = {};
+  for (const field of MODEL_FIELDS) {
+    const value = state.modelInfo?.[field];
+    if (value != null) $set[`modelInfo.${field}`] = value;
+  }
+  if (state.lastActivityAt !== undefined)
+    $set.lastActivityAt = state.lastActivityAt;
+  if (state.status !== undefined) $set.status = state.status;
+  if (state.failedRunBy !== undefined)
+    $set.failedRunBy = new Types.ObjectId(state.failedRunBy);
+  if (typeof state.failReason === 'string') $set.failReason = state.failReason;
+  const $unset = state.failReason === null ? { failReason: 1 } : undefined;
+  if (state.appendError === undefined)
+    return { $set, ...($unset && { $unset }) };
+  const { requestedBy, ...error } = state.appendError;
+  return {
+    $set,
+    ...($unset && { $unset }),
+    $push: {
+      conversationErrors: {
+        $each: [
+          {
+            ...error,
+            timestamp: new Date(),
+            ...(requestedBy !== undefined
+              ? { requestedBy: new Types.ObjectId(requestedBy) }
+              : {}),
+          },
+        ],
+        $slice: -MAX_CONVERSATION_ERRORS,
+      },
+    },
+  };
+};
+
+const citationDto = (citation: InstanceType<typeof Citation>): CitationDto => ({
+  _id: String(citation._id),
+  content: citation.content,
+  chunkIndex: citation.chunkIndex,
+  citationType: citation.citationType,
+  metadata: { ...citation.metadata },
+});
+
+/**
+ * Appends the rows to the session the scope admits (or, without one, the session of that id in the org) and applies
+ * the run's state to it, accounted in the session's ledger (a session with no ledger, one that ran durably before T3,
+ * is left for its next admission to re-import). The rows' `seq` follow the session's counter, read in this
+ * transaction: a concurrent writer of the session conflicts on its update. They are stored as the legacy row writer
+ * stores them (`storedForm`), each with a change stamp from the session's `rev`, which the same write moves past them.
+ * `accounted` with its `rev`: the session as the transaction already wrote it, not read again; its counters are used
+ * only once that session is found in its org, unless the transaction attempt itself created or bound it
+ * (`ownedSessionKey`). Citations are saved after the rows, and only when a session matched.
+ */
+export async function appendDurableRows(
+  ref: { sessionId: string; orgId: string },
+  rows: DurableRows,
+  write: DurableRowsWrite,
+  unit: Tx,
+): Promise<MessageDto[] | null> {
+  const tx: ClientSession | null = sessionOf(unit) ?? null;
+  const known = write.accounted;
+  // The messages go in before the session's update, whose match is not checked.
+  if (
+    known?.rev !== undefined &&
+    !transactionWrites.owns(tx, ownedSessionKey(ref)) &&
+    (await ChatSession.exists({ _id: ref.sessionId, orgId: ref.orgId }).session(
+      tx,
+    )) === null
+  ) {
+    return null;
+  }
+  const filter: QueryFilter<IChatSessionDocument> =
+    write.scope !== undefined
+      ? durableSessionFilter(ref, write.scope)
+      : { _id: ref.sessionId, orgId: ref.orgId };
+  const before =
+    known?.rev !== undefined
+      ? {
+          _id: new Types.ObjectId(ref.sessionId),
+          orgId: new Types.ObjectId(ref.orgId),
+          nextSeq: known.lastSeq,
+          harnessLedger: known.ledger,
+          rev: known.rev,
+        }
+      : ((await ChatSession.findOne(filter)
+          .select('+nextSeq +harnessLedger')
+          .session(tx)
+          .lean()) as
+          (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null);
+  if (before === null) return null;
+  const citations =
+    'build' in rows
+      ? rows.citations.map(
+          ({ id, ...fields }) =>
+            new Citation(id !== undefined ? { ...fields, _id: id } : fields),
+        )
+      : [];
+  const messages: ReadonlyArray<NewMessage> =
+    'build' in rows ? rows.build(citations.map(citationDto)) : rows;
+  const nextSeq = before.nextSeq ?? 0;
+  const rev = before.rev ?? 0;
+  const stored = messages.map(
+    (message, index) =>
+      new ChatSessionMessage({
+        ...storedForm(message as IMessage),
+        sessionId: before._id,
+        orgId: before.orgId,
+        seq: nextSeq + index + 1,
+        changeRev: rev + index + 1,
+      }) as IChatSessionMessageDocument,
+  );
+  // As a read of them gives them: the ledger digests what a later import reads.
+  const asRead = stored.map(
+    (message) =>
+      message.toObject({ flattenMaps: true }) as IMessage & { seq: number },
+  );
+  const ledger = before.harnessLedger
+    ? write.ledgerAfter(plainLedger(before.harnessLedger), nextSeq, asRead)
+    : null;
+  if (stored.length > 0) {
+    await transactionWrites.insert(tx, ChatSessionMessage, stored, () =>
+      ChatSessionMessage.insertMany(stored, { ordered: true, session: tx }),
+    );
+  }
+  const sessionWrite = sessionWriteOf(write.state);
+  const $set = {
+    ...sessionWrite.$set,
+    ...(ledger !== null ? { harnessLedger: ledger } : {}),
+  };
+  // The stamps the rows took, as the legacy row writer takes them with their `seq`.
+  const $inc =
+    stored.length > 0 ? { nextSeq: stored.length, rev: stored.length } : {};
+  const update = {
+    ...(Object.keys($inc).length > 0 ? { $inc } : {}),
+    ...(Object.keys($set).length > 0 ? { $set } : {}),
+    ...(sessionWrite.$unset !== undefined
+      ? { $unset: sessionWrite.$unset }
+      : {}),
+    ...(sessionWrite.$push !== undefined ? { $push: sessionWrite.$push } : {}),
+  };
+  // A string: the id-filter guard takes no other form, and the model casts it.
+  const own = { _id: before._id, orgId: String(before.orgId) };
+  await transactionWrites.update(
+    tx,
+    ChatSession,
+    { name: 'updateOne', filter: own, update },
+    () => ChatSession.updateOne(own, update, { session: tx ?? undefined }),
+  );
+  if (citations.length > 0) {
+    // Alone (MongoDB before 8), each is saved as the legacy save saved it.
+    await transactionWrites.insert(tx, Citation, citations, () =>
+      Promise.all(citations.map((citation) => citation.save({ session: tx }))),
+    );
+  }
+  return stored.map(messageOf);
+}
