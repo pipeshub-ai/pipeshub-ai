@@ -1243,11 +1243,11 @@ class TestGetGeneratorModel:
     @patch("langchain_openai.ChatOpenAI")
     def test_atlascloud(self, mock_cls):
         mock_cls.return_value = MagicMock()
-        config = self._base_config("openai/gpt-4.1-mini")
+        config = self._base_config("deepseek-ai/deepseek-v4-flash")
         result = get_generator_model(LLMProvider.ATLASCLOUD.value, config)
         mock_cls.assert_called_once()
         call_kwargs = mock_cls.call_args.kwargs
-        assert call_kwargs["model"] == "openai/gpt-4.1-mini"
+        assert call_kwargs["model"] == "deepseek-ai/deepseek-v4-flash"
         assert call_kwargs["base_url"] == "https://api.atlascloud.ai/v1"
         assert call_kwargs["stream_usage"] is True
         assert result is mock_cls.return_value

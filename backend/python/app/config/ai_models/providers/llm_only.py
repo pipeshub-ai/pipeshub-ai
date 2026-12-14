@@ -16,7 +16,7 @@ from .common_fields import API_KEY, EMBEDDING_COMMON_TAIL, LLM_COMMON_TAIL, mode
     .with_icon("/icons/ai-models/atlascloud.svg") \
     .with_color("#6366F1") \
     .add_field(API_KEY) \
-    .add_field(model_field("e.g., openai/gpt-4.1-mini, anthropic/claude-sonnet-4.6")) \
+    .add_field(model_field("e.g., deepseek-ai/deepseek-v4-flash, anthropic/claude-sonnet-4.6")) \
     .add_field(LLM_COMMON_TAIL[0]) \
     .add_field(LLM_COMMON_TAIL[1]) \
     .add_field(LLM_COMMON_TAIL[2]) \
