@@ -146,6 +146,33 @@ async def test_the_stop_gives_up_a_record_that_never_finishes_after_its_deadline
     assert usage.recorded == []
     await asyncio.wait_for(rig.gateway.reconciled(), 2)
 
+
+async def test_the_stop_abandons_a_record_whose_cleanup_ignores_its_cancellation_within_a_short_grace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway_module, "_USAGE_RECORD_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(gateway_module, "_RECORD_CANCEL_GRACE_S", 0.05)
+    released = asyncio.Event()
+
+    class _StuckStore(RecordingGatewayUsage):
+        """A store whose write, once cancelled, waits on its own cleanup (a connection that never answers)."""
+
+        async def record(self, call: object, usage: object, *, estimated: bool) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
+            try:
+                _ = await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                _ = await released.wait()
+                raise
+
+    rig = GatewayRig(usage=_StuckStore())
+    _ = await rig.gateway.chat(rig.token(rig.pin()), {}, body_of(CHAT))
+    try:
+        # Cutoff, cancel, a short grace for the cleanup, then abandoned: the stop goes on to the hook.
+        await asyncio.wait_for(rig.gateway.recorded(timeout_s=0.05), 1)
+    finally:
+        released.set()
+        await asyncio.wait_for(rig.gateway.reconciled(), 2)
+
 PRIMARY = PinnedRoute("openai", "gpt-x", config_key="key-1", config_model="gpt-x")
 ALTERNATE = PinnedRoute(
     "anthropic", "claude-x", config_model="claude-x", by_name=True, on=frozenset({"5xx", "timeout", "429_exhausted"})

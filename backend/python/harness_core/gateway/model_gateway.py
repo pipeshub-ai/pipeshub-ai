@@ -165,6 +165,8 @@ RESERVATION_TTL_S = 900
 _SETTLE_ATTEMPTS = 3
 # How long a deployment's usage hook may take to record one call, after the ledger is settled.
 _USAGE_RECORD_TIMEOUT_S = 10.0
+# How long a graceful stop gives a cancelled record to wind down before it is abandoned (``recorded``).
+_RECORD_CANCEL_GRACE_S = 1.0
 # Runs whose E3 spend this process already carried into the ledger (bounded).
 _LEGACY_READ_LIMIT = 10_000
 # How long a provider is taken to still hold a run's last prompt in its cache, when a call it cut short has no usage
@@ -1169,16 +1171,18 @@ class ModelGateway:
     async def recorded(self, timeout_s: float | None = None) -> None:
         """Waits, at most ``timeout_s`` (the record deadline by default), for the usage records under way, so a graceful
         stop keeps the record of an answer already returned: call it after the server stops taking calls and before
-        the usage hook stops. Each record is bounded already; one still running at the limit is cancelled."""
+        the usage hook stops. A record still running at the limit is cancelled and given ``_RECORD_CANCEL_GRACE_S``
+        to wind down; one whose cleanup outlasts that is abandoned, so the stop is never held past both."""
         pending = {task for task in self._recording if not task.done()}
         if not pending:
             return
         _, late = await asyncio.wait(pending, timeout=_USAGE_RECORD_TIMEOUT_S if timeout_s is None else timeout_s)
+        if not late:
+            return
         for task in late:
             _ = task.cancel()
-        if late:
-            _ = await asyncio.gather(*late, return_exceptions=True)
-            self._log.warning("model_gateway.usage_records_dropped", count=len(late))
+        _, abandoned = await asyncio.wait(late, timeout=_RECORD_CANCEL_GRACE_S)
+        self._log.warning("model_gateway.usage_records_dropped", count=len(late), abandoned=len(abandoned))
 
     async def reconciled(self) -> None:
         """Waits for the usage lookups and usage records under way (tests, and a graceful stop)."""
