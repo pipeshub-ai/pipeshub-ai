@@ -168,7 +168,7 @@ class AppPdb(unittest.TestCase):
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
 class ParsingPdb(unittest.TestCase):
     def render(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return helm("--set", "parsing.enabled=true", *args, template="templates/parsing.yaml")
+        return helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args, template="templates/parsing.yaml")
 
     def pdb(self, *args: str) -> dict[str, Any]:
         done = self.render(*args)

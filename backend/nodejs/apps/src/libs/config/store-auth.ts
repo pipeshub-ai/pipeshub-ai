@@ -1,7 +1,7 @@
 import net from 'net';
 import tls from 'tls';
 import { readFileSync } from 'fs';
-import { hardenedProfile } from '../utils/security-profile';
+import { hardenedProfile, securityProfile } from '../utils/security-profile';
 import { usesMongo } from '../repositories/store-select';
 import { usesInProcessCache } from '../services/redis.service';
 
@@ -318,7 +318,10 @@ interface WarnLogger {
   warn(message: string, meta?: Record<string, unknown>): void;
 }
 
-/** Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. */
+/**
+ * Refuses (throws StoreAuthRefused) or, with STORE_AUTH_CHECK=warn, logs each finding. Starting on the compatibility
+ * profile or with an open store also logs one summary warning that says how to close both.
+ */
 export async function enforceStoreAuth(
   env: Env,
   logger: WarnLogger,
@@ -328,14 +331,33 @@ export async function enforceStoreAuth(
     env,
     probes ?? defaultStoreAuthProbes(env),
   );
-  if (findings.length === 0) return findings;
-  if (storeAuthMode(env) === 'enforce') throw new StoreAuthRefused(findings);
+  if (findings.length > 0 && storeAuthMode(env) === 'enforce')
+    throw new StoreAuthRefused(findings);
   for (const finding of findings) {
     logger.warn('store_auth.unauthenticated_store', {
       store: finding.store,
       problem: finding.problem,
       mode: 'warn',
     });
+  }
+  const profile = securityProfile(env);
+  if (profile === 'compatibility' || findings.length > 0) {
+    // STORE_AUTH_CHECK=warn named only when it is set so: unset reads warn on the compatibility profile too.
+    const escapeSet =
+      findings.length > 0 &&
+      (env.STORE_AUTH_CHECK ?? '').trim().toLowerCase() === 'warn';
+    logger.warn(
+      'PipesHub is running with the compatibility security profile or a store that accepts clients without a credential. ' +
+        'Give every store its password and set PIPESHUB_HARDENED=true; on Docker Compose, PIPESHUB_HARDENED=true ./install.sh --upgrade does both.' +
+        (escapeSet
+          ? ' STORE_AUTH_CHECK=warn lets it start with the stores in openStores open: remove it once each has its credential.'
+          : ''),
+      {
+        securityEvent: 'security_profile_open',
+        profile,
+        openStores: findings.map((f) => f.store),
+      },
+    );
   }
   return findings;
 }
