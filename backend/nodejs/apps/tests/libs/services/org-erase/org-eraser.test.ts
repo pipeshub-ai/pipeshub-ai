@@ -70,7 +70,7 @@ describe('OrgEraser', () => {
       },
       redis: () => ({
         scan: async function* (pattern: string) {
-          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+          const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's');
           for (const k of [...redisKeys]) if (re.test(k)) yield k;
         },
         del: async (key: string) => {
@@ -254,6 +254,28 @@ describe('OrgEraser', () => {
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
     expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'harness:signin:revoked:o2:u:u1', 'pc:refresh:{o2:rec1}:ev1']);
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
+  });
+
+  it('removes the keys of every pattern that names the org in one pass, and scans any other pattern on its own', async () => {
+    const inner = deps.redis()!;
+    const scanned: string[] = [];
+    deps.redis = () => ({
+      del: inner.del,
+      scan: (pattern: string) => {
+        scanned.push(pattern);
+        return inner.scan(pattern);
+      },
+    });
+    hooks.redisPatterns = () => ({ exact: [], scan: ['added:o1:*', 'cache:*:list'] });
+    // The pass over the org's keys also returns another org's keys whose id contains this one: the patterns keep them.
+    const others = ['added:o12:x', 'ns:harness:spend:{o12:run1}', 'ns:pc:deleted:{o12}'];
+    redisKeys = ['added:o1:x', 'added:o1:a\nb', 'ns:harness:spend:{o1:run1}', 'cache:o1:list', 'cache:x:list', 'ns:pc:deleted:{o1}', 'added:o2:x', ...others];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    // Not asserted: the zero check counts every key that names the id, these included (real ids have one length).
+    await eraser().advance(org({ requestedAt: NOW }), NOW, opts);
+    // The pass over the org's keys, the pattern without the org, and the zero check.
+    expect(scanned).to.deep.equal(['*o1*', 'cache:*:list', '*o1*']);
+    expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'added:o2:x', ...others]);
   });
 
   it('retained models are kept', async () => {

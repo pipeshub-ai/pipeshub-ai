@@ -41,7 +41,7 @@ const STATUS_OPTIONS: KnowledgeHubApiResponse = hubResponse([], {
   },
 });
 
-const ME_AND_PRIYA = [
+const ME_AND_PRIYA: { id: string; name: string; isCurrentUser: boolean; linked?: boolean }[] = [
   { id: 'u-me', name: 'Mei Lin', isCurrentUser: true },
   { id: 'u-priya', name: 'Priya Shah', isCurrentUser: false },
 ];
@@ -127,7 +127,7 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('button', { name: 'Apply filters' })).toBeNull();
   });
 
-  it('Author chip after Connector (All records) / after Status (Collections)', () => {
+  it('Author chip after Connector in All records, and none in Collections', () => {
     const LABELS = ['Type', 'Status', 'Source', 'Connector', 'Author', 'Size'];
     const chipLabels = () =>
       Array.from(screen.getByTestId('kb-filter-chips').querySelectorAll('button'))
@@ -140,7 +140,7 @@ describe('FilterBar', () => {
 
     useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
     renderInTheme(<FilterBar pageViewMode="collections" />);
-    expect(chipLabels()).toEqual(['Type', 'Status', 'Author', 'Size']);
+    expect(chipLabels()).toEqual(['Type', 'Status', 'Size']);
   });
 
   it('asks for no Author options while the page loads, only when the filter is opened', async () => {
@@ -173,6 +173,86 @@ describe('FilterBar', () => {
     expect(useKnowledgeBaseStore.getState().allRecordsFilter.authorIds).toEqual(['u-priya']);
   });
 
+  it('lists members with nothing readable after the authors, under Other members, and they can be applied', async () => {
+    lookup([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }, ...ME_AND_PRIYA]);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    const labels = ['Mei Lin (you)', 'Priya Shah', 'Other members', 'Bo Chen'].map((text) => screen.getByText(text));
+    for (let i = 1; i < labels.length; i++) {
+      expect(labels[i - 1]!.compareDocumentPosition(labels[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.getByText('Nothing recent by them is in what you can access here.')).toBeTruthy();
+    fireEvent.click(screen.getByText('Bo Chen'));
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(useKnowledgeBaseStore.getState().allRecordsFilter.authorIds).toEqual(['u-bo']);
+  });
+
+  it('keeps a chosen member under Other members after the authors', async () => {
+    lookup([{ id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false }, ...ME_AND_PRIYA]);
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Bo Chen' }));
+    expect(screen.getByRole('checkbox', { name: 'Bo Chen' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getAllByText('Other members')).toHaveLength(1);
+    const [priya, head, bo] = [
+      screen.getByRole('checkbox', { name: 'Priya Shah' }),
+      screen.getByText('Other members'),
+      screen.getByRole('checkbox', { name: 'Bo Chen' }),
+    ];
+    expect(priya.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(head.compareDocumentPosition(bo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('says only the first 20 people are listed when the lookup returns a full page', async () => {
+    const page = (n: number) => Array.from({ length: n }, (_, i) => ({
+      id: `p-${i}`, name: `Person ${String(i).padStart(2, '0')}`, isCurrentUser: false,
+    }));
+    const NOTE = 'Showing the first 20 people. Type a name to find others.';
+    lookup(page(19));
+    const first = renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByRole('checkbox', { name: 'Person 18' })).toBeTruthy();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    first.unmount();
+
+    lookup(page(20));
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByRole('checkbox', { name: 'Person 19' })).toBeTruthy();
+    expect(screen.getByText(NOTE)).toBeTruthy();
+  });
+
+  it('does not carry a chosen member\'s Other members place into another connector scope', async () => {
+    const BO = { id: 'u-bo', name: 'Bo Chen', isCurrentUser: false, linked: false };
+    vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockImplementation(async ({ connectorIds }) =>
+      connectorIds ? ME_AND_PRIYA : [...ME_AND_PRIYA, BO]);
+    nav.search = new URLSearchParams('view=all-records');
+    useKnowledgeBaseStore.setState({ allRecordsFilter: { authorIds: ['u-bo'] } });
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    const openAuthorTrigger = async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /Author/ })[0]!);
+      await act(async () => {});
+    };
+    await openAuthorTrigger();
+    await waitFor(() => expect(screen.getAllByText('Other members')).toHaveLength(1));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {});
+
+    // Bo has recent records in app-2: the lookup there does not list Bo, so nothing may say Bo has none.
+    act(() => useKnowledgeBaseStore.setState({ allRecordsFilter: { authorIds: ['u-bo'], connectorIds: ['app-2'] } }));
+    await openAuthorTrigger();
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Bo Chen' })).toBeTruthy());
+    expect(screen.queryByText('Other members')).toBeNull();
+  });
+
+  it('shows no Other members heading when every person is linked', async () => {
+    lookup();
+    renderInTheme(<FilterBar pageViewMode="all-records" />);
+    await openAuthor();
+    expect(screen.getByText('Priya Shah')).toBeTruthy();
+    expect(screen.queryByText('Other members')).toBeNull();
+  });
+
   it('asks by what is typed, from 2 letters, and says to type more when no one matches', async () => {
     const asked = lookup((q) => (q === 'pri' ? ME_AND_PRIYA.slice(1) : []));
     renderInTheme(<FilterBar pageViewMode="all-records" />);
@@ -188,6 +268,15 @@ describe('FilterBar', () => {
     expect(asked.mock.calls.map((call) => call[0].q)).not.toContain('p');
   });
 
+  it('a Collections link that names authors shows no Author chip and no over-limit notice', () => {
+    useToastStore.setState({ toasts: [] });
+    nav.search = new URLSearchParams(`authorIds=${Array.from({ length: 25 }, (_, i) => `u-${i}`).join(',')}`);
+    useKnowledgeBaseStore.setState({ tableData: STATUS_OPTIONS });
+    renderInTheme(<FilterBar pageViewMode="collections" />);
+    expect(screen.queryByText('Author')).toBeNull();
+    expect(useToastStore.getState().toasts.filter((x) => x.variant === 'info')).toEqual([]);
+  });
+
   it('says the lookup failed instead of showing no one', async () => {
     vi.spyOn(KnowledgeHubApi, 'searchAuthors').mockRejectedValue(new Error('down'));
     renderInTheme(<FilterBar pageViewMode="all-records" />);
@@ -195,16 +284,8 @@ describe('FilterBar', () => {
     await waitFor(() => expect(screen.getByText("Couldn't load people. Try again.")).toBeTruthy());
   });
 
-  it('keeps the lookup to the open collection (Collections) and to the open app or chosen connectors (All records)', async () => {
+  it('keeps the lookup to the open app or chosen connectors (All records)', async () => {
     const asked = lookup();
-    useKnowledgeBaseStore.setState({
-      tableData: { ...STATUS_OPTIONS, breadcrumbs: [{ id: 'kb-1', name: 'Team', nodeType: 'kb' }, { id: 'f-1', name: 'Docs', nodeType: 'folder' }] },
-    });
-    renderInTheme(<FilterBar pageViewMode="collections" />);
-    await openAuthor();
-    expect(asked.mock.calls.at(-1)![0].connectorIds).toEqual(['kb-1']);
-    cleanup();
-
     nav.search = new URLSearchParams('view=all-records&nodeType=app&nodeId=app-9');
     renderInTheme(<FilterBar pageViewMode="all-records" />);
     await openAuthor();

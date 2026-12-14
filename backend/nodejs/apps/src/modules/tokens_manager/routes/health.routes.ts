@@ -30,7 +30,11 @@ import {
   type StorageWarningAudience,
 } from '../../storage/utils/replicas';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
-import { hardenedProfile } from '../../../libs/utils/security-profile';
+import {
+  hardenedProfile,
+  SecurityProfile,
+  securityProfile,
+} from '../../../libs/utils/security-profile';
 import { precisionWaitWarningFromStore } from '../utils/precision-warning';
 import { withDeadline } from '../../storage/utils/call-deadline';
 
@@ -142,6 +146,8 @@ export interface HealthStatus {
     // `postgres` when KV_STORE_TYPE and MESSAGE_BROKER are both postgres.
     // Read from the process env, not the KV deployment config.
     redisMode: string;
+    // PIPESHUB_HARDENED as this process reads it: `compatibility` keeps the defaults of a release before it.
+    securityProfile: SecurityProfile;
   };
   build: BuildInfo;
   // Configuration that works but loses data or misbehaves; status stays healthy.
@@ -634,6 +640,7 @@ export function createHealthRouter(
           graphDbType: deployment.dataStoreType || 'pending',
           vectorDbType: deployment.vectorDbType || 'pending',
           redisMode,
+          securityProfile: securityProfile(),
         },
         build,
         ...(warnings.length > 0 ? { warnings } : {}),

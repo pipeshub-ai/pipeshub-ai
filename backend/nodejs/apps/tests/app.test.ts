@@ -167,6 +167,7 @@ function createMockAppConfig(): appConfigModule.AppConfig {
     maxAuthRequestsPerMinute: 10,
     trustProxy: { value: false },
     maxOAuthClientRequestsPerMinute: 1000,
+    samlIssuer: 'pipeshub',
     deployment: {
       dataStoreType: 'arangodb',
       messageBrokerType: 'kafka',
@@ -301,15 +302,15 @@ function stubListeners(sandbox: sinon.SinonSandbox, app: Application) {
   const server = (app as any).server as http.Server;
   sandbox
     .stub(server, 'listen')
-    .callsFake((_port: number, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return server;
     });
   const internal = (app as any).internalServer as http.Server;
   sandbox
     .stub(internal, 'listen')
-    .callsFake((_port: number, _host: string, callback: () => void) => {
-      callback();
+    .callsFake((...args: any[]) => {
+      (args[args.length - 1] as () => void)();
       return internal;
     });
 }
@@ -560,7 +561,7 @@ describe('Application', () => {
 
     it('should initialize all containers and configure the app', async () => {
       const app = new Application();
-      const { containers, mockNotificationService } =
+      const { mockNotificationService } =
         stubAllContainers(sandbox);
 
       sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
