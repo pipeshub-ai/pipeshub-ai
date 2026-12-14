@@ -194,6 +194,26 @@ export const requireChatModelForFiles = (
   };
 };
 
+/** Once a model has been chosen, the built-in one is a fine successor: the install stops counting as new. */
+export const clearNewInstallMarker = async (
+  keyValueStoreService: unknown,
+): Promise<void> => {
+  try {
+    await withTimeout(
+      Promise.resolve(
+        (keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>).delete?.(
+          configPaths.freshInstall,
+        ),
+      ),
+      FAIL_FAST_CACHE_TIMEOUT_MS,
+    );
+  } catch (error: unknown) {
+    logger.warn('Could not clear the new-install marker', {
+      error_class: classifyError(error),
+    });
+  }
+};
+
 /**
  * What adding files needs: confirmed storage and, on a new install, an embedding
  * model the admin chose (the setup wizard used to ask for both). An upgraded
@@ -212,12 +232,7 @@ export const requireFileSetup =
           );
           embeddingMissing =
             !Array.isArray(embeddings) || embeddings.length === 0;
-          // Chosen once is enough: deleting the last one later means the built-in model, not a new install.
-          if (!embeddingMissing) {
-            await (
-              keyValueStoreService as Partial<Pick<KeyValueStoreService, 'delete'>>
-            ).delete?.(configPaths.freshInstall);
-          }
+          if (!embeddingMissing) await clearNewInstallMarker(keyValueStoreService);
         }
       } catch (error: unknown) {
         logger.warn('Could not read the embedding setup; the request goes on', {

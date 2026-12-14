@@ -1,5 +1,6 @@
 import i18n from 'i18next';
 import { chatExtension } from '@/config';
+import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
@@ -152,6 +153,11 @@ export function retryQueued(slotId: string, id: string): void {
       return again;
     }),
   );
+}
+
+/** A question the setup card lets go of waits above the box, with its files, instead of being lost. */
+export function keepHeldQuestion({ slotId, question, attachments }: HeldQuestion): void {
+  if (queueSend(slotId, { query: question, attachments })) holdQueue(slotId);
 }
 
 /**

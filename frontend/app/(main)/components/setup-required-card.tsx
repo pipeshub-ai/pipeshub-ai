@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { useSetupRequiredStore, type HeldQuestion, type SetupKind } from '@/lib/store/setup-required-store';
 
@@ -26,13 +27,11 @@ export function SetupRequiredCard({
   floating = false,
   onAskAgain,
   shownSlotId,
-  onDismissHeld,
 }: {
   floating?: boolean;
   /** Returns false when nothing was sent, so the card keeps the question. */
   onAskAgain?: (held: HeldQuestion) => boolean;
   shownSlotId?: string | null;
-  onDismissHeld?: (held: HeldQuestion) => void;
 }) {
   const { t } = useTranslation();
   const missing = useSetupRequiredStore((s) => s.missing);
@@ -85,8 +84,8 @@ export function SetupRequiredCard({
             variant="soft"
             color="gray"
             onClick={() => {
-              // Dismissing the card is not throwing the question away: it goes back to the box.
-              if (held) onDismissHeld?.(held);
+              // Dismissing the card is not throwing the question away.
+              if (held) keepHeldQuestion(held);
               dismiss();
             }}
           >

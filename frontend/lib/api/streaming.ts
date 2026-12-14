@@ -230,7 +230,7 @@ export async function streamRequest(
       await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
-    noteSettingsSaved(url);
+    noteSettingsSaved(url, body);
     responseStarted = true;
 
     const reader = response.body?.getReader();

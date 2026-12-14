@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
@@ -122,8 +123,12 @@ function UsersPageContent() {
   const [isSmtpConfigured, setIsSmtpConfigured] = useState<boolean | null>(null);
   useEffect(() => {
     let cancelled = false;
-    SmtpApi.isConfigured().then((configured) => {
-      if (!cancelled) setIsSmtpConfigured(configured);
+    let unknown = false;
+    SmtpApi.isConfigured(() => {
+      unknown = true;
+    }).then((configured) => {
+      // A check that failed is not "no email": it stays unknown, and no setup card is offered.
+      if (!cancelled) setIsSmtpConfigured(unknown ? null : configured);
     });
     return () => {
       cancelled = true;
@@ -132,6 +137,11 @@ function UsersPageContent() {
   const smtpBlocksInvite = isSmtpConfigured !== true;
   // Known to be off: the button stays live, and clicking it says what to set up.
   const smtpMissing = isSmtpConfigured === false;
+  const askForEmailSetup = () => {
+    const { held, show } = useSetupRequiredStore.getState();
+    if (held) keepHeldQuestion(held);
+    show(['smtp'], null);
+  };
 
   const {
     users,
@@ -1106,7 +1116,7 @@ function UsersPageContent() {
         onSearchChange={setSearchQuery}
         ctaLabel={t('workspace.users.inviteButton')}
         ctaIcon="person_add_alt"
-        onCtaClick={smtpMissing ? () => useSetupRequiredStore.getState().show(['smtp'], null) : navigateToInvitePanel}
+        onCtaClick={smtpMissing ? askForEmailSetup : navigateToInvitePanel}
         ctaDisabled={smtpBlocksInvite && !smtpMissing}
         ctaTooltip={
           smtpBlocksInvite && !smtpMissing

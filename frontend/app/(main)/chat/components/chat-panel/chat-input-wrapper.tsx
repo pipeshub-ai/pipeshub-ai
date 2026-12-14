@@ -32,7 +32,7 @@ import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useSetupCardComposer } from '@/lib/store/setup-required-store';
 import { streamMessageForSlot } from '../../streaming';
-import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
+import { buildStreamChatRequestForSlot } from '../../runtime';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -261,15 +261,7 @@ export function ChatInputWrapper() {
       {composerSend.accessories}
       <QueueList slotId={openSlotId} />
       {/* Only in the chat that asked: from another one, the question would go out unseen. */}
-      <SetupRequiredCard
-        onAskAgain={askHeldAgain}
-        shownSlotId={openSlotId}
-        onDismissHeld={({ slotId, question }) => {
-          if (question !== ATTACHMENT_ONLY_STREAM_QUERY && useChatStore.getState().slots[slotId]) {
-            useChatStore.getState().updateSlot(slotId, { composerRestore: question });
-          }
-        }}
-      />
+      <SetupRequiredCard onAskAgain={askHeldAgain} shownSlotId={openSlotId} />
       <ChatInput
         onSend={handleSend}
         placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}
