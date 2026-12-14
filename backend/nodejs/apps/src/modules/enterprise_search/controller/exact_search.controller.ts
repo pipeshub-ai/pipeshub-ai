@@ -84,6 +84,7 @@ const PEOPLE_QUERY_FIELDS = [
   'role',
   'limit',
   'connectorIds',
+  'members',
 ] as const;
 const NEIGHBOR_FIELDS = [
   'entityId',

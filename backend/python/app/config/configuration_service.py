@@ -16,6 +16,7 @@ from app.config.constants.service import (
 )
 from app.config.key_value_store import KeyValueStore
 from app.services.messaging.config import RedisConfig
+from app.services.redis.config import key_namespace_from_env
 from app.utils.encryption.component_key import (
     COMPONENT_DOCUMENTS,
     component_identity,
@@ -38,6 +39,8 @@ class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
     def __init__(self, logger, key_value_store: KeyValueStore) -> None:
+        # Every service builds this at start-up, so a namespace Redis Cluster cannot hash stops the process here, whatever store it uses.
+        key_namespace_from_env()
         self.logger = logger
         self.logger.debug("🔧 Initializing ConfigurationService")
 

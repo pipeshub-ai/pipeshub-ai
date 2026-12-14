@@ -83,6 +83,7 @@ import {
 } from '../../../libs/services/telemetry/telemetry-impl';
 import { ORG_CREATED_EVENT } from '../constants/constants';
 import { audit } from '../../../libs/services/audit';
+import { checkSvgLogo } from '../utils/svg-logo-check';
 import { withCause } from '../../../libs/errors/base.error';
 import { hardenedProfile } from '../../../libs/utils/security-profile';
 import { erasureOnDelete } from '../../agent-harness/config';
@@ -190,75 +191,7 @@ export class OrgController {
    */
   protected validateSVG(svgBuffer: Buffer): void {
     try {
-      // Input length limit to prevent DoS attacks
-      const MAX_SVG_SIZE = 10 * 1024 * 1024; // 10MB max
-      if (svgBuffer.length > MAX_SVG_SIZE) {
-        throw new BadRequestError('SVG file is too large (max 10MB)');
-      }
-
-      const svgString = svgBuffer.toString('utf-8');
-
-      // Limit string length to prevent ReDoS - only check first portion if too long
-      const maxCheckLength = 1000000; // 1MB in characters for validation
-      const checkString =
-        svgString.length > maxCheckLength
-          ? svgString.substring(0, maxCheckLength)
-          : svgString;
-
-      // Use limited quantifiers [^>]{0,10000} to prevent ReDoS attacks
-      // Check for dangerous patterns - throw error if found
-
-      // Check for script tags (opening, closing, or incomplete)
-      const scriptTagPattern = /<[\s]*script[^>]{0,10000}>/gi;
-      const scriptClosingPattern = /<\/[\s]*script[^>]{0,10000}>/gi;
-      if (
-        scriptTagPattern.test(checkString) ||
-        scriptClosingPattern.test(checkString)
-      ) {
-        throw new BadRequestError(
-          'SVG file contains script tags which are not allowed for security reasons',
-        );
-      }
-
-      // Check for event handlers (onclick, onload, onerror, etc.)
-      const eventHandlerPattern = /\s+on\w+\s*=\s*["'][^"'>]{0,1000}["']?/gi;
-      if (eventHandlerPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains event handlers (onclick, onload, etc.) which are not allowed for security reasons',
-        );
-      }
-
-      // Check for javascript: protocols
-      const javascriptProtocolPattern = /javascript:/gi;
-      if (javascriptProtocolPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains javascript: protocols which are not allowed for security reasons',
-        );
-      }
-
-      // Check for data: protocols with HTML/text
-      const dataHtmlPattern = /data:\s*text\/html/gi;
-      if (dataHtmlPattern.test(checkString)) {
-        throw new BadRequestError(
-          'SVG file contains data:text/html protocols which are not allowed for security reasons',
-        );
-      }
-
-      // Check for iframe, object, embed tags
-      const iframePattern = /<[\s]*iframe[^>]{0,10000}>/gi;
-      const objectPattern = /<[\s]*object[^>]{0,10000}>/gi;
-      const embedPattern = /<[\s]*embed[^>]{0,10000}>/gi;
-      if (
-        iframePattern.test(checkString) ||
-        objectPattern.test(checkString) ||
-        embedPattern.test(checkString)
-      ) {
-        throw new BadRequestError(
-          'SVG file contains iframe, object, or embed tags which are not allowed for security reasons',
-        );
-      }
-
-      // Validation passed - buffer is safe and unmodified
+      checkSvgLogo(svgBuffer);
     } catch (error) {
       this.logger.error('SVG validation failed', { error });
       if (error instanceof BadRequestError) {

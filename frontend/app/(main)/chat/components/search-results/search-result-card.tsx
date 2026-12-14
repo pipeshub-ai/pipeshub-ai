@@ -7,6 +7,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { isLocalFsConnectorType } from '@/app/(main)/workspace/connectors/utils/local-fs-helpers';
 import { openRecordSource } from '@/chat/utils/open-record-source';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { getConnectorConfig } from '../message-area/response-tabs/citations/utils';
 import type { RecordPerson, SearchResultItem } from '@/chat/types';
 import { DemoSourceBadge } from '@/app/(main)/workspace/connectors/demo-data/components';
@@ -48,7 +49,7 @@ export function SearchResultCard({
   const hasLocationBadges = pageNums.length > 0 || blockNums.length > 0;
   const canOpenSource =
     isLocalFsSource ||
-    (!metadata.hideWeburl && !!metadata.webUrl);
+    (!metadata.hideWeburl && !!safeRecordUrl(metadata.webUrl));
   // Same gate as the Chat citation card (citation-card.tsx) — only files (not web
   // links) can be streamed into the preview panel.
   const showPreview =
