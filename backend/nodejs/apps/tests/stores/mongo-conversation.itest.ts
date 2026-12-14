@@ -318,6 +318,20 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       ),
     ).to.equal(true);
     expect([await rev(), await rows()]).to.deep.equal([1, 1]);
+    // The same text written again is the same version: no new revision, no row.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, { 'parts.0.content': 'edited' }),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'same text again').to.deep.equal([1, 1]);
+    // Text that differs only by U+0000 is the same text on PostgreSQL, which cannot hold it: the same version here too.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, { 'parts.0.content': 'edi\u0000ted' }),
+      ),
+    ).to.equal(true);
+    expect([await rev(), await rows()], 'differs only by NUL').to.deep.equal([1, 1]);
     expect(
       await inOrg(org, () =>
         setMessageFields(
@@ -333,9 +347,17 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect([await rev(), await rows()]).to.deep.equal([2, 2]);
     expect(
       await inOrg(org, () =>
-        setMessageFields(s._id, org, { _id: a!._id }, { status: 'stopped' }),
+        setMessageFields(s._id, org, { _id: a!._id }, {}, null, ['content']),
       ),
     ).to.equal(true);
+    expect([await rev(), await rows()], 'an unset of what is already gone').to.deep.equal([2, 2]);
+    // A write that changes a field that is not text: the field changes, the version does not.
+    expect(
+      await inOrg(org, () =>
+        setMessageFields(s._id, org, { _id: a!._id }, {}, null, ['status']),
+      ),
+    ).to.equal(true);
+    expect((await ChatSessionMessage.findById(a!._id).lean())?.status).to.equal(undefined);
     expect([await rev(), await rows()], 'not a text write').to.deep.equal([
       2, 2,
     ]);

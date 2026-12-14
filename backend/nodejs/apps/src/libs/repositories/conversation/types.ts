@@ -849,7 +849,7 @@ export type ConversationChangeKind =
   | 'session.sharing'
   /** It was linked to, moved between or unlinked from a project. */
   | 'session.project'
-  /** Its visibility within its project changed. */
+  /** Who can see it changed with no share change: its visibility within its project, or it was archived or restored. */
   | 'session.visibility'
   /** It was handed to another owner. */
   | 'session.owner'

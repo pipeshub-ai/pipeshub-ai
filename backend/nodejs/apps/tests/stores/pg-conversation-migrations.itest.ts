@@ -38,7 +38,9 @@ const py = (module: string, env: Record<string, string>, ...args: string[]) =>
     const url = { PG_MIGRATE_URL: `postgresql+psycopg://pipeshub_migrate@127.0.0.1:${String(cluster.port)}/${db}` };
     py('db.migrate', url);
     py('db.migrate', url, 'downgrade', 'conversation_0014');
-    const N = Number(process.env.MIGRATE_ROWS ?? 2000);
+    const N = Number(process.env.MIGRATE_ROWS || 2000);
+    // The upgrade is only shown on a table that holds messages.
+    if (!Number.isInteger(N) || N < 1) throw new Error(`MIGRATE_ROWS must be a positive integer, got '${String(process.env.MIGRATE_ROWS)}'`);
     const org = 'a'.repeat(24), sid = 'b'.repeat(24), user = 'c'.repeat(24);
     await cluster.admin(async (c) => {
       const cols = (await c.query(`SELECT column_name FROM information_schema.columns WHERE table_schema='conversation' AND table_name IN ('chat_messages','chat_sessions') AND column_name IN ('content_rev','memory_on')`)).rows;

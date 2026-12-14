@@ -1,7 +1,9 @@
 /**
  * Change rows: every repository write that changes a conversation's rows or who can read them appends one to the
- * shared outbox in the write's own transaction, so the row exists exactly when the write committed. The outbox
- * delivers a conversation's rows in the order they were written (`orderingKey`).
+ * shared outbox in the write's own transaction, so the row exists exactly when the write committed. A row is a
+ * notification, not the change itself: rows of one conversation share an `orderingKey`, but the outbox orders them by
+ * when they were appended (a worker's clock), which need not be the order their writes committed in. A reader re-reads
+ * the conversation's current state (`currentPartVersions`) for every row and never applies a row's kind as a delta.
  */
 import { BrokerTopic } from '../../types/messaging.types';
 import type { NewOutboxEvent } from '../outbox/types';
@@ -82,18 +84,26 @@ export const sessionChanges = (
 /** The audience descriptor of a session as the store keeps it. */
 export const audienceOf = (session: {
   ownerId: string;
+  /** Share rows count only while the chat is shared and not archived, as the read checks have it. */
+  isShared: boolean;
+  isArchived: boolean;
   shareUserIds: readonly string[];
   shareTeamIds?: readonly string[];
   projectId: string | null;
   projectVisibility?: string | null;
-}): AudienceDescriptor => ({
-  owner: session.ownerId,
-  shareUsers: [...new Set(session.shareUserIds)].sort(),
-  shareTeams: [...new Set(session.shareTeamIds ?? [])].sort(),
-  ...(session.projectId !== null && session.projectVisibility === 'project'
-    ? { openProject: session.projectId }
-    : {}),
-});
+}): AudienceDescriptor => {
+  const shared = session.isShared && !session.isArchived;
+  return {
+    owner: session.ownerId,
+    shareUsers: shared ? [...new Set(session.shareUserIds)].sort() : [],
+    shareTeams: shared ? [...new Set(session.shareTeamIds ?? [])].sort() : [],
+    ...(session.projectId !== null &&
+    session.projectVisibility === 'project' &&
+    !session.isArchived
+      ? { openProject: session.projectId }
+      : {}),
+  };
+};
 
 /** Who a session is shared with and how, in a form two reads of it compare by. */
 export const sharingOf = (session: {

@@ -15,6 +15,7 @@ import {
   type SeamWriteDuty,
   CONVERSATION_COLLECTIONS,
   CONVERSATION_MODEL_NAMES,
+  MESSAGE_ROWS,
   READERS_OUTSIDE_THE_SEAM,
   SEAM,
   WRITERS_OUTSIDE_THE_SEAM,
@@ -76,6 +77,7 @@ const BYPASSES: Record<string, string> = {
   b30_sql_with_update: `export const q = 'WITH x AS (SELECT 1) UPDATE conversation.chat_sessions SET title = $1';`,
   b31_loop_over_models: `import { Conversation } from ${LEGACY};\nimport { AgentConversation } from ${AGENT};\nexport const f = async () => {\n  for (const Model of [Conversation, AgentConversation]) await Model.collection.updateOne({}, {});\n};`,
   b32_model_to_batching_helper: `import { ChatSessionMessage } from ${M};\ndeclare const transactionWrites: { insert(tx: unknown, m: unknown, d: unknown[]): void };\ntransactionWrites.insert(null, ChatSessionMessage, []);`,
+  b34_sql_two_writes: `export const q = 'WITH c AS (DELETE FROM conversation.citations RETURNING id) DELETE FROM conversation.chat_messages WHERE id = $1';`,
   b33_sql_concatenated: `export const q = 'DELETE FROM ' + 'conversation.citations WHERE id = $1';`,
   b34_raw_collection_variable: `declare const db: { collection(n: string): { insertOne(a: object): void } };\nconst rows = db.collection('chatSessionMessages');\nrows.insertOne({});`,
   b35_aggregate_out: `declare const db: { collection(n: string): { aggregate(p: object[]): void } };\ndb.collection('other').aggregate([{ $out: 'citations' }]);`,
@@ -234,6 +236,10 @@ describe('conversation write seam', function () {
         expect(analysis.of(join(FIX, `${name}.ts`)).writes, BYPASSES[name]).to.not.be.empty;
       });
     }
+    it('names every table a statement writes, not only its first', () => {
+      const writes = analysis.of(join(FIX, 'b34_sql_two_writes.ts')).writes.map((w) => w.what);
+      expect(writes.some((w) => /citations/.test(w)) && writes.some((w) => MESSAGE_ROWS.test(w)), writes.join('; ')).to.equal(true);
+    });
     for (const name of Object.keys(REFERENCES_ONLY)) {
       it(`finds a reference, and so flags a new module, in ${name}`, () => {
         expect(analysis.of(join(FIX, `${name}.ts`)).references, REFERENCES_ONLY[name]).to.not.be.empty;
@@ -318,6 +324,11 @@ describe('conversation write seam', function () {
       });
       it('a writer that drops its change row is caught', () => {
         expect(dutyProblems(tree, duties, () => silentText).silent).to.deep.equal([`${path}::add (by ${path}::add)`]);
+      });
+      it('a change row call that is only in a comment or a string does not count', () => {
+        const commented =
+          "export async function add(): Promise<void> {\n  await write();\n  // await appendChanges([], undefined);\n  log('this.changed(');\n}\n";
+        expect(dutyProblems(tree, duties, () => commented).silent).to.deep.equal([`${path}::add (by ${path}::add)`]);
       });
       it('a new writing function is caught until it is listed', () => {
         expect(dutyProblems(tree, {}, () => emitting).unlisted).to.deep.equal([`${path}::add`]);

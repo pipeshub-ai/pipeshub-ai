@@ -344,9 +344,10 @@ export class ConversationWriteAnalysis {
     }
     if (this.isWholeString(node)) {
       const text = this.constantText(node);
-      const write = text === undefined ? null : SQL_WRITE.exec(sqlText(text));
-      // The statement's head names its table, so a reader of the findings can tell which table it writes.
-      if (write !== null) found(`SQL write: ${write[0].replace(/\s+/g, ' ')}`);
+      // Every write head, each naming its table, so a reader of the findings can tell which tables it writes (a
+      // statement can write more than one: `WITH c AS (DELETE FROM a …) DELETE FROM b …`).
+      const sql = text === undefined ? '' : sqlText(text);
+      for (const write of sql.matchAll(new RegExp(SQL_WRITE.source, 'gi'))) found(`SQL write: ${write[0].replace(/\s+/g, ' ')}`);
     }
   }
 

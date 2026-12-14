@@ -18,6 +18,8 @@ export interface FunctionSpan {
   startLine: number;
   endLine: number;
   text: string;
+  /** The calls it makes, as their callee is written (`this.changed`, `appendChanges`): code, never a comment or a string. */
+  calls: string[];
 }
 
 const nameOf = (node: ts.Node): string | undefined => {
@@ -35,11 +37,18 @@ export function functionsOf(fileName: string, text: string): FunctionSpan[] {
   const visit = (node: ts.Node): void => {
     const name = nameOf(node);
     if (name !== undefined) {
+      const calls: string[] = [];
+      const call = (inner: ts.Node): void => {
+        if (ts.isCallExpression(inner)) calls.push(inner.expression.getText());
+        ts.forEachChild(inner, call);
+      };
+      ts.forEachChild(node, call);
       spans.push({
         name,
         startLine: file.getLineAndCharacterOfPosition(node.getStart()).line + 1,
         endLine: file.getLineAndCharacterOfPosition(node.getEnd()).line + 1,
         text: node.getText(),
+        calls,
       });
     }
     ts.forEachChild(node, visit);
@@ -81,9 +90,9 @@ export function dutyProblems(
     if (!path.startsWith(SEAM)) continue;
     for (const write of findings.writes) writing.add(`${path}::${enclosing(spans(path), write.line)}`);
   }
-  const bodyOf = (key: string): string | undefined => {
+  const callsOf = (key: string): string[] | undefined => {
     const [path, name] = key.split('::') as [string, string];
-    return spans(path).find((s) => s.name === name)?.text;
+    return spans(path).find((s) => s.name === name)?.calls;
   };
   const unlisted = [...writing].filter((key) => duties[key] === undefined).sort();
   const stale = Object.keys(duties).filter((key) => !writing.has(key)).sort();
@@ -92,8 +101,9 @@ export function dutyProblems(
     if (!writing.has(key)) continue;
     const emitters = 'emits' in duty ? [key] : 'emittedBy' in duty ? duty.emittedBy : [];
     for (const emitter of emitters) {
-      const body = bodyOf(emitter);
-      if (body === undefined || !CHANGE_CALL.test(body)) silent.push(`${key} (by ${emitter})`);
+      const calls = callsOf(emitter);
+      if (calls === undefined || !calls.some((callee) => CHANGE_CALL.test(`${callee}(`)))
+        silent.push(`${key} (by ${emitter})`);
     }
     if ('none' in duty && duty.none.trim().split(/\s+/).length < 4) silent.push(`${key} (no reason)`);
   }

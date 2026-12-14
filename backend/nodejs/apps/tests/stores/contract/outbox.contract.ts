@@ -101,16 +101,18 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     });
 
     it('a rolled-back unit of work leaves none of them (replica set)', async () => {
-      let thrown = false;
+      // The append itself must succeed: only this abort may roll it back.
+      const abort = new Error('abort after the append');
+      let thrown: unknown;
       try {
         await fx.uow.run(async (tx) => {
           await repo.appendMany([ev({ key: 'x' }), ev({ key: 'y' })], tx);
-          throw new Error('abort');
+          throw abort;
         });
-      } catch {
-        thrown = true;
+      } catch (e) {
+        thrown = e;
       }
-      expect(thrown).to.equal(true);
+      expect(thrown).to.equal(abort);
       expect((await fx.allRows()).length).to.equal(fx.transactional ? 0 : 2);
     });
   });
@@ -129,10 +131,11 @@ export function describeOutboxContract(fx: OutboxFixture): void {
       await append(elsewhere, 'theirs', 'conversation-changes');
       const sent = (await fx.allRows()).find((row) => row.key === 'sent');
       await fx.setRow(sent!._id, { status: 'published' });
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 0), 'a zero limit erases nothing').to.equal(0);
+      expect((await fx.allRows()).length).to.equal(4);
       expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 1)).to.equal(1);
       expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(1);
       expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(0);
-      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 0)).to.equal(0);
       expect((await fx.allRows()).map((row) => row.key).sort()).to.deep.equal(['other-topic', 'theirs']);
     });
   });

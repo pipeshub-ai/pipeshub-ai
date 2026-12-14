@@ -168,8 +168,15 @@ export class ConversationCreateAnalysis {
         ts.isSatisfiesExpression(fields))
     )
       fields = fields.expression;
-    if (fields === undefined || !ts.isObjectLiteralExpression(fields))
-      return 'unknown';
+    if (fields === undefined) return 'unknown';
+    if (!ts.isObjectLiteralExpression(fields)) {
+      // A value passed whole: absent only when its type has no `copyOf` at all.
+      const type = this.checker.getTypeAtLocation(fields);
+      return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) === 0 &&
+        type.getProperty('copyOf') === undefined
+        ? 'absent'
+        : 'unknown';
+    }
     let found: CopyOf = 'absent';
     for (const property of fields.properties) {
       if (ts.isSpreadAssignment(property)) {
@@ -182,10 +189,21 @@ export class ConversationCreateAnalysis {
           found = 'unknown';
         continue;
       }
+      const key = property.name;
       const named =
-        property.name !== undefined && ts.isIdentifier(property.name)
-          ? property.name.text
-          : undefined;
+        key === undefined
+          ? undefined
+          : ts.isIdentifier(key) || ts.isStringLiteralLike(key)
+            ? key.text
+            : ts.isComputedPropertyName(key) &&
+                ts.isStringLiteralLike(key.expression)
+              ? key.expression.text
+              : null;
+      // A computed key the analysis cannot read could be `copyOf`.
+      if (named === null) {
+        found = 'unknown';
+        continue;
+      }
       if (named !== 'copyOf') continue;
       const value = ts.isPropertyAssignment(property)
         ? property.initializer
@@ -210,7 +228,14 @@ export class ConversationCreateAnalysis {
             (t) =>
               (t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0,
           ));
-      found = mayBeUndefined ? 'maybe-undefined' : 'named';
+      // `copyOf: undefined` names no source: the same as leaving it out.
+      const onlyUndefined =
+        (type.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)) !== 0;
+      found = onlyUndefined
+        ? 'absent'
+        : mayBeUndefined
+          ? 'maybe-undefined'
+          : 'named';
     }
     return found;
   }

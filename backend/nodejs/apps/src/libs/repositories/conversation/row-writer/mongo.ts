@@ -63,21 +63,24 @@ const writesText = (
   unset: readonly string[] = [],
 ): boolean => [...Object.keys(fields), ...unset].some(isTextPath);
 
-/** A row's text as one comparable value, keys in a fixed order, so the same text in another key order compares equal. */
-const canonical = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(canonical)
-    : value !== null && typeof value === 'object' && !(value instanceof Date)
-      ? Object.fromEntries(
-          Object.keys(value)
-            .filter((key) => key !== '_id')
-            .sort()
-            .map((key) => [
-              key,
-              canonical((value as Record<string, unknown>)[key]),
-            ]),
-        )
-      : value;
+/**
+ * A row's text as one comparable value, as the answer label's content hash reads it (keys in one order, U+0000 removed,
+ * an id as its hex, so PostgreSQL's equality agrees), without the subdocument ids MongoDB gives each write of `parts`.
+ */
+const canonical = (value: unknown): unknown => {
+  if (typeof value === 'string') return value.split('\u0000').join('');
+  if (value === null || typeof value !== 'object') return value;
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  if (typeof toJSON === 'function')
+    return canonical((toJSON as () => unknown).call(value));
+  if (Array.isArray(value)) return value.map(canonical);
+  return Object.fromEntries(
+    Object.keys(value)
+      .filter((key) => key !== '_id')
+      .sort()
+      .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
+  );
+};
 
 const textOf = (row: { content?: unknown; parts?: unknown }): string =>
   JSON.stringify(
@@ -256,6 +259,10 @@ export async function replaceRow(
         orgId,
         ...NOT_REMOVED,
         ...sameLabelVersion(existing),
+        // Still at the version read: a text write in between (a redaction) is not overwritten under its revision.
+        contentRev: existing.contentRev
+          ? existing.contentRev
+          : { $in: [null, 0] },
       },
       {
         ...next,
@@ -300,7 +307,9 @@ export const setMessageFields = async (
   unset: readonly string[] = [],
 ): Promise<boolean> => {
   if (!writesText(fields, unset))
-    return writeMessageFields(sessionId, orgId, filter, fields, tx, unset);
+    return (
+      await writeMessageFields(sessionId, orgId, filter, fields, tx, unset)
+    ).matched;
   const write = async (
     session: ClientSession | undefined,
   ): Promise<boolean> => {
@@ -318,7 +327,7 @@ export const setMessageFields = async (
       session,
       unset,
     );
-    if (written)
+    if (written.textChanged)
       await appendChanges(
         [
           {
@@ -330,7 +339,7 @@ export const setMessageFields = async (
         ],
         session,
       );
-    return written;
+    return written.matched;
   };
   const session = sessionFrom(tx);
   return session
@@ -338,7 +347,10 @@ export const setMessageFields = async (
     : inChangeUnit(undefined, (unit) => write(sessionOf(unit)));
 };
 
-/** `setMessageFields` without its change row: for a caller that writes the row's change itself (a retirement). */
+/**
+ * `setMessageFields` without its change row: for a caller that writes the row's change itself (a retirement). Says
+ * whether a row matched and whether its text changed (only then does its `contentRev` move).
+ */
 const writeMessageFields = async (
   sessionId: { toString(): string } | string,
   orgId: string,
@@ -346,21 +358,67 @@ const writeMessageFields = async (
   fields: Record<string, unknown>,
   tx?: Tx | ClientSession | null,
   unset: readonly string[] = [],
-): Promise<boolean> => {
+  /** The row as the caller already read it, when it did: its text is not read again. */
+  known?: { _id?: unknown; content?: unknown; parts?: unknown },
+): Promise<{ matched: boolean; textChanged: boolean }> => {
   const session = sessionFrom(tx);
   const changeRev = await reserveChangeRevs(sessionId, 1, session, orgId);
+  const where = {
+    ...filter,
+    sessionId: String(sessionId),
+    orgId,
+    ...NOT_REMOVED,
+  };
+  const text = writesText(fields, unset);
+  // A text write reads the text before and after: a text path written with the text it already holds is the same
+  // version, and moves no revision.
+  type Text = { _id?: unknown; content?: unknown; parts?: unknown };
+  const before: Text | null = !text
+    ? null
+    : (known ??
+      (await ChatSessionMessage.findOne(
+        where,
+        { content: 1, parts: 1 },
+        { session },
+      )));
+  if (text && !before) return { matched: false, textChanged: false };
   const result = await ChatSessionMessage.updateOne(
-    { ...filter, sessionId: String(sessionId), orgId, ...NOT_REMOVED },
+    where,
     {
       $set: { ...fields, changeRev },
-      ...(writesText(fields, unset) && { $inc: { contentRev: 1 } }),
       ...(unset.length > 0 && {
         $unset: Object.fromEntries(unset.map((field) => [field, 1])),
       }),
     },
     { session, runValidators: true },
   );
-  return result.matchedCount > 0;
+  if (result.matchedCount === 0) return { matched: false, textChanged: false };
+  if (!before) return { matched: true, textChanged: false };
+  // A write of whole fields says what the text now is; a path inside one is read back.
+  const whole = [...Object.keys(fields), ...unset]
+    .filter(isTextPath)
+    .every((path) => path === 'content' || path === 'parts');
+  const now = (field: 'content' | 'parts'): unknown =>
+    field in fields
+      ? fields[field]
+      : unset.includes(field)
+        ? undefined
+        : before[field];
+  const after: Text | null = whole
+    ? { content: now('content'), parts: now('parts') }
+    : await ChatSessionMessage.findOne(
+        before._id !== undefined ? { _id: before._id } : where,
+        { content: 1, parts: 1 },
+        { session },
+      );
+  if (after && textOf(after) === textOf(before))
+    return { matched: true, textChanged: false };
+  await ChatSessionMessage.updateOne(
+    before._id !== undefined ? { _id: before._id } : where,
+    { $inc: { contentRev: 1 } },
+    { session },
+  );
+  return { matched: true, textChanged: true };
 };
 
 /** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
@@ -393,20 +451,24 @@ export async function rewriteQuestion(
     changeRev,
     ...(attachments ? { attachments } : {}),
   };
-  // New text is a new version; the same text written again (with new files, say) keeps the one it has.
-  const rewritten = await ChatSessionMessage.findOneAndUpdate(
-    { ...question, content: { $ne: content } },
-    { $set, $inc: { contentRev: 1 } },
-    { returnDocument: 'after', session },
-  );
-  const updated: unknown =
-    rewritten ??
-    (await ChatSessionMessage.findOneAndUpdate(
-      { ...question, content },
-      { $set },
-      { returnDocument: 'after', session },
-    ));
-  return updated ? messageOf(updated) : null;
+  // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
+  // transaction the text can change between the two tries, so they are tried again.
+  for (let attempt = 1; ; attempt += 1) {
+    const updated: unknown =
+      (await ChatSessionMessage.findOneAndUpdate(
+        { ...question, content: { $ne: content } },
+        { $set, $inc: { contentRev: 1 } },
+        { returnDocument: 'after', session },
+      )) ??
+      (await ChatSessionMessage.findOneAndUpdate(
+        { ...question, content },
+        { $set },
+        { returnDocument: 'after', session },
+      ));
+    // In a transaction both tries read one snapshot: a miss there is a question that is not there.
+    if (updated) return messageOf(updated);
+    if (session || attempt >= LABEL_WRITE_ATTEMPTS) return null;
+  }
 }
 
 /**
@@ -433,13 +495,17 @@ const retireRow = async (
     );
     const labelHistory = archivedLabelHistory(stored, removedAt);
     if (!labelHistory) {
-      return (await writeMessageFields(
-        scope.sessionId,
-        scope.orgId,
-        target,
-        emptied,
-        session,
-      ))
+      return (
+        await writeMessageFields(
+          scope.sessionId,
+          scope.orgId,
+          target,
+          emptied,
+          session,
+          [],
+          stored,
+        )
+      ).matched
         ? cited
         : null;
     }
@@ -450,8 +516,9 @@ const retireRow = async (
       { ...emptied, labelVer: newObjectId(), labelHistory },
       session,
       ['provenance'],
+      stored,
     );
-    if (retired) return cited;
+    if (retired.matched) return cited;
     if (attempt >= LABEL_WRITE_ATTEMPTS) throw labelConflict();
   }
 };

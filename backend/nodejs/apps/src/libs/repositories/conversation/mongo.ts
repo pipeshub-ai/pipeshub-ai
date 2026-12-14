@@ -528,9 +528,10 @@ export class MongoConversationRepository implements ConversationRepository {
     tx: Tx | undefined,
   ): Promise<ChatSessionDto> {
     const { id, metadata, memoryOn, copyOf, ...rest } = fields;
-    const off =
-      memoryOn === false ||
-      (copyOf !== undefined && (await memoryOffOf(copyOf, rest.orgId, tx)));
+    // The source first: a copy of a source that cannot be read is refused whatever the copy's own switch.
+    const sourceOff =
+      copyOf !== undefined && (await memoryOffOf(copyOf, rest.orgId, tx));
+    const off = memoryOn === false || sourceOff;
     let saved;
     try {
       saved = await new ChatSession({
@@ -1664,6 +1665,19 @@ export class MongoConversationRepository implements ConversationRepository {
     tx?: Tx,
   ): Promise<ChatSessionDto | null> {
     if (!mongoose.isValidObjectId(id)) return null;
+    // Archiving takes a chat from the people it is shared with and from its project: who can read it changes.
+    return inChangeUnit(tx, (unit) =>
+      this.setArchivedIn(scope, id, orgId, archived, unit),
+    );
+  }
+
+  private async setArchivedIn(
+    scope: SessionScope,
+    id: string,
+    orgId: string,
+    archived: { by: string } | null,
+    tx: Tx | undefined,
+  ): Promise<ChatSessionDto | null> {
     const set = archived
       ? {
           isArchived: true,
@@ -1686,8 +1700,10 @@ export class MongoConversationRepository implements ConversationRepository {
         : { $set: set },
       { returnDocument: 'after', session: sessionOf(tx), runValidators: true },
     ).exec();
-    if (updated && archived) {
-      await this.discardBranchesQuietly(String(updated.orgId), id, tx);
+    if (updated) {
+      await this.sessionsChanged(orgId, 'session.visibility', [id], tx);
+      if (archived)
+        await this.discardBranchesQuietly(String(updated.orgId), id, tx);
     }
     return updated ? toPlain<ChatSessionDto>(updated) : null;
   }
@@ -3065,6 +3081,8 @@ export class MongoConversationRepository implements ConversationRepository {
         isDeleted: 1,
         isTemporary: 1,
         memoryOn: 1,
+        isShared: 1,
+        isArchived: 1,
         sharedWith: 1,
         agentKey: 1,
         projectId: 1,
@@ -3079,6 +3097,8 @@ export class MongoConversationRepository implements ConversationRepository {
           isDeleted?: boolean;
           isTemporary?: boolean;
           memoryOn?: boolean;
+          isShared?: boolean;
+          isArchived?: boolean;
           sharedWith?: Array<{
             userId?: mongoose.Types.ObjectId;
             teamId?: string;
@@ -3109,6 +3129,8 @@ export class MongoConversationRepository implements ConversationRepository {
             projectId,
             audience: audienceOf({
               ownerId: String(session.userId),
+              isShared: session.isShared === true,
+              isArchived: session.isArchived === true,
               shareUserIds: (session.sharedWith ?? []).flatMap((m) =>
                 m?.userId == null ? [] : [m.userId.toString()],
               ),
@@ -3801,8 +3823,10 @@ export class MongoConversationRepository implements ConversationRepository {
             .batchSize(valid.length + 1)
             .lean()
         ).map((r) => String(r._id));
+      // The marker first: without a replica set there is no transaction, and a row must not announce what failed.
+      const marked = await this.markDeletedForErasureIn(orgId, valid, at, unit);
       await this.sessionsChanged(orgId, 'session.deleted', ids, unit);
-      return this.markDeletedForErasureIn(orgId, valid, at, unit);
+      return marked;
     });
   }
 

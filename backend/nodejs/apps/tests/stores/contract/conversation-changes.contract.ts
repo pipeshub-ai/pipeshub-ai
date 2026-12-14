@@ -181,9 +181,11 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
       it("a write of many conversations appends their change rows in a fixed number of statements, whatever their count", async () => {
         const statementsFor = async (n: number) => {
           const org = fx.newId(), user = fx.newId();
-          for (let i = 0; i < n; i += 1) await open(org, user);
+          const ids: string[] = [];
+          for (let i = 0; i < n; i += 1) ids.push((await open(org, user))._id);
           const { out, statements } = await fx.countStatements(() => repo.softDeleteByOwner(org, user, Date.now()));
           expect(out).to.equal(n);
+          for (const id of ids) expect(await kinds(org, id), id).to.include('session.deleted');
           return statements;
         };
         expect(await statementsFor(30)).to.equal(await statementsFor(2));
@@ -378,7 +380,8 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
       it("a copy whose source cannot be read (another org's, gone, a malformed id) is refused, and nothing is written", async () => {
         const theirs = await chat();
         const w = await chat();
-        for (const copyOf of [theirs.s._id, fx.newId(), 'not-an-id']) {
+        // Whatever the copy's own switch: a copy kept out of memory still names a source that must be readable.
+        for (const [copyOf, memoryOn] of [theirs.s._id, fx.newId(), 'not-an-id'].flatMap((c) => [[c, undefined], [c, false]] as const)) {
           const id = fx.newId();
           let refused: unknown;
           try {
@@ -392,6 +395,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
               status: 'Complete',
               sessionType: 'chat',
               copyOf,
+              ...(memoryOn === false && { memoryOn }),
             });
           } catch (e) {
             refused = e;
@@ -540,6 +544,27 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
         });
       });
 
+      it('share rows a chat keeps while not shared, or while archived, are no readers; archiving writes a change row', async () => {
+        const w = await chat();
+        const bob = fx.newId(), project = fx.newId();
+        await asOrg(w.org, w.user, () => repo.setProjectLink({ kind: 'chat' }, w.s._id, { projectId: project, projectVisibility: 'project' }));
+        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }], orgId: w.org });
+        const audience = async () => (await versionOf(w.org, w.answer))?.session.audience;
+        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
+        // Unshared, the row stays (the chat can be shared again with the same people) but gives no access.
+        const rows = [{ userId: bob, accessLevel: 'read' as const }];
+        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: false, sharedWith: rows, orgId: w.org });
+        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [], shareTeams: [], openProject: project });
+        await repo.setSharing({ kind: 'chat' }, w.s._id, { isShared: true, sharedWith: rows, orgId: w.org });
+        const before = (await fx.changeRowsOf(w.org, w.s._id)).length;
+        await asOrg(w.org, w.user, () => repo.setArchived({ kind: 'chat' }, w.s._id, w.org, { by: w.user }));
+        expect(await audience(), 'archived: neither its people nor its project').to.deep.equal({ owner: w.user, shareUsers: [], shareTeams: [] });
+        expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility']);
+        await asOrg(w.org, w.user, () => repo.setArchived({ kind: 'chat' }, w.s._id, w.org, null));
+        expect(await audience()).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });
+        expect((await fx.changeRowsOf(w.org, w.s._id)).slice(before).map((c) => c.kind)).to.deep.equal(['session.visibility', 'session.visibility']);
+      });
+
       it('T-3c: a share or a move that lands while the read is under way is seen in its newer state', async () => {
         const w = await chat();
         const bob = fx.newId(), project = fx.newId();
@@ -550,6 +575,7 @@ export function describeConversationChangeContract(fx: ConversationChangeFixture
             await asOrg(w.org, w.user, () => repo.setProjectLink({ kind: 'chat' }, w.s._id, { projectId: project, projectVisibility: 'project' }));
           },
         );
+        expect(read.map((v) => v.messageId).sort()).to.deep.equal([w.question, w.answer].sort());
         for (const v of read) {
           expect(v.session.projectId).to.equal(project);
           expect(v.session.audience).to.deep.equal({ owner: w.user, shareUsers: [bob], shareTeams: [], openProject: project });

@@ -78,7 +78,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             return rows.map((row) => (JSON.parse(row.value) as { payload: ConversationChange }).payload);
           }),
         // As an edition binds the two share seams (conversation_0017) to share rows of its own: the defaults, plus the
-        // people and teams of a table this test keeps in place of the edition's.
+        // people (the view) and teams (the function) of a table this test keeps in place of the edition's.
         shareAsEdition: (orgId, sessionId, share) =>
           stack.admin(async (c) => {
             await c.query(`CREATE TABLE IF NOT EXISTS conversation.test_edition_principals (
@@ -90,8 +90,9 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
                   SELECT jsonb_build_object('userId', m.user_id, 'accessLevel', m.access_level, '_id', m.entry_id) AS r, m.pos AS n
                     FROM conversation.chat_session_members m WHERE m.org_id = p_org AND m.session_id = p_session
                   UNION ALL
-                  SELECT jsonb_strip_nulls(jsonb_build_object('userId', t.user_id, 'teamId', t.team_id, 'accessLevel', 'read')), 1000000
-                    FROM conversation.test_edition_principals t WHERE t.org_id = p_org AND t.session_id = p_session) rows
+                  SELECT jsonb_build_object('teamId', t.team_id, 'accessLevel', 'read'), 1000000
+                    FROM conversation.test_edition_principals t
+                    WHERE t.org_id = p_org AND t.session_id = p_session AND t.team_id IS NOT NULL) rows
               $$`);
             await c.query(`CREATE OR REPLACE VIEW conversation.session_members WITH (security_invoker = true) AS
               SELECT m.org_id, m.session_id, m.user_id, m.access_level FROM conversation.chat_session_members m
@@ -102,6 +103,8 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
               'INSERT INTO conversation.test_edition_principals (org_id, session_id, user_id, team_id) VALUES ($1, $2, $3, NULL), ($1, $2, NULL, $4)',
               [orgId, sessionId, share.userId, share.teamId],
             );
+            // The edition's person only behind the view and its team only behind the function: each seam is shown read.
+            await c.query('UPDATE conversation.chat_sessions SET is_shared = true WHERE org_id = $1 AND id = $2', [orgId, sessionId]);
           }),
         rawMemoryOn: (sessionId) =>
           stack.admin(

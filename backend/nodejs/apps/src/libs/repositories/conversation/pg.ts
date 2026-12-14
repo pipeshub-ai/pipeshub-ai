@@ -930,10 +930,11 @@ export class PgConversationRepository
     assertOrg(k, fields.orgId);
     const id = fields.id ? oidOf(fields.id) : newObjectId();
     if (!id) throw new BadRequestError('Invalid conversation id');
-    const off =
-      fields.memoryOn === false ||
-      (fields.copyOf !== undefined &&
-        (await this.copiesMemoryOff(k, fields.copyOf)));
+    // The source first: a copy of a source that cannot be read is refused whatever the copy's own switch.
+    const sourceOff =
+      fields.copyOf !== undefined &&
+      (await this.copiesMemoryOff(k, fields.copyOf));
+    const off = fields.memoryOn === false || sourceOff;
     const now = new Date();
     const { rows } = await k.query<SessionRow>(
       SQL(`/* pipeshub:conversation.open_session */ INSERT INTO conversation.chat_sessions AS s
@@ -2140,6 +2141,8 @@ export class PgConversationRepository
     if (!oid) return null;
     return inUnit(tx, { write: true }, async (k) => {
       if (patch.orgId !== undefined) assertOrg(k, patch.orgId);
+      // Held first: a share committed between this read and the update would otherwise go unseen in the comparison.
+      await k.query(LOCK_SESSION, [k.orgId, oid]);
       const before = await this.one(k, BY_ID, [k.orgId, oid], DOC_SHAPE);
       // With the counter read, only while the chat is still at it, and moving it.
       const done = await k.query(
@@ -2179,9 +2182,9 @@ export class PgConversationRepository
   ): Promise<ChatSessionDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(tx, { write: true }, (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      return this.one(
+      const updated = await this.one(
         k,
         SQL(`/* pipeshub:conversation.set_archived */ UPDATE conversation.chat_sessions s SET
             is_archived = $4::boolean, archived_by = $5::text, is_pinned = s.is_pinned AND NOT $4::boolean,
@@ -2199,6 +2202,9 @@ export class PgConversationRepository
         ],
         DOC_SHAPE,
       );
+      // Archiving takes a chat from the people it is shared with and from its project: who can read it changes.
+      if (updated) await this.sessionsChanged(k, 'session.visibility', [oid]);
+      return updated;
     });
   }
 
@@ -3807,12 +3813,15 @@ export class PgConversationRepository
         project_id: string | null;
         project_visibility: string | null;
         share_users: string[];
+        is_shared: boolean;
+        is_archived: boolean;
         share_teams: string[];
       }>(
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
         `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
+            s.is_shared, s.is_archived,
             ARRAY(SELECT w.user_id::text FROM conversation.session_members w
                WHERE w.org_id = s.org_id AND w.session_id = s.id) AS share_users,
             ARRAY(SELECT r->>'teamId' FROM jsonb_array_elements(conversation.share_rows(s.org_id, s.id)) r
@@ -3835,6 +3844,8 @@ export class PgConversationRepository
           agentKey: r.agent_key,
           projectId: r.project_id,
           audience: audienceOf({
+            isShared: r.is_shared,
+            isArchived: r.is_archived,
             ownerId: r.user_id,
             shareUserIds: r.share_users,
             shareTeamIds: r.share_teams,

@@ -66,8 +66,11 @@ export const copyPathProblems = (
             `${where} copies a conversation but its copyOf is ${site.use}`,
           );
       } else if (fresh[key] !== undefined) {
-        if (site.use === 'named')
-          problems.push(`${where} names a source: list it as a copy`);
+        // A new conversation must be shown to name no source: a value that may carry one is no proof.
+        if (site.use !== 'absent')
+          problems.push(
+            `${where} starts a conversation but its copyOf is ${site.use}: list it as a copy, or pass no source`,
+          );
       } else {
         problems.push(
           `${where} creates a conversation and is not listed: does it copy one (then pass copyOf) or start one?`,
@@ -101,6 +104,12 @@ export const viaAlias = (orgId: string) => { const s = r; return s.createSession
 export const make = (orgId: string) => { const repo = getConversationRepository(); const { createSession } = repo; return createSession.call(repo, { orgId } as never); };`,
   b8_any_receiver: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const make = (orgId: string) => { const repo: any = getConversationRepository(); return repo.createSession({ orgId, copyOf: 'x' }); };`,
+  b9_fresh_maybe_source: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const starter = (orgId: string, src?: string) => getConversationRepository().createSession({ orgId, copyOf: src ? src : undefined } as never);`,
+  b10_fresh_passes_fields: `import { getConversationRepository, type NewSession } from '../libs/repositories/conversation';
+export const starter = (fields: NewSession) => getConversationRepository().createSession(fields);`,
+  ok_string_key: `import { getConversationRepository } from '../libs/repositories/conversation';
+export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, 'copyOf': src } as never);`,
   ok_copy: `import { getConversationRepository } from '../libs/repositories/conversation';
 export const copier = (orgId: string, src: string) => getConversationRepository().createSession({ orgId, copyOf: src } as never);`,
 };
@@ -109,7 +118,11 @@ const EXPECTED: Record<string, RegExp> = {
   b1_bound: /used without being called/,
   b2_element_access: /is not listed/,
   b3_open_session: /openSession copies a conversation but its copyOf is absent/,
-  b4_copy_of_undefined: /copyOf is maybe-undefined/,
+  b4_copy_of_undefined: /copyOf is absent/,
+  b9_fresh_maybe_source:
+    /starter.*starts a conversation but its copyOf is maybe-undefined/,
+  b10_fresh_passes_fields:
+    /starter.*starts a conversation but its copyOf is unknown/,
   b5_copy_in_new_module: /sneakyCopy.*is not listed/,
   b6_alias: /viaAlias.*is not listed/,
   b7_destructured: /used without being called/,
@@ -118,14 +131,17 @@ const EXPECTED: Record<string, RegExp> = {
 const fixturePath = (name: string): string => `__copy_fixtures__/${name}.ts`;
 /** The fixtures' own lists: a copier and a starter, as a real module would be listed. */
 const FIXTURE_COPIES = Object.fromEntries(
-  ['b3_open_session', 'b4_copy_of_undefined', 'ok_copy'].map((name) => [
-    `${fixturePath(name)}::copier`,
-    'fixture',
-  ]),
+  ['b3_open_session', 'b4_copy_of_undefined', 'ok_copy', 'ok_string_key'].map(
+    (name) => [`${fixturePath(name)}::copier`, 'fixture'],
+  ),
 );
-const FIXTURE_NEW = {
-  [`${fixturePath('b5_copy_in_new_module')}::starter`]: 'fixture',
-};
+const FIXTURE_NEW = Object.fromEntries(
+  [
+    'b5_copy_in_new_module',
+    'b9_fresh_maybe_source',
+    'b10_fresh_passes_fields',
+  ].map((name) => [`${fixturePath(name)}::starter`, 'fixture']),
+);
 
 describe('every path that copies a conversation names its source', function () {
   // One type-checked program of the source tree, in a process of its own (as the write-seam test runs it).
@@ -207,6 +223,8 @@ describe('every path that copies a conversation names its source', function () {
       'b6_alias',
       'b7_destructured',
       'b8_any_receiver',
+      'b9_fresh_maybe_source',
+      'b10_fresh_passes_fields',
     ]) {
       it(`catches ${name}`, () => {
         expect(fixtures.get(fixturePath(name)), `${name} found no create`).to
@@ -217,8 +235,9 @@ describe('every path that copies a conversation names its source', function () {
       });
     }
 
-    it('a copier that names its source passes', () => {
+    it('a copier that names its source passes, by any spelling of the key', () => {
       expect(problemsOf('ok_copy')).to.deep.equal([]);
+      expect(problemsOf('ok_string_key')).to.deep.equal([]);
     });
   });
 });
