@@ -88,7 +88,7 @@ export function CitationsPanel({
       <Flex
         direction="column"
         gap="2"
-        className="file-preview-scroll-area"
+        className="file-preview-scroll-area keep-scrollbar"
         style={{
           flex: 1,
           overflow: 'auto',

@@ -9,7 +9,7 @@
 import { randomBytes } from 'crypto';
 import { test, expect } from '../fixtures/api-context.fixture';
 import { allowOnceButton, cancelLeftRuns, lane, noActiveRun, script, ScriptedModel, ScriptedSaas, type Lane } from '../harness/support/lane';
-import { answerText, chatMark, discover, needsYouBadge, needsYouEntry, needsYouRowOf, sendInNewChat, showRecents } from './classic';
+import { answerText, chatMark, discover, needsYouBadge, tasksEntry, needsYouRowOf, sendInNewChat, showRecents } from './classic';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -54,7 +54,7 @@ test('QA-J4: an approval waits in Needs you; Review in chat opens its card; Allo
 
   // Needs you lists the ask in words; Review in chat goes to the chat, at the ask.
   await expect(needsYouBadge(page)).toBeVisible();
-  await needsYouEntry(page).click();
+  await tasksEntry(page).click();
   await expect(page).toHaveURL(/\/jobs\/\?view=needs-you/);
   const row = needsYouRowOf(page, conversationId);
   await expect(row).toHaveCount(1, { timeout: 30_000 });
@@ -75,8 +75,9 @@ test('QA-J4: an approval waits in Needs you; Review in chat opens its card; Allo
   await noActiveRun(apiContext, l.toolAgentKey, conversationId);
   expect((await saas.effects()).map((e) => e.tool)).toEqual([TOOL]);
 
-  // Back in Needs you: the ask no longer waits, and the chat's mark is not "Needs you".
-  await needsYouEntry(page).click();
+  // Back in Needs you: the ask no longer waits (so Tasks opens on Jobs), and the chat's mark is not "Needs you".
+  await tasksEntry(page).click();
+  await page.getByRole('tab', { name: /^Needs you/ }).click();
   await expect(page).toHaveURL(/\/jobs\/\?view=needs-you/);
   await expect(page.getByRole('tab', { name: /^Needs you/ })).toHaveAttribute('aria-selected', 'true', { timeout: 30_000 });
   await expect(needsYouRowOf(page, conversationId)).toHaveCount(0, { timeout: 30_000 });
