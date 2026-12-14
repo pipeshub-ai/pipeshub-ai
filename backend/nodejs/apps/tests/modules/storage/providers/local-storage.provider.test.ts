@@ -92,53 +92,55 @@ describe('LocalStorageAdapter', () => {
       isVersioned: false,
     })
 
-    describe('a backslash in a document path', () => {
-      const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
-      const setPlatform = (value: string) =>
-        Object.defineProperty(process, 'platform', { value, configurable: true })
-      afterEach(() => Object.defineProperty(process, 'platform', realPlatform))
-
-      it('on POSIX is a file-name character: written, listed in the URL and read back as one file', async function () {
+    describe('backslashes', function () {
+      before(function () {
         if (process.platform === 'win32') this.skip()
-        const adapter = adapterOn(mount)
-        const result = await adapter.uploadDocumentToStorageService(payload('dir/a\\b.txt', 'literal'))
-
-        expect(await fs.readFile(path.join(mount, 'dir', 'a\\b.txt'), 'utf8')).to.equal('literal')
-        await fs.access(path.join(mount, 'dir', 'a')).then(
-          () => expect.fail('the backslash must not create a folder'),
-          () => undefined,
-        )
-        expect(result.data).to.include('a%5Cb.txt')
-        const read = await adapter.getBufferFromStorageService({ local: { localPath: result.data } } as any)
-        expect(read.data!.toString()).to.equal('literal')
-        expect(await adapter.objectExistsAtPath('dir/a\\b.txt')).to.equal(true)
       })
 
-      it('on POSIX still finds a file an earlier version stored under the folder split', async function () {
-        if (process.platform === 'win32') this.skip()
-        const adapter = adapterOn(mount)
-        await fs.mkdir(path.join(mount, 'dir', 'a'), { recursive: true })
-        await fs.writeFile(path.join(mount, 'dir', 'a', 'b.txt'), 'legacy')
+      it('a mount folder whose name has a backslash stores, reads and moves files', async () => {
+        const odd = path.join(mount, 'back\\slash')
+        await fs.mkdir(odd)
+        const adapter = adapterOn(odd)
+        const up = await adapter.uploadDocumentToStorageService(payload('org/doc/current/a.txt', 'one'))
+        expect(up.data).to.include('back%5Cslash')
+        expect(await fs.readFile(path.join(odd, 'org/doc/current/a.txt'), 'utf8')).to.equal('one')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        expect(read.data!.toString()).to.equal('one')
 
-        expect(await adapter.objectExistsAtPath('dir/a\\b.txt')).to.equal(true)
-        const opened = await adapter.openObject('dir/a\\b.txt')
-        expect(opened).to.not.equal(null)
-        expect((await opened!.handle.readFile()).toString()).to.equal('legacy')
-        await opened!.handle.close()
-        expect(await adapter.objectExistsAtPath('dir/other\\c.txt')).to.equal(false)
+        await adapter.renameTree('org/doc', 'org/moved')
+        const moved = await adapter.getBufferFromStorageService({
+          local: { localPath: (adapter as any).getFileUrl('org/moved/current/a.txt') },
+        } as any)
+        expect(moved.data!.toString()).to.equal('one')
       })
 
-      it('on Windows separates folders', () => {
-        setPlatform('win32')
+      it('a backslash in a key is a folder separator for URL, write, read, copy, rename and delete alike', async () => {
         const adapter = adapterOn(mount)
-        expect((adapter as any).sanitizePath('dir\\a\\b.txt').replace(/\\/g, '/')).to.equal('dir/a/b.txt')
+        const up = await adapter.uploadDocumentToStorageService(payload('dir/a\\b.txt', 'two'))
+        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'b.txt'), 'utf8')).to.equal('two')
+        expect(up.data).to.not.include('%5C')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: up.data } } as any)
+        expect(read.data!.toString()).to.equal('two')
+
+        await adapter.copyObject('dir/a\\b.txt', 'dir/a\\c.txt')
+        expect(await fs.readFile(path.join(mount, 'dir', 'a', 'c.txt'), 'utf8')).to.equal('two')
+        await adapter.renameObject('dir/a\\c.txt', 'dir/a\\d.txt')
+        expect(await adapter.objectExistsAtPath('dir/a/d.txt')).to.equal(true)
+        expect(await adapter.objectExistsAtPath('dir/a\\c.txt')).to.equal(false)
+        await adapter.renameTree('dir\\a', 'dir\\z')
+        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(true)
+        await adapter.deleteObjects(['dir\\z\\b.txt', 'dir/z/d.txt'])
+        expect(await adapter.objectExistsAtPath('dir/z/b.txt')).to.equal(false)
+        expect(await adapter.objectExistsAtPath('dir/z/d.txt')).to.equal(false)
       })
 
-      it('on POSIX keeps the traversal checks for a literal backslash name', () => {
-        setPlatform('linux')
+      it('a folder move then a download of a key with a backslash works', async () => {
         const adapter = adapterOn(mount)
-        expect(() => (adapter as any).sanitizePath('../x')).to.throw(StorageValidationError)
-        expect((adapter as any).sanitizePath('a\\..\\b')).to.equal('a\\..\\b')
+        await adapter.uploadDocumentToStorageService(payload('org/doc/a\\b.txt', 'three'))
+        await adapter.renameTree('org/doc', 'org/moved')
+        const url = (adapter as any).getFileUrl('org/moved/a/b.txt')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: url } } as any)
+        expect(read.data!.toString()).to.equal('three')
       })
     })
 
@@ -453,13 +455,13 @@ describe('LocalStorageAdapter', () => {
         Object.defineProperty(process, 'platform', { value, configurable: true })
       afterEach(() => Object.defineProperty(process, 'platform', realPlatform))
 
-      it('keeps a literal backslash in a POSIX path as %5C', () => {
+      it('keeps a literal backslash in a POSIX mount path as %5C and reads it back', () => {
         setPlatform('linux')
         const adapter = createAdapter()
-        const url = (adapter as any).getFileUrl('dir\\name/key\\file.pdf')
-        expect(url).to.include('dir%5Cname/key%5Cfile.pdf')
-        expect(url.startsWith('file:///')).to.equal(true)
-        expect((adapter as any).getLocalPathFromUrl(url)).to.equal('dir\\name/key\\file.pdf')
+        ;(adapter as any).mountPath = '/data/back\\slash mount'
+        const url = (adapter as any).getFileUrl('folder/file.pdf')
+        expect(url).to.equal('file:///data/back%5Cslash%20mount/folder/file.pdf')
+        expect((adapter as any).getLocalPathFromUrl(url)).to.equal(path.posix.join('folder', 'file.pdf'))
       })
 
       it('converts backslash separators to slashes on Windows', () => {
