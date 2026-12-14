@@ -14,7 +14,7 @@
 (Amendments). Draft for the owner's review. Nothing here is built.
 
 **Superseded in part by [ADR-MEM-06](./ADR-MEM-06-the-record-is-the-memory.md)** (see its table "What happens to
-ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D7, D10, D11, the serving rule and the "no new
+ADR-MEM-05"): D8, D12 and three "Not doing" entries are superseded; D5 (its place in the context), D7, D10, D11, the serving rule and the "no new
 model call" consequence are amended; everything else stands.
 
 ## Context

@@ -675,7 +675,7 @@ Each test has a negative control that must fail; the reviewer of each build PR c
 
 | Area | What is shown | Control that must fail |
 | --- | --- | --- |
-| Provenance (E4) | Labels bounded by the part; revoking a record removes exactly what read it; references inherited at any depth; a share suspends and a regenerate erases | A turn-level join; per-answer references |
+| Provenance (E4) | Labels bounded by the part; revoking a record removes exactly what read it; references inherited at any depth; a share widens the audience and still serves; memory-off suspends and a regenerate erases | A turn-level join; per-answer references; a share that suspends |
 | No self-reading (E5) | A deleted fact does not return through a restatement; an event is counted once; an old value is not current; claim text uses only names in its supports; `remember` from a card is put to the person | A writer that reads answers; a quote-only check |
 | Mutable conversations (E1, E6) | Regenerate, fork, move, share; every writer goes through the seam; dropped change rows are repaired; a move changes no key and re-extracts nothing | Ingestion by message id; a scope in the key |
 | Serving (E7, E16) | Served-into audience is a subset of said-in audience, in random worlds; a private project conversation never reaches an open one; every scope, run kind and path of the rule table; the author keeps their own words; another author's agent gets nothing without opt-in; with the change consumer stopped a delete stops serving at once | A container chain; a check without the run |
