@@ -60,9 +60,15 @@ const INTERNAL_PATH = internalPathPattern([
   ...EDITION_INTERNAL_ROUTE_NAMESPACES,
 ]);
 
-/** Whether a request path is a service-only internal route (the guard's rule; the global rate limiter shares it). */
+/**
+ * Whether a request path is a service-only internal route (the guard's rule; the global rate limiter shares it).
+ * Read as Express 4 routes it: a mount matches with an optional trailing slash and strips it with the prefix
+ * (path-to-regexp 0.1 adds `\/?` to a non-strict path; router/index.js trim_prefix), so each mount boundary takes one
+ * more slash and /api/v1/users//internal/x reaches the users router's /internal/x. Runs of slashes are read as one,
+ * which covers any number of mount boundaries; case is ignored, as Express ignores it.
+ */
 export const isInternalRoutePath = (path: string): boolean =>
-  INTERNAL_PATH.test(path);
+  INTERNAL_PATH.test(path.replace(/\/{2,}/g, '/'));
 
 const loopback = new BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');

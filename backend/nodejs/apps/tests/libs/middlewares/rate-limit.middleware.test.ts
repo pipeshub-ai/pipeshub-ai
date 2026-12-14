@@ -1122,9 +1122,16 @@ describe('Rate Limit Middleware', () => {
 
       const internal = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users/internal/admin-users', '10.9.2.1')))
       const publicRoute = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills/internal', '10.9.2.2')))
+      // Express routes /users//internal/... to the users router's /internal route: runs of slashes and case are one.
+      const doubled = await statuses(limiter, [1, 2, 3].map(() => call('/api/v1/users//internal/admin-users', '10.9.2.3')))
+      const mixed = await statuses(limiter, [1, 2, 3].map(() => call('/API/v1//Users///INTERNAL/admin-users', '10.9.2.4')))
+      const publicDoubled = await statuses(limiter, [1, 2].map(() => call('/api/v1/skills//internal', '10.9.2.5')))
 
       expect(internal).to.deep.equal([200, 200, 200])
       expect(publicRoute).to.deep.equal([200, 429])
+      expect(doubled).to.deep.equal([200, 200, 200])
+      expect(mixed).to.deep.equal([200, 200, 200])
+      expect(publicDoubled).to.deep.equal([200, 429])
     })
 
     it('counts a lookup whose service token is forged, mis-scoped, expired or aimed elsewhere', async () => {

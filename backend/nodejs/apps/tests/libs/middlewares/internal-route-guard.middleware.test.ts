@@ -1,5 +1,11 @@
+import 'reflect-metadata';
 import { expect } from 'chai';
+import express, { RequestHandler } from 'express';
+import http from 'http';
+import { Container } from 'inversify';
+import { AddressInfo } from 'net';
 import sinon from 'sinon';
+import { createUserRouter } from '../../../src/modules/user_management/routes/users.routes';
 import {
   createInternalRouteGuard,
   parseTrustedCidrs,
@@ -271,6 +277,127 @@ describe('internal-route-guard middleware', () => {
       expect(r.res.statusCode, p).to.equal(0);
       expect(r.logger.warn.called, p).to.equal(false);
     }
+  });
+  it('reads runs of slashes as one and ignores case, as Express routes them', () => {
+    for (const p of [
+      '/api/v1/users//internal/admin-users',
+      '/api/v1/users///internal/',
+      '/api/v1//users/internal/admin-users',
+      '//api/v1/users/internal/x',
+      '/API/V1//Users//INTERNAL/admin-users',
+      '/api/v1/agents/a1b2//conversations//internal/stream',
+      '/api/v1/configurationManager/internal//aiModelsConfig',
+    ]) {
+      const r = run('deny', p);
+      expect(r.res.statusCode, p).to.equal(404);
+      expect(r.next.called, p).to.equal(false);
+    }
+    for (const p of [
+      '/api/v1/skills/internal',
+      '/api/v1/skills//internal',
+      '/api/v1//skills///internal/',
+    ]) {
+      expect(run('deny', p).next.calledOnce, p).to.equal(true);
+    }
+  });
+  describe('in front of the real users router', () => {
+    // The router's own handlers stand in for its auth: reaching one answers 200 with the route it reached.
+    const reached =
+      (name: string): RequestHandler =>
+      (req, res) => {
+        res.status(200).json({ reached: name, url: req.url });
+      };
+    const container = {
+      isBound: () => true,
+      get: (id: string) =>
+        id === 'AuthMiddleware'
+          ? {
+              authenticate: reached('authenticate'),
+              scopedTokenValidator: () => reached('scopedTokenValidator'),
+            }
+          : id === 'AppConfig'
+            ? {
+                cmBackend: 'http://cm',
+                scopedJwtSecret: 's',
+                maxUserRequestsPerMinute: 60,
+              }
+            : {},
+    } as unknown as Container;
+    let server: http.Server;
+    let port: number;
+    before((done) => {
+      const app = express();
+      app.use(
+        createInternalRouteGuard(
+          { warn: sinon.stub(), info: sinon.stub() } as any,
+          'deny',
+        ),
+      );
+      app.use('/api/v1/users', createUserRouter(container));
+      // A public router whose id may read "internal", mounted as /api/v1/skills is.
+      const skills = express.Router();
+      skills.get('/:id', reached('skill'));
+      app.use('/api/v1/skills', skills);
+      server = app.listen(0, '127.0.0.1', () => {
+        port = (server.address() as AddressInfo).port;
+        done();
+      });
+    });
+    after((done) => {
+      server.close(() => done());
+    });
+    // The path is sent as written: an http client that normalises URLs would hide the case.
+    const get = (
+      rawPath: string,
+      headers: Record<string, string> = {},
+    ): Promise<{ status: number; body: any }> =>
+      new Promise((resolve, reject) => {
+        http
+          .request(
+            { host: '127.0.0.1', port, path: rawPath, headers },
+            (res) => {
+              let data = '';
+              res.setEncoding('utf8');
+              res.on('data', (c: string) => (data += c));
+              res.on('end', () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  body: JSON.parse(data || '{}'),
+                }),
+              );
+            },
+          )
+          .on('error', reject)
+          .end();
+      });
+    const PUBLIC = { 'x-forwarded-for': '203.0.113.7' };
+
+    it('Express routes a doubled slash to the internal route, and the guard refuses it from a public caller', async () => {
+      // A loopback service call reaches the internal handler through the doubled slash: Express routes it there.
+      const service = await get('/api/v1/users//internal/admin-users');
+      expect(service.status).to.equal(200);
+      expect(service.body.reached).to.equal('scopedTokenValidator');
+      expect(service.body.url).to.equal('/internal/admin-users');
+      for (const p of [
+        '/api/v1/users/internal/admin-users',
+        '/api/v1/users//internal/admin-users',
+        '/api/v1/users/INTERNAL/admin-users',
+        '/API/v1/Users//Internal/admin-users',
+      ]) {
+        const r = await get(p, PUBLIC);
+        expect(r.status, p).to.equal(404);
+        expect(r.body, p).to.deep.equal({
+          error: { code: 'NOT_FOUND', message: 'Not found' },
+        });
+      }
+    });
+    it('leaves a public route whose id reads internal open, with or without a doubled slash', async () => {
+      for (const p of ['/api/v1/skills/internal', '/api/v1/skills//internal']) {
+        const r = await get(p, PUBLIC);
+        expect(r.status, p).to.equal(200);
+        expect(r.body.reached, p).to.equal('skill');
+      }
+    });
   });
   it('does not match lookalike segments', () => {
     for (const p of [
