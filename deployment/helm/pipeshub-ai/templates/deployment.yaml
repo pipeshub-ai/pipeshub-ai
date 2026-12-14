@@ -2,6 +2,7 @@
 {{- include "pipeshub-ai.validateRequiredSecrets" . }}
 {{- include "pipeshub-ai.validateSandbox" . }}
 {{- include "pipeshub-ai.validateStores" . }}
+{{- include "pipeshub-ai.renameCheck" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
