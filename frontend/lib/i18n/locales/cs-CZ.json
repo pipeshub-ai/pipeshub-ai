@@ -526,7 +526,8 @@
       "titleAgent": "Chat agenta s vámi sdílí {{name}}",
       "body": "Nyní můžete otevřít „{{chat}}“.",
       "bodyNoTitle": "Nyní jej můžete otevřít v části „{{place}}“.",
-      "someone": "Kolega"
+      "someone": "Kolega",
+      "open": "Otevřít chat"
     },
     "loadFailed": "Nepodařilo se načíst oznámení",
     "updateFailed": "Oznámení se nepodařilo aktualizovat",

@@ -489,7 +489,8 @@
       "titleAgent": "{{name}} shared an agent chat with you",
       "body": "You can now open \"{{chat}}\".",
       "bodyNoTitle": "You can now open it from \"{{place}}\".",
-      "someone": "A colleague"
+      "someone": "A colleague",
+      "open": "Open chat"
     },
     "loadFailed": "Failed to load notifications",
     "updateFailed": "Could not update notification",

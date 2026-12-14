@@ -489,7 +489,8 @@
       "titleAgent": "{{name}} hat einen Agenten-Chat mit Ihnen geteilt",
       "body": "Sie können „{{chat}}“ jetzt öffnen.",
       "bodyNoTitle": "Sie können ihn jetzt unter „{{place}}“ öffnen.",
-      "someone": "Ein Kollege"
+      "someone": "Ein Kollege",
+      "open": "Chat öffnen"
     },
     "loadFailed": "Benachrichtigungen konnten nicht geladen werden",
     "updateFailed": "Benachrichtigung konnte nicht aktualisiert werden",
