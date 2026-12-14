@@ -351,6 +351,22 @@ class TestSpeakRoute:
         assert exc_info.value.status_code == 400
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [{}, {"text": None}, {"text": ""}])
+    async def test_a_body_without_text_gets_the_same_400(
+        self, body: dict, mock_config_service: MagicMock, mock_logger: MagicMock
+    ) -> None:
+        from app.api.routes.speech import SpeakRequest, synthesize_speech
+
+        with pytest.raises(HTTPException) as exc_info:
+            await synthesize_speech(
+                payload=SpeakRequest.model_validate(body),
+                config_service=mock_config_service,
+                logger=mock_logger,
+            )
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "text is required"
+
+    @pytest.mark.asyncio
     async def test_returns_413_when_text_too_long(
         self, mock_config_service: MagicMock, mock_logger: MagicMock
     ) -> None:

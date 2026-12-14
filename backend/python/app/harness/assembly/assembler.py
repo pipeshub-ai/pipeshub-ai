@@ -78,6 +78,10 @@ from app.harness.assembly.loop import (
     run_transports,
 )
 from app.harness.assembly.memory_extraction import memory_extraction_steps
+from app.harness.assembly.misconfigured import (
+    misconfigured_refusal,
+    misconfigured_toolsets,
+)
 from app.harness.assembly.model import (
     HelperMeter,
     admitted,
@@ -1267,7 +1271,7 @@ async def load_run_tools(
     """Sources, then the catalog the pin allows, then the pinned items at their pinned digests (CPD-7).
 
     Every granted capability must be present and every pinned digest still the one pinned, else
-    ``CapabilityLost``. The loop and engine assemblers share it; an engine run passes ``check_skills=False``:
+    ``CapabilityLost``; a granted toolset its saved settings cannot build is ``RunRefused`` (``misconfigured``). The loop and engine assemblers share it; an engine run passes ``check_skills=False``:
     it mounts its pinned skills rather than reading them through the loop's skill tools, so the skills source's
     catalog is not what it uses. The item load holds its pinned skills to their pins as it does the loop's.
     """
@@ -1351,6 +1355,12 @@ async def load_run_tools(
         if log is not None:
             log.info("run.tools_withheld", tools=sorted(withheld), servers=sorted(set(withheld.values())))
     run = without_unset_web_search(run, unset=env.context.web_search_unset, log=log)
+    # Settings a retry cannot fix: the run fails now with words that name the toolset, never the bounded wait.
+    misconfigured = misconfigured_toolsets(run, sourced, env.context.toolset_load_failures)
+    if misconfigured:
+        if log is not None:
+            log.warning("run.toolset_misconfigured", toolsets=sorted(misconfigured))
+        raise misconfigured_refusal(misconfigured, env.context.toolset_config_fixes, env.context.agent_toolsets)
     catalog = build_catalog(run, registry, sourced, missing_skills, sign_in_rejected=rejected, withheld=withheld)
     descriptors: ToolDescriptorSource = container.tool_descriptors()
     if mcp is not None and pinned_live:

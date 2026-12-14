@@ -90,6 +90,8 @@ class IParser(Protocol):
 
 # ``details.reason`` of a ``PARSE_BACKPRESSURE`` answer whose cause is that Docling never received the file.
 DOCLING_UNAVAILABLE_REASON = "docling_unavailable"
+# A 424 PARSE_BACKPRESSURE answered before any work: the parser could not read the workspace's AI settings.
+AI_SETTINGS_UNAVAILABLE_REASON = "ai_settings_unavailable"
 
 # The response header (value ``1``) with which the parsing service marks a 503 as its own stopping.
 DRAIN_MARK_HEADER = "X-Parsing-Draining"

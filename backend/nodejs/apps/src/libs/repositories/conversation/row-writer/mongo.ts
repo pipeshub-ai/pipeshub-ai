@@ -397,11 +397,7 @@ export async function putFeedback(
 ): Promise<MessageDto | null> {
   // An update pipeline skips schema casting and validation, so the entry gets them here.
   const row = new ChatSessionMessage({ feedback: [feedbackEntry] });
-  // eslint-disable-next-line @typescript-eslint/no-deprecated -- a synchronous schema check, without middleware
-  const invalid = row.validateSync(['feedback']);
-  if (invalid) {
-    throw invalid;
-  }
+  await row.validate(['feedback']);
   const entry = (
     row.feedback?.[0] as unknown as mongoose.Document
   ).toObject() as IFeedback;

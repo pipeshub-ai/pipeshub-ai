@@ -235,6 +235,7 @@ from harness_core.kernel.durable.capability import (
     STORE_WAIT,
     TOOL_WITHDRAWN,
     capability_changes,
+    capability_schedule,
     capability_waits,
     recheck_delay,
     returned,
@@ -2345,7 +2346,7 @@ class _EngineAttemptRun:
         server no longer offers as approved never reaches here: the build withholds it (WP-79 D2)."""
         fields = {"reason": "pinned_capability_unavailable", "missing": list(lost.missing), "changed": list(lost.changed)}
         waited = await self.leased(lambda: capability_waits(self.k.journal, self.claim), "journal.read")
-        delay = recheck_delay(waited)
+        delay = recheck_delay(waited, capability_schedule([*lost.missing, *lost.changed]))
         if delay is not None:
             self.log.info("engine.kernel.capability_wait", recheck=waited + 1, delayS=delay, **fields)
             not_before = db_timestamp(self.store_time.now() + timedelta(seconds=delay))

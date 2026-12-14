@@ -61,7 +61,7 @@ async def _run_manager(graph: FakeGraphProvider, **store: Any) -> tuple[LedgerSk
     origins = SkillOrigins()
     store_ = GraphSkillStore(graph, ORG, "user-dana", visibility=SkillVisibility.of(["user-dana"]), origins=origins, **store)
     manager = SkillManager(
-        store=store_, index=SemanticSkillIndex(None), tracker=GraphUsageTracker(graph, ORG, "user-dana"),
+        store=store_, index=SemanticSkillIndex(None), tracker=GraphUsageTracker(graph, ORG, "user-dana", visible=store_.can_see),
         governor=AutoApproveGovernor(), config=SkillManagerConfig(),
     )
     await manager.start()

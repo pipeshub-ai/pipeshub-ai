@@ -110,6 +110,16 @@ const oauthConfigIdSchema = z.object({
 });
 
 /**
+ * Schema for deleting an OAuth config: validation keeps only the query this declares.
+ */
+const deleteOAuthConfigSchema = z.object({
+  params: oauthConfigIdSchema.shape.params,
+  query: z.object({
+    force: z.enum(['true', 'false']).optional(),
+  }),
+});
+
+/**
  * Schema for updating OAuth config
  */
 const updateOAuthConfigSchema = z.object({
@@ -244,7 +254,7 @@ export function createOAuthRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
-    ValidationMiddleware.validate(oauthConfigIdSchema),
+    ValidationMiddleware.validate(deleteOAuthConfigSchema),
     deleteOAuthConfig(config)
   );
 
