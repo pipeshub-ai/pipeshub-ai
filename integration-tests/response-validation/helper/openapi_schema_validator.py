@@ -22,6 +22,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import referencing.exceptions
 import yaml
@@ -153,11 +154,15 @@ def _at(node: Any, path: tuple[Any, ...]) -> Any:
 
 def _referenced(spec: dict[str, Any], node: Any) -> Any:
     """``node`` with its local ``$ref`` chain followed: a closed object an extension swaps for a reference to a closed
-    schema stays closed."""
+    schema stays closed. A chain that repeats a reference resolves to nothing."""
     seen: set[str] = set()
-    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#/") and ref not in seen:
+    while isinstance(node, dict) and isinstance(ref := node.get("$ref"), str) and ref.startswith("#/"):
+        if ref in seen:
+            # Draft 7 ignores keywords beside $ref, so a cycle never reaches its additionalProperties and recurses.
+            return None
         seen.add(ref)
-        node = _at(spec, tuple(p.replace("~1", "/").replace("~0", "~") for p in ref[2:].split("/")))
+        # Percent-decoded before splitting, as referencing resolves it when a body is checked.
+        node = _at(spec, tuple(p.replace("~1", "/").replace("~0", "~") for p in unquote(ref[2:]).split("/")))
     return node
 
 

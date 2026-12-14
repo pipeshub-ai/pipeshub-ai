@@ -158,6 +158,63 @@ def test_a_closed_object_may_become_a_reference_only_to_a_closed_schema(tmp_path
             validator.merged_spec(_shared_spec(), [], [fragment])
 
 
+@pytest.mark.parametrize("decoded_closed, ok", [(False, False), (True, True)], ids=["decodes_to_open", "decodes_to_closed"])
+def test_a_reference_fragment_is_percent_decoded_as_the_validator_decodes_it(
+    tmp_path: Path, decoded_closed: bool, ok: bool
+) -> None:
+    """``a%25b`` names the ``a%b`` schema, as ``referencing`` resolves it when a body is checked."""
+    fragment = _fragment(tmp_path, f"""
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/Wrapper/properties/a%25b'
+              type: null
+              additionalProperties: null
+              properties: null
+            Wrapper:
+              properties:
+                a%b:
+                  type: object
+                  additionalProperties: {'false' if decoded_closed else 'true'}
+                a%25b:
+                  type: object
+                  additionalProperties: {'true' if decoded_closed else 'false'}
+    """)
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
+@pytest.mark.parametrize(
+    "schemas, ok",
+    [
+        ("Loop: {$ref: '#/components/schemas/Loop', additionalProperties: false}", False),
+        ("Loop: {$ref: '#/components/schemas/B'}\nB: {$ref: '#/components/schemas/Loop', additionalProperties: false}", False),
+        ("Loop: {$ref: '#/components/schemas/B'}\nB: {type: object, additionalProperties: false}", True),
+    ],
+    ids=["self_cycle_with_closed_sibling", "two_step_cycle_with_closed_sibling", "chain_to_a_closed_schema"],
+)
+def test_a_reference_cycle_is_not_closed(tmp_path: Path, schemas: str, ok: bool) -> None:
+    """Draft 7 ignores keywords beside ``$ref``, so a cycle never reaches its ``additionalProperties: false`` and
+    validating a body against it recurses without end."""
+    fragment = _fragment(tmp_path, """
+        components:
+          schemas:
+            AgentCreateResponseAgent:
+              $ref: '#/components/schemas/Loop'
+              type: null
+              additionalProperties: null
+              properties: null
+""" + textwrap.indent(schemas, " " * 12) + "\n")
+    if ok:
+        validator.merged_spec(_shared_spec(), [], [fragment])
+    else:
+        with pytest.raises(ValueError, match="loosens additionalProperties at components/schemas/AgentCreateResponseAgent"):
+            validator.merged_spec(_shared_spec(), [], [fragment])
+
+
 def test_overlays_and_fragments_merge_as_the_app_merges_them() -> None:
     target: dict[str, Any] = {"a": {"list": [1, 2], "keep": "x"}, "s": "old"}
     validator.merge_overlay(target, {"a": {"list": [2, 3]}, "s": "new"})
