@@ -90,6 +90,11 @@ class ResourceSnapshot:
     purely for observability/logging (plan: "Fix 1 — Baseline Memory
     Reservation"). Defaults to ``None`` so callers/tests built before this
     field existed keep working unchanged."""
+    mem_host_short_bytes: int | None = None
+    """Bytes added to both working sets because the machine had less memory
+    available than the cgroup's own headroom: the container's limit is larger
+    than what its host can still give it. ``None`` or 0 when the cgroup's
+    headroom fits in the host's ``MemAvailable``."""
     mem_baseline_bytes: int | None = None
     """Bytes subtracted from the raw working set before it became
     ``mem_working_set_bytes`` — the probe's estimate of co-located idle
