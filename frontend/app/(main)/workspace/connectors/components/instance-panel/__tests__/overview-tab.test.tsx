@@ -151,6 +151,33 @@ describe('OverviewTab: record status', () => {
     expect(open('Not indexed')).toBe('EMPTY,FILE_TYPE_NOT_SUPPORTED,PASSWORD_PROTECTED,AUTO_INDEX_OFF,SKIPPED,ENABLE_MULTIMODAL_MODELS');
   });
 
+  it('keeps the four counts on the stats once the progress answer counts differently', async () => {
+    getConnectorProgress.mockResolvedValue(
+      idleProgress({ indexing: { waiting: 50, inProgress: 7, failed: 0, indexedRecently: 0, perMinute: 0, etaSeconds: null, waitingInLine: false } })
+    );
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true })}
+        stats={stats({ COMPLETED: 10, QUEUED: 2, IN_PROGRESS: 3, FAILED: 4, EMPTY: 1 }, 20)}
+      />
+    );
+    await screen.findByText('Recent syncs');
+    const records = section('Records');
+    const cell = (label: string) => records.getByText(label).closest('button')!;
+    const value = (label: string) => Number(within(cell(label)).getAllByText(/^[\d,]+$/)[0].textContent!.replace(/,/g, ''));
+    const opened = (label: string) => {
+      routerPush.mockClear();
+      fireEvent.click(cell(label));
+      return new URLSearchParams(String(routerPush.mock.calls[0][0]).split('?')[1]).get('expected');
+    };
+
+    expect(records.getByText('of 20 records')).toBeTruthy();
+    expect(['Searchable', 'Being indexed', "Couldn't be indexed", 'Not indexed'].map(value)).toEqual([10, 5, 4, 1]);
+    expect(opened('Being indexed')).toBe('5');
+    expect(opened("Couldn't be indexed")).toBe('4');
+    expect(screen.getByRole('button', { name: /Reindex failed \(4\)/ })).toBeTruthy();
+  });
+
   it('shows placeholders instead of numbers while stats load', () => {
     renderInTheme(
       <OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 40 })} statsLoading />

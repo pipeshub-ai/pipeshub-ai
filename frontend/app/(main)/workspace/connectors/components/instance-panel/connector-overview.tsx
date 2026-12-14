@@ -36,7 +36,7 @@ const K = 'workspace.connectors.progress';
 // Failures and missing models need someone; the rest is how the content is.
 const NEEDS_ATTENTION = new Set(['FAILED', 'ENABLE_MULTIMODAL_MODELS']);
 // The four Records cells split every status between them, so they add up to the total and each click
-// opens exactly the records its number counts. BEING_INDEXED is the progress view's waiting + in progress.
+// opens exactly the records its number counts.
 const BEING_INDEXED: IndexingStatus[] = ['NOT_STARTED', 'QUEUED', 'PAUSED', 'IN_PROGRESS'];
 const NOT_INDEXED: IndexingStatus[] = [
   'EMPTY', 'FILE_TYPE_NOT_SUPPORTED', 'PASSWORD_PROTECTED', 'AUTO_INDEX_OFF', 'SKIPPED', 'ENABLE_MULTIMODAL_MODELS',
@@ -235,12 +235,13 @@ export function ConnectorOverview({
     busy && (busy.reindexFailed || busy.manualIndex || busy.retryClassification || busy.retryEntities || busy.sync),
   );
 
-  // The live view leads; until it answers, the stored counts stand in.
+  // Every number on the Records card comes from the stats, so the cells add up to "of N" and match the list
+  // they open; the progress view counts records by connector, not by reach from the app, and only times the backlog.
   const indexing = view?.indexing;
   const byStatus: Partial<Record<IndexingStatus, number>> = { ...stats?.stats?.indexingStatus };
   const countOf = (statuses: IndexingStatus[]) => statuses.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0);
-  const backlog = indexing ? indexing.waiting + indexing.inProgress : countOf(BEING_INDEXED);
-  const failed = indexing?.failed ?? records?.failed ?? 0;
+  const backlog = countOf(BEING_INDEXED);
+  const failed = countOf(['FAILED']);
   const notIndexed = countOf(NOT_INDEXED);
 
   const byReason = stats?.byReason ?? [];
@@ -446,7 +447,7 @@ export function ConnectorOverview({
               sub={backlog > 0
                 ? (indexing?.etaSeconds != null ? etaLabel(t, indexing.etaSeconds) : t(`${K}.eta.unknown`))
                 : undefined}
-              onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED) : undefined}
+              onClick={onViewRecords ? () => onViewRecords(BEING_INDEXED, backlog) : undefined}
             />
             <Stat
               label={t(`${K}.count.failed`)}
