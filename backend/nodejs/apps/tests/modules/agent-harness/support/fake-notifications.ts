@@ -36,7 +36,7 @@ export class FakeNotifications implements NotificationRepository {
     return Promise.all(rows.map((row) => this.insert(row)));
   }
 
-  invalidPaths(): string[] {
+  async invalidPaths(): Promise<string[]> {
     return [];
   }
 

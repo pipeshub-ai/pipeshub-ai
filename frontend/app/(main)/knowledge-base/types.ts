@@ -297,6 +297,8 @@ export interface KnowledgeHubPerson {
   name: string | null;
   /** The signed-in user, worked out by the server. */
   isCurrentUser?: boolean;
+  /** False for a member of your org listed with no record by them that you can read in this scope. */
+  linked?: boolean;
 }
 
 /**

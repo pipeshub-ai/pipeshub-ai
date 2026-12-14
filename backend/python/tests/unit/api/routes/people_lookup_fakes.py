@@ -205,6 +205,11 @@ def graph_of(world: World, *, fail: str | None = None, me: dict[str, Any] | None
         return [r for r in rows if any(k in ids and e in types for k, e in world.links.get(r["id"], ()))]
 
     graph.find_people_linked_to_records = AsyncMock(side_effect=linked_to_records)
+    async def org_users(org_id: str, *, active: bool = True, raise_on_error: bool = False) -> list[dict]:
+        # Every user node of ``world`` is an active member of ``ORG``; another org has none.
+        return [{"_key": n["id"], "orgId": ORG, "isActive": True, **n} for n in world.users] if org_id == ORG else []
+
+    graph.get_users = AsyncMock(side_effect=org_users)
     graph.get_user_by_user_id = AsyncMock(side_effect=lambda uid, **kw: dict(me) if me and uid == USER else None)
     if fail:
         getattr(graph, fail).side_effect = RuntimeError("store down")

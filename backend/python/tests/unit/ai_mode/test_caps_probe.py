@@ -351,3 +351,21 @@ async def test_an_older_stored_answer_does_not_drop_a_newer_unstored_one(monkeyp
     finish.set()
     assert await first is True
     assert caps_module._unstored == {"http://llm:8080": newer}
+
+
+async def test_a_stored_answer_stays_in_this_process_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store read that fails right after a probe still answers its caps from the cache the write filled."""
+    from app.ai_mode import caps as caps_module
+
+    monkeypatch.setattr(caps_module, "_unstored", {})
+    config = ModeConfig()
+    writes: list[dict[str, object]] = []
+    stored_set_config = config.set_config
+
+    async def set_config(key: str, value: object, **kwargs: object) -> bool:
+        writes.append(kwargs)
+        return await stored_set_config(key, value, **kwargs)
+
+    monkeypatch.setattr(config, "set_config", set_config)
+    assert await CapsStore(config).put("http://llm:8080/v1", EndpointCaps("llama_cpp", 8192, 2, None, None, 1.0))
+    assert writes == [{"keep_in_cache": True}]

@@ -239,7 +239,7 @@ export class OAuthDcrService {
         'The client metadata document must allow the authorization_code grant',
       );
     }
-    // A metadata document rarely names a scope, and its client cannot register one, so it gets what the /mcp tools use (with offline_access, for a refresh token).
+    // A metadata document rarely names a scope, and its client cannot register one, so it gets what the /mcp tools use (with offline_access, for a refresh token) and the identity scopes.
     // A published document cannot be corrected by its client on the spot, so a retired scope in it is dropped, not refused.
     const docScope = doc.scope
       ? withoutRetiredScopes(doc.scope.split(/\s+/).filter(Boolean)).join(' ')
@@ -352,8 +352,15 @@ export class OAuthDcrService {
     const memberAllowed = new Set(
       this.scopeValidatorService.getAllowedScopeNamesForRole(false),
     );
-    const granted = mcpDiscoveryScopes(this.appConfig.mcpScopes).filter((s) =>
-      memberAllowed.has(s),
+    // The identity scopes too: a metadata client cannot register them, and a DCR client that names them gets them (ChatGPT asks for openid and email).
+    const offered = new Set<string>([
+      ...mcpDiscoveryScopes(this.appConfig.mcpScopes),
+      'openid',
+      'profile',
+      'email',
+    ]);
+    const granted = this.appConfig.mcpScopes.filter(
+      (s) => offered.has(s) && memberAllowed.has(s),
     );
     return granted.length > 0 ? granted : this.resolveScopes();
   }

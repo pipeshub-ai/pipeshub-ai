@@ -46,7 +46,6 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     completeAuthentication: sinon.SinonStub;
   };
   let jitService: { provisionUser: sinon.SinonStub };
-  let cmService: { getConfig: sinon.SinonStub };
   let handoff: { issue: sinon.SinonStub; redeem: sinon.SinonStub };
   let samlController: {
     parseRelayState: () => unknown;
@@ -106,11 +105,6 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
           hasLoggedIn: true,
         })),
     };
-    cmService = {
-      getConfig: sinon
-        .stub()
-        .resolves({ statusCode: 200, data: { enableJit: false } }),
-    };
     handoff = {
       issue: sinon.stub().resolves('one-time-code'),
       redeem: sinon.stub(),
@@ -142,9 +136,6 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     container.bind<any>('SessionService').toConstantValue(sessionService);
     container.bind<any>('SamlController').toConstantValue(samlController);
     container.bind<any>('JitProvisioningService').toConstantValue(jitService);
-    container
-      .bind<any>('ConfigurationManagerService')
-      .toConstantValue(cmService);
     container.bind<any>('SamlDesktopHandoffService').toConstantValue(handoff);
     container.bind<any>('Logger').toConstantValue({
       info: sinon.stub(),
@@ -217,6 +208,25 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     };
   }
 
+  /** A response to a sign-in this server started, its sign-in session on the first step. */
+  function startedCallback(
+    user: Record<string, unknown> = { email: 'ada@orga.com', orgId: ORG },
+    session: Record<string, unknown> = {},
+    samlIdp?: Record<string, unknown>,
+  ) {
+    const orgId = user.orgId ?? ORG;
+    startedHere('_req', { orgId });
+    sessionService.getSession.resolves({
+      token: 'sess',
+      orgId,
+      userId: 'NOT_FOUND',
+      currentStep: 0,
+      authConfig: SAML_ONLY,
+      ...session,
+    });
+    return callback({ ...user, inResponseTo: '_req' }, samlIdp);
+  }
+
   it('sends a callback without a SAML profile to the login page', async () => {
     const { redirect, token } = await callback(null);
     expect(redirect).to.equal('http://frontend/login?saml_error=unknown');
@@ -228,24 +238,35 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     expect(redirect).to.equal(
       'http://frontend/login?saml_error=missing_org_context',
     );
-    expect(cmService.getConfig.called).to.equal(false);
+    expect(handoff.issue.called).to.equal(false);
   });
 
-  it('refuses an IdP-initiated sign-in whose Response node-saml did not require signed, and issues nothing', async () => {
-    const { redirect, cookie, token } = await callback(
-      { email: 'ada@orga.com', orgId: ORG },
-      {
-        orgId: ORG,
-        emailKey: 'email',
-        ownSettings: true,
-        responseSigned: false,
-      },
-    );
-    expect(redirect).to.equal(
-      'http://frontend/login?saml_error=response_unsigned',
-    );
-    expect(cookie).to.equal(undefined);
-    expect(token).to.equal(null);
+  it('refuses every IdP-initiated response, signed or not, even for a member, and creates or issues nothing', async () => {
+    const idp = { orgId: ORG, emailKey: 'email', responseSigned: true };
+    const cases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+      [idp, { orgId: ORG }],
+      [{ ...idp, responseSigned: false }, { orgId: ORG }],
+      [idp, { orgId: ORG, client: 'web' }],
+      [idp, { orgId: ORG, client: 'desktop', state: DESKTOP_STATE }],
+    ];
+    for (const [samlIdp, relay] of cases) {
+      relayState = relay;
+      const { redirect, cookie, token } = await callback(
+        { email: 'ada@orga.com', orgId: ORG },
+        samlIdp,
+      );
+      // A desktop RelayState only says where to report the refusal: the success page, which hands the app no code.
+      expect(
+        new URL(redirect).searchParams.get('saml_error'),
+        JSON.stringify([samlIdp, relay]),
+      ).to.equal('idp_initiated_unavailable');
+      expect(cookie).to.equal(undefined);
+      expect(token).to.equal(null);
+    }
+    expect(sessionService.getSession.called).to.equal(false);
+    expect(sessionService.createSession.called).to.equal(false);
+    expect(jitService.provisionUser.called).to.equal(false);
+    expect(handoff.issue.called).to.equal(false);
   });
 
   describe('a sign-in this server started (the response names its request)', () => {
@@ -373,20 +394,10 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     });
   });
 
-  it('restarts an IdP-initiated response whose RelayState claims a sign-in started here', async () => {
-    for (const client of ['web', 'desktop']) {
-      relayState = { orgId: ORG, client, state: DESKTOP_STATE };
-      handoff.issue.resetHistory();
-      const { redirect } = await callback();
-      expect(redirect, client).to.include('saml_error=sign_in_restart');
-      expect(handoff.issue.called, client).to.equal(false);
-    }
-  });
-
   it('refuses an org without an auth config or without SAML in its steps', async () => {
     for (const steps of [null, undefined, [{}], [step(1, 'password')]]) {
       authSteps = steps;
-      const { redirect } = await callback();
+      const { redirect } = await startedCallback();
       expect(redirect, JSON.stringify(steps)).to.equal(
         'http://frontend/login?saml_error=saml_sso_disabled',
       );
@@ -409,7 +420,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
 
   it('refuses an assertion without a valid email in the configured attribute', async () => {
     samlController.getSamlEmail.returns(null);
-    const { redirect } = await callback();
+    const { redirect } = await startedCallback();
     expect(redirect).to.equal('http://frontend/login?saml_error=unknown');
     expect(samlController.getSamlEmail.firstCall.args[1]).to.equal('email');
     expect(jitService.provisionUser.called).to.equal(false);
@@ -420,16 +431,8 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
     samlController.getSamlEmail.callsFake(() => {
       throw 'not an Error';
     });
-    const { redirect } = await callback();
+    const { redirect } = await startedCallback();
     expect(redirect).to.equal('http://frontend/login?saml_error=unknown');
-  });
-
-  it('refuses a first sign-in for an unknown email when the SSO config cannot be read', async () => {
-    member = null;
-    cmService.getConfig.resolves({ statusCode: 500 });
-    const { redirect } = await callback();
-    expect(redirect).to.equal('http://frontend/login?saml_error=jit_disabled');
-    expect(jitService.provisionUser.called).to.equal(false);
   });
 
   describe('policies of more than one step', () => {
@@ -483,26 +486,6 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         userId: MEMBER_ID,
       });
       expect(sessionService.completeAuthentication.called).to.equal(false);
-    });
-
-    it('holds an IdP-initiated sign-in to the stored policy the same way', async () => {
-      authSteps = [step(1, 'password'), step(2, 'samlSso')];
-      expect((await callback()).redirect).to.equal(
-        'http://frontend/login?saml_error=saml_sso_disabled',
-      );
-      expect(sessionService.createSession.called).to.equal(false);
-
-      authSteps = [step(1, 'samlSso'), step(2, 'otp')];
-      const { redirect, token } = await callback();
-      expect(redirect).to.equal(
-        'http://frontend/login?saml_error=sign_in_next_step',
-      );
-      expect(token).to.equal(null);
-      expect(sessionService.updateSession.firstCall.args[0]).to.include({
-        currentStep: 1,
-        userId: MEMBER_ID,
-      });
-      expect(handoff.issue.called).to.equal(false);
     });
 
     it('accepts the same account on a later step, and refuses another one', async () => {
@@ -724,7 +707,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
           res,
           next,
         );
-        expect(handoff.redeem.firstCall.args).to.deep.equal(['c', 'v', false]);
+        expect(handoff.redeem.firstCall.args).to.deep.equal(['c', 'v']);
         expect(res.status.firstCall.args[0]).to.equal(200);
         expect(json.firstCall.args[0]).to.deep.equal({
           accessToken: 'a',
@@ -752,7 +735,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         'info',
       );
       member = null;
-      await callback({ email: 'new@orga.com', orgId: ORG });
+      await startedCallback({ email: 'new@orga.com', orgId: ORG });
       expect(auditLines(auditInfo)).to.deep.equal([
         {
           event: 'auth.sign_in',
@@ -775,7 +758,7 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
         role: 'member',
         hasLoggedIn: true,
       };
-      await callback();
+      await startedCallback();
       const [line] = auditLines(auditInfo);
       expect(auditLines(auditInfo)).to.have.length(1);
       expect(line).to.include({
@@ -794,9 +777,10 @@ describe('ee/auth/saml.routes POST /signIn/callback refusals and multi-step sign
       );
       member = null;
       const odd = 'not-an-id@evil.test';
-      await callback(
+      await startedCallback(
         { email: 'new@orga.com', orgId: odd },
-        { orgId: odd, emailKey: 'email', responseSigned: true },
+        {},
+        { orgId: odd, emailKey: 'email', responseSigned: false },
       );
       const [line] = auditLines(auditInfo);
       expect(line).to.include({
