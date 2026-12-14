@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -236,7 +237,7 @@ class _Recorded:
 
 
 def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, pdfplumber: bool,
-                   plumber_pages: int | None, pdfium_pages: object, docling_seconds: float = 0.0) -> tuple[object, list, list, list]:
+                   plumber_pages: int | None, pdfium_pages: object, docling_leg: object | None = None) -> tuple[object, list, list, list]:
     """The real route and a real SmartPDFParser. pdfplumber's look returns *plumber_pages*; pdfium (a second counter, if
     the route still used one) returns or raises *pdfium_pages*. Returns the app, what the guard was asked, what ran, and
     how many looks were taken."""
@@ -253,7 +254,7 @@ def _pdf_route_app(monkeypatch: pytest.MonkeyPatch, mode: Mode, provider: str, p
 
     monkeypatch.setattr(parsing_route, "get_pdf_page_count", pdfium, raising=False)
     ran: list[str] = []
-    docling = _Slow("docling", ran, docling_seconds) if docling_seconds else _Recorded("docling", ran)
+    docling = docling_leg if docling_leg is not None else _Recorded("docling", ran)
     pool, ocr = _Recorded("pool", ran), _Recorded("ocr", ran)
     if provider == "docling":
         parser = SmartPDFParser(docling, ocr)
@@ -355,34 +356,125 @@ def test_a_pdf_that_needs_a_password_is_answered_by_the_parse(monkeypatch: pytes
     with TestClient(app) as client:
         r = _post(client)
     assert r.status_code == 422 and r.json()["error"]["code"] == ParseErrorCode.PASSWORD_REQUIRED.value
-    # The look's password verdict is kept: the guard is not asked, and the parse answers it.
-    assert ran == [] and asked == [] and looks == [1, 1]
+    # The look's password verdict is kept: the guard is not asked, and the request answers it without a second look.
+    assert ran == [] and asked == [] and looks == [1]
 
 
-class _Slow(_Recorded):
-    def __init__(self, name: str, ran: list[str], seconds: float) -> None:
+def test_a_known_password_verdict_is_not_looked_at_again_under_the_remaining_stage_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first look spends nearly the whole stage deadline and finds the password. The parse must not repeat the look
+    under the sliver left (it would time out and answer 504 instead of PASSWORD_REQUIRED)."""
+    from app.exceptions.indexing_exceptions import PasswordProtectedError
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    app, asked, ran, looks = _pdf_route_app(monkeypatch, Mode.ENFORCE, "default", False, 10, 10)
+    clock = _FakeClock(monkeypatch)
+    monkeypatch.setattr(parsing_route.lock_limits, "stage_deadline_for", lambda budget: 0.25)
+
+    def locked(content: bytes) -> tuple[bool, int | None]:
+        looks.append(1)
+        clock.now += 0.249  # the look used almost the whole stage budget
+        if len(looks) > 1:
+            raise AssertionError("the password verdict was looked up a second time")
+        raise PasswordProtectedError("needs a password")
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", locked)
+    with TestClient(app) as client:
+        r = _post(client)
+    assert r.status_code == 422 and r.json()["error"]["code"] == ParseErrorCode.PASSWORD_REQUIRED.value
+    assert looks == [1] and ran == [] and asked == []
+
+
+class _FakeClock:
+    """``time.monotonic`` as the parsing route sees it, and a record of each ``asyncio.timeout`` it opens. The look
+    advances the clock by what it "spends"; nothing sleeps."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import asyncio as real_asyncio
+        import time as real_time
+
+        self.now = 1000.0
+        self.timeouts: list[float] = []
+        clock = self
+
+        class _Time:
+            def monotonic(self) -> float:
+                return clock.now
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_time, name)
+
+        class _Asyncio:
+            def timeout(self, delay: float) -> object:
+                clock.timeouts.append(delay)
+                return real_asyncio.timeout(delay)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(real_asyncio, name)
+
+        monkeypatch.setattr(parsing_route, "time", _Time())
+        monkeypatch.setattr(parsing_route, "asyncio", _Asyncio())
+
+
+class _Blocked(_Recorded):
+    """A parse that starts, then waits until the stage deadline cancels it."""
+
+    def __init__(self, name: str, ran: list[str]) -> None:
         super().__init__(name, ran)
-        self.seconds = seconds
+        self.started = threading.Event()
 
     async def parse(self, content: bytes, record_name: str, config: object) -> object:
-        await asyncio.sleep(self.seconds)
-        return await super().parse(content, record_name, config)
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
 
 
 @pytest.mark.parametrize("mode", [Mode.OBSERVE, Mode.ENFORCE])
-@pytest.mark.parametrize(("look_s", "parse_s"), [(0.4, 0.0), (0.15, 0.15)])
-def test_the_look_and_the_parse_share_one_stage_deadline(
-    monkeypatch: pytest.MonkeyPatch, mode: Mode, look_s: float, parse_s: float,
-) -> None:
-    import time
-
+def test_the_parse_gets_only_the_stage_budget_the_look_left(monkeypatch: pytest.MonkeyPatch, mode: Mode) -> None:
+    """The look and the parse share one stage deadline: the parse starts, under what the look left, and a parse that
+    outlives it is the 504 a slow parse gets."""
     from app.services.parsing.providers import smart_pdf_parser as spp
 
-    app, _, ran, _ = _pdf_route_app(monkeypatch, mode, "default", False, 10, 10, docling_seconds=parse_s)
+    leg = _Blocked("docling", [])
+    app, _, ran, _ = _pdf_route_app(monkeypatch, mode, "default", False, 10, 10, docling_leg=leg)
+    clock = _FakeClock(monkeypatch)
     monkeypatch.setattr(parsing_route.lock_limits, "stage_deadline_for", lambda budget: 0.25)
-    monkeypatch.setattr(spp, "_detect_needs_ocr", lambda content: time.sleep(look_s) or (False, 10))
+
+    def look(content: bytes) -> tuple[bool, int | None]:
+        clock.now += 0.15  # the look "spends" 0.15 s of the 0.25 s stage budget
+        return False, 10
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", look)
     with TestClient(app) as client:
         r = _post(client)
-    # A look that outlives the deadline, or a look and a parse that together do, is the 504 a slow parse gets.
+    assert leg.started.is_set()  # the parse did start, under the reduced budget
+    assert r.status_code == 504 and r.json()["error"]["message"] == "Parsing took longer than the service allows"
+    look_limit, parse_limit = clock.timeouts[0], clock.timeouts[-1]
+    assert look_limit == 0.25 and parse_limit == pytest.approx(0.10, abs=1e-6)  # the parse gets what the look left
+    assert ran == []
+
+
+@pytest.mark.parametrize("mode", [Mode.OBSERVE, Mode.ENFORCE])
+def test_a_look_that_outlives_the_stage_deadline_is_a_504_and_nothing_parses(
+    monkeypatch: pytest.MonkeyPatch, mode: Mode,
+) -> None:
+    from app.services.parsing.providers import smart_pdf_parser as spp
+
+    app, _, ran, _ = _pdf_route_app(monkeypatch, mode, "default", False, 10, 10)
+    monkeypatch.setattr(parsing_route.lock_limits, "stage_deadline_for", lambda budget: 0.05)
+    release = threading.Event()  # the look waits on an event, not a sleep; the test frees its thread afterwards
+
+    def look(content: bytes) -> tuple[bool, int | None]:
+        release.wait(10)
+        return False, 10
+
+    monkeypatch.setattr(spp, "_detect_needs_ocr", look)
+    try:
+        with TestClient(app) as client:
+            r = _post(client)
+            release.set()
+    finally:
+        release.set()
     assert r.status_code == 504 and r.json()["error"]["message"] == "Parsing took longer than the service allows"
     assert ran == []

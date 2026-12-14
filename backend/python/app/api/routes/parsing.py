@@ -339,7 +339,7 @@ class _PdfPricing(NamedTuple):
     pages: int | None = None
     route: str | None = None
     token: Token | None = None
-    needs_password: bool = False  # the look's verdict: the parse answers PASSWORD_REQUIRED, nothing is priced
+    password_error: PasswordProtectedError | None = None  # the look's verdict: the request answers PASSWORD_REQUIRED, nothing is priced or parsed
     timed_out: bool = False  # the look outlived the stage deadline: the request answers 504
 
 
@@ -369,8 +369,8 @@ async def _pdf_pricing(
             look = await look_at(content)
     except TimeoutError:
         return _PdfPricing(timed_out=True)
-    except PasswordProtectedError:
-        return _PdfPricing(needs_password=True)
+    except PasswordProtectedError as exc:
+        return _PdfPricing(password_error=exc)
     except Exception:  # an unreadable file is priced as an unknown count; the parse answers it
         return _PdfPricing()
     route = route_of(len(content), look.page_count)
@@ -662,6 +662,7 @@ async def _parse_file(
     unguarded_parse: UnguardedParse | None = None
     worker_priced_token = None
     look_token = None
+    known_password_error: PasswordProtectedError | None = None  # the look found a password: answered without a second look
     look_seconds = 0.0  # spent by the look before admission: the parse gets the rest of the stage deadline
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
@@ -676,8 +677,9 @@ async def _parse_file(
             look_token = pricing.token
             if pricing.timed_out:  # the permit is held below until the look's thread returns
                 return _stage_deadline_response(record_name, provider_enum, look_limit, message_id)
-            # A PDF that needs a password is answered by the parse (PASSWORD_REQUIRED), never by its memory.
-            admission = None if pricing.needs_password else await guard.admit(
+            # A PDF that needs a password is answered PASSWORD_REQUIRED from the look's own verdict, never by its memory.
+            known_password_error = pricing.password_error
+            admission = None if known_password_error else await guard.admit(
                 fmt, len(content), pricing.pages, request_key=(request_key or "")[:128] or None, pdf_route=pricing.route,
             )
             if isinstance(admission, Ticket):
@@ -729,6 +731,9 @@ async def _parse_file(
                 raise_if_password_protected_office(
                     content, extension=extension, mime_type=mime_type
                 )
+                if known_password_error is not None:
+                    # The look already read this file's verdict; a second look under the stage budget left could time out.
+                    raise known_password_error
                 # The paid calls this parse makes (page OCR, table summaries) go into the revision's manifest.
                 # The deadline is the caller's own record budget (the figure it waits for); an older caller sends none
                 # and the service's own settings apply. A budget that differs from this service's is logged.
