@@ -352,6 +352,36 @@ class TestTriggersAndOwners(LintCase):
                 self.workflow(f"on: [{trigger}]\npermissions: {{}}\njobs: {{}}\n")
                 self.assertOnly("WF-TRIGGER")
 
+    PRT = "name: Sign-off\non: [pull_request_target]\npermissions: {}\njobs: {}\n"
+    EXCUSE = '{"exceptions": [{"rule": "WF-TRIGGER", "workflow": "prt.yml", "job": "*", "reason": "reads commit metadata only"}]}'
+    PINS = '{"privileged": {"prt.yml": "' + "0" * 64 + '"}}'
+
+    def test_sec_d_12_pull_request_target_is_excused_per_workflow_while_pinned(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.assertOnly("WF-TRIGGER")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.assertIn("not signed off", self.assertOnly("WF-TRIGGER")[0].message)
+        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_copys_own_exceptions_file_is_read(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.write("contracts/supply-chain/extra/workflow-exceptions.json", self.EXCUSE)
+        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_trigger_exception_that_excuses_nothing_fails(self) -> None:
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.workflow("on: [pull_request]\npermissions: {}\njobs: {}\n", "prt.yml")
+        self.assertIn("needs no excuse", self.assertOnly("WF-TRIGGER")[0].message)
+
+    def test_sec_d_12_a_comment_trigger_cannot_be_excused(self) -> None:
+        self.workflow("on: [issue_comment]\npermissions: {}\njobs: {}\n", "prt.yml")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.assertIn("runs with secrets", self.assertOnly("WF-TRIGGER")[0].message)
+
     def test_sec_d_12_workflow_run_may_follow_only_a_workflow_a_pr_cannot_start(self) -> None:
         self.workflow("name: Release\non:\n  push:\n    tags: ['v*']\npermissions: {}\njobs: {}\n", "rel.yml")
         self.workflow("on:\n  workflow_run:\n    workflows: [Release, CI]\n    types: [completed]\npermissions: {}\n"
