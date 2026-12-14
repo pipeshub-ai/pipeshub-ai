@@ -614,8 +614,11 @@ def _refuse_unusable_settings(toolset_type: str, auth_type: str, settings: objec
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message, by the factory
 
 
-# Other names the database clients read a setting under (`pick_value` in their `build_from_toolset`).
-_SETTING_ALIASES: dict[str, tuple[str, ...]] = {"host": ("hostname", "endpoint"), "database": ("db", "databaseName")}
+# Other names each database client reads a setting under (`pick_value` in its `build_from_toolset`), per toolset.
+_SETTING_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "mariadb": {"host": ("hostname",), "database": ("db", "databaseName")},
+    "redshift": {"host": ("hostname", "endpoint"), "database": ("db", "databaseName")},
+}
 # Left out, the client uses its own default (3306 for MariaDB, 5439 for Redshift), so it is never refused.
 _CLIENT_DEFAULTED_SETTINGS = frozenset({"port"})
 
@@ -626,6 +629,7 @@ def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str
     each person's to add later, and OAuth apps carry their own settings, so neither is checked here."""
     if (auth_type or "").upper() == "OAUTH" or not isinstance(settings, dict):
         return
+    aliases = _SETTING_ALIASES.get((toolset_type or "").lower(), {})
     missing = [
         str(field.get("displayName") or field["name"])
         for field in _declared_schema_fields(request, toolset_type, auth_type)
@@ -635,7 +639,7 @@ def _refuse_missing_settings(request: Request, toolset_type: str, auth_type: str
         and field.get("defaultValue") in (None, "")
         and not any(
             str(settings.get(key) or "").strip()
-            for key in (field["name"], *_SETTING_ALIASES.get(field["name"], ()))
+            for key in (field["name"], *aliases.get(field["name"], ()))
         )
     ]
     if missing:

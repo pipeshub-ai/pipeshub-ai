@@ -43,10 +43,23 @@ def test_a_database_without_a_host_is_refused(fields) -> None:
     assert caught.value.detail == "Missing required settings: Host."
 
 
-@pytest.mark.parametrize("settings", [{"host": "db.example.com"}, {"hostname": "db.example.com"}, {"endpoint": "db.example.com"}])
-def test_a_database_left_on_its_default_port_is_kept(fields, settings) -> None:
+@pytest.mark.parametrize(
+    ("toolset_type", "settings"),
+    [
+        ("mariadb", {"host": "db.example.com"}),
+        ("mariadb", {"hostname": "db.example.com"}),
+        ("redshift", {"endpoint": "db.example.com"}),
+    ],
+)
+def test_a_database_left_on_its_default_port_is_kept(fields, toolset_type, settings) -> None:
     fields[:] = DATABASE_FIELDS
-    toolsets._refuse_missing_settings(None, "mariadb", "BASIC_AUTH", settings)
+    toolsets._refuse_missing_settings(None, toolset_type, "BASIC_AUTH", settings)
+
+
+def test_a_name_only_another_client_reads_does_not_count(fields) -> None:
+    fields[:] = DATABASE_FIELDS
+    with pytest.raises(HTTPException):
+        toolsets._refuse_missing_settings(None, "mariadb", "BASIC_AUTH", {"endpoint": "db.example.com"})
 
 
 def test_oauth_and_defaulted_fields_are_not_checked(fields) -> None:
