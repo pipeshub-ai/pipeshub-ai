@@ -42,6 +42,29 @@ export function missingSetupOf(error: unknown): SetupKind[] | null {
   return kinds.length ? kinds : null;
 }
 
+// The settings saves that can satisfy a refusal.
+const SAVES: ReadonlyArray<[string, readonly SetupKind[]]> = [
+  ['/configurationManager/storageConfig', ['storage']],
+  ['/configurationManager/smtpConfig', ['smtp']],
+  ['/configurationManager/ai-models/providers', ['llm', 'embedding']],
+];
+
+/** Takes a card down once its setting is saved. Call it for every write that succeeded. */
+export function noteSettingsSaved(url: string | undefined): void {
+  const saved = SAVES.find(([path]) => url?.includes(path));
+  if (saved) useSetupRequiredStore.getState().resolve(saved[1]);
+}
+
+/** Opens the card for a `fetch` response that was refused for missing setup; the API clients do this themselves. */
+export async function watchSetupResponse(response: Response): Promise<void> {
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const missing = missingSetupOf({ response: { data: body } });
+  if (missing) useSetupRequiredStore.getState().show(missing);
+}
+
 const watched = new WeakSet<AxiosInstance>();
 
 /**
@@ -52,9 +75,12 @@ export function watchSetupRequired(client: AxiosInstance): void {
   // Undefined while the client's module is still loading (vitest), or a stand-in without interceptors.
   if (!client?.interceptors || watched.has(client)) return;
   watched.add(client);
-  client.interceptors.response.use(undefined, (error: unknown) => {
+  client.interceptors.response.use((response) => {
+    if (response.config?.method && response.config.method !== 'get') noteSettingsSaved(response.config.url);
+    return response;
+  }, (error: unknown) => {
     const missing = missingSetupOf(error);
-    if (missing) useSetupRequiredStore.getState().show(missing, null);
+    if (missing) useSetupRequiredStore.getState().show(missing);
     return Promise.reject(error);
   });
 }

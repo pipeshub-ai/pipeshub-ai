@@ -126,6 +126,7 @@ import {
 } from './utils/follow-dropped-run';
 import {
   holdQueue,
+  queuedItemOf,
   refusedQueuedSend,
   requeueFirst,
 } from './utils/queued-send';
@@ -2162,9 +2163,14 @@ export async function streamMessageForSlot(
         // Refused for missing setup before the answer began: the setup card holds the question, the thread stays as it was.
         const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
         if (missing) {
+          // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
+          const queued = !isNewConversation ? queuedItemOf(request) : null;
+          const attachments = request.attachments;
           useSetupRequiredStore.getState().show(
             missing,
-            query === ATTACHMENT_ONLY_STREAM_QUERY ? null : { slotId, question: query },
+            queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)
+              ? null
+              : { slotId, question: query, ...(attachments?.length ? { attachments } : {}) },
           );
           useChatStore.getState().updateSlot(slotId, {
             isStreaming: false,
@@ -2181,6 +2187,10 @@ export async function streamMessageForSlot(
             routePending: false,
             messages: messagesWithPreviousCard,
           });
+          if (queued) {
+            requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
+            holdQueue(slotId);
+          }
           if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
           debugLog.flush('stream-setup-required', { slotId });
           return;

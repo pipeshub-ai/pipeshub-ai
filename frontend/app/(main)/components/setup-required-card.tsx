@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
-import { useSetupRequiredStore, type SetupKind } from '@/lib/store/setup-required-store';
+import { useSetupRequiredStore, type HeldQuestion, type SetupKind } from '@/lib/store/setup-required-store';
 
 /** Where an admin sets each one up. */
 const SETTINGS: Record<SetupKind, string | null> = {
@@ -25,9 +25,14 @@ const ICON: Record<SetupKind, string> = { llm: 'memory', embedding: 'hub', stora
 export function SetupRequiredCard({
   floating = false,
   onAskAgain,
+  shownSlotId,
+  onDismissHeld,
 }: {
   floating?: boolean;
-  onAskAgain?: (question: string, slotId: string) => void;
+  /** Returns false when nothing was sent, so the card keeps the question. */
+  onAskAgain?: (held: HeldQuestion) => boolean;
+  shownSlotId?: string | null;
+  onDismissHeld?: (held: HeldQuestion) => void;
 }) {
   const { t } = useTranslation();
   const missing = useSetupRequiredStore((s) => s.missing);
@@ -45,7 +50,8 @@ export function SetupRequiredCard({
       role="status"
       style={{
         ...(floating
-          ? { position: 'fixed', bottom: 'var(--space-5)', left: '50%', transform: 'translateX(-50%)', zIndex: 50 }
+          // Above the side panels (9201), where some refused actions are started; below toasts.
+          ? { position: 'fixed', bottom: 'var(--space-5)', left: '50%', transform: 'translateX(-50%)', zIndex: 9300 }
           : { marginBottom: 'var(--space-2)' }),
         width: floating ? 'min(720px, calc(100vw - var(--space-6)))' : '100%',
         boxSizing: 'border-box',
@@ -74,16 +80,24 @@ export function SetupRequiredCard({
           </Text>
         </Flex>
         <Flex gap="2" wrap="wrap">
-          <Button size="3" variant="soft" color="gray" onClick={dismiss}>
+          <Button
+            size="3"
+            variant="soft"
+            color="gray"
+            onClick={() => {
+              // Dismissing the card is not throwing the question away: it goes back to the box.
+              if (held) onDismissHeld?.(held);
+              dismiss();
+            }}
+          >
             {t('setupRequired.dismiss')}
           </Button>
-          {held && onAskAgain ? (
+          {held && onAskAgain && (!shownSlotId || shownSlotId === held.slotId) ? (
             <Button
               size="3"
               variant="outline"
               onClick={() => {
-                dismiss();
-                onAskAgain(held.question, held.slotId);
+                if (onAskAgain(held)) dismiss();
               }}
             >
               {t('setupRequired.askAgain')}

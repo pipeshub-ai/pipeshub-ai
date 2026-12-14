@@ -11863,7 +11863,7 @@
     },
     "smtp": {
       "title": "Turn on email to continue",
-      "body": "Invites go out through your own mail server.",
+      "body": "PipesHub sends its emails through your own mail server.",
       "action": "Turn on email"
     },
     "held": "Your question is saved: “{{question}}”",

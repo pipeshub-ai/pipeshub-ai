@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
@@ -129,6 +130,8 @@ function UsersPageContent() {
     };
   }, []);
   const smtpBlocksInvite = isSmtpConfigured !== true;
+  // Known to be off: the button stays live, and clicking it says what to set up.
+  const smtpMissing = isSmtpConfigured === false;
 
   const {
     users,
@@ -1103,10 +1106,10 @@ function UsersPageContent() {
         onSearchChange={setSearchQuery}
         ctaLabel={t('workspace.users.inviteButton')}
         ctaIcon="person_add_alt"
-        onCtaClick={navigateToInvitePanel}
-        ctaDisabled={smtpBlocksInvite}
+        onCtaClick={smtpMissing ? () => useSetupRequiredStore.getState().show(['smtp'], null) : navigateToInvitePanel}
+        ctaDisabled={smtpBlocksInvite && !smtpMissing}
         ctaTooltip={
-          smtpBlocksInvite
+          smtpBlocksInvite && !smtpMissing
             ? t(
                 'workspace.users.inviteDisabledSmtp',
                 'SMTP is not configured. Set up email settings before inviting users.'

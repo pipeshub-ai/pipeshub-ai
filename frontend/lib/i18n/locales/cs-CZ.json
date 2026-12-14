@@ -12283,7 +12283,7 @@
     },
     "smtp": {
       "title": "Pro pokračování zapněte e-mail",
-      "body": "Pozvánky se odesílají přes váš vlastní poštovní server.",
+      "body": "PipesHub posílá e-maily přes váš vlastní poštovní server.",
       "action": "Zapnout e-mail"
     },
     "held": "Vaše otázka je uložena: „{{question}}“",

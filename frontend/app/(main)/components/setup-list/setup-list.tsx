@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Button, Flex, IconButton, Text, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useSetupProgress, type SetupStepId } from './setup-status';
 
 // Per person: hiding the finished list and having seen the spotlight are each one person's choice.
@@ -44,6 +45,8 @@ export function SetupList() {
   const [hidden, setHidden] = useState(true);
   const [spotlight, setSpotlight] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  // Below desktop the rail is a drawer: there is nothing steady to spotlight.
+  const belowDesktop = useIsBelowDesktop();
 
   useEffect(() => {
     if (!userId) return;
@@ -203,7 +206,7 @@ export function SetupList() {
           </Flex>
         )}
       </Box>
-      {spotlight && open && !complete && next && (
+      {spotlight && !belowDesktop && open && !complete && next && (
         <SetupSpotlight target={ref} onStart={() => go(next.route)} onLater={endSpotlight} />
       )}
     </>
@@ -212,8 +215,8 @@ export function SetupList() {
 
 /**
  * The first-arrival spotlight: the screen dims around the list, with a word
- * beside it. The four blocks around the hole take the clicks, so the page
- * below cannot be used by accident while the list in the hole still can.
+ * beside it. It takes no clicks: the page stays usable, and using anything
+ * outside the list counts as "Later".
  */
 function SetupSpotlight({
   target,
@@ -227,6 +230,7 @@ function SetupSpotlight({
   const { t } = useTranslation();
   const [rect, setRect] = useState<DOMRect | null>(null);
   const startRef = useRef<HTMLButtonElement>(null);
+  const coachRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     const el = target.current;
@@ -242,7 +246,13 @@ function SetupSpotlight({
       if (e.key === 'Escape') onLater();
     };
     window.addEventListener('keydown', onKey);
+    const onPointer = (e: PointerEvent) => {
+      const to = e.target as Node;
+      if (!el.contains(to) && !coachRef.current?.contains(to)) onLater();
+    };
+    window.addEventListener('pointerdown', onPointer, true);
     return () => {
+      window.removeEventListener('pointerdown', onPointer, true);
       observer.disconnect();
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
@@ -250,9 +260,11 @@ function SetupSpotlight({
     };
   }, [target, onLater]);
 
+  // Once, when it first shows: a later scroll or resize must not pull the focus back.
+  const shown = rect !== null;
   useEffect(() => {
-    if (rect) startRef.current?.focus();
-  }, [rect]);
+    if (shown) startRef.current?.focus();
+  }, [shown]);
 
   if (!rect) return null;
   const pad = 6;
@@ -262,7 +274,7 @@ function SetupSpotlight({
   const beside = hole.left + hole.width + 14 + 320 <= window.innerWidth;
 
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-labelledby="setup-spotlight-title">
+    <div role="dialog" aria-labelledby="setup-spotlight-title">
       <div
         aria-hidden
         style={{
@@ -273,11 +285,8 @@ function SetupSpotlight({
           pointerEvents: 'none',
         }}
       />
-      <div style={{ ...block, left: 0, top: 0, right: 0, height: hole.top }} />
-      <div style={{ ...block, left: 0, top: hole.top + hole.height, right: 0, bottom: 0 }} />
-      <div style={{ ...block, left: 0, top: hole.top, width: hole.left, height: hole.height }} />
-      <div style={{ ...block, left: hole.left + hole.width, top: hole.top, right: 0, height: hole.height }} />
       <Box
+        ref={coachRef}
         style={{
           ...block,
           ...(beside

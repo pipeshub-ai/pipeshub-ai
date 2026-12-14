@@ -1515,6 +1515,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.AGENT_EXECUTE),
     ValidationMiddleware.validate(regenerateAgentAnswersParamsSchema),
+    agentModel,
     turnRoleGuard,
     regenerateCommandOf(container),
     agentRegenerate,

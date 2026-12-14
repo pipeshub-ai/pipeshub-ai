@@ -4,6 +4,10 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import { Logger } from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
+import {
+  FAIL_FAST_CACHE_TIMEOUT_MS,
+  withTimeout,
+} from '../../../libs/services/cache/fail-fast-cache';
 import { configPaths } from '../paths/paths';
 
 const logger = Logger.getInstance({ service: 'ConfigurationManager' });
@@ -22,8 +26,9 @@ export const useSetupSettingsReader = (next: SetupSettingsReader): void => {
   reader = next;
 };
 
+// A hung store (Redis paused) must not hang the upload: the gates give up fast and let it through.
 export const readSetupSetting: SetupSettingsReader = (keyValueStoreService, key) =>
-  reader(keyValueStoreService, key);
+  withTimeout(reader(keyValueStoreService, key), FAIL_FAST_CACHE_TIMEOUT_MS);
 
 /**
  * Refuses with `SETUP_REQUIRED` until an admin has saved the file storage once.

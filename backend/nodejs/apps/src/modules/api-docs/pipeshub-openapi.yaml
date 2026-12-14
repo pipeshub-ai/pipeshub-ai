@@ -85717,8 +85717,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [storageType]
                 properties:
+                  configured:
+                    type: boolean
+                    description: True when storage is set up but its settings are not this caller's to see; no other field is sent then.
                   storageType:
                     type: string
                     enum: [local, s3, azureBlob]

@@ -803,10 +803,11 @@ export function createUserRouter(container: Container) {
     authMiddleware.authenticate,
     requireSessionAuth,
     requireScopes(OAuthScopeNames.USER_WRITE),
-    smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     ValidationMiddleware.validate(updateUserEmailValidationSchema),
     userAdminOrSelfCheck,
     userExists,
+    // After the caller is checked: someone not allowed here learns nothing about the mail setup.
+    smtpConfigCheck(config.cmBackend, config.scopedJwtSecret),
     async (
       req: AuthenticatedUserRequest,
       res: Response,

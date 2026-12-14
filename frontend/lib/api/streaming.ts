@@ -50,8 +50,7 @@ import { generateRequestId } from '@/lib/utils/request-id';
 import { uiLanguageHeader } from './ui-language';
 import { i18n } from '@/lib/i18n';
 import { busyMessage, parseRetryAfter } from './api-error';
-import { missingSetupOf } from './setup-required';
-import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { noteSettingsSaved, watchSetupResponse } from './setup-required';
 import { sessionUnavailableMessage } from './session-notice';
 
 /**
@@ -228,8 +227,10 @@ export async function streamRequest(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
+    noteSettingsSaved(url);
     responseStarted = true;
 
     const reader = response.body?.getReader();
@@ -430,6 +431,8 @@ export async function streamSSERequest<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      // A regenerate or an answer to a card can be refused for missing setup too.
+      await watchSetupResponse(response);
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
     }
     responseStarted = true;
@@ -606,11 +609,7 @@ export async function streamSSEUpload<T = unknown>(
       // server's exact error so the user knows the real cause.
       const refused = await readUploadHttpError(response.clone());
       // `fetch` skips the API client, so the setup card is opened here.
-      const missing = missingSetupOf(await response.json().then(
-        (body: { error?: unknown }) => body?.error,
-        () => null,
-      ));
-      if (missing) useSetupRequiredStore.getState().show(missing, null);
+      await watchSetupResponse(response);
       throw refused;
     }
 
@@ -717,6 +716,7 @@ export async function streamSSEGet<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
+      await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
     responseStarted = true;

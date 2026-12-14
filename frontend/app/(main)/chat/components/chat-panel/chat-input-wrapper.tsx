@@ -29,8 +29,11 @@ import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
 import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
+import type { HeldQuestion } from '@/lib/store/setup-required-store';
+import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useSetupCardComposer } from '@/lib/store/setup-required-store';
-import { sendAgain } from '../message-area/error-next-step';
+import { streamMessageForSlot } from '../../streaming';
+import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
 
 // Module-level abort controller for cancelling in-flight searches
 let currentSearchAbort: AbortController | null = null;
@@ -243,13 +246,39 @@ export function ChatInputWrapper() {
     return sent ? undefined : false;
   };
 
+  // A held question goes out the way a typed one does: behind what already waits, after a compare choice.
+  const askHeldAgain = ({ slotId, question, attachments }: HeldQuestion): boolean => {
+    const slot = useChatStore.getState().slots[slotId];
+    if (!slot) return false;
+    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments });
+    const settling = settleBeforeSend(slotId);
+    if (settling) {
+      void settling.then(() => askHeldAgain({ slotId, question, attachments }));
+      return true;
+    }
+    const request = buildStreamChatRequestForSlot(slotId, question);
+    if (!request) return false;
+    if (attachments?.length) request.attachments = attachments;
+    void streamMessageForSlot(slotId, question, request);
+    return true;
+  };
+
   return (
     <>
       <JobAskFloat />
       <InteractionWaitingBar />
       {composerSend.accessories}
       <QueueList slotId={openSlotId} />
-      <SetupRequiredCard onAskAgain={(question, slotId) => sendAgain(question, slotId)} />
+      {/* Only in the chat that asked: from another one, the question would go out unseen. */}
+      <SetupRequiredCard
+        onAskAgain={askHeldAgain}
+        shownSlotId={openSlotId}
+        onDismissHeld={({ slotId, question }) => {
+          if (question !== ATTACHMENT_ONLY_STREAM_QUERY && useChatStore.getState().slots[slotId]) {
+            useChatStore.getState().updateSlot(slotId, { composerRestore: question });
+          }
+        }}
+      />
       <ChatInput
         onSend={handleSend}
         placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}
