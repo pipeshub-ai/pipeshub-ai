@@ -72,7 +72,7 @@ async def test_a_call_is_admitted_before_it_spends_and_recorded_once_with_the_pr
 
 
 async def test_a_refused_call_reserves_nothing_and_reaches_no_provider() -> None:
-    usage = _Recording(refuse=UsageRefused("no credits left"))
+    usage = _Recording(refuse=UsageRefused("nothing left to spend"))
     rig = GatewayRig(usage=usage)
     binding = rig.pin()
 
