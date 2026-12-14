@@ -7,16 +7,20 @@ import type { Db, Document } from 'mongodb';
 import { UniqueConstraintError, VersionConflictError } from './errors';
 import {
   FENCE_COLLECTION,
+  FENCE_READ_DEADLINE_MS,
   WRITE_TIMEOUT_MS,
+  deadlineSignal,
   assertMongoWritable,
   mongoFenceArmed,
   mongoFenceInstalled,
 } from './fence';
 import {
   GatewayTimeoutError,
+  InternalServerError,
   ServiceUnavailableError,
 } from '../errors/http.errors';
 import { withCause } from '../errors/base.error';
+import { currentOrgContext } from '../context/orgContext';
 import type { Tx, UnitOfWork } from './uow';
 
 export class MongoTx implements Tx {
@@ -28,6 +32,22 @@ export class MongoTx implements Tx {
 export const sessionOf = (tx?: Tx): ClientSession | undefined =>
   (tx as MongoTx | undefined)?.session;
 
+/**
+ * The org the call acts for, as PostgreSQL's unit of work takes it (`inUnit`): throws when no org or a system context
+ * is bound. A method that names no org filters by this one, so another org's id matches nothing.
+ */
+export const ambientOrgId = (): string => currentOrgContext().orgId as string;
+
+/** The ambient org, refusing an org the caller names that differs from it, as PostgreSQL's `assertOrg` does. */
+export function ambientOrgAs(orgId?: string): string {
+  const ambient = ambientOrgId();
+  if (orgId !== undefined && orgId !== ambient)
+    throw new InternalServerError(
+      'the organisation of the call differs from the one the unit of work runs as',
+    );
+  return ambient;
+}
+
 /** MaxTimeMSExpired, and WriteConcernTimeout (WriteConcernFailed before MongoDB 8.1). A write concern error carries its code as `.code`. */
 const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
 
@@ -35,9 +55,9 @@ const MONGO_TIMEOUT_CODES: ReadonlySet<number> = new Set([50, 64]);
  * Typed form of a Mongo driver error; anything else is returned unchanged.
  * Only the key names are kept for a duplicate, never the values (they can be emails).
  *
- * A timeout (`maxTimeMS`, a write concern wait, the driver's `timeoutMS`) is a 504, as PostgreSQL's statement timeout is,
- * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or the
- * driver's client-side `timeoutMS`, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
+ * A timeout (`maxTimeMS`, a write concern wait, a driver-side operation timeout) is a 504, as PostgreSQL's statement timeout is,
+ * so callers retry. Unlike PostgreSQL's, it does not always mean nothing was applied: a write concern error, or a
+ * client-side timeout, can come after the write applied, unconfirmed. So only idempotent or keyed work may be
  * retried on it.
  */
 export function mapMongoError(error: unknown): unknown {
@@ -93,11 +113,15 @@ export async function commitWithin(
   } finally {
     clearTimeout(timer);
   }
+  // `db.command`, not `admin().command`: the driver stops only the former on a signal, and a kill left waiting for a server could
+  // later abort the next user of this session id
   await mongoose.connection.db
-    ?.admin()
-    .command(
-      { killSessions: session.id ? [session.id] : [] },
-      { timeoutMS: WRITE_TIMEOUT_MS },
+    ?.command(
+      {
+        killSessions: session.id ? [session.id] : [],
+        maxTimeMS: WRITE_TIMEOUT_MS,
+      },
+      { signal: deadlineSignal(WRITE_TIMEOUT_MS) },
     )
     .catch(() => undefined);
   throw new ServiceUnavailableError(
@@ -253,7 +277,11 @@ export async function mongoDrainRequested(): Promise<boolean> {
       ?.collection<{ _id: string; mode?: string }>(FENCE_COLLECTION)
       .findOne(
         { _id: 'fence' },
-        { readPreference: 'primary', timeoutMS: 2_000 },
+        {
+          readPreference: 'primary',
+          maxTimeMS: FENCE_READ_DEADLINE_MS,
+          signal: deadlineSignal(FENCE_READ_DEADLINE_MS),
+        },
       );
     // every mode but `active` refuses the turn: after `draining` the writes are refused too, so a stream would only fail late
     draining = doc?.mode !== undefined && doc.mode !== 'active';

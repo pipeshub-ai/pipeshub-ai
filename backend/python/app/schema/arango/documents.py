@@ -449,6 +449,10 @@ record_schema = {
             # The hex md5 of the bytes that were last fully indexed (internal; never returned by the API). Written only
             # when an index completes from those bytes, so unlike md5Checksum a connector sync never overwrites it.
             "indexedMd5": {"type": ["string", "null"]},
+            # A scanned PDF's layered copy kept for viewing (app/modules/ocr/viewing.py; internal; never returned by the API):
+            # its storage document and the content revision it was made from. Written only where the OCR text layer runs.
+            "ocrLayerDocumentId": {"type": ["string", "null"]},
+            "ocrLayerRev": {"type": ["string", "null"]},
             # The taxonomy entities a record linked to, kept (internal; never returned by the API) only while taking its
             # index back is unfinished, so a retry can still clean up the entity points that nothing else reaches.
             "pendingTaxonomyRefs": {"type": ["array", "null"], "items": {"type": "object"}},
@@ -617,7 +621,7 @@ record_schema = {
 # Raised by one with every change to ``record_schema``. A process applies its own schema only while the live
 # collection's generation is lower, so an older image cannot narrow a newer one without being re-widened.
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-RECORD_SCHEMA_GENERATION = 16
+RECORD_SCHEMA_GENERATION = 17
 record_schema["rule"]["$comment"] = f"pipeshub-record-schema gen={RECORD_SCHEMA_GENERATION}"
 
 

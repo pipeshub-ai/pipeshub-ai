@@ -15,6 +15,7 @@ import {
   levelFor,
 } from '../../../libs/utils/error-class';
 import type { IAIResponse } from '../types/conversation.interfaces';
+import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { isClassifiedFailureAnswer } from './utils';
 import type { ResponseWatchable } from './stream-lifecycle';
 
@@ -194,6 +195,10 @@ export class ChatStreamRun {
   }
 
   private failed(error: unknown, fromStream: boolean): Ending {
+    // A removal or Stop cleared the run's lease: the designed end, not an internal error (L6 P6).
+    if (error instanceof LeaseLostError) {
+      return { reason: 'fenced', outcome: 'partial', level: 'info' };
+    }
     const errorClass = classifyError(error);
     // The AI call's own line already reported it at its level: say how the stream ended, at INFO.
     if (

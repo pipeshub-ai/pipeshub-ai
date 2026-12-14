@@ -100,6 +100,8 @@ class ProjectsSync(GitLabProjectsPermissionsMixin):
                     lambda: self.c.repos.run(project_id, project_path, project.default_branch),
                 ),
                 ("merge_requests", lambda: self.c.merge_requests.fetch_prs_batched(project_id)),
+                # After every listing of the project: a slow check never sits between two of them.
+                ("deletion check", lambda pid=project_id: self.c.deletion_checks.run(pid)),
             ):
                 self.c.run_state.raise_if_rejected()
                 try:

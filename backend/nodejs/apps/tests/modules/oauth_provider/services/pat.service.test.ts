@@ -37,6 +37,7 @@ describe('PatService', () => {
     }
     mockConfigService = {
       getMcpScopes: sinon.stub().resolves(DefaultMcpScopes),
+      getMcpScopesVersion: sinon.stub().resolves(undefined),
     }
     mockOAuthTokenService = {
       generateTokens: sinon.stub().resolves({
@@ -293,6 +294,50 @@ describe('PatService', () => {
 
     it('gives an org admin the admin-only scopes too', async () => {
       expect(await service.getAllowedScopes(true)).to.include.members(['org:admin', 'user:delete'])
+    })
+
+    // The stock list an earlier release shipped (the env templates and every Compose file), before semantic:read and conversation:read were added.
+    const OLD_STOCK = [
+      'openid', 'profile', 'email', 'offline_access', 'semantic:write', 'conversation:write', 'conversation:chat', 'kb:read', 'kb:write',
+      'kb:upload', 'team:read', 'user:read', 'usergroup:read', 'config:read', 'agent:read', 'agent:execute', 'connector:read',
+      'connector:write', 'connector:sync', 'code:read', 'project:read', 'project:write', 'project:delete',
+    ]
+
+    it('an old line with no MCP_SCOPES_VERSION still gets the scopes added later', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.include.members(['semantic:read', 'conversation:read', 'kb:write'])
+    })
+
+    it('a current-version line that omits the two new scopes keeps them removed', async () => {
+      mockConfigService.getMcpScopesVersion.resolves('2')
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include.members(['semantic:read'])
+      expect(scopes).to.not.include('conversation:read')
+      expect(scopes).to.include('kb:write')
+    })
+
+    it('a version-1 removal is still honoured, and the later scopes are still granted', async () => {
+      mockConfigService.getMcpScopes.resolves(OLD_STOCK.filter((s) => s !== 'kb:write'))
+      const scopes = await service.getAllowedScopes(false)
+
+      expect(scopes).to.not.include('kb:write')
+      expect(scopes).to.include.members(['conversation:read', 'semantic:read'])
+    })
+
+    it('an unknown or future version fails closed: every stock scope missing from the line is removed, with one warning', async () => {
+      for (const version of ['3', 'abc', '2.5', '-1']) {
+        mockConfigService.getMcpScopesVersion.resolves(version)
+        mockConfigService.getMcpScopes.resolves(OLD_STOCK)
+        const scopes = await service.getAllowedScopes(false)
+
+        expect(scopes, version).to.not.include('conversation:read')
+        expect(scopes, version).to.include('kb:write')
+      }
+      expect(mockLogger.warn.callCount).to.equal(1)
     })
 
     it('drops only the stock scopes MCP_SCOPES leaves out', async () => {

@@ -100,7 +100,7 @@ class CloudRecordsDb(FakeRecordsDb):
         return [u for sid, u in latest.items() if sid not in withdrawn]
 
     async def on_records_deleted_cascade(
-        self, record_ids: list[str], connector_id: str, cascade_children: bool = True
+        self, record_ids: list[str], connector_id: str, cascade_children: bool = True, include_trashed_roots: bool = False
     ) -> dict[str, Any]:
         """Deletes each root and what hangs under it, as the store does.
 

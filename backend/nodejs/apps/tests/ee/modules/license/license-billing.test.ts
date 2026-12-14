@@ -230,7 +230,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
     status: 200,
     body: {
       status: 'active',
-      plan: 'enterprise_annual',
+      plan: 'business_annual',
       seats,
       currentPeriodEnd: '2027-11-28T10:00:00.000Z',
       cancelAtPeriodEnd: false,
@@ -475,7 +475,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(none.json.reasonCode).to.equal('email_not_verified');
       await emailVerified(new Date(Date.now() - 1000));
       const lapsed = await route('checkout', {
-        plan: 'enterprise_annual',
+        plan: 'business_annual',
         seats: 5,
       });
       expect(lapsed.json.reasonCode).to.equal('email_not_verified');
@@ -493,7 +493,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.json.reasonCode).to.equal('email_not_verified');
     });
 
-    it('installs the development key, and renews it from the same route', async () => {
+    it('installs the development key', async () => {
       await emailVerified();
       const first = signed({ type: 'development', seats: 10 });
       replies['POST /v1/installs/development'] = {
@@ -508,20 +508,53 @@ describe('licence: trial, development key, purchase and renewal through the bill
         emailToken: EMAIL_TOKEN,
         orgName: 'Initech',
       });
-      const renewal = signed({
-        type: 'development',
-        seats: 10,
-        issuedAt: new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
-      });
-      replies['POST /v1/installs/development'] = {
-        status: 200,
-        body: { license: renewal },
+      expect(answer.text).to.not.include(EMAIL_TOKEN);
+    });
+  });
+
+  describe('plans', () => {
+    it('passes on the prices and the launch offer, and refuses an answer of the wrong shape', async () => {
+      const prices = {
+        plans: [
+          { id: 'business_monthly', unitAmount: 2500, currency: 'usd' },
+          { id: 'business_annual', unitAmount: 24000, currency: 'usd' },
+        ],
+        launchOffer: { percentOff: 30, endsAt: '2027-03-31T23:59:59.000Z' },
       };
-      const renewed = await route('development', {});
-      expect(renewed.json.status.license.licenseId).to.equal(
-        renewal.license.licenseId,
-      );
-      expect(answer.text + renewed.text).to.not.include(EMAIL_TOKEN);
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: { ...prices, extra: 'dropped' },
+      };
+      const answer = await getRoute('plans');
+      expect(answer.status).to.equal(200);
+      expect(answer.json).to.deep.equal(prices);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          plans: [{ id: 'business_annual', unitAmount: '240' }],
+          launchOffer: null,
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
+
+      replies['GET /v1/plans'] = {
+        status: 200,
+        body: {
+          ...prices,
+          launchOffer: { percentOff: 30, endsAt: 'not-a-date' },
+        },
+      };
+      expect((await getRoute('plans')).status).to.equal(502);
+
+      // Date.parse would accept both: one rolls over to March 2, the other has no timezone.
+      for (const endsAt of ['2027-02-30T00:00:00Z', '2027-06-30T23:59:59']) {
+        replies['GET /v1/plans'] = {
+          status: 200,
+          body: { ...prices, launchOffer: { percentOff: 30, endsAt } },
+        };
+        expect((await getRoute('plans')).status).to.equal(502);
+      }
     });
   });
 
@@ -546,7 +579,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
     it('keeps the poll token here and gives the browser only the redirect', async () => {
       replies['POST /v1/checkouts'] = started();
       const answer = await route('checkout', {
-        plan: 'enterprise_annual',
+        plan: 'business_annual',
         seats: 25,
         orgName: 'Acme Corp',
       });
@@ -560,7 +593,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
         emailToken: EMAIL_TOKEN,
         publicUrl: ADDRESS,
         returnUrl: `${ADDRESS}/workspace/license`,
-        plan: 'enterprise_annual',
+        plan: 'business_annual',
         seats: 25,
         orgName: 'Acme Corp',
       });
@@ -583,7 +616,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ]) {
         replies['POST /v1/checkouts'] = started(url);
         const answer = await route('checkout', {
-          plan: 'enterprise_monthly',
+          plan: 'business_monthly',
           seats: 5,
         });
         expect(answer.status, url).to.equal(502);
@@ -595,13 +628,13 @@ describe('licence: trial, development key, purchase and renewal through the bill
       delete process.env[PUBLIC_URL_ENV];
       replies['POST /v1/checkouts'] = started();
       const noAddress = await route('checkout', {
-        plan: 'enterprise_annual',
+        plan: 'business_annual',
         seats: 5,
       });
       expect(noAddress.json.reasonCode).to.equal('no_address');
       process.env[PUBLIC_URL_ENV] = ADDRESS;
       for (const body of [
-        { plan: 'enterprise_annual', seats: 1001 },
+        { plan: 'business_annual', seats: 1001 },
         { plan: 'enterprise_weekly', seats: 5 },
       ]) {
         expect((await route('checkout', body)).status).to.equal(400);
@@ -611,7 +644,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
 
     it('polls with the poll token, installs the paid key, checks in, and forgets the checkout', async () => {
       replies['POST /v1/checkouts'] = started();
-      await route('checkout', { plan: 'enterprise_annual', seats: 25 });
+      await route('checkout', { plan: 'business_annual', seats: 25 });
       replies[`GET /v1/checkouts/${CHECKOUT}`] = {
         status: 200,
         body: {
@@ -664,7 +697,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
 
     it('answers refunded for a paid checkout whose key was revoked', async () => {
       replies['POST /v1/checkouts'] = started();
-      await route('checkout', { plan: 'enterprise_annual', seats: 25 });
+      await route('checkout', { plan: 'business_annual', seats: 25 });
       replies[`GET /v1/checkouts/${CHECKOUT}`] = {
         status: 200,
         body: { status: 'paid', license: null, emailedTo: null, revoked: true },
@@ -683,7 +716,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
 
     it('reports a return without payment with the poll token', async () => {
       replies['POST /v1/checkouts'] = started();
-      await route('checkout', { plan: 'enterprise_annual', seats: 25 });
+      await route('checkout', { plan: 'business_annual', seats: 25 });
       replies[`POST /v1/checkouts/${CHECKOUT}/events`] = { status: 204 };
       const answer = await route('checkout/returned', { checkoutId: CHECKOUT });
       expect(answer.status).to.equal(200);
@@ -721,7 +754,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       expect(answer.json.keyUpdated).to.equal(true);
       expect(answer.json.subscription).to.deep.equal({
         status: 'active',
-        plan: 'enterprise_annual',
+        plan: 'business_annual',
         seats: 25,
         currentPeriodEnd: '2027-11-28T10:00:00.000Z',
         cancelAtPeriodEnd: false,
@@ -908,7 +941,7 @@ describe('licence: trial, development key, purchase and renewal through the bill
       ['POST', 'email/start', { email: 'admin@example.com' }],
       ['POST', 'email/verify', { requestId: 'req_1', code: '123456' }],
       ['POST', 'development', {}],
-      ['POST', 'checkout', { plan: 'enterprise_annual', seats: 10 }],
+      ['POST', 'checkout', { plan: 'business_annual', seats: 10 }],
       ['POST', 'checkout/poll', { checkoutId: CHECKOUT }],
       ['POST', 'checkout/returned', { checkoutId: CHECKOUT }],
       ['GET', 'subscription', undefined],

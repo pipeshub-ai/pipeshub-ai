@@ -5,6 +5,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
+from app.agents.agent_loop.public_error import public_error
 from app.modules.artifacts.reader import record_artifact_reader
 from app.modules.parsers.code_parser.models import FILLER_KINDS
 
@@ -117,7 +118,7 @@ async def read_code_impl(
 
     span = _parse_line_range(lines)
     if lines and span is None:
-        return {"error": f"lines must look like '40-80' (or [40, 80]), got {lines!r}"}
+        return public_error(f"lines must look like '40-80' (or [40, 80]), got {lines!r}")
     budget = DEFAULT_MAX_LINES if max_lines is None else max(1, min(int(max_lines), MAX_READ_LINES))
     # A file with no code spans (indexed as text) is read from its text: its own lines, said to be so, never an empty answer.
     spans = _outer_spans(record)

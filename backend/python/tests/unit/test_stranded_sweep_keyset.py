@@ -211,7 +211,7 @@ async def test_waiting_records_of_another_org_are_counted_logged_once_and_never_
     own = _rows("a", 3)
     pages = [
         _foreign_page(own[:2], foreign=98, rows_read=100, last_key="a-9999"),          # a full page of 100 rows read, 98 of them another org's
-        _foreign_page(own[2:], foreign=2, rows_read=3, last_key="a-9999z"),            # the last page
+        _foreign_page([{**own[2], "_key": "a-9999b"}], foreign=2, rows_read=3, last_key="a-9999z"),            # the last page: its key is after the cursor
     ]
     graph = _sweep_graph({QUEUED: own}, active_ids={"a"})
     calls: list[str | None] = []
@@ -228,7 +228,8 @@ async def test_waiting_records_of_another_org_are_counted_logged_once_and_never_
     with _stranded_env():
         await _run_stranded(graph, producer, logger=logger)
     assert calls == [None, "a-9999"], "the cursor is the last row read, the other org's rows included"
-    assert {c.kwargs["key"] for c in producer.send_event.await_args_list} <= {r["_key"] for r in own}
+    sent = {c.kwargs["key"] for c in producer.send_event.await_args_list}
+    assert sent == {own[0]["_key"], own[1]["_key"], "a-9999b"}, "the foreign rows do not stop the owned ones after them"
     lines = [c for c in logger.warning.call_args_list if "belong to another organisation" in c.args[0]]
     assert len(lines) == 1 and lines[0].args[1] == 100, "one line per pass, with the count"
     if before is not None:

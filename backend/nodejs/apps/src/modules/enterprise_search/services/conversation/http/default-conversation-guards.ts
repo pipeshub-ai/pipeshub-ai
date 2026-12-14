@@ -27,7 +27,15 @@ import { TEMPORARY_CHAT_ACTION_ERROR } from '../../../utils/temporary-chat';
 import { ConversationNotFoundError } from '../domain/errors';
 import { Caller, ConversationOperation, GrantedRole } from '../domain/types';
 import { ScopedSession } from '../scoped-session';
-import { setConversationContext } from './conversation-context';
+import {
+  ApprovalBody,
+  assertApprovalAllowed,
+  bindApproval,
+} from './approval-binding';
+import {
+  conversationGrantOf,
+  setConversationContext,
+} from './conversation-context';
 import {
   GuardKind,
   IConversationGuards,
@@ -125,11 +133,30 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
   }
 
-  /** There are no turn preconditions beyond `authorize`. */
-  runLease(kind: GuardKind, _options: RunLeaseOptions = {}): RequestHandler {
+  /**
+   * The one turn precondition beyond `authorize`: an answer to an approval card is bound to an open card of the
+   * sender's own run in this chat (`assertApprovalAllowed`), which names the card's row to the AI backend, or refused
+   * before anything is written or run.
+   */
+  runLease(kind: GuardKind, options: RunLeaseOptions = {}): RequestHandler {
+    const op = options.op ?? 'send';
     return markGuard(
-      (_req: AuthenticatedUserRequest, _res: Response, next: NextFunction) =>
-        next(),
+      this.guard(async (req) => {
+        if (op !== 'send') return;
+        const body = (req.body ?? {}) as ApprovalBody;
+        if (body.toolApproval === undefined) return;
+        const { session, caller } = conversationGrantOf(req);
+        const bound = await assertApprovalAllowed(
+          {
+            sessionId: String(session._id),
+            orgId: caller.orgId,
+            callerId: caller.userId,
+            ownerId: session.userId.toString(),
+          },
+          body,
+        );
+        if (bound !== undefined) bindApproval(req, bound);
+      }),
       { lease: true, kind },
     );
   }

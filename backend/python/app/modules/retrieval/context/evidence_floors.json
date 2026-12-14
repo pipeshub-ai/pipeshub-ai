@@ -1,5 +1,5 @@
 {
-  "description": "Per-language floors for reranker scores in the evidence cut (app/modules/retrieval/context/evidence.py). A reranked passage scoring under its language's floor is dropped, but never every passage. Each floor is set so that at most 1% of answerable queries lose their best relevant passage. Only languages the reranker scores have a floor. Regenerate with scripts/calibrate_rerank_floor.py.",
+  "description": "Per-language floors for reranker scores in the evidence cut (app/modules/retrieval/context/evidence.py). A reranked passage scoring under its language's floor is dropped, but never every passage. Each floor is set so that at most 1% of answerable queries lose their best relevant passage. Only languages the reranker scores have a floor. Regenerate with app/scripts/calibrate_rerank_floor.py.",
   "version": 1,
   "reranker": "cross-encoder/ettin-reranker-32m-v1",
   "floors": {

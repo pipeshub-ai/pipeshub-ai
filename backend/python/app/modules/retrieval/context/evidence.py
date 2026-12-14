@@ -91,6 +91,11 @@ class EvidencePlan:
         return self.first_stage
 
 
+# Set on a unit whose block text was cut to fit the room (its start only): it keeps its block index for citations, and
+# a reader of coverage must not count that block as shown whole.
+TEXT_CUT_KEY: Final = "text_cut"
+
+
 @dataclass
 class SelectedEvidence:
     units: list[Unit]
@@ -247,7 +252,7 @@ def _trimmed_to(unit: Unit, records: dict[str, Any], room: int, query: str) -> U
             low = middle
         else:
             high = middle - 1
-    return {**unit, "content": content[:low]} if low else None
+    return {**unit, "content": content[:low], TEXT_CUT_KEY: True} if low else None
 
 
 def fit_to_budget(selection: SelectedEvidence, records: dict[str, Any], budget: int, query: str = "") -> list[Unit]:
@@ -327,7 +332,7 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
             else:
                 short_high = middle - 1
         if short_low:
-            trimmed = shortened(short_low)
+            trimmed = {**shortened(short_low), TEXT_CUT_KEY: True}
         else:
             # The summary alone fills the room (a wide table's full DDL): it is shortened, so the matched block shows
             # whole beside it, rather than the group being dropped.
@@ -363,7 +368,7 @@ def _blocks_within(unit: Unit, records: dict[str, Any], room: int, query: str) -
                 row = longest(len(text), lambda n: evidence_tokens_of([both(head, n)], records) <= room)
                 if not row:
                     return None
-                trimmed = both(head, row)
+                trimmed = {**both(head, row), TEXT_CUT_KEY: True}
     # The unit's own block (its link, its citation's fallback, the blocks recorded as shown) and its hit were the
     # search's match, which the cut may have dropped: they become the best block shown.
     lead = children[best[0]]

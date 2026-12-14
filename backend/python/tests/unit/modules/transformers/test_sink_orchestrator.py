@@ -1367,8 +1367,8 @@ _TRASHED_DOC = {
 
 
 class TestRecordTrashedWhileIndexed:
-    """A trash that lands while vectors are written: the record is not marked COMPLETED, and the vectors written
-    after its trash removed the ones it knew of are removed through the trash's own event."""
+    """A trash that lands while vectors are written: the record is not marked COMPLETED, and its vectors stay for a
+    restore until the purge."""
 
     @pytest.mark.asyncio
     async def test_the_completed_write_is_conditional_on_the_record_not_being_trashed(self) -> None:
@@ -1383,90 +1383,23 @@ class TestRecordTrashedWhileIndexed:
         orch.graph_provider.batch_update_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_completed_write_refused_when_trashed_publishes_soft_delete(self) -> None:
+    async def test_completed_write_refused_when_trashed_keeps_the_vectors(self) -> None:
         orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
         orch.graph_provider.update_node_fields_if.return_value = False
-        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
 
         assert await orch._update_indexing_status(_trashed_ctx()) is False
 
-        (events,) = orch.trash_cleanup_publisher.await_args.args
-        (event,) = events
-        assert event["eventType"] == "softDeleteRecords"
-        assert event["payload"]["virtualRecordIds"] == ["vr-new", "vr-old"]
-        assert event["payload"]["orgId"] == "org-1"
-        assert event["payload"]["connectorId"] == "kb-1"
-        assert (event["payload"]["batchId"], event["payload"]["deleteSource"]) == ("batch-1", "USER")
+        orch.vector_store.apply.assert_not_awaited()
+        assert not hasattr(orch, "trash_cleanup_publisher")
 
     @pytest.mark.asyncio
-    async def test_finish_refused_after_move_publishes_new_vrid_cleanup(self) -> None:
-        from app.modules.indexing import keep_old_copy
-
-        orch = _make_orchestrator(graph_doc={**_TRASHED_DOC, "virtualRecordId": "vr-new"})
-        orch.swap = MagicMock()
-        orch.swap.commit = AsyncMock(return_value=False)
-        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
-        swap = keep_old_copy.SwapRun("rec-t", "org-1", "vr-old", "vr-new", False)
-
-        with patch.object(keep_old_copy, "current_swap", return_value=swap):
-            assert await orch._update_indexing_status(_trashed_ctx()) is False
-
-        (events,) = orch.trash_cleanup_publisher.await_args.args
-        assert events[0]["payload"]["virtualRecordIds"] == ["vr-new"]
-        orch.graph_provider.update_node_fields_if.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_record_gone_from_the_graph_publishes_nothing(self) -> None:
-        orch = _make_orchestrator(graph_doc=None)
-        orch.graph_provider.update_node_fields_if.return_value = False
-        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
-
-        assert await orch._update_indexing_status(_trashed_ctx()) is False
-
-        orch.trash_cleanup_publisher.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("publisher", [AsyncMock(return_value=False), AsyncMock(side_effect=ConnectionError("down"))])
-    async def test_publish_failure_raises_indexing_error(self, publisher: AsyncMock) -> None:
-        from app.exceptions.indexing_exceptions import IndexingError
-
+    async def test_the_redelivery_that_finds_the_record_trashed_writes_nothing(self) -> None:
         orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
-        orch.graph_provider.update_node_fields_if.return_value = False
-        orch.trash_cleanup_publisher = publisher
-
-        with pytest.raises(IndexingError) as raised:
-            await orch._update_indexing_status(_trashed_ctx())
-        assert not isinstance(raised.value, RecordDeletedError)
-
-    @pytest.mark.asyncio
-    async def test_the_redelivery_that_finds_the_record_trashed_publishes_the_cleanup(self) -> None:
-        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
-        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
 
         with pytest.raises(RecordDeletedError):
             await orch.index(_trashed_ctx())
 
-        orch.trash_cleanup_publisher.assert_awaited_once()
         orch.vector_store.apply.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_a_sink_only_run_of_a_trashed_record_publishes_nothing(self) -> None:
-        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
-        orch.trash_cleanup_publisher = AsyncMock(return_value=True)
-        ctx = _trashed_ctx()
-        ctx.settings = {"sink_only": True}
-
-        with pytest.raises(RecordDeletedError):
-            await orch.index(ctx)
-
-        orch.trash_cleanup_publisher.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_without_a_publisher_the_record_still_ends_deleted(self) -> None:
-        orch = _make_orchestrator(graph_doc=_TRASHED_DOC)
-        orch.graph_provider.update_node_fields_if.return_value = False
-
-        assert await orch._update_indexing_status(_trashed_ctx()) is False
 
 
 class TestStoreWritesOutlastACancel:

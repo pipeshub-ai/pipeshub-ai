@@ -5,7 +5,7 @@ from app.agents.actions.code_graph.neighbours import impact_impl
 from app.agents.actions.code_graph.query import entry_points_impl
 from app.agents.actions.code_graph.read import outline_impl
 from app.agents.actions.code_graph.results import without_marker
-from app.agents.actions.code_graph.search import search_code_impl
+from app.agents.actions.code_graph.search import _identifier_name, search_code_impl
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, QueryGraphProvider, _block
 
@@ -82,6 +82,41 @@ async def test_identifier_search_reads_the_name_as_typed_past_the_row_cap(monkey
     out = await search_code_impl(**_ctx(graph), blob_store=None, pattern="target")
     assert out["matches"][0]["qualified_name"] == "function:target"
     assert out["truncated"] is True
+
+
+@pytest.mark.parametrize("pattern", ["def target", "async def target", "def target(x, y):", "target()",
+                                     "self.target(", "cls.target", "target:", "src.b:target", "Target"])
+async def test_identifier_search_reads_the_name_out_of_a_grep_line(pattern: str) -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=None, pattern=pattern)
+    assert [m["qualified_name"] for m in out["matches"]] == ["function:target"]
+
+
+@pytest.mark.parametrize(("pattern", "name"), [
+    ("operator()", "operator()"), ("S::operator()", "operator()"), ("operator()(int v)", "operator()"),
+    ("operator[]", "operator[]"), ("operator<<", "operator<<"), ("operator==", "operator=="),
+    ("operator new", "operator new"), ("def __call__(self):", "__call__"), ("foo(x)", "foo"), ("Foo.bar()", "bar"),
+])
+def test_identifier_name_keeps_cpp_operator_names_as_stored(pattern: str, name: str) -> None:
+    assert _identifier_name(pattern) == name
+
+
+async def test_identifier_search_reads_a_class_line_as_its_name() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=None, pattern="class Thing(Base):")
+    assert [m["qualified_name"] for m in out["matches"]] == ["class:Thing"]
+
+
+async def test_identifier_search_with_no_definition_falls_back_to_text_matches() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
+                                 pattern='helper("payments")', path="src/")
+    assert out["mode"] == "text"
+    assert out["matches"] == [{"file_path": "src/b.py", "line": 2, "text": 'return helper("payments")'}]
+    assert out["note"].startswith("No definition has that name; these are text matches")
+
+
+async def test_identifier_search_with_no_definition_or_text_match_keeps_its_hint() -> None:
+    out = await search_code_impl(**_ctx(QueryGraphProvider()), blob_store=_blobs(),
+                                 pattern="nowhere_at_all", path="src/")
+    assert out["mode"] == "identifier" and out["matches"] == [] and "mode='text'" in out["hint"]
 
 
 async def test_text_search_finds_lines_in_bodies_under_a_path() -> None:

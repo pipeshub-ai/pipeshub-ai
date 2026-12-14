@@ -181,6 +181,7 @@ export class MongoErasureBackfillStore implements ErasureBackfillStore<Tx> {
 
   async setItemStates(
     digest: string,
+    orgId: string,
     states: ReadonlyArray<{ sessionId: string; state: BackfillItemState }>,
     txHandle?: Tx | ClientSession,
   ): Promise<void> {
@@ -189,7 +190,7 @@ export class MongoErasureBackfillStore implements ErasureBackfillStore<Tx> {
     await AgentErasureBackfillItemModel.bulkWrite(
       states.map(({ sessionId, state }) => ({
         updateOne: {
-          filter: { _id: `${digest}:${sessionId}` },
+          filter: { _id: `${digest}:${sessionId}`, orgId },
           update: { $set: { state } },
         },
       })),

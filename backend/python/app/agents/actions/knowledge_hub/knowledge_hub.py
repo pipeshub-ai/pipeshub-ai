@@ -352,6 +352,25 @@ class KnowledgeHub:
                 flattened=flattened if flattened is not None else (None if query else False),
                 record_group_ids=use_record_group_ids,
             )
+            from app.agents.actions.knowledge_graph.ops.turn_people import (
+                ids_by_turn_people,
+                turn_people_clauses,
+            )
+
+            if turn_people_clauses(self.state) is not None and response.success:
+                # The turn's people hold for each file; folders and sources stay. shortcut: applied to the page the
+                # hub read, not pushed into get_nodes, so the hub's totals and counts are dropped (hasNext and the
+                # cursor stay, for pages that may hold more matches).
+                held = await ids_by_turn_people(
+                    self.state, graph_provider, org_id, [item.id for item in response.items or []],
+                )
+                response.items = [item for item in response.items or [] if held is None or item.id in held]
+                response.counts = None
+                if response.pagination is not None:
+                    response.pagination = response.pagination.model_copy(update={
+                        "totalItems": 0, "totalCapped": True, "startIndex": None, "endIndex": None,
+                        "currentPageItems": len(response.items), "totalPages": None,
+                    })
 
             fetchable = _record_ids_in_items(response.items)
             remember_record_ids(

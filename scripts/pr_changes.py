@@ -77,6 +77,14 @@ PYTHON_APP = (
     "backend/nodejs/apps/src/modules/storage/mimetypes/file-types.generated.ts",
     # The token shapes Node mints: the Python principal-kind tests read them.
     "backend/nodejs/apps/tests/modules/oauth_provider/fixtures/minted-token-shapes.json",
+    # The request filters' roles, limits and shared case table: the Python parity tests read them
+    # (test_people_filter_contract.py, test_person_roles_contract.py, test_filter_schema.py).
+    "backend/nodejs/apps/src/libs/validators/person-roles.ts",
+    "backend/nodejs/apps/src/libs/validators/request-filters.ts",
+    "backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml",
+    "backend/nodejs/apps/src/modules/mcp/entity.tools.ts",
+    "backend/nodejs/apps/src/modules/enterprise_search/validators/es_validators.ts",
+    "backend/nodejs/apps/tests/contract/people-filter-cases.json",
 )
 
 PYTHON_PACKAGING = (f"{PYTHON}/pyproject.toml", f"{PYTHON}/pytest.ini", f"{PYTHON}/requirements/**")
@@ -85,8 +93,17 @@ COMPOSE = "deployment/docker-compose"
 # Checks decided by path alone.
 CHECKS: dict[str, tuple[str, ...]] = {
     # unit-test.yml
-    # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
-    "node_unit": NODE_APP + ("backend/db/versions/**", "backend/db/surface.snapshot.txt", ".github/workflows/unit-test.yml"),
+    "node_unit": NODE_APP
+    + (
+        # scopes.config.test.ts reads the shipped MCP_SCOPES list from every env template and Compose file.
+        "backend/env.template",
+        f"{COMPOSE}/env.template",
+        f"{COMPOSE}/**/*.yml",
+        # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
+        "backend/db/versions/**",
+        "backend/db/surface.snapshot.txt",
+        ".github/workflows/unit-test.yml",
+    ),
     "python_unit": PYTHON_APP
     + (
         # A frontend file a Python unit test checks against the API
@@ -175,13 +192,18 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/bodies.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/fake_storage.py",
     f"{PYTHON}/tests/unit/connectors/sources/localKB/push/image_harness.py",
+    f"{PYTHON}/tests/unit/connectors/api/test_router_update_config.py",
     f"{PYTHON}/tests/unit/connectors/sources/test_connector_workflow_integration.py",
+    # The GitLab re-index migration's fakes, shared with its real-store test.
+    f"{PYTHON}/tests/unit/migrations/test_gitlab_system_notes_requeue.py",
     f"{PYTHON}/tests/unit/modules/entity_resolution/conftest.py",
     f"{PYTHON}/tests/unit/modules/indexing/test_entity_index_rebuild.py",
     f"{PYTHON}/tests/unit/modules/indexing/sweep_world.py",
     f"{PYTHON}/tests/unit/modules/record_metadata/projection_world.py",
     f"{PYTHON}/tests/unit/agent_loop_lib/sandbox/live_fakes.py",
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
+    # The people filter oracle: the graph suites write its worlds through each store.
+    f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",

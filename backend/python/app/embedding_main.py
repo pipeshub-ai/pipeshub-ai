@@ -11,7 +11,9 @@ import base64
 import contextlib
 import copy
 import ctypes
+import functools
 import gc
+import hmac
 import math
 import os
 import struct
@@ -77,6 +79,7 @@ from app.utils.embedding_precision import (
     openvino_runtime_requested,
     requested_runtime,
 )
+from app.utils.encryption.secret_key_ring import deployment_embedding_server_key
 from app.utils.env_utils import bind_host, bind_port, env_positive_int, hf_hub_offline
 from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import create_logger, install_log_redaction
@@ -91,6 +94,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
     from sentence_transformers import SentenceTransformer
+    from starlette.types import ASGIApp, Receive, Scope, Send
     from transformers import PreTrainedTokenizerBase
 
 logger = create_logger("embedding_service")
@@ -1510,6 +1514,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ALLOW_REMOTE_CODE,
         sorted(ALLOWED_MODELS) if ALLOWED_MODELS is not None else "unrestricted",
     )
+    if _server_key() is None:
+        logger.error("embedding_server.no_secret_key: every route but /health refuses calls until SECRET_KEY is set")
 
     config_service: ConfigurationService | None = None
     try:
@@ -1595,6 +1601,30 @@ app.add_middleware(
     BodyLimitMiddleware,
     limits={"/v1/embeddings": MAX_EMBEDDING_REQUEST_BYTES, "/v1/rerank": MAX_EMBEDDING_REQUEST_BYTES},
 )
+
+_server_key = functools.cache(deployment_embedding_server_key)
+
+
+class ServerKeyMiddleware:
+    """Every route but ``/health`` takes the bearer key its callers derive from ``SECRET_KEY``. Raw ASGI, so a call
+    without it is refused before its body is read, and a route added later is covered without opting in."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") == "http" and scope.get("path") != "/health":
+            expected = _server_key()
+            sent = [value for name, value in scope.get("headers") or [] if name.lower() == b"authorization"]
+            if expected is None or len(sent) != 1 or not hmac.compare_digest(sent[0], f"Bearer {expected}".encode()):
+                await JSONResponse(
+                    {"detail": "Missing or invalid credentials"}, status_code=401, headers={"WWW-Authenticate": "Bearer"},
+                )(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(ServerKeyMiddleware)
 
 # Trace context — outermost.
 app.add_middleware(RequestContextMiddleware)
@@ -1886,7 +1916,8 @@ def run(
     port: int | None = None,
     reload: bool = False,
 ) -> None:
-    host = host or bind_host()
+    # Only processes in this container call the embedding server, and every call is model work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
     resolved_port = port if port is not None else bind_port(EMBEDDING_SERVER_PORT, "EMBEDDING_SERVER_PORT")
     uvicorn.run(
         "app.embedding_main:app",

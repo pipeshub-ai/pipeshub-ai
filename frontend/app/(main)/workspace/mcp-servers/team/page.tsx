@@ -244,7 +244,7 @@ function TeamMcpServersPageContent() {
           onEdit={(instance) => (canEdit(instance) ? store.openEditInstance(instance) : openServer(instance))}
           onAdd={store.openCreateFromTemplate}
           footer={
-            <EnterpriseFeatureNotice
+            <EnterpriseFeatureNotice availableIn="enterprise"
               title={t('workspace.mcpServers.enterprise.userServersTitle')}
               description={t('workspace.mcpServers.enterprise.userServersDescription')}
             />
