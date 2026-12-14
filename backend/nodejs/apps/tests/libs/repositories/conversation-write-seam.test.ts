@@ -102,6 +102,8 @@ const BYPASSES: Record<string, string> = {
   w26_string_concat_sql_var: `const t = 'chat_messages';\nexport const q = 'DELETE FROM conversation.' + t;`,
   w28_sql_comment_marker_in_literal: `export const q = "WITH x AS (SELECT '--' AS marker) UPDATE conversation.chat_messages SET content = $1";`,
   w29_sql_block_marker_in_literal: `export const q = "WITH x AS (SELECT '/*' AS a) UPDATE conversation.chat_messages SET content = '*/'";`,
+  w30_sql_apostrophe_in_quoted_identifier: `export const q = 'WITH x AS (SELECT 1 AS "owner\\'s") UPDATE conversation.chat_messages SET content = $1';`,
+  w31_sql_doubled_quote_in_identifier: `export const q = 'WITH x AS (SELECT 1 AS "a""b") UPDATE "conversation"."chat_messages" SET content = $1';`,
   w27_fenced_client_bulkwrite: `declare const fencedClientBulkWrite: (c: unknown, db: string, ops: object[]) => Promise<unknown>;\nexport const f = () => fencedClientBulkWrite(null, 'pipeshub', [{ namespace: 'pipeshub.chatSessionMessages', name: 'insertOne', document: {} }]);`,
 };
 

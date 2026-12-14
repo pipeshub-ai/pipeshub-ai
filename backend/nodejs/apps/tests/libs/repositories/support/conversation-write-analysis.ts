@@ -84,8 +84,9 @@ export const SQL_WRITE = new RegExp(
 /** A conversation table named in a string (a qualified `citations`, or any other table by its own name). */
 const SQL_TABLE = new RegExp(`(?:"?conversation"?\\s*\\.\\s*"?(?:${TABLES})\\b)|\\b(?:chat_sessions|chat_session_members|chat_messages|answer_closures)\\b`, 'i');
 /**
- * SQL as the server reads it for matching: comments removed and each quoted literal emptied, in one left-to-right pass,
- * so a comment marker inside a literal (`'--'`) or a quote inside a comment is read as the server reads it.
+ * SQL as the server reads it for matching: comments removed and each quoted literal emptied, in one left-to-right pass
+ * that also steps over double-quoted identifiers, so a comment marker inside a literal (`'--'`), a quote inside a
+ * comment or an apostrophe inside an identifier (`"owner's"`) is read as the server reads it.
  */
 export const sqlText = (text: string): string => {
   let out = '';
@@ -98,6 +99,12 @@ export const sqlText = (text: string): string => {
       const end = text.indexOf('*/', i + 2);
       i = end < 0 ? text.length : end + 2;
       out += ' ';
+    } else if (text[i] === '"') {
+      // A quoted identifier is kept as written (a table may be named so); a doubled quote stays inside it.
+      let j = i + 1;
+      while (j < text.length && !(text[j] === '"' && text[j + 1] !== '"')) j += text[j] === '"' ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
     } else if (text[i] === "'") {
       // A doubled quote is one quote inside the literal.
       let j = i + 1;
