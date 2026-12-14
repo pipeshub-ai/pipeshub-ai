@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import json
 import math
 import mimetypes
@@ -63,6 +62,7 @@ from app.modules.parsers.code_parser.path_policy import (
     PathPolicy,
     exclude_meaning_stale,
 )
+from harness_core.contracts.canonical_json import canonical_sha256
 
 from .constants import (
     _GITLAB_BACKFILL_CONCURRENCY,
@@ -100,9 +100,9 @@ class WalkPlace:
     sha: str
 
 
-def _excludes_key(globs: object) -> str:
+def _excludes_key(globs: tuple[str, ...]) -> str:
     """A short stand-in for the Exclude entries a walk was read under (a changed entry starts the walk over)."""
-    return hashlib.sha256(json.dumps(globs or [], sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return canonical_sha256(list(globs))[:16]
 
 
 class ReposSync:
