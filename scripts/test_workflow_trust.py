@@ -522,10 +522,10 @@ def _unsigned_privileged_workflows(
     return offenders
 
 
-# The keys a job calling a PR-data reader may have. `secrets` (even `inherit`) and `runs-on`/`steps` are refused, and
-# `permissions` is required: job permissions are the ceiling the callee can only lower, and an omitted block would
-# hand it the repository's default token.
-_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "concurrency", "with"})
+# The keys a job calling a PR-data reader may have. `secrets` (even `inherit`), `with` (inputs could carry an event
+# field such as the head SHA into the reader) and `runs-on`/`steps` are refused, and `permissions` is required: job
+# permissions are the ceiling the callee can only lower, and an omitted block would hand it the default token.
+_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "concurrency"})
 
 
 def _read_only(permissions: Any) -> bool:
@@ -1690,7 +1690,8 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
                       "    permissions:\n      contents: write\n",
                       "    permissions: write-all\n",
                       "",  # no permissions block: the repository's default token
-                      "    permissions:\n      contents: read\n    with:\n      key: ${{ secrets.API_KEY }}\n"):
+                      "    permissions:\n      contents: read\n    with:\n      key: ${{ secrets.API_KEY }}\n",
+                      "    permissions:\n      contents: read\n    with:\n      sha: ${{ github.event.pull_request.head.sha }}\n"):
             text = base + extra
             with self.subTest(extra=extra):
                 self.assertFalse(_calls_only_pinned_data_readers(
