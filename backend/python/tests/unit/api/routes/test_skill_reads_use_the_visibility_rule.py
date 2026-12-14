@@ -66,6 +66,8 @@ STORE_LIST_READS = {"list_skills", "sharings", "labels"}
 # Reads of a run's pinned content, whatever the skill's visibility is now: never a person's read of a skill.
 STORE_PINNED_READS = {
     "content_files", "content_versions", "in_force", "content_manifest", "content_document", "document_file_bytes",
+    # Who wrote a run's pinned skill, so a run others read withholds the asker's own.
+    "created_by",
 }
 STORE_WRITES = {
     # Decided by `_get_writable_doc`, the create's unscoped check or the bound delete.

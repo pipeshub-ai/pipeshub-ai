@@ -272,6 +272,7 @@ export function createKnowledgeBaseRouter(
       maxFilesAllowed: 1,
       isMultipleFilesAllowed: false,
       strictFileUpload: false,
+      rejectEmptyFiles: true,
     }),
     // Validate multipart form data after file processing
     validateMultipartFormData,
