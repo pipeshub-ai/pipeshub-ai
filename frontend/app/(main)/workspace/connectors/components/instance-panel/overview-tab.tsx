@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { ConnectorOverviewExtras, useAccessCheckKeys } from '@/config';
+import { ConnectorOverviewExtras, useAccessCheckKeys, useShowConnectedUsers } from '@/config';
 import { useConnectorsStore } from '../../store';
 import { ConnectorsApi } from '../../api';
 import { fetchInstanceStats } from '../../utils/fetch-instance-stats';
@@ -59,6 +59,7 @@ export function OverviewTab({
   instance,
   stats,
   statsLoading = false,
+  connectorConfig,
   localSyncStatus,
   nestedModalHost,
 }: OverviewTabProps) {
@@ -79,6 +80,7 @@ export function OverviewTab({
   const [isStopBusy, setIsStopBusy] = useState(false);
   const isAdmin = useUserStore(selectIsAdmin);
   const accessCheckKeys = useAccessCheckKeys(instance);
+  const showConnectedUsers = useShowConnectedUsers(instance, connectorConfig);
 
   // The panel outlives the run, so a stop the backend could not complete
   // synchronously would otherwise leave this stuck and block the next stop.
@@ -363,7 +365,7 @@ export function OverviewTab({
         syncBusy={isHeaderSyncBusy}
         showProblems={false}
       />
-      {isAdmin === true && instance._key && instance.scope === 'team' ? (
+      {showConnectedUsers && instance._key ? (
         <ConnectedUsers connectorId={instance._key} container={nestedModalHost} />
       ) : null}
       {isAdmin === true && instance._key ? (

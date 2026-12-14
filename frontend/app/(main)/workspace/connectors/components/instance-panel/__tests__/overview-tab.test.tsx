@@ -17,11 +17,7 @@ const reindexConnector = vi.fn();
 const getConnectorProgress = vi.fn();
 const getPermissionStatus = vi.fn();
 vi.mock('../../../api', () => ({
-  ConnectorsApi: {
-    reindexConnector: (...args: unknown[]) => reindexConnector(...args),
-    getConnectorProgress: (...args: unknown[]) => getConnectorProgress(...args),
-    getPermissionStatus: (...args: unknown[]) => getPermissionStatus(...args),
-  },
+  ConnectorsApi: { reindexConnector: (...args: unknown[]) => reindexConnector(...args) },
 }));
 const fetchInstanceStats = vi.fn();
 vi.mock('../../../utils/fetch-instance-stats', () => ({
@@ -37,7 +33,9 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
-import type { ConnectorStatsResponse, PermissionStatus } from '../../../types';
+import { ConnectorsApi } from '../../../api';
+import type { ConnectorStatsResponse } from '../../../types';
+import type { PermissionStatus } from '../../../types';
 import type { ConnectorProgress, SyncRun } from '../../../utils/connector-progress';
 import {
   installDomShims,
@@ -48,6 +46,12 @@ import {
   signInAs,
   signOut,
 } from '../../../__tests__/fixtures';
+
+// The overview also reads the connector's progress and permission status.
+Object.assign(ConnectorsApi, {
+  getConnectorProgress: (...args: unknown[]) => getConnectorProgress(...args),
+  getPermissionStatus: (...args: unknown[]) => getPermissionStatus(...args),
+});
 
 
 function stats(indexingStatus: Record<string, number>, total?: number): ConnectorStatsResponse['data'] {
