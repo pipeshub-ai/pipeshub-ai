@@ -71,9 +71,10 @@ def _fresh_semaphore_logger() -> logging.Logger:
     with a handler already present, _get_logger skips its own setup.
     """
     lg = logging.getLogger("semaphore_debug")
+    # Only detach: handlers present now may be inherited (capture handlers, or ones the
+    # restore fixture puts back at teardown), and closing them would break that.
     for h in list(lg.handlers):
         lg.removeHandler(h)
-        h.close()
     lg.propagate = True
     lg.setLevel(logging.NOTSET)
     SemaphoreLogger._logger = None
@@ -157,7 +158,10 @@ class TestSemaphoreLoggerUnwritableLogDir:
         assert lg.level == logging.NOTSET  # the app's level decides
         sem = [r for r in caplog.records if r.name == "semaphore_debug"]
         assert [r.levelno for r in sem] == [logging.WARNING, logging.ERROR]
-        assert "unavailable" in sem[0].getMessage()
+        assert sem[0].event_name == "semaphore_log.file_unavailable"
+        assert sem[0].error_type == "PermissionError"
+        assert not hasattr(sem[0], "error_message")
+        assert "read-only file system" not in caplog.text
 
     def test_fallback_debug_lines_follow_the_app_level(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

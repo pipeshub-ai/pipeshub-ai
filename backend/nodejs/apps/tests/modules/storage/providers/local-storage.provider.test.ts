@@ -92,6 +92,56 @@ describe('LocalStorageAdapter', () => {
       isVersioned: false,
     })
 
+    describe('a backslash in a document path', () => {
+      const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const setPlatform = (value: string) =>
+        Object.defineProperty(process, 'platform', { value, configurable: true })
+      afterEach(() => Object.defineProperty(process, 'platform', realPlatform))
+
+      it('on POSIX is a file-name character: written, listed in the URL and read back as one file', async function () {
+        if (process.platform === 'win32') this.skip()
+        const adapter = adapterOn(mount)
+        const result = await adapter.uploadDocumentToStorageService(payload('dir/a\\b.txt', 'literal'))
+
+        expect(await fs.readFile(path.join(mount, 'dir', 'a\\b.txt'), 'utf8')).to.equal('literal')
+        await fs.access(path.join(mount, 'dir', 'a')).then(
+          () => expect.fail('the backslash must not create a folder'),
+          () => undefined,
+        )
+        expect(result.data).to.include('a%5Cb.txt')
+        const read = await adapter.getBufferFromStorageService({ local: { localPath: result.data } } as any)
+        expect(read.data!.toString()).to.equal('literal')
+        expect(await adapter.objectExistsAtPath('dir/a\\b.txt')).to.equal(true)
+      })
+
+      it('on POSIX still finds a file an earlier version stored under the folder split', async function () {
+        if (process.platform === 'win32') this.skip()
+        const adapter = adapterOn(mount)
+        await fs.mkdir(path.join(mount, 'dir', 'a'), { recursive: true })
+        await fs.writeFile(path.join(mount, 'dir', 'a', 'b.txt'), 'legacy')
+
+        expect(await adapter.objectExistsAtPath('dir/a\\b.txt')).to.equal(true)
+        const opened = await adapter.openObject('dir/a\\b.txt')
+        expect(opened).to.not.equal(null)
+        expect((await opened!.handle.readFile()).toString()).to.equal('legacy')
+        await opened!.handle.close()
+        expect(await adapter.objectExistsAtPath('dir/other\\c.txt')).to.equal(false)
+      })
+
+      it('on Windows separates folders', () => {
+        setPlatform('win32')
+        const adapter = adapterOn(mount)
+        expect((adapter as any).sanitizePath('dir\\a\\b.txt').replace(/\\/g, '/')).to.equal('dir/a/b.txt')
+      })
+
+      it('on POSIX keeps the traversal checks for a literal backslash name', () => {
+        setPlatform('linux')
+        const adapter = adapterOn(mount)
+        expect(() => (adapter as any).sanitizePath('../x')).to.throw(StorageValidationError)
+        expect((adapter as any).sanitizePath('a\\..\\b')).to.equal('a\\..\\b')
+      })
+    })
+
     it('stores and reads back a file whose name is over 255 bytes', async () => {
       const adapter = adapterOn(mount)
       const key = `org/doc/current/${'報告書'.repeat(40)}.txt` // 360-byte name

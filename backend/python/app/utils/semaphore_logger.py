@@ -65,10 +65,15 @@ class SemaphoreLogger:
                 # No handler of our own: the app's logging configuration decides.
                 logger.setLevel(logging.NOTSET)
                 logger.propagate = True
-                logger.warning(
-                    "semaphore debug log file unavailable (%s); "
-                    "semaphore events follow the application's logging configuration",
+                # A fixed event, no exception text: the OS error names the working directory.
+                from app.utils import error_class
+
+                error_class.log_failure(
+                    logger,
+                    "semaphore_log.file_unavailable",
                     fallback_reason,
+                    level=logging.WARNING,
+                    include_error_text=False,
                 )
 
             cls._logger = logger

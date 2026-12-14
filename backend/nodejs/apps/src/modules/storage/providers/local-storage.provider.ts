@@ -304,15 +304,20 @@ class LocalStorageAdapter implements StorageServiceInterface {
     const fullPath = this.assertInsideMount(
       path.join(this.mountPath, this.sanitizePath(documentPath)),
     );
-    try {
-      await fs.stat(fullPath);
-      return true;
-    } catch (error) {
-      if ((error as { code?: string }).code === 'ENOENT') {
-        return false;
+    const statOne = async (full: string): Promise<boolean> => {
+      try {
+        await fs.stat(full);
+        return true;
+      } catch (error) {
+        if ((error as { code?: string }).code === 'ENOENT') {
+          return false;
+        }
+        throw error;
       }
-      throw error;
-    }
+    };
+    if (await statOne(fullPath)) return true;
+    const legacy = this.legacyBackslashPath(documentPath);
+    return legacy !== null && (await statOne(legacy));
   }
 
   /**
@@ -1096,11 +1101,20 @@ class LocalStorageAdapter implements StorageServiceInterface {
   async openObject(
     storageKey: string,
   ): Promise<{ handle: FileHandle; size: number } | null> {
-    const located = await this.locateInsideRealMount(
-      this.objectPathInMount(storageKey),
-    ).catch((error: unknown) => {
-      throw readFailure('Failed to open file in local storage', error);
-    });
+    const opened = await this.openObjectAt(this.objectPathInMount(storageKey));
+    if (opened !== null) return opened;
+    const legacy = this.legacyBackslashPath(storageKey);
+    return legacy === null ? null : this.openObjectAt(legacy);
+  }
+
+  private async openObjectAt(
+    fullPath: string,
+  ): Promise<{ handle: FileHandle; size: number } | null> {
+    const located = await this.locateInsideRealMount(fullPath).catch(
+      (error: unknown) => {
+        throw readFailure('Failed to open file in local storage', error);
+      },
+    );
     if (located === null) {
       return null;
     }
@@ -1393,7 +1407,9 @@ class LocalStorageAdapter implements StorageServiceInterface {
 
   private getFileUrl(filePath: string): string {
     // Build the full local filesystem path
-    const fullPath = path.join(this.mountPath, filePath);
+    // The URL's rules follow the platform it names, whatever host runs this.
+    const join = process.platform === 'win32' ? path.win32.join : path.posix.join;
+    const fullPath = join(this.mountPath, filePath);
 
     // Backslashes are path separators only on Windows. On POSIX a backslash is a
     // literal file-name character: keep it so it is percent-encoded (%5C) below.
@@ -1463,12 +1479,39 @@ class LocalStorageAdapter implements StorageServiceInterface {
     return resolved;
   }
 
-  private sanitizePath(filePath: string): string {
+  /**
+   * The path an earlier version used for a key with a backslash on POSIX, where it turned each into `/`; null when
+   * the key has none or the platform is Windows. Reads fall back to it so a file stored that way is still found.
+   */
+  private legacyBackslashPath(key: string): string | null {
+    if (process.platform === 'win32' || !key.includes('\\')) return null;
+    try {
+      return this.objectPathFor(key, true);
+    } catch {
+      return null;
+    }
+  }
+
+  private objectPathFor(storageKey: string, convertBackslashes: boolean): string {
+    return this.assertInsideMount(
+      path.join(this.mountPath, this.sanitizePath(storageKey, convertBackslashes)),
+    );
+  }
+
+  /**
+   * `convertBackslashes` is true on Windows only: there `\` separates folders. On POSIX it is an ordinary file-name
+   * character and is kept, as getFileUrl keeps it. `true` is also how a file an earlier version stored under
+   * `a\b` (written at `a/b`) is found: see legacyBackslashKey.
+   */
+  private sanitizePath(
+    filePath: string,
+    convertBackslashes: boolean = process.platform === 'win32',
+  ): string {
     if (!filePath || filePath.includes('\0')) {
       throw new StorageValidationError('Invalid document path');
     }
 
-    let unified = filePath.split('\\').join('/');
+    let unified = convertBackslashes ? filePath.split('\\').join('/') : filePath;
     while (unified.endsWith('/')) {
       unified = unified.slice(0, -1);
     }
