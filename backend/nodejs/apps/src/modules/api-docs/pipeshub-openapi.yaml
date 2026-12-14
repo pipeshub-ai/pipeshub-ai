@@ -30690,6 +30690,7 @@ components:
             - graphDbType
             - vectorDbType
             - redisMode
+            - securityProfile
           properties:
             kvStoreType:
               type: string
@@ -30711,6 +30712,15 @@ components:
               type: string
               description: Cache mode of the Node.js process, lower-cased. The `REDIS_MODE` environment variable when set; otherwise `postgres` when `KV_STORE_TYPE` and `MESSAGE_BROKER` are both `postgres`, else `standalone`
               example: standalone
+            securityProfile:
+              type: string
+              enum: [compatibility, hardened]
+              description: |
+                The security profile this process runs: `hardened` when `PIPESHUB_HARDENED` is `true`, `1`, `yes`
+                or `on` (any case, surrounding spaces ignored), else `compatibility` (the defaults of a release before
+                the profile; any other value reads so too, with a warning). Docker Compose installs switch with
+                `PIPESHUB_HARDENED=true ./install.sh --upgrade`.
+              example: hardened
         warnings:
           type: array
           items:
@@ -51841,7 +51851,7 @@ paths:
                 file:
                   type: string
                   format: binary
-                  description: Replacement file content; at most one file, with the stored file's extension.
+                  description: Replacement file content; at most one file, not empty, with the stored file's extension.
           application/json:
             schema:
               type: object
@@ -75345,6 +75355,12 @@ paths:
             this action: ...`), an `OAUTH` one lacks `clientId` or `clientSecret` (`Enter the client ID
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
+            For any instance whose auth type is not `OAUTH` (`HTTP_BAD_REQUEST`, `Missing required settings:
+            ...` naming each one): `authConfig` lacks a setting the toolset marks required for setup, such as
+            a Jira or Confluence `baseUrl`, a MariaDB or Redshift `host`, or a Redshift `database`. A
+            database's `port` may be left out (its client default is used), a field with a default value is
+            not checked, and a setting counts under the other names its client reads: `hostname` for
+            MariaDB, `hostname` or `endpoint` for Redshift, `db` or `databaseName` for a database.
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
             Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
@@ -85239,6 +85255,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85351,6 +85377,16 @@ paths:
                       enum: [local]
                     mountName:
                       type: string
+                      minLength: 1
+                      maxLength: 255
+                      description: |
+                        The folder local storage keeps its files in, inside the server's storage folder.
+                        Default `PipesHub`. One folder name of at most 255 bytes in UTF-8 (`maxLength`
+                        counts characters, so a name with characters beyond ASCII can be refused below it):
+                        no `/`, `\` or `:`, no control characters, not starting with a space and not
+                        ending with a space or a dot. Any other value is refused with a 400. Files already
+                        stored stay under the mount name they were saved with: they cannot be opened under
+                        another one.
                     baseUrl:
                       type: string
                       pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
@@ -85377,6 +85413,10 @@ paths:
             (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
             files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
             or Azure Blob storage, or run a single replica.`).
+
+            A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
+            `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
+            starting with a space and not ending with a space or a dot.`).
 
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.

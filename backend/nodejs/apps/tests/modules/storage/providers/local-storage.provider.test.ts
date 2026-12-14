@@ -17,6 +17,12 @@ import os from 'os'
 import path from 'path'
 import { StorageError } from '../../../../src/libs/errors/storage.errors';
 import { envGuard } from '../../../helpers/env-guard'
+import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
+import { StorageController } from '../../../../src/modules/storage/controllers/storage.controller'
+import {
+  INVALID_LOCAL_MOUNT_NAME,
+  isValidLocalMountName,
+} from '../../../../src/modules/storage/utils/local-mount-name'
 
 function createAdapter(): LocalStorageAdapter {
   return new LocalStorageAdapter({ mountName: 'PipesHub', baseUrl: 'http://localhost:3000' } as any)
@@ -59,6 +65,52 @@ describe('LocalStorageAdapter', () => {
     it('should create adapter with valid config', () => {
       const adapter = createAdapter()
       expect(adapter).to.be.instanceOf(LocalStorageAdapter)
+    })
+
+    // A stored mount name that is not one folder name: the adapter refuses to start rather than use another folder.
+    for (const mountName of ['..', '.', '../outside', '/tmp/outside', 'a/b', 'a\\b', 'C:x', 'a\u0000b', 'a\u001fb', 'a\ud800', 'x'.repeat(256), 'é'.repeat(128)]) {
+      for (const platform of ['linux', 'win32']) {
+        it(`refuses the mount name ${JSON.stringify(mountName)} on ${platform}`, () => {
+          sinon.stub(process, 'platform').value(platform)
+          sinon.stub(os, 'homedir').returns('/home/user')
+          expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+            StorageConfigurationError,
+            'mountName in the storage settings',
+          )
+        })
+      }
+    }
+
+    // Names Windows changes (it drops trailing dots and spaces) or that a space pads: a new save refuses them, but one
+    // stored before is refused only where it opens on Windows; on Linux it keeps the folder it always had.
+    const WINDOWS_ONLY = ['.. .', '...', ' ', 'a.', 'a ', ' a', '.. ', 'a\u00a0', '\u3000a']
+    for (const mountName of WINDOWS_ONLY) {
+      it(`refuses the stored mount name ${JSON.stringify(mountName)} on Windows`, () => {
+        sinon.stub(process, 'platform').value('win32')
+        sinon.stub(os, 'homedir').returns('/home/user')
+        expect(() => new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)).to.throw(
+          StorageConfigurationError,
+          'mountName in the storage settings',
+        )
+      })
+    }
+
+    for (const mountName of ['PipesHub', 'Team Files', 'x'.repeat(255), 'é'.repeat(127) + 'a', ...WINDOWS_ONLY]) {
+      it(`keeps the stored mount name ${JSON.stringify(mountName)} as one folder on Linux`, () => {
+        sinon.stub(process, 'platform').value('linux')
+        sinon.stub(os, 'homedir').returns('/home/user')
+        const adapter = new LocalStorageAdapter({ mountName, baseUrl: 'http://localhost:3000' } as any)
+        expect(path.basename((adapter as any).mountPath)).to.equal(mountName)
+      })
+    }
+
+    it('holds a new name to every rule and a stored one to the rule of the platform it opens on', () => {
+      for (const mountName of WINDOWS_ONLY) {
+        expect(isValidLocalMountName(mountName), `new ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'win32'), `win32 ${JSON.stringify(mountName)}`).to.equal(false)
+        expect(isValidLocalMountName(mountName, 'linux'), `linux ${JSON.stringify(mountName)}`).to.equal(true)
+        expect(isValidLocalMountName(mountName, 'darwin'), `darwin ${JSON.stringify(mountName)}`).to.equal(true)
+      }
     })
   })
 
@@ -1352,3 +1404,71 @@ describe('LocalStorageAdapter - branch coverage', () => {
   })
 })
 }
+
+describe('LocalStorageAdapter: a stored mount name that is refused reaches the admin', () => {
+  let originalLogger: unknown
+  beforeEach(() => {
+    originalLogger = (ErrorMiddleware as any).logger
+    ;(ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() }
+  })
+  afterEach(() => {
+    ;(ErrorMiddleware as any).logger = originalLogger
+    sinon.restore()
+  })
+
+  const refusal = (): Error => {
+    try {
+      new LocalStorageAdapter({ mountName: '../x', baseUrl: 'http://localhost:3000' } as any)
+    } catch (error) {
+      return error as Error
+    }
+    throw new Error('the adapter started')
+  }
+
+  it('answers with the message that says what to fix and that the files stay where they are', () => {
+    const res: any = { headersSent: false, setHeader: sinon.stub(), getHeader: sinon.stub() }
+    res.status = sinon.stub().returns(res)
+    res.json = sinon.stub().returns(res)
+    const req: any = { headers: {}, body: {}, params: {}, query: {}, path: '/x', method: 'POST', get: sinon.stub() }
+    ErrorMiddleware.handleError()(refusal() as any, req, res, sinon.stub())
+    expect(res.json.firstCall.args[0].error.message).to.equal(INVALID_LOCAL_MOUNT_NAME)
+    expect(INVALID_LOCAL_MOUNT_NAME).to.include('cannot be opened under the new name')
+  })
+
+  // What the message promises: a document keeps the file URL it was saved with, so moving its file under a new
+  // mount name does not open it again.
+  it('does not open a document saved under another mount name, even with its file moved to the new one', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'mount-name-'))
+    try {
+      sinon.stub(os, 'homedir').returns(home)
+      const moved = new LocalStorageAdapter({ mountName: 'New', baseUrl: 'http://localhost:3000' } as any)
+      const relative = path.join('org-1', 'PipesHub', 'a.txt')
+      const target = path.join((moved as any).mountPath, relative)
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, 'kept')
+      const savedUnderOldName = `file://${path.join(path.dirname((moved as any).mountPath), 'Old', relative)}`
+      let error: unknown
+      try {
+        await moved.getBufferFromStorageService({ local: { localPath: savedUnderOldName } } as any)
+      } catch (e) {
+        error = e
+      }
+      expect(error).to.be.instanceOf(StorageError)
+    } finally {
+      await fs.rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('is not replaced by the generic line when a file is saved', async () => {
+    const controller = Object.create(StorageController.prototype) as any
+    const error = refusal()
+    controller.initializeStorageAdapter = sinon.stub().rejects(error)
+    let thrown: unknown
+    try {
+      await controller.initializeStorageAdapterForWrite({})
+    } catch (e) {
+      thrown = e
+    }
+    expect(thrown).to.equal(error)
+  })
+})

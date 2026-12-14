@@ -13,6 +13,10 @@ import {
 import { canSearch } from '../types/web-search.types';
 import { CONFIG_SECRET_PLACEHOLDER } from '../utils/maskConfigSecrets';
 import { normalizeSmtpHost } from '../../mail/utils/smtp-host';
+import {
+  LOCAL_MOUNT_NAME_RULE,
+  isValidLocalMountName,
+} from '../../storage/utils/local-mount-name';
 import { messageWhenMissing } from '../../../libs/utils/validation.utils';
 import {
   guidCheck,
@@ -131,8 +135,12 @@ export const azureBlobConfigSchemaRefined = azureBlobConfigSchema.refine(
 
 export const localConfigSchema = baseStorageSchema.extend({
   storageType: z.literal(storageTypes.LOCAL),
-  // You can add local storage specific fields here if needed
-  mountName: z.string().optional(),
+  mountName: z
+    .string()
+    .refine((name) => isValidLocalMountName(name), {
+      error: LOCAL_MOUNT_NAME_RULE,
+    })
+    .optional(),
   baseUrl: z.string().check(urlCheck()).optional(),
 });
 
