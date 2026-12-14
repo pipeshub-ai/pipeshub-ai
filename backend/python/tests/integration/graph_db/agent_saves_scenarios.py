@@ -138,7 +138,8 @@ async def many_agents_saved_every_way(graph: IGraphDBProvider, org: str) -> None
         unexpected = [type(r).__name__ for r in results if isinstance(r, BaseException) and not isinstance(r, ConcurrentSaveError)]
         assert unexpected == []
         assert sum(isinstance(r, dict) for r in results) >= len(jobs) // 2
-        # Both shares of an agent may lose to its other saves and answer 409 (ArangoDB does not queue a writer).
+        # Both shares of an agent may lose to its other saves and answer 409 (ArangoDB does not queue a writer). A share
+        # that answered 409 may still have granted: its share step committed and a later step of that save lost.
         shared = {key for (key, body), r in zip(jobs, results, strict=True) if body == {"shareWithOrg": True} and isinstance(r, dict)}
         for agent in created:
             agent_id = f"{AGENTS}/{agent.agent_key}"
@@ -147,7 +148,7 @@ async def many_agents_saved_every_way(graph: IGraphDBProvider, org: str) -> None
             assert len(await graph.get_edges_from_node(toolsets[0]["_to"], C.TOOLSET_HAS_TOOL.value)) == 2
             assert len(await graph.get_edges_from_node(agent_id, C.AGENT_HAS_KNOWLEDGE.value)) == 1
             org_grants = [e for e in await graph.get_edges_to_node(agent_id, C.PERMISSION.value) if e.get("type") == "ORG"]
-            assert len(org_grants) == (1 if agent.agent_key in shared else 0)
+            assert len(org_grants) <= 1 and (agent.agent_key not in shared or len(org_grants) == 1)
             # Shared once more on its own: the grant is kept, never doubled, and the access checks below need it.
             await service.update(alice, agent.agent_key, AgentPatch.model_validate({"shareWithOrg": True}))
             org_grants = [e for e in await graph.get_edges_to_node(agent_id, C.PERMISSION.value) if e.get("type") == "ORG"]
