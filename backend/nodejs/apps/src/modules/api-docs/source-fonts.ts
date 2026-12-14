@@ -2,11 +2,21 @@ import express, { RequestHandler } from 'express';
 import { existsSync } from 'fs';
 import path from 'path';
 
-// The repo's frontend/public/fonts, resolved from src/modules/api-docs (npm run dev) or dist/modules/api-docs.
-export const SOURCE_FONTS_DIR = path.resolve(
-  __dirname,
-  '../../../../../../frontend/public/fonts',
-);
+/**
+ * The nearest `frontend/public/fonts` above `startDir`, or null. The API package
+ * sits at different depths: backend/nodejs/apps in a checkout, /app/backend with
+ * the frontend at /app/frontend in the hot-reload containers. The runtime image
+ * has no frontend tree, so there this is null.
+ */
+export function findSourceFontsDir(
+  startDir: string = __dirname,
+): string | null {
+  for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
+    const fonts = path.join(dir, 'frontend', 'public', 'fonts');
+    if (existsSync(fonts)) return fonts;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
 
 /**
  * Serves the dashboard's font files at /fonts from the source tree, for pages this
@@ -16,9 +26,9 @@ export const SOURCE_FONTS_DIR = path.resolve(
  * source tree is not present, as in the image.
  */
 export function sourceFontsFallback(
-  fontsDir: string = SOURCE_FONTS_DIR,
+  fontsDir: string | null = findSourceFontsDir(),
 ): RequestHandler | null {
-  if (!existsSync(fontsDir)) return null;
+  if (fontsDir === null || !existsSync(fontsDir)) return null;
   return express.static(fontsDir, {
     fallthrough: true,
     index: false,

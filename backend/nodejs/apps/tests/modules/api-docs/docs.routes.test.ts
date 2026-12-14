@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import path from 'path';
 import vm from 'vm';
 import { createApiDocsRouter } from '../../../src/modules/api-docs/docs.routes';
-import { sourceFontsFallback } from '../../../src/modules/api-docs/source-fonts';
+import { findSourceFontsDir, sourceFontsFallback } from '../../../src/modules/api-docs/source-fonts';
 
 // The docs page is one HTML string with its script inline, so a syntax error there only shows in a browser.
 // Run that script in a VM and call its helpers directly.
@@ -290,5 +290,35 @@ describe('API docs fonts served by the app that serves the page', () => {
 
   it('mounts nothing when the source tree is absent, as in the image', () => {
     expect(sourceFontsFallback(path.join(publicDir, 'missing'))).to.equal(null);
+    expect(sourceFontsFallback(null)).to.equal(null);
+  });
+
+  // Hot-reload mounts the API package at /app/backend and the frontend at /app/frontend: two levels fewer than a checkout.
+  it('finds and serves the fonts from the hot-reload container layout', async () => {
+    const font = '/fonts/manrope/manrope-latin-wght-normal.woff2';
+    const app = path.join(publicDir, 'app');
+    const moduleDir = path.join(app, 'backend', 'src', 'modules', 'api-docs');
+    mkdirSync(moduleDir, { recursive: true });
+    mkdirSync(path.join(app, 'frontend', 'public', path.dirname(font)), { recursive: true });
+    writeFileSync(path.join(app, 'frontend', 'public', font), 'source-copy');
+    const static_ = path.join(app, 'backend', 'src', 'public');
+    mkdirSync(static_);
+
+    expect(findSourceFontsDir(moduleDir)).to.equal(path.join(app, 'frontend', 'public', 'fonts'));
+    expect(findSourceFontsDir(path.join(app, 'backend', 'dist', 'modules', 'api-docs'))).to.equal(
+      path.join(app, 'frontend', 'public', 'fonts'),
+    );
+    publicDir = static_;
+    await startApp(sourceFontsFallback(findSourceFontsDir(moduleDir)));
+    publicDir = path.dirname(app);
+    const res = await fetch(`${base}${font}`);
+    expect(res.status).to.equal(200);
+    expect(await res.text()).to.equal('source-copy');
+  });
+
+  it('finds nothing in the runtime image layout, which has no frontend tree', () => {
+    const moduleDir = path.join(publicDir, 'app', 'backend', 'dist', 'modules', 'api-docs');
+    mkdirSync(moduleDir, { recursive: true });
+    expect(findSourceFontsDir(moduleDir)).to.equal(null);
   });
 });
