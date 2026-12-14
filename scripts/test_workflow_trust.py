@@ -525,7 +525,11 @@ def _unsigned_privileged_workflows(
 # The keys a job calling a PR-data reader may have. `secrets` (even `inherit`), `with` (inputs could carry an event
 # field such as the head SHA into the reader) and `runs-on`/`steps` are refused, and `permissions` is required: job
 # permissions are the ceiling the callee can only lower, and an omitted block would hand it the default token.
-_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "concurrency"})
+# `cache-mode` is required too, as `read` or `none`: with no explicit mode on the calling job the callee may declare
+# `write` and poison the default-branch cache that trusted `push` runs restore. A job value overrides a workflow-level
+# one, so only the job's own value counts.
+_DATA_READER_CALL_KEYS = frozenset({"name", "uses", "permissions", "cache-mode", "concurrency"})
+_READ_ONLY_CACHE_MODES = frozenset({"read", "none"})
 
 
 def _read_only(permissions: Any) -> bool:
@@ -554,6 +558,9 @@ def _calls_only_pinned_data_readers(
     prefix = "./.github/workflows/"
     for job in jobs.values():
         if not isinstance(job, dict) or set(job) - _DATA_READER_CALL_KEYS or not _read_only(job.get("permissions")):
+            return False
+        cache_mode = job.get("cache-mode")
+        if not isinstance(cache_mode, str) or cache_mode not in _READ_ONLY_CACHE_MODES:
             return False
         uses = job.get("uses")
         if not isinstance(uses, str) or not uses.startswith(prefix) or "@" in uses:
@@ -1650,7 +1657,7 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
         self.assertEqual(_unsigned_privileged_workflows([probe], {"post-release-probe.yml"}, {}), [])
 
     CALLER = ("on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
-              "    permissions:\n      contents: read\n")
+              "    permissions:\n      contents: read\n    cache-mode: read\n")
     READER = "on:\n  workflow_call:\njobs:\n  r:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo data\n"
 
     def _caller(self, caller: str = CALLER, reader: str = READER) -> Path:
@@ -1685,7 +1692,7 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
 
     def test_a_caller_that_passes_secrets_or_write_permissions_is_not_exempt(self) -> None:
         readers = {"reader.yml": self.pin(self.READER)}
-        base = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n"
+        base = "on:\n  pull_request_target:\njobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n    cache-mode: read\n"
         for extra in ("    permissions:\n      contents: read\n    secrets: inherit\n",
                       "    permissions:\n      contents: write\n",
                       "    permissions: write-all\n",
@@ -1699,6 +1706,29 @@ class TestPinnedPrivilegedWorkflows(unittest.TestCase):
         for ok in ("    permissions: {}\n", "    permissions:\n      contents: read\n      pull-requests: read\n"):
             text = base + ok
             with self.subTest(ok=ok):
+                self.assertTrue(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+
+    def test_a_caller_that_does_not_cap_the_cache_to_read_only_is_not_exempt(self) -> None:
+        readers = {"reader.yml": self.pin(self.READER)}
+        head = "on:\n  pull_request_target:\n"
+        job = "jobs:\n  guard:\n    uses: ./.github/workflows/reader.yml\n    permissions:\n      contents: read\n"
+        for label, text in (
+            ("no cache-mode anywhere", head + job),
+            ("workflow-level write only", head + "cache-mode: write\n" + job),
+            ("workflow-level write-only", head + "cache-mode: write-only\n" + job),
+            ("workflow-level read does not cap the job", head + "cache-mode: read\n" + job),
+            ("job write", head + job + "    cache-mode: write\n"),
+            ("job write-only", head + job + "    cache-mode: write-only\n"),
+            ("job write over workflow read", head + "cache-mode: read\n" + job + "    cache-mode: write\n"),
+            ("job expression", head + job + "    cache-mode: ${{ inputs.mode }}\n"),
+        ):
+            with self.subTest(label=label):
+                self.assertFalse(_calls_only_pinned_data_readers(
+                    self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
+        for mode in ("read", "none"):
+            text = head + "cache-mode: write\n" + job + f"    cache-mode: {mode}\n"  # the job's value is the one that counts
+            with self.subTest(mode=mode):
                 self.assertTrue(_calls_only_pinned_data_readers(
                     self._caller(caller=text), {"caller.yml": self.pin(text)}, readers))
 
