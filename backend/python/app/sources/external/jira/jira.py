@@ -20801,11 +20801,11 @@ class JiraDataSource:
     async def find_users_with_permissions_v2(
         self,
         permissions: str,
-        issueKey: Optional[str] = None,
-        username: Optional[str] = None,
-        startAt: Optional[int] = None,
-        maxResults: Optional[int] = None,
-        headers: Optional[dict[str, Any]] = None,
+        issueKey: str | None = None,
+        username: str | None = None,
+        startAt: int | None = None,
+        maxResults: int | None = None,
+        headers: dict[str, Any] | None = None,
     ) -> HTTPResponse:
         """GET /rest/api/2/user/permission/search (Data Center / Server): the active users matching ``username`` that hold
         every permission in ``permissions`` for the issue. Needs Administer Projects on the project or Jira administrator
