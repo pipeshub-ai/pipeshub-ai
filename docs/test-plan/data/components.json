@@ -1521,6 +1521,7 @@
         "backend/python/harness_core/kernel/budget/image_prices.py",
         "backend/python/app/utils/run_model_scope.py",
         "backend/python/harness_core/gateway/reasoning_state.py",
+        "backend/python/harness_core/gateway/usage.py",
         "backend/nodejs/apps/src/modules/agent-harness/domain/model-roles.ts",
         "backend/python/harness_core/access/model_roles.py",
         "backend/python/harness_core/budget/roles.py"
@@ -1537,6 +1538,7 @@
         "backend/python/tests/unit/harness_core/gateway/test_refusals.py",
         "backend/python/tests/unit/harness/gateway/test_tokens.py",
         "backend/python/tests/unit/harness/access/test_model_gateway_main.py",
+        "backend/python/tests/unit/harness/access/test_gateway_usage.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp62_codex_passthrough.py",
         "backend/python/tests/unit/harness_core/gateway/test_r13_cut_call_bound.py",
         "backend/python/tests/unit/harness_core/gateway/test_wp81_cut_call_cache.py",
