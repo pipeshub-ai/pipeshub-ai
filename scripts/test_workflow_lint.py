@@ -6,6 +6,7 @@ backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py collects t
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -354,32 +355,45 @@ class TestTriggersAndOwners(LintCase):
 
     PRT = "name: Sign-off\non: [pull_request_target]\npermissions: {}\njobs: {}\n"
     EXCUSE = '{"exceptions": [{"rule": "WF-TRIGGER", "workflow": "prt.yml", "job": "*", "reason": "reads commit metadata only"}]}'
-    PINS = '{"privileged": {"prt.yml": "' + "0" * 64 + '"}}'
+    PRT_SHA256 = hashlib.sha256(PRT.encode("utf-8")).hexdigest()
+
+    def pins(self, digest: str) -> None:
+        self.write(".github/workflow-trust-pins.json", json.dumps({"privileged": {"prt.yml": digest}}))
 
     def test_sec_d_12_pull_request_target_is_excused_per_workflow_while_pinned(self) -> None:
         self.workflow(self.PRT, "prt.yml")
         self.assertOnly("WF-TRIGGER")
         self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
         self.assertIn("not signed off", self.assertOnly("WF-TRIGGER")[0].message)
-        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.pins(self.PRT_SHA256)
+        self.assertEqual(self.findings(), [])
+
+    def test_sec_d_12_a_pin_whose_digest_is_not_the_files_does_not_excuse(self) -> None:
+        self.workflow(self.PRT, "prt.yml")
+        self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
+        for digest in ("0" * 64, hashlib.sha256(b"an earlier version").hexdigest(), "not-a-digest"):
+            with self.subTest(digest=digest):
+                self.pins(digest)
+                self.assertIn("not signed off", self.assertOnly("WF-TRIGGER")[0].message)
+        self.pins(self.PRT_SHA256.upper())
         self.assertEqual(self.findings(), [])
 
     def test_sec_d_12_a_copys_own_exceptions_file_is_read(self) -> None:
         self.workflow(self.PRT, "prt.yml")
         self.write("contracts/supply-chain/extra/workflow-exceptions.json", self.EXCUSE)
-        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.pins(self.PRT_SHA256)
         self.assertEqual(self.findings(), [])
 
     def test_sec_d_12_a_trigger_exception_that_excuses_nothing_fails(self) -> None:
         self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
-        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.pins(self.PRT_SHA256)
         self.workflow("on: [pull_request]\npermissions: {}\njobs: {}\n", "prt.yml")
         self.assertIn("needs no excuse", self.assertOnly("WF-TRIGGER")[0].message)
 
     def test_sec_d_12_a_comment_trigger_cannot_be_excused(self) -> None:
         self.workflow("on: [issue_comment]\npermissions: {}\njobs: {}\n", "prt.yml")
         self.write("contracts/supply-chain/workflow-exceptions.json", self.EXCUSE)
-        self.write(".github/workflow-trust-pins.json", self.PINS)
+        self.pins(self.PRT_SHA256)
         self.assertIn("runs with secrets", self.assertOnly("WF-TRIGGER")[0].message)
 
     def test_sec_d_12_workflow_run_may_follow_only_a_workflow_a_pr_cannot_start(self) -> None:

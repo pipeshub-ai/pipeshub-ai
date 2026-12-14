@@ -16,7 +16,7 @@ the job can then do with its token, its secrets and the text it reads:
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
               workflow_run follows only workflows that pull requests cannot start. A workflow may keep
               pull_request_target if workflow-exceptions.json lists it (rule WF-TRIGGER, job "*") with its reason
-              and its file is signed off by content in .github/workflow-trust-pins.json; an entry whose workflow
+              and its file is signed off by content (the SHA-256 of its bytes) in .github/workflow-trust-pins.json; an entry whose workflow
               is not pinned, or that excuses nothing, fails.
 - WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
               `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
@@ -28,6 +28,7 @@ backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -117,12 +118,14 @@ def load_exceptions(repo: Path) -> dict[tuple[str, str, str], str]:
     return {(i["rule"], i["workflow"], i["job"]): i["reason"] for i in items}
 
 
-def _pinned_privileged(repo: Path) -> set[str]:
+def _signed_off_by_content(repo: Path, workflow: Path) -> bool:
+    """Whether TRUST_PINS pins this workflow file by the SHA-256 of its raw bytes (as `sha256sum` prints it)."""
     path = repo / TRUST_PINS
     if not path.is_file():
-        return set()
+        return False
     pins = json.loads(path.read_text(encoding="utf-8")).get("privileged", {})
-    return set(pins) if isinstance(pins, dict) else set()
+    digest = pins.get(workflow.name) if isinstance(pins, dict) else None
+    return isinstance(digest, str) and digest.lower() == hashlib.sha256(workflow.read_bytes()).hexdigest()
 
 
 def untrusted_expressions(text: str) -> list[str]:
@@ -201,9 +204,10 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
         key = ("WF-TRIGGER", name, WHOLE_WORKFLOW)
         if trigger == "pull_request_target" and trigger in triggers and key in exceptions:
             used.add(key)
-            if name not in _pinned_privileged(repo):
+            if not _signed_off_by_content(repo, path):
                 findings.append(Finding("WF-TRIGGER", name, f"excused in {EXCEPTIONS}, but the file is not signed off "
-                                        f"by content in {TRUST_PINS}; pin it there or drop the exception"))
+                                        f"by content in {TRUST_PINS} (the SHA-256 of its bytes); pin it there or drop "
+                                        "the exception"))
             continue
         if trigger in triggers:
             findings.append(Finding("WF-TRIGGER", name, f"`{trigger}` runs with secrets on input an outsider "
