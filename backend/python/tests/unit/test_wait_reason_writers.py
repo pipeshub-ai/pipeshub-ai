@@ -54,6 +54,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', "'max_concurrent'"): 1,
     ('api/routes/parsing.py', 'dict', "'memory'"): 1,
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
+    ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
@@ -352,8 +353,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'dict', 'MEMBERSHIP_SYNC_PENDING'): 3,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason'): 1,
     ('services/messaging/kafka/handlers/record.py', 'dict', 'prior_reason if isinstance(prior_reason, str) and prior_reason else None'): 2,
-    ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 1,
+    ('services/messaging/kafka/handlers/record.py', 'dict', 'reason'): 2,  # the second: `_note_outage_wait`, the waiting text of a still-QUEUED record
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'auto_index_off'"): 1,  # the run note of a queued event skipped after automatic indexing was turned off
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'outage.reason'): 1,  # the queued reason of an outage hand-back (`retry_reason` stores it)
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_inactive'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'connector_missing'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'fields_only'"): 1,
@@ -596,5 +598,5 @@ def test_a_new_waiting_text_has_to_be_listed() -> None:
         if isinstance(value, str) and name.isupper() and re.search(r"(WAIT|RETRY|REQUEUE|QUEUED)", name)
     }
     assert candidates <= {
-        "WAITING_FOR_PARSING_CAPACITY", "RETRY_SCHEDULED", "PARSE_WORKER_KILLED_RETRYING", "RECOVERY_REQUEUED", "RECOVERY_RETRY",
+        "WAITING_FOR_PARSING_CAPACITY", "WAITING_FOR_AI_SETTINGS", "RETRY_SCHEDULED", "PARSE_WORKER_KILLED_RETRYING", "RECOVERY_REQUEUED", "RECOVERY_RETRY",
     }, sorted(candidates)

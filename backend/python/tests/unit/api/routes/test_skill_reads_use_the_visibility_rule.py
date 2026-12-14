@@ -38,7 +38,8 @@ GET_ROUTES = {
     "export_skill": {"get_skill"},
     "get_skill_usage": {"get_referential_usage"},
     "list_versions": {"list_versions"},
-    "get_version": {"get_version"},
+    # Who only uses a shared skill reads its current version alone.
+    "get_version": {"get_version", "get_skill"},
     "get_resource": {"load_resource"},
     "get_pending_candidates": {"get_pending_candidates"},
 }
@@ -57,6 +58,9 @@ STORE_NAME_READS = {
     "list_versions", "get_version", "get_referential_usage", "sharing", "label",
     # Only names why `get_status` found nothing, for a log line: it reads the visible doc first and shows no field of any doc.
     "hidden_reason",
+    # Which creation holds a name, for an agent's save to tell it from one created there since: no field of the skill
+    # but its generation and creation time, which only decide whether a link the agent already has stays.
+    "creation",
 }
 STORE_LIST_READS = {"list_skills", "sharings", "labels"}
 # Reads of a run's pinned content, whatever the skill's visibility is now: never a person's read of a skill.
