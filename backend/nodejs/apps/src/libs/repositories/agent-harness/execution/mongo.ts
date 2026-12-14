@@ -1,3 +1,4 @@
+import { earlierRunLabel } from '../../../../modules/agent-harness/domain/admission';
 import { eq, idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -84,6 +85,7 @@ import {
   priorityClassOf,
   priorityFields,
   priorityRank,
+  unrankedIsAbove,
   type ClaimOrder,
 } from '../../../../modules/agent-harness/domain/priority-class';
 import {
@@ -519,9 +521,13 @@ export class MongoExecutionStore
     const candidates = await AgentRunModel.find(
       {
         ...this.dueFor(role),
-        // `$not` keeps a run admitted before classes (no rank): it reads as interactive.
+        // A run admitted before classes (no rank) reads as interactive: `$not` keeps it above every lower class.
         ...(order.above !== undefined
-          ? { priorityRank: { $not: { $gte: priorityRank(order.above) } } }
+          ? {
+              priorityRank: unrankedIsAbove(order.above)
+                ? { $not: { $gte: priorityRank(order.above) } }
+                : { $lt: priorityRank(order.above) },
+            }
           : {}),
         $expr: {
           $and: [
@@ -1285,7 +1291,7 @@ export class MongoExecutionStore
                   updated.updatedAt,
                 );
                 await AgentRunModel.collection.updateOne(
-                  { _id: updated._id },
+                  { _id: updated._id, orgId: command.orgId },
                   { $set: fields },
                   { session },
                 );
@@ -2358,7 +2364,7 @@ export class MongoExecutionStore
       createdAt: { $lte: createdAt },
     })
       .sort({ createdAt: -1, _id: -1 })
-      .select('runId label')
+      .select('runId label requires')
       .lean();
     const visible =
       seen === null || seen.visible.length === 0
@@ -2368,10 +2374,13 @@ export class MongoExecutionStore
             sessionId: run.sessionId,
             runId: { $in: seen.visible },
           })
-            .select('runId label')
+            .select('runId label requires')
             .lean();
     const labelOf = (document: unknown): TurnLabel | null =>
-      parseTurnLabel((document as { label?: unknown }).label);
+      earlierRunLabel(
+        document as { requires?: unknown },
+        parseTurnLabel((document as { label?: unknown }).label),
+      );
     return [
       ...(latest === null ? [] : [labelOf(latest)]),
       ...(seen?.visible ?? []).map((runId) => {

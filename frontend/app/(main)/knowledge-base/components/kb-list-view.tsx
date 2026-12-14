@@ -2,7 +2,7 @@
 
 import { indexingReasonFor, type IndexingReasonReader } from '../utils/indexing-reason';
 import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
-import React, { useState, useRef, useEffect, type ReactNode } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import { Flex, Box, Text, Checkbox, Button, DropdownMenu, IconButton, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
@@ -50,7 +50,8 @@ import {
   mapReindexOptionsToMenuActions,
 } from '../utils/reindex-label';
 import { useCollectionGroupPermissions, isReindexPermissionLocked, type CollectionGroupPermissions } from '../hooks/use-collection-group-permissions';
-import { ColumnResizeHandle, kbCol, kbColMin, useKbColumnWidths, type KbColumn } from './kb-column-widths';
+import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbExtraColumnWidth } from './kb-column-widths';
+import { AuthorName } from './author-name';
 
 /** "SOME_STATUS" → "Some Status", for statuses without a dedicated label. */
 function humanizeStatus(status: string): string {
@@ -64,11 +65,14 @@ function humanizeStatus(status: string): string {
 // Union type for items that can be displayed
 export type TableItem = KnowledgeBaseItem | KnowledgeHubNode | AllRecordItem;
 
-/** Extra columns an edition overlay can add after "Updated" (desktop only). */
+/**
+ * Extra columns an edition overlay can add after "Updated" (desktop only). The table draws their
+ * headers, resize handles and loading rows, and drops them when they cannot fit.
+ */
 export interface KbListExtraColumns {
-  /** The column's header cell itself (a TableHeaderCell): it is not wrapped in another column header. */
-  header: ReactNode;
-  /** A row's content for the column, placed inside the row's cell. */
+  /** The added columns in order: header label, id, default and minimum widths in px. */
+  columns: (KbExtraColumnWidth & { label: string })[];
+  /** A row's cells for those columns, one per column, each `kbColVar(id, width)` wide with its minimum width. */
   cell: (item: TableItem) => ReactNode;
 }
 
@@ -359,8 +363,8 @@ export function TableHeaderCell({
         style={{
           width,
           flex,
-          // The flexible File name column may shrink to nothing, like its row cells
-          minWidth: flex ? 0 : minWidth,
+          // File name has its own floor so the fixed columns give way first
+          minWidth: flex ? minWidth ?? 0 : minWidth,
           overflow: flex ? 'hidden' : undefined,
           height: headerHeight(isMobile),
         }}
@@ -384,11 +388,12 @@ export function TableHeaderCell({
             backgroundColor: 'transparent',
           }}
         >
-          <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400 }}>
+          {/* A label longer than the column (some translations) ends in an ellipsis; the sort icon stays */}
+          <Text size="1" style={{ color: 'var(--neutral-11)', fontWeight: 400, ...ONE_LINE }}>
             {label}
           </Text>
           {/* The ligature name is text; hidden, the button's name is the column label alone */}
-          <span aria-hidden="true" style={{ display: 'inline-flex' }}>
+          <span aria-hidden="true" style={{ display: 'inline-flex', flexShrink: 0 }}>
             <MaterialIcon
               name={
                 isActive
@@ -414,8 +419,8 @@ export function TableHeaderCell({
       gap="1"
       style={{
         width,
-        // The flexible File name column may shrink to nothing, like its row cells
-        minWidth: flex ? 0 : minWidth,
+        // File name has its own floor so the fixed columns give way first
+        minWidth: flex ? minWidth ?? 0 : minWidth,
         overflow: flex ? 'hidden' : undefined,
         flex,
         height: 36,
@@ -435,8 +440,9 @@ interface TableRowProps {
   showSourceColumn?: boolean;
   showCheckbox?: boolean;
   isMobile: boolean;
-  /** Below desktop the Size and Created columns (and any extra column) are dropped to keep the name readable. */
-  belowDesktop: boolean;
+  /** Author, Size and Created are left out (small screen, or no room in the table). */
+  hideDetails: boolean;
+  hideExtras: boolean;
   extraColumns?: KbListExtraColumns | null;
   onSelect: () => void;
   onClick: () => void;
@@ -458,7 +464,8 @@ function TableRow({
   showSourceColumn,
   showCheckbox = true,
   isMobile,
-  belowDesktop,
+  hideDetails,
+  hideExtras,
   extraColumns = null,
   onSelect,
   onClick,
@@ -650,7 +657,7 @@ function TableRow({
         aria-hidden={showCheckbox ? undefined : true}
         align="center"
         justify="center"
-        style={{ width: '36px', padding: '0 8px', cursor: showCheckbox ? 'pointer' : 'default' }}
+        style={{ width: '36px', flexShrink: 0, padding: '0 8px', cursor: showCheckbox ? 'pointer' : 'default' }}
         onClick={(e: React.MouseEvent) => {
           e.stopPropagation();
           if (showCheckbox) onSelect();
@@ -673,7 +680,7 @@ function TableRow({
         role="cell"
         align="center"
         gap="2"
-        style={{ flex: 1, padding: '0 var(--space-2)', minWidth: 0 }}
+        style={{ flex: 1, padding: '0 var(--space-2)', minWidth: KB_NAME_MIN }}
       >
         <KbNodeNameIcon
           isKnowledgeHub={isKnowledgeHubNode(item)}
@@ -814,8 +821,19 @@ function TableRow({
         </Flex>
       )}
 
+      {/* Author — hidden below desktop like Size and Created; a dash when the source records none */}
+      {!hideDetails && (
+        <Flex role="cell" align="center" justify="center" style={{ width: kbCol('author'), minWidth: kbColMin('author'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
+          {isKnowledgeHubNode(item) && item.nodeType === 'record' && item.author?.name ? (
+            <AuthorName name={item.author.name} />
+          ) : (
+            <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500 }}>-</Text>
+          )}
+        </Flex>
+      )}
+
       {/* Size — hidden on mobile to keep the row readable */}
-      {!belowDesktop && (
+      {!hideDetails && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('size'), minWidth: kbColMin('size'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
             {isKnowledgeHubNode(item)
@@ -827,7 +845,7 @@ function TableRow({
       )}
 
       {/* Created — hidden on mobile. Skip when timestamp is 0 (source has no real value). */}
-      {!belowDesktop && (
+      {!hideDetails && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('created'), minWidth: kbColMin('created'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
             {isKnowledgeHubNode(item)
@@ -841,17 +859,24 @@ function TableRow({
       {/* Updated — hidden on mobile. Skip when timestamp is 0. */}
       {!isMobile && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('updated'), minWidth: kbColMin('updated'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
-          <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
-            {isKnowledgeHubNode(item)
-              ? (item.updatedAt ? formatDate(item.updatedAt) : '-')
-              : (item.updatedAt ? formatDate(item.updatedAt) : '-')
-            }
-          </Text>
+          {(() => {
+            const updated = (
+              <Text size="2" style={{ color: 'var(--neutral-11)', fontWeight: 500, ...ONE_LINE }}>
+                {item.updatedAt ? formatDate(item.updatedAt) : '-'}
+              </Text>
+            );
+            const modifier = isKnowledgeHubNode(item) && item.nodeType === 'record' ? item.lastModifiedBy?.name : undefined;
+            return modifier ? (
+              <Tooltip content={t('table.lastModifiedBy', { name: modifier })} side="top" delayDuration={200}>
+                {updated}
+              </Tooltip>
+            ) : updated;
+          })()}
         </Flex>
       )}
 
       {/* display: contents keeps the extension's own layout; the wrapper only gives it the cell role */}
-      {!belowDesktop && extraColumns ? <Box role="cell" style={{ display: 'contents' }}>{extraColumns.cell(item)}</Box> : null}
+      {!hideExtras && extraColumns ? <Box role="cell" style={{ display: 'contents' }}>{extraColumns.cell(item)}</Box> : null}
 
       {/* Actions */}
       {/* A slot per action the list offers, filled or not, so the icons line up from row to row. */}
@@ -1016,14 +1041,38 @@ export function KbListView({
   }
 
   // Columns in screen order; each header boundary can be dragged (not on phones).
-  const { style: columnWidthStyle, startResize, reset: resetColumns } = useKbColumnWidths();
-  const visibleColumns: KbColumn[] = [
-    ...(!isMobile ? (['status'] as const) : []),
-    ...(showSourceColumn && !isMobile ? (['source'] as const) : []),
-    ...(!belowDesktop ? (['size', 'created'] as const) : []),
-    ...(!isMobile ? (['updated'] as const) : []),
+  const { style: columnWidthStyle, startResize, reset: resetColumns } = useKbColumnWidths(extraColumns?.columns);
+
+  // Rather than run past the table's edge, columns drop when they cannot fit at their minimum
+  // widths: Author, Size and Created first, then an extension's columns.
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const [tableWidth, setTableWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = rowsRef.current;
+    if (!el) return;
+    setTableWidth(el.clientWidth || null);
+    const observer = new ResizeObserver(() => setTableWidth(el.clientWidth || null));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const fits = (px: number) => tableWidth === null || tableWidth >= px;
+  // File name's floor as rendered: min(160px, 15%) of the table
+  const nameMin = Math.min(KB_NAME_MIN_PX, (tableWidth ?? Infinity) * 0.15);
+  const coreMin =
+    36 + nameMin + parseInt(actionsWidth(isMobile, !!onGoToParent), 10) +
+    kbColsMin(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
+    (extraColumns?.columns ?? []).reduce((n, c) => n + c.minWidth, 0);
+  const hideExtras = belowDesktop || !fits(coreMin);
+  const hideDetails = hideExtras || !fits(coreMin + kbColsMin(['author', 'size', 'created']));
+  const shownExtras = !hideExtras ? (extraColumns?.columns ?? []) : [];
+  const visibleColumns: string[] = [
+    ...(!isMobile ? ['status'] : []),
+    ...(showSourceColumn && !isMobile ? ['source'] : []),
+    ...(!hideDetails ? ['author', 'size', 'created'] : []),
+    ...(!isMobile ? ['updated'] : []),
+    ...shownExtras.map((c) => c.id),
   ];
-  const resizeHandle = (left: KbColumn | 'name') => {
+  const resizeHandle = (left: string) => {
     if (isMobile) return null;
     const i = left === 'name' ? -1 : visibleColumns.indexOf(left);
     const right = visibleColumns[i + 1] ?? null;
@@ -1036,8 +1085,9 @@ export function KbListView({
       />
     );
   };
-  function headerLabel(c: KbColumn) {
-    return { status: t('table.status'), source: t('table.source'), size: t('table.size'), created: t('table.created'), updated: t('table.updated') }[c];
+  function headerLabel(c: string) {
+    const builtIn: Record<string, string> = { status: t('table.status'), source: t('table.source'), author: t('table.author'), size: t('table.size'), created: t('table.created'), updated: t('table.updated') };
+    return builtIn[c] ?? shownExtras.find((x) => x.id === c)?.label ?? c;
   }
 
   return (
@@ -1064,7 +1114,7 @@ export function KbListView({
           aria-hidden={showCheckbox ? undefined : true}
           align="center"
           justify="center"
-          style={{ width: '36px', padding: '0 var(--space-2)', cursor: showCheckbox ? 'pointer' : 'default' }}
+          style={{ width: '36px', flexShrink: 0, padding: '0 var(--space-2)', cursor: showCheckbox ? 'pointer' : 'default' }}
           onClick={(e: React.MouseEvent) => e.stopPropagation()}
         >
           {showCheckbox && (
@@ -1079,7 +1129,7 @@ export function KbListView({
         </Flex>
 
         {/* File Name */}
-        <TableHeaderCell label={t('table.fileName')} field="name" sortable flex={1} sort={sort} onSort={onSort} />
+        <TableHeaderCell label={t('table.fileName')} field="name" sortable flex={1} minWidth={KB_NAME_MIN} sort={sort} onSort={onSort} />
         {resizeHandle('name')}
 
         {/* Status — on phones it moves under the name */}
@@ -1092,17 +1142,22 @@ export function KbListView({
         )}
         {showSourceColumn && !isMobile && resizeHandle('source')}
 
+        {!hideDetails && (
+          <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} align="center" sort={sort} onSort={onSort} />
+        )}
+        {!hideDetails && resizeHandle('author')}
+
         {/* Size — hidden below desktop */}
-        {!belowDesktop && (
+        {!hideDetails && (
           <TableHeaderCell label={t('table.size')} field="size" sortable width={kbCol('size')} minWidth={kbColMin('size')} align="center" sort={sort} onSort={onSort} />
         )}
-        {!belowDesktop && resizeHandle('size')}
+        {!hideDetails && resizeHandle('size')}
 
         {/* Created — hidden below desktop */}
-        {!belowDesktop && (
+        {!hideDetails && (
           <TableHeaderCell label={t('table.created')} field="createdAt" sortable width={kbCol('created')} minWidth={kbColMin('created')} align="center" sort={sort} onSort={onSort} />
         )}
-        {!belowDesktop && resizeHandle('created')}
+        {!hideDetails && resizeHandle('created')}
 
         {/* Updated — hidden on mobile */}
         {!isMobile && (
@@ -1110,7 +1165,12 @@ export function KbListView({
         )}
         {!isMobile && resizeHandle('updated')}
 
-        {!belowDesktop && extraColumns ? extraColumns.header : null}
+        {shownExtras.map((c) => (
+          <React.Fragment key={c.id}>
+            <TableHeaderCell label={c.label} width={kbColVar(c.id, c.width)} minWidth={`${c.minWidth}px`} align="center" />
+            {resizeHandle(c.id)}
+          </React.Fragment>
+        ))}
 
         {/* Actions */}
         <Flex
@@ -1155,16 +1215,18 @@ export function KbListView({
             checkboxWidth={36}
             actionsWidth={parseInt(actionsWidth(isMobile, !!onGoToParent), 10)}
             columns={[
-              { barWidth: 0.62 },
+              { minWidth: KB_NAME_MIN, barWidth: 0.62 },
               ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
               ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
-              ...(!belowDesktop ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(!hideDetails ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }, { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
               ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...shownExtras.map((c) => ({ width: kbColVar(c.id, c.width), minWidth: `${c.minWidth}px`, barWidth: 0.6, align: 'center' as const })),
             ]}
           />
         </Box>
       )}
       <Box
+        ref={rowsRef}
         role="rowgroup"
         className="no-scrollbar"
         style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto' }}
@@ -1178,7 +1240,8 @@ export function KbListView({
             showSourceColumn={showSourceColumn}
             showCheckbox={showCheckbox}
             isMobile={isMobile}
-            belowDesktop={belowDesktop}
+            hideDetails={hideDetails}
+            hideExtras={hideExtras}
             extraColumns={extraColumns}
             onSelect={() => onSelectItem(item.id)}
             onClick={() => onItemClick(item)}

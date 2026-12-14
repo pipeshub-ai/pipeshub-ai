@@ -153,6 +153,33 @@ jobs:
           cd frontend
           npm run build
 
+      # The served-UI journeys (frontend/tests/e2e/author-filters) answer every API call themselves with page.route,
+      # so they need only the app built above: no backend, no login. They run light, then dark, against `next start`.
+      - name: Install the Playwright browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the served-UI journeys
+        working-directory: frontend
+        timeout-minutes: 15
+        env:
+          PLAYWRIGHT_NO_SERVER: '1'
+          BASE_URL: http://localhost:3001
+          # The composer journeys. knowledge-author, sources-narrowing and search-narrowing still fail on main (the Knowledge
+          # table's row names, the Sources tab and an unnamed dialog on the search page), so they are not run here
+          # until they are brought up to date.
+          SERVED_UI_SPECS: 'tests/e2e/author-filters/composer tests/e2e/author-filters/.*filter-c'
+        run: |
+          npm run start > "$RUNNER_TEMP/next-start.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do curl -fsS -o /dev/null "$BASE_URL" && break; sleep 2; done
+          curl -fsS -o /dev/null "$BASE_URL" || { cat "$RUNNER_TEMP/next-start.log"; exit 1; }
+          # The patterns are regular expressions: split them into an array without letting the shell expand them as globs.
+          read -r -a specs <<< "$SERVED_UI_SPECS"
+          npx playwright test --project=served-ui "${specs[@]}"
+          AF_THEME=dark npx playwright test --project=served-ui "${specs[@]}"
+
   ruff-lint-pr:
     runs-on: ubuntu-latest
 

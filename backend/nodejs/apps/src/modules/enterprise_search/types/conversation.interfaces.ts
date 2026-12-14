@@ -97,11 +97,16 @@ export interface IReferenceDataItem {
   metadata?: Record<string, string>;
 }
 
+/**
+ * One node of a turn's stored scope. The display fields are set when the web app sent the
+ * selection; a scope an API caller gave only as ids is stored with the id alone, and the web app
+ * looks the names up when it shows it. Either shape is accepted back on a later turn.
+ */
 export interface IAppliedFilterNode {
   id: string;
-  name: string;
-  nodeType: string;
-  connector: string;
+  name?: string;
+  nodeType?: string;
+  connector?: string;
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
@@ -114,6 +119,8 @@ export interface IAppliedFilters {
   recordGroups?: IAppliedFilterNode[];
   records?: IAppliedFilterNode[];
   recordsExact?: IAppliedFilterNode[];
+  /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
+  people?: { roles: string[]; ids: string[]; labels: string[] }[];
 }
 
 export interface IChatAttachmentRef {

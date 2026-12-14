@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { OrgLedger, PgStack, inOrg } from './pg-store-harness';
 import { newObjectId } from '../../src/libs/repositories/pg-util';
+import { getCurrentOrgId } from '../../src/libs/context/orgContext';
 
 type Who = 'admin' | 'anyone' | { arg: number } | ((args: unknown[]) => string);
 export interface CallSpec {
@@ -87,7 +88,8 @@ export class IdentityWorld {
           }
           let org: string;
           try {
-            org = this.ledger.orgFor(args, s.org);
+            // An org the test bound wins, as a request's does.
+            org = getCurrentOrgId() ?? this.ledger.orgFor(args, s.org);
           } catch (e) {
             if (!s.maybePre) throw e;
             return call(...args);

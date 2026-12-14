@@ -149,20 +149,20 @@ def unique_column_keys(headers: Sequence[Any], width: Optional[int] = None, *, f
 def deduplicate_headers(headers: Sequence[str]) -> list[str]:
     """Header, Header_2, Header_3: a repeated header gets a numeric suffix, so a row keyed by its headers keeps every
     column's value. Unique headers come back unchanged."""
-    # One name per column: a suffix that is itself a header ("Name", "Name", "Name_2") takes the next free one,
-    # or two columns share a key and the row loses one of them.
-    seen: dict[str, int] = {}
-    used: set[str] = set()
+    seen: dict[object, int] = {}
+    taken = set(headers)
     deduplicated = []
     for header in headers:
-        count = seen.get(header, 0) + 1
-        unique_name = header if count == 1 else f"{header}_{count}"
-        while unique_name in used:
-            count += 1
-            unique_name = f"{header}_{count}"
-        seen[header] = count
-        used.add(unique_name)
-        deduplicated.append(unique_name)
+        if header in seen:
+            # skip a suffix another column already has (Name, Name, Name_2 -> Name, Name_3, Name_2)
+            while (name := f"{header}_{seen[header] + 1}") in taken:
+                seen[header] += 1
+            seen[header] += 1
+            taken.add(name)
+            deduplicated.append(name)
+        else:
+            seen[header] = 1
+            deduplicated.append(header)
     return deduplicated
 
 

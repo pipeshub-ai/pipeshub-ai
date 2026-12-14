@@ -16,9 +16,14 @@ import {
 import { idOf, isValidId } from '../../../libs/repositories/ids';
 import {
   isKnowledgeLimitWithin,
+  readStoredKnowledgeLimit,
   sameKnowledgeLimit,
   toKnowledgeLimit,
 } from '../types/knowledge_limit';
+import {
+  CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
+  clientCredentialsKnowledgeLimit,
+} from './client-credentials-knowledge-limit';
 import {
   InvalidClientError,
   InvalidRedirectUriError,
@@ -45,6 +50,13 @@ import {
 } from '../constants/constants';
 
 const CLIENT_SECRET_LENGTH = 32;
+
+// RFC 6749 §4.4: the client credentials grant MUST only be used by confidential clients.
+const CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE =
+  'client_credentials is only allowed for confidential clients: a public client cannot keep a secret.';
+// An app saved without the flag is confidential, the schema's default.
+const isPublicClient = (app: { isConfidential?: boolean }): boolean =>
+  app.isConfidential === false;
 
 /** Token lifetimes, in seconds, of a dynamically registered client. */
 export const DYNAMIC_ACCESS_TOKEN_LIFETIME = 3600;
@@ -203,6 +215,12 @@ export class OAuthAppService {
       OAuthGrantType.REFRESH_TOKEN,
     ];
     this.validateGrantTypes(allowedGrantTypes);
+    if (
+      isPublicClient(data) &&
+      allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS)
+    ) {
+      throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
+    }
 
     // An app that allows client_credentials gets tokens with no person in
     // them. Without a service account to act as, it falls back to whoever
@@ -240,6 +258,12 @@ export class OAuthAppService {
       tokenIdentityUserId = await this.requireUsableServiceAccount(
         data.tokenIdentityUserId,
         orgId,
+      );
+      await clientCredentialsKnowledgeLimit().checkSave(
+        toKnowledgeLimit(data.knowledgeLimit),
+        undefined,
+        false,
+        { orgId, identityUserId: tokenIdentityUserId, identityChanged: true },
       );
     }
 
@@ -393,6 +417,21 @@ export class OAuthAppService {
       serviceAccountId === null
         ? undefined
         : await this.requireUsableServiceAccount(serviceAccountId, orgId);
+
+    // A limit the application keeps is now judged for the account it moves to.
+    if (
+      newIdentity !== undefined &&
+      app.allowedGrantTypes.includes(OAuthGrantType.CLIENT_CREDENTIALS)
+    ) {
+      const kept = toKnowledgeLimit(app.knowledgeLimit);
+      await clientCredentialsKnowledgeLimit().checkSave(kept, kept, true, {
+        orgId,
+        identityUserId: newIdentity,
+        identityChanged:
+          previousIdentity === undefined ||
+          idOf(previousIdentity) !== newIdentity,
+      });
+    }
 
     const updated = await repo.updateOwned(orgId, userId, appId, {
       tokenIdentityUserId: newIdentity,
@@ -696,6 +735,11 @@ export class OAuthAppService {
         throw new ForbiddenError(ADMIN_ACCESS_REQUIRED_MESSAGE);
       }
 
+      // A public app that already has the grant predates this rule and keeps it, like an unbound one above.
+      if (gainingClientCredentials && isPublicClient(app)) {
+        throw new BadRequestError(CLIENT_CREDENTIALS_PUBLIC_CLIENT_MESSAGE);
+      }
+
       if (gainingClientCredentials && !app.tokenIdentityUserId) {
         throw new BadRequestError(
           'Point this application at a service account before allowing ' +
@@ -714,7 +758,15 @@ export class OAuthAppService {
     }
 
     const previousScopes = [...app.allowedScopes];
-    const previousLimit = toKnowledgeLimit(app.knowledgeLimit);
+    const previousGrantTypes = [...app.allowedGrantTypes];
+    const previousStoredLimit = app.knowledgeLimit;
+    // Nothing validated the stored limit. One that cannot be read (a list
+    // missing, not ids, or naming nothing) is compared with nothing: the
+    // tokens issued under it may carry anything, so replacing or removing it
+    // revokes them all below.
+    const storedLimit = readStoredKnowledgeLimit(app.knowledgeLimit);
+    const previousUnreadable = storedLimit === 'unreadable';
+    const previousLimit = previousUnreadable ? undefined : storedLimit;
 
     // Update fields
     const patch: OAuthAppPatch = {};
@@ -760,9 +812,39 @@ export class OAuthAppService {
       data.knowledgeLimit !== undefined
         ? toKnowledgeLimit(data.knowledgeLimit)
         : previousLimit;
-    const limitNarrowed = !isKnowledgeLimitWithin(previousLimit, newLimit);
+    const hadClientCredentials = app.allowedGrantTypes.includes(
+      OAuthGrantType.CLIENT_CREDENTIALS,
+    );
+    const hasClientCredentials = (
+      data.allowedGrantTypes ?? app.allowedGrantTypes
+    ).includes(OAuthGrantType.CLIENT_CREDENTIALS);
+    const keepsUnreadableLimit =
+      previousUnreadable && data.knowledgeLimit === undefined;
+    if (keepsUnreadableLimit && hasClientCredentials && !hadClientCredentials) {
+      throw new BadRequestError(
+        CLIENT_CREDENTIALS_GAIN_WITH_UNREADABLE_LIMIT_MESSAGE,
+      );
+    }
+    if (hasClientCredentials && !keepsUnreadableLimit) {
+      await clientCredentialsKnowledgeLimit().checkSave(
+        newLimit,
+        previousLimit,
+        hadClientCredentials,
+        {
+          orgId,
+          identityUserId: idOf(app.tokenIdentityUserId ?? app.createdBy),
+          identityChanged: false,
+        },
+      );
+    }
+
+    const limitNarrowed = previousUnreadable
+      ? data.knowledgeLimit !== undefined
+      : !isKnowledgeLimitWithin(previousLimit, newLimit);
     const limitWidened =
-      !limitNarrowed && !sameKnowledgeLimit(newLimit, previousLimit);
+      !previousUnreadable &&
+      !limitNarrowed &&
+      !sameKnowledgeLimit(newLimit, previousLimit);
     if (limitWidened) {
       // Refresh tokens stored before they kept the user's limit take the
       // app's on refresh. Revoked before the save, so a refresh that still
@@ -773,16 +855,24 @@ export class OAuthAppService {
       );
     }
 
-    // Saved only over the limit read above. Two edits from one snapshot are
-    // each judged against it, so without this the later save could pass as a
-    // widening while dropping what the earlier one added.
+    // Saved only over the limit and the grant read above. Two edits from one
+    // snapshot are each judged against it, so without this the later save
+    // could pass as a widening while dropping what the earlier one added, or
+    // one edit could add client_credentials while the other adds a limit. The
+    // limit is matched as stored, not as read for judging, which fills in a
+    // missing list.
+    const judged =
+      data.knowledgeLimit !== undefined || data.allowedGrantTypes !== undefined;
     const updated = await repo.updateOwned(
       orgId,
       userId,
       appId,
       patch,
-      data.knowledgeLimit !== undefined
-        ? { overKnowledgeLimit: previousLimit }
+      judged
+        ? {
+            overKnowledgeLimit: previousStoredLimit ?? null,
+            overClientCredentials: hadClientCredentials,
+          }
         : undefined,
     );
     if (!updated) {
@@ -800,20 +890,70 @@ export class OAuthAppService {
       try {
         await this.oauthTokenService.revokeAllTokensForApp(updated.clientId);
       } catch (error) {
-        // Put back only over the limit this request saved: an edit that
-        // landed since stands, and was judged against what is stored.
-        await repo.updateOwned(
-          orgId,
-          userId,
-          appId,
-          { allowedScopes: previousScopes, knowledgeLimit: previousLimit },
-          {
-            ...(data.knowledgeLimit !== undefined && {
-              overKnowledgeLimit: toKnowledgeLimit(updated.knowledgeLimit),
-            }),
-            ignoreStale: true,
-          },
-        );
+        // Put back only what this request changed, each field only while it
+        // still holds what this request saved: an edit that landed since
+        // stands, and was judged against what is stored.
+        if (patch.allowedScopes !== undefined) {
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { allowedScopes: previousScopes },
+            { overAllowedScopes: updated.allowedScopes, ignoreStale: true },
+          );
+        }
+        const restoreGrants = async (): Promise<void> => {
+          if (hasClientCredentials === hadClientCredentials) return;
+          // Giving client_credentials back is gaining it again, so it waits
+          // for the binding and the limit it was judged with: an edit since
+          // may have unbound the app or set a limit that only an app without
+          // the grant may keep.
+          const regains = hadClientCredentials
+            ? {
+                overTokenIdentityUserId: app.tokenIdentityUserId ?? null,
+                overKnowledgeLimit: previousStoredLimit ?? null,
+              }
+            : {};
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { allowedGrantTypes: previousGrantTypes },
+            {
+              overAllowedGrantTypes: updated.allowedGrantTypes,
+              ...regains,
+              ignoreStale: true,
+            },
+          );
+        };
+        // The old limit returns only beside the grant it was judged with: an
+        // app that gained client_credentials since keeps the limit it gained
+        // it with.
+        const restoreLimit = async (): Promise<void> => {
+          if (data.knowledgeLimit === undefined) return;
+          await repo.updateOwned(
+            orgId,
+            userId,
+            appId,
+            { knowledgeLimit: previousStoredLimit },
+            {
+              overKnowledgeLimit: updated.knowledgeLimit ?? null,
+              overClientCredentials:
+                hadClientCredentials && hasClientCredentials,
+              ignoreStale: true,
+            },
+          );
+        };
+        // Whichever order never leaves client_credentials beside a limit it
+        // was not judged with: the grant is removed before the old limit
+        // returns, and given back only after it has.
+        if (hadClientCredentials) {
+          await restoreLimit();
+          await restoreGrants();
+        } else {
+          await restoreGrants();
+          await restoreLimit();
+        }
         throw error;
       }
       this.logger.info('OAuth app access changed; tokens revoked', {

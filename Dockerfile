@@ -30,6 +30,28 @@ RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     playwright install chromium
 
 
+# The Docling PDF models (layout and TableFormer, both table modes), downloaded at build time at pinned commits and
+# checked against the sizes and sha256 in docling_models.py, so the first PDF parse needs no download and an install
+# with no route out parses PDFs with no fill step. BUNDLE_DOCLING_MODELS=0 builds an image without them (Docling then
+# downloads them on first use, or `python -m app.modules.parsers.pdf.docling_models` fills a cache).
+# Runs on the build host's own platform: the files are the same for every architecture. The Hugging Face token, when one
+# is needed, is the build secret HF_TOKEN (--secret id=HF_TOKEN,src=FILE); it is never an ARG or ENV.
+FROM --platform=$BUILDPLATFORM ${PYTHON_DEPS_IMAGE} AS docling-models
+ARG BUNDLE_DOCLING_MODELS=1
+COPY backend/python/app/modules/parsers/pdf/docling_models.py /tmp/docling_models.py
+COPY deployment/docling-models/LICENSES/ /tmp/LICENSES/
+# The files are built under /out and copied from /out/opt: BuildKit gives the parent directories of a COPY --link
+# destination the mtime of the copy, so only a source root that holds /opt and /opt/pipeshub itself, at a fixed mtime,
+# keeps the layer's digest the same across cold builds.
+RUN --mount=type=secret,id=HF_TOKEN,required=false \
+    if [ "$BUNDLE_DOCLING_MODELS" = "1" ]; then \
+      python /tmp/docling_models.py bake /out/opt/pipeshub/docling-models; \
+    else \
+      mkdir -p /out/opt/pipeshub/docling-models; \
+    fi && \
+    chmod 755 /out/opt /out/opt/pipeshub /out/opt/pipeshub/docling-models && \
+    touch -d @0 /out/opt/pipeshub/docling-models /out/opt/pipeshub /out/opt
+
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node-runtime
 
 FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
@@ -41,8 +63,9 @@ FROM ${RUNTIME_BASE_IMAGE} AS runtime-base
 # base image. LibreOffice uses these when documents reference unavailable fonts.
 # git: the worker's repository_fetch (WP-63) clones public repositories outside the sandbox with the distribution's git.
 # ripgrep: storage search runs grep stages through it (same: until the base has it).
-# Tesseract: the CPU OCR fallback (app/modules/ocr), here so an image on an older published base has it too. OCRmyPDF
-# never uses Ghostscript (AGPL); the check keeps it out.
+# Tesseract: the CPU OCR fallback (app/modules/ocr), here so an image on an older published base has it too, with its
+# Hindi model, which reads the Devanagari lines of scans (checked by hash at the end of the build). OCRmyPDF never uses
+# Ghostscript (AGPL); the check keeps it out.
 # Node.js comes from the digest-pinned official image, not a remote setup script piped to a shell (SEC-D-11).
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -52,7 +75,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress-nogui fonts-noto-cjk git ripgrep \
-    tesseract-ocr tesseract-ocr-osd tesseract-ocr-eng \
+    tesseract-ocr tesseract-ocr-osd tesseract-ocr-eng tesseract-ocr-hin \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
     && ! command -v gs && test "$(dpkg -l | grep -c ghostscript)" = 0
 
@@ -172,6 +195,10 @@ COPY --chown=1000:1000 --from=python-deps /root/nltk_data /root/nltk_data
 RUN python -c "from huggingface_hub import hf_hub_download; hf_hub_download('docling-project/docling-layout-heron-onnx', 'model.onnx', revision='40bde044036bb181c130ddf6c51792187268748f')" && \
     chown -R 1000:1000 /root/.cache/huggingface/hub/models--docling-project--docling-layout-heron-onnx
 
+# The Docling PDF models, root-owned and read-only to the services (uid 1000). Outside HF_HOME on purpose: an existing
+# volume mounted there would hide them. --link keeps the layer independent of the ones before it.
+COPY --link --from=docling-models /out/opt /opt
+
 # Copy Playwright browser binaries
 COPY --chown=1000:1000 --from=python-deps /root/.cache/ms-playwright /root/.cache/ms-playwright
 
@@ -194,7 +221,8 @@ COPY backend/python/harness_engines/ /app/python/harness_engines/
 RUN python /app/python/app/modules/ocr/models.py fetch /root/.cache/pipeshub-ocr && \
     chown -R 1000:1000 /root/.cache/pipeshub-ocr
 ENV OCR_MODEL_DIR=/root/.cache/pipeshub-ocr
-# Fail the build, not every scanned file, when an engine is missing: Tesseract, OnnxTR's models, RapidOCR's models.
+# Fail the build, not every scanned file, when an engine is missing: Tesseract and its Hindi model, OnnxTR's models,
+# RapidOCR's models.
 RUN python /app/python/app/modules/ocr/models.py engines /root/.cache/pipeshub-ocr
 # The engine image build files (Dockerfiles, licences, the pinned tool locks), beside this release's allowlist, so
 # `install.sh --enable-engines` builds the engine images from the pinned app image instead of downloading source it

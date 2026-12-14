@@ -44,6 +44,8 @@ import {
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   graceReminderSubject,
+  keyEndKeyName,
+  keyEndReminderSubject,
   reminderOutcome,
   sendGraceReminder,
   type GraceReminderDeps,
@@ -70,6 +72,7 @@ import {
   fetchSubscription,
   forgetCheckout,
   LICENSE_REVOKED,
+  plans,
   pollCheckout,
   refreshSubscriptionIfDue,
   refusedWith,
@@ -254,7 +257,16 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
     release: (key) => configuredClaims().release(key),
     admins: installAdmins,
     mailConfigured: async () => (await mailSender().getSmtpConfig()) !== null,
-    async send({ orgId, to, daysLeft, endsAt, key, keyDate, keyIncludesSync }) {
+    async send({
+      orgId,
+      to,
+      daysLeft,
+      endsAt,
+      key,
+      keyDate,
+      keyIncludesSync,
+      keyEnd,
+    }) {
       const sender = mailSender();
       const smtp = await sender.getSmtpConfig(orgId);
       if (smtp === null) return 'retry';
@@ -266,7 +278,9 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
           dateStyle: 'long',
           timeZone: 'UTC',
         });
-      const subject = graceReminderSubject(key, keyIncludesSync, daysLeft);
+      const subject = keyEnd
+        ? keyEndReminderSubject(keyEnd.keyType, keyEnd.keyEnded, daysLeft)
+        : graceReminderSubject(key, keyIncludesSync, daysLeft);
       const result = await sender.send(
         {
           orgId,
@@ -283,6 +297,10 @@ function graceReminderDeps(licenseStore: LicenseStore): GraceReminderDeps {
             keyIncludesSync,
             keyEnded: key === 'ended',
             keyOn: keyDate === null ? '' : onDate(keyDate),
+            // The key in force running out, not the upgrade grace.
+            keyEnd: keyEnd !== undefined,
+            keyEndEnded: keyEnd?.keyEnded ?? false,
+            keyName: keyEnd ? keyEndKeyName(keyEnd.keyType) : '',
             link: `${frontendUrl}/workspace/license/`,
           },
         },
@@ -588,6 +606,11 @@ export function createLicenseRouter(
         'development',
       ),
     ),
+  );
+  router.get(
+    '/plans',
+    ...admin,
+    respond(() => plans()),
   );
   router.post(
     '/checkout',

@@ -1,5 +1,9 @@
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { withServedAssistantMode } from '../validators/es_validators';
+import {
+  CITED_RECORDS_MAX,
+  READ_RECORD_ROWS_MAX,
+  withServedAssistantMode,
+} from '../validators/es_validators';
 import {
   asTurnSession,
   buildMessageSortOptions,
@@ -125,9 +129,12 @@ import {
   newReadable,
   messageActor,
   redactMessagesFor,
+  withoutProvenance,
+  connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
   viewerOf,
+  withShownProvenance,
   startsTurn,
   type Readable,
   type ViewerMessage,
@@ -189,6 +196,10 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
+import {
+  INDEX_STREAMS_MAX,
+  type JournalRecordRedaction,
+} from '../../agent-harness/application/journal-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -215,6 +226,7 @@ import {
 import {
   copyArtifactsForFork,
   copySessionUpToMessage,
+  redactMarkedCitationRows,
   ForkChatSessionResult,
   ForkSessionFields,
   resolveForkOrigin,
@@ -866,7 +878,11 @@ const redactForViewer = async <M extends object>(
         perRecordView: async <R extends object>(list: R[], settled: Readable) =>
           redactWithTurns(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             list,
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -945,6 +961,8 @@ const redactPageForViewer = async <M extends object>(
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
   const page = new Set<object>(messages);
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -952,6 +970,7 @@ const redactPageForViewer = async <M extends object>(
     {
       member: true,
       appConfig,
+      known: settled,
       ...(conversation.initiator !== undefined && {
         ownerId: conversation.initiator,
       }),
@@ -964,7 +983,11 @@ const redactPageForViewer = async <M extends object>(
           all,
           await redactMessagesFor(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             all as unknown as ViewerMessage[],
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -974,6 +997,7 @@ const redactPageForViewer = async <M extends object>(
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
+              provenance: true,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -983,9 +1007,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
-  return withAuthorsOf(
-    messages,
-    rows.slice(lead.length, lead.length + messages.length),
+  // Provenance on what the page shows, an answer its label decided included.
+  return withShownProvenance(
+    appConfig,
+    viewerOf(req.user?.userId, req.user?.orgId, connectionLimitOf(req.user)),
+    withAuthorsOf(
+      messages,
+      rows.slice(lead.length, lead.length + messages.length),
+    ),
+    settled,
   );
 };
 
@@ -2634,8 +2664,13 @@ async function regenerateAnswersInternal(
     abort?: () => void;
     /** Finishes the run as the stream's end would, once its answer (or error) has arrived. */
     finalizeAnswered?: () => boolean;
-    /** Set once streaming: a shutdown stops waiting for the run, and its time limits stop counting. */
+    /** Set once streaming: the run's time limits stop counting. */
     stopWatching?: () => void;
+    /**
+     * Set once streaming: the run has ended, its last frame written (or, the browser gone, its save done). Until then a
+     * shutdown waits for it, so it never cuts an answer being saved.
+     */
+    ended?: () => void;
     /** Set once streaming: what a stopped answer is saved through. */
     answer?: TurnAnswerHooks;
     /** Set once the request is accepted: saves an edited question with the answer shown for it. */
@@ -2645,6 +2680,10 @@ async function regenerateAnswersInternal(
     /** Puts back the question an edit rewrote, when the answer for it could not be saved. */
     restoreOriginalQuestion?: () => Promise<void>;
   } = {};
+  const endResponse = (): void => {
+    res.end();
+    live.ended?.();
+  };
 
   /** The end line of a run stopped before its answer: what streamed is its stopped answer. */
   const stoppedEnding = (): StreamEnd => {
@@ -2661,7 +2700,7 @@ async function regenerateAnswersInternal(
     live.abort?.();
     await gate.settle('stopped');
     res.write(STOPPED_FRAME);
-    res.end();
+    endResponse();
   };
   let gate: TurnGate;
   try {
@@ -2710,7 +2749,7 @@ async function regenerateAnswersInternal(
   const upstreamAbort = attachUpstreamAbort(res, () => {
     if (live.finalizeAnswered?.()) return;
     if (!claim()) return;
-    void saveStopped();
+    void saveStopped().finally(() => live.ended?.());
   });
   live.abort = () => {
     upstreamAbort.abort();
@@ -2758,7 +2797,7 @@ async function regenerateAnswersInternal(
       await saveStopped(ending);
     }
     res.write(frame);
-    res.end();
+    endResponse();
   };
 
   // Helper function to validate and get conversation
@@ -2911,7 +2950,7 @@ async function regenerateAnswersInternal(
         if (plainConversation) {
           plainConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
               ...(messageId !== undefined && { freshIds: [messageId] }),
@@ -3394,10 +3433,8 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => {
-      untrack();
-      watchdog.stop();
-    };
+    live.stopWatching = () => watchdog.stop();
+    live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
     stream.on('data', (chunk: Buffer) => {
@@ -3436,8 +3473,7 @@ async function regenerateAnswersInternal(
       }
     });
 
-    const finalizeRun = async (): Promise<void> => {
-      if (!claim()) return;
+    const writeAnswered = async (): Promise<void> => {
       let outcome: TurnOutcome = 'failed';
       let lastFrame = (): Promise<void> => Promise.resolve();
       try {
@@ -3498,7 +3534,7 @@ async function regenerateAnswersInternal(
           );
           const shownConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             responseConversation as { messages?: unknown },
             {
               known: accessMemo,
@@ -3623,7 +3659,12 @@ async function regenerateAnswersInternal(
       // Release before the last frame: a browser that sends again on seeing it must not meet our lease.
       await gate.settle(outcome);
       await lastFrame();
-      res.end();
+      endResponse();
+    };
+    const finalizeRun = async (): Promise<void> => {
+      if (!claim()) return;
+      // However it goes, the run ends here: a shutdown waiting on it is not held to its stop time.
+      await writeAnswered().finally(() => live.ended?.());
     };
     live.finalizeAnswered = () => {
       if (!completeData && !upstreamAiErrorEventForwarded) return false;
@@ -3682,7 +3723,7 @@ async function regenerateAnswersInternal(
         }
       }
       await gate.settle('failed');
-      res.end();
+      endResponse();
     });
   } catch (error: unknown) {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -3746,7 +3787,7 @@ async function regenerateAnswersInternal(
       }
     }
     await gate.settle(outcome);
-    res.end();
+    endResponse();
   }
 }
 
@@ -4072,6 +4113,14 @@ const runFork = async (
         rowFilter,
       ),
     );
+    // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is
+    // removed (its artifacts with it, below), never kept with what the copy read.
+    try {
+      await redactMarkedCitationRows(String(result.conversation._id), orgId);
+    } catch (error) {
+      await convRepo().discardSession(String(result.conversation._id), orgId);
+      throw error;
+    }
     const fork = {
       orgId,
       userId,
@@ -5090,7 +5139,10 @@ export const search =
             content: result.content,
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
-            metadata: result.metadata as unknown as Record<string, unknown>,
+            // Provenance is worked out per viewer when read; a saved search never stores it.
+            metadata: withoutProvenance(
+              result.metadata as unknown as Record<string, unknown>,
+            ),
           }))
         : undefined;
 
@@ -5309,7 +5361,7 @@ export const searchHistory =
       const response = {
         searchHistory: await redactSearchesFor(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(userId, orgId, connectionLimitOf(req.user)),
           plain,
         ),
         pagination: buildPaginationMetadata(totalCount, page, limit),
@@ -5379,7 +5431,11 @@ export const getSearchById =
       res
         .status(HTTP_STATUS.OK)
         .json(
-          await redactSearchesFor(appConfig, viewerOf(userId, orgId), search),
+          await redactSearchesFor(
+            appConfig,
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
+            search,
+          ),
         );
     } catch (error: any) {
       logger.error('Error getting search by ID', {
@@ -6523,6 +6579,147 @@ export const conversationsExistInternal = async (
     next(error);
   }
 };
+
+/** The journal side of a record delete (`JournalRecordRedaction`); absent where no harness is composed. */
+export type JournalRecords = Pick<
+  JournalRecordRedaction<unknown>,
+  'redact' | 'recordIds' | 'indexOlderStreams'
+>;
+
+/**
+ * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
+ */
+export const redactRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { recordIds } = req.body as { recordIds: string[] };
+      // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+      // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
+      // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
+      // among the citations about to be marked, which the sweep then no longer lists.
+      const journalChanged = journal
+        ? await journal.redact(orgId, recordIds)
+        : { events: 0 };
+      let searchesChanged = await searches().dropRecords(orgId, recordIds);
+      const changed = await convRepo().redactRecordText(orgId, recordIds, {
+        beforeMarking: async () => {
+          searchesChanged += await searches().dropRecords(orgId, recordIds);
+        },
+      });
+      res.status(HTTP_STATUS.OK).json({
+        ...changed,
+        searches: searchesChanged,
+        journalEvents: journalChanged.events,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/**
+ * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
+ * for (cited or only read), so their text is cleared again and no other record's is.
+ */
+export const redactedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds } = req.body as { recordIds: string[] };
+    res.status(HTTP_STATUS.OK).json({
+      redacted: await convRepo().listRedactedRecordIds(orgId, recordIds),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The deleted-record sweep: a page of the records the token's org's answers say their tools read. */
+export const readRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listReadRecordIds(
+          orgId,
+          after ?? null,
+          limit ?? READ_RECORD_ROWS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records the token's org still holds text of. `citations` (the default):
+ * those its unredacted citations name. `journal`: those its journal's record index names. `journalIndex`: indexes
+ * the org's journal streams begun before the index and answers the records they name; `next` is non-null while such
+ * streams remain (`after` is not read).
+ */
+export const citedRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { after, limit, source } = req.body as {
+        after?: string | null;
+        limit?: number;
+        source?: 'citations' | 'journal' | 'journalIndex';
+      };
+      const max = limit ?? CITED_RECORDS_MAX;
+      let page: { recordIds: string[]; next: string | null };
+      if (source === 'journal') {
+        page = journal
+          ? await journal.recordIds(orgId, after ?? null, max)
+          : { recordIds: [], next: null };
+      } else if (source === 'journalIndex') {
+        const indexed = journal
+          ? await journal.indexOlderStreams(
+              orgId,
+              Math.min(max, INDEX_STREAMS_MAX),
+            )
+          : { recordIds: [], more: false };
+        page = {
+          recordIds: indexed.recordIds,
+          next: indexed.more ? JOURNAL_INDEX_MORE : null,
+        };
+      } else {
+        page = await convRepo().listCitedRecordIds(orgId, after ?? null, max);
+      }
+      res.status(HTTP_STATUS.OK).json(page);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** `next` of a `journalIndex` page while older journal streams remain: any non-null value asks again. */
+export const JOURNAL_INDEX_MORE = 'more';
 
 export const streamAgentConversation = (
   appConfig: AppConfig,

@@ -135,6 +135,7 @@ import { ErrorType, getUserFacingErrorMessage, isProcessedError, isRequestCancel
 import { isRejectedCursorError } from './utils/cursor-recovery';
 import { useUserPermission } from '@/config';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 
 /** Empty pages in a row that All Records goes on from before it shows the empty state (a page the server stopped scanning early has no rows and a cursor to go on with). */
 const MAX_EMPTY_ALL_RECORDS_PAGES = 20;
@@ -244,6 +245,7 @@ function KnowledgeBasePageContent() {
     rawFilter.indexingStatus?.join(','),
     rawFilter.origins?.join(','),
     rawFilter.connectorIds?.join(','),
+    rawFilter.authorIds?.join(','),
     rawFilter.sizeRange,
     rawFilter.createdAfter,
     rawFilter.createdBefore,
@@ -268,6 +270,7 @@ function KnowledgeBasePageContent() {
     rawAllRecordsFilter.indexingStatus?.join(','),
     rawAllRecordsFilter.origins?.join(','),
     rawAllRecordsFilter.connectorIds?.join(','),
+    rawAllRecordsFilter.authorIds?.join(','),
     rawAllRecordsFilter.sizeRange,
     rawAllRecordsFilter.createdAfter,
     rawAllRecordsFilter.createdBefore,
@@ -448,7 +451,8 @@ function KnowledgeBasePageContent() {
         allRecordsFilter.updatedAfter ||
         allRecordsFilter.updatedBefore ||
         allRecordsFilter.origins?.length ||
-        allRecordsFilter.connectorIds?.length
+        allRecordsFilter.connectorIds?.length ||
+        allRecordsFilter.authorIds?.length
       );
     }
     return !!(
@@ -460,7 +464,8 @@ function KnowledgeBasePageContent() {
       filter.updatedAfter ||
       filter.updatedBefore ||
       filter.origins?.length ||
-      filter.connectorIds?.length
+      filter.connectorIds?.length ||
+      filter.authorIds?.length
     );
   }, [isAllRecordsMode, allRecordsFilter, filter]);
 
@@ -2483,7 +2488,8 @@ function KnowledgeBasePageContent() {
           item.recordGroupType?.toUpperCase() === 'SLACK_CHANNEL' &&
           item.webUrl
         ) {
-          window.open(item.webUrl, '_blank', 'noopener,noreferrer');
+          const webUrl = safeRecordUrl(item.webUrl);
+          if (webUrl) window.open(webUrl, '_blank', 'noopener,noreferrer');
           return;
         }
 
@@ -3306,6 +3312,7 @@ function KnowledgeBasePageContent() {
           pageViewMode={pageViewMode}
           showSourceColumn={isAllRecordsMode}
           hasActiveFilters={hasActiveFilters}
+          hasAuthorFilter={!!(isAllRecordsMode ? allRecordsFilter.authorIds : filter.authorIds)?.length}
           hasSearchQuery={hasSearchQuery}
           onClearSearch={handleSearchClose}
           extrasRefreshKey={extrasRefreshKey}

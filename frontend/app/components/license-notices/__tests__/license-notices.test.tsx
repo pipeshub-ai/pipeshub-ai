@@ -44,6 +44,7 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-US', { d
 
 const notice = (over: Partial<LicenseNotice> = {}): LicenseNotice => ({
   upgradeGrace: null,
+  syncEnding: null,
   permissionSync: true,
   notForProduction: false,
   connectors: { limited: 0, restoring: 0, items: [] },
@@ -134,6 +135,26 @@ describe('LicenseBanners', () => {
     expect(container.textContent).toContain(`Your license key ended on ${shortDate(ended)}`);
     expect(screen.queryByText('Install a license key')).toBeNull();
     expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
+  });
+
+  it('a key running out: says when it ends and when permission sync stops; a member nothing', () => {
+    as('admin');
+    const ended = inDays(-2);
+    const stops = inDays(12);
+    served.notice = notice({ syncEnding: { endsAt: stops, keyType: 'trial', keyDate: ended, keyEnded: true } });
+    const { container } = show(<LicenseBanners />);
+    expect(container.textContent).toContain(`Your license key ended on ${shortDate(ended)}`);
+    expect(container.textContent).toContain(`until ${shortDate(stops)}`);
+    expect(container.textContent).not.toContain('upgrade grace');
+    expect(screen.getByText('Open license settings').closest('a')?.getAttribute('href')).toBe('/workspace/license/');
+    cleanup();
+    served.notice = notice({
+      syncEnding: { endsAt: inDays(6), keyType: 'development', keyDate: inDays(3), keyEnded: false },
+    });
+    expect(show(<LicenseBanners />).container.textContent).toContain(`Your license key ends on ${shortDate(inDays(3))}`);
+    cleanup();
+    as('member');
+    expect(show(<LicenseBanners />).container.textContent).toBe('');
   });
 
   it('a dismissed countdown comes back at the next reminder', () => {
@@ -305,6 +326,19 @@ describe('ConnectorLicenseBadge', () => {
     expect((await screen.findAllByText(new RegExp(words))).length).toBeGreaterThan(0);
     if (key === 'startsLater') expect(screen.queryAllByText(/which needs a license key/)).toHaveLength(0);
     if (words.startsWith('does not')) expect(screen.queryAllByText(/after the upgrade grace ends/)).toHaveLength(0);
+  });
+
+  it('explains a connector that will be limited when the key in force runs out, with that date', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    as('admin');
+    const stops = inDays(12);
+    served.notice = notice({
+      syncEnding: { endsAt: stops, keyType: 'trial', keyDate: inDays(-2), keyEnded: true },
+      connectors: { limited: 0, restoring: 0, items },
+    });
+    show(<ConnectorLicenseBadge connectorId="a" />);
+    fireEvent.focus(screen.getByText('Will be limited'));
+    expect((await screen.findAllByText(new RegExp(`from ${shortDate(stops)}`))).length).toBeGreaterThan(0);
   });
 
   it('shows nothing on an unlisted connector (storage and database ones never are), nor to a member', () => {

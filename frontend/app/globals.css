@@ -2082,6 +2082,15 @@ th code {
     display: inline-flex;
     align-items: center;
   }
+  /* The boxes that hold the grown controls grow with them, so a label or a typed word sits in the middle of its box, not at the bottom of a box too short for it. */
+  .graph-explorer .rt-SegmentedControlRoot {
+    height: auto;
+    min-height: 44px;
+  }
+  .graph-explorer .rt-TextFieldRoot {
+    height: auto;
+    min-height: 44px;
+  }
 }
 
 /* The repository list's placeholder, darker than Radix's default so it keeps 4.5:1 on white. */
@@ -2529,3 +2538,11 @@ th code {
 .filter-card-hover { transition: background-color 150ms ease, border-color 150ms ease; }
 .filter-card-hover:hover { background-color: var(--gray-a3) !important; border-color: var(--gray-a7) !important; }
 
+/* "View activity" on an answer's steps header: the accent green (step 11, AA on the page in both themes), and step 12
+   on the accent tint of hover and of the open panel, where step 11 falls under AA in the light theme. */
+.rt-BaseButton.view-activity-chip {
+  color: var(--accent-11);
+}
+.rt-BaseButton.view-activity-chip:where(:hover, [aria-expanded='true']) {
+  color: var(--accent-12);
+}

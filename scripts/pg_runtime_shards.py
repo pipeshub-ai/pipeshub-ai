@@ -61,10 +61,11 @@ PYTHON = ROOT / "backend/python"
 SUITE = "tests/integration/graph_db/postgres"
 DURATIONS = HERE / "pg_runtime_shard_durations.json"
 # what the workflow's graph step passes besides the plugin and the shard
-SELECT = ["-m", "integration"]
+# a stress test (probabilistic load, skipped unless asked for) is left out: a skip fails the job's "No unexpected skips" step
+SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 11
+SHARDS = 12
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at

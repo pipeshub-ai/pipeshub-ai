@@ -48,6 +48,7 @@ from app.services.graph_db.postgres.kh_listing import (
     class_sets,
     filtered_out,
     head,
+    hidden_among,
     indexed_fetch,
     where_of,
 )
@@ -132,7 +133,7 @@ class KhBrowseMixin(PgBase):
             if app_sk is None:      # a connector the viewer may browse that holds nodes kg has not finished copying: not ready, as the flat listing says
                 return "not_ready"
             # a start of this connector that kg holds and no group above hides (else the browse's 404)
-            if not at_app and (start is None or start["app_sk"] != app_sk or start["deleted"] or start["alien"] or start["sk"] in set(hidden)):
+            if not at_app and (start is None or start["app_sk"] != app_sk or start["deleted"] or start["alien"] or await hidden_among(tx, org, hidden, [start["sk"]])):
                 return "refused"
             key = app_sk if at_app else start["sk"]
             links = [r["child_sk"] for r in await tx.fetch(kgl.LINKED_CHILDREN, org, key, kgl.LINKS_MAX + 1, hidden)]      # read once: every statement below is handed them
@@ -347,7 +348,7 @@ class KhBrowseMixin(PgBase):
             counts["recordGroup" if r["kind"] == 2 else "folder" if r["folder"] else "record"] += 1
         return counts
 
-    async def _kh_listed(self, rows: list[Any], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
+    async def _kh_listed(self, rows: list[Any], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
                          tops: Callable[[list[Any]], Awaitable[set[int]]] | None, budget: LeadBudget,
                          keep: Callable[[list[Any], int | None, int | None], Awaitable[tuple[list[Any], int | None]]] | None = None, ok: set[str] | None = None,
                          want: int | None = None) -> tuple[list[Any], int]:
@@ -365,7 +366,7 @@ class KhBrowseMixin(PgBase):
                 n = next(i for i, r in enumerate(rows) if r["sk"] == stop)
         return listed, n
 
-    async def _kh_arrows(self, read: tuple | None, rows: list[Any], hidden: list[int], admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
+    async def _kh_arrows(self, read: tuple | None, rows: list[Any], hidden: int | None, admitted_of: Callable[[list[Any]], Awaitable[set[str]]], org: str, transaction: str | None,
                          tops: Callable[[list[Any]], Awaitable[set[int]]] | None, budget: LeadBudget, *, undecided: set[int] | None = None) -> set[int]:
         """Of ``rows``, the sks whose arrow is on (opening the row lists something), from their :meth:`_kh_arrows_read`: the one rule for a page's arrows and its sidebar.
         ``undecided`` collects the rows left off only because the request's budget left a placeholder below them undecided."""
@@ -613,8 +614,7 @@ class KhBrowseMixin(PgBase):
             judged = await grant_marks.decide_sks(tx, org, facts.judges, sorted(refs - top.groups - {app_sk}), access, classes=facts.classes, held=top.granted, app_id=app_id)
             known = {s: f for s in refs if (f := facts.judges.get(s)) is not None}
             aliens = {s for s, f in known.items() if f.coll == 2 and f.alien}
-            return [(list(j), sks, ids) for j, (sks, ids) in by_judges.items()], {s: f.id for s, f in known.items()}, {s: f.coll for s, f in known.items()}, aliens, \
-                facts.hidden, judged
+            return [(list(j), sks, ids) for j, (sks, ids) in by_judges.items()], {s: f.id for s, f in known.items()}, {s: f.coll for s, f in known.items()}, aliens, judged
 
         async def by_keys(tx: Tx, app_sk: int | None) -> tuple:
             """Every judge's key, for the access check to decide them all by id."""
@@ -628,8 +628,7 @@ class KhBrowseMixin(PgBase):
             keys, colls = dict(zip(k["sks"], k["ids"], strict=True)), dict(zip(k["sks"], k["colls"], strict=True))
             held = [s for s in refs if colls.get(s) == 2]      # a group that carries access only is no parent
             aliens = {r["sk"] for r in await tx.fetch(kgl.CHAIN_BY_SK, org, held) if r["alien"]} if held else set()
-            hidden = set(await tx.fetchval(kgl.HIDDEN, org, app_sk)) if await tx.fetchval(kgl.HAS_HIDER, org, app_sk) else set()
-            return rows, keys, colls, aliens, hidden, None
+            return rows, keys, colls, aliens, None
 
         async def read(tx: Tx) -> tuple[int, list[Any], dict[int, str], dict[int, int], set[int], set[int], grant_marks.Judged | None]:
             got = None
@@ -643,7 +642,10 @@ class KhBrowseMixin(PgBase):
                         error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False, level=logging.WARNING, op="_kh_root_tops", step="root_judges")
             else:
                 app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
-            rows, keys, colls, aliens, hidden, judged = got or await by_keys(tx, app_sk)
+            rows, keys, colls, aliens, judged = got or await by_keys(tx, app_sk)
+            # a row a group hides is not listed: each grant that could be listed is decided by its own ancestors, never from a set of the connector's hidden rows
+            hider = app_sk if app_sk is not None and await tx.fetchval(kgl.HIDES, org, app_sk) else None
+            hidden = await hidden_among(tx, org, hider, [*slow, *(sk for _, gs in fast for sk in gs)])
             return app_sk, rows, keys, colls, aliens, hidden, judged
         app_sk, rows, keys, colls, aliens, hidden, judged = await self._kq(read, transaction)
         # a marked grant's judges, as ``_chain_nodes`` gives them: its parent unless that is a group that carries access only, and its group; decided once per parent and group
@@ -713,10 +715,11 @@ class KhBrowseMixin(PgBase):
             app_sk = await tx.fetchval(kgl.APP_KEY, org, app_id)
             if app_sk is None:
                 return set(node_ids)
-            if not await tx.fetchval(kgl.HAS_HIDER, org, app_sk):
+            if not await tx.fetchval(kgl.HIDES, org, app_sk):
                 return set()
-            hidden = set(await tx.fetchval(kgl.HIDDEN, org, app_sk))
-            return {r["id"] for r in await tx.fetch(kgl.CHAIN_ROWS, org, sorted(set(node_ids))) if r["sk"] in hidden}
+            rows = await tx.fetch(kgl.CHAIN_ROWS, org, sorted(set(node_ids)))
+            hidden = await hidden_among(tx, org, app_sk, [r["sk"] for r in rows])      # each by its own ancestors
+            return {r["id"] for r in rows if r["sk"] in hidden}
         return await self._kq(read, transaction)
 
 

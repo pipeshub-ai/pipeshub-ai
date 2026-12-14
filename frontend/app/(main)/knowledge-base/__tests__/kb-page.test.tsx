@@ -2051,6 +2051,17 @@ describe('Knowledge base page — All Records', () => {
     expect(screen.getByText('All records')).toBeTruthy();
   });
 
+  it('F5: a listing refused with 400 (Author filter) shows the normal error state, not the server text', async () => {
+    withCollections();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.hub.getAllRootItems.mockRejectedValue({ type: 'VALIDATION_ERROR', message: 'Invalid author id format', statusCode: 400 });
+    openAt('/knowledge-base?view=all-records&authorIds=u-priya');
+
+    expect(await screen.findByText('Failed to load records')).toBeTruthy();
+    expect(screen.queryByText(/Invalid author id format/)).toBeNull();
+    expect(api.hub.getAllRootItems.mock.calls.at(-1)?.[0]).toMatchObject({ authorIds: 'u-priya' });
+  });
+
   it('loads the next page of all records', async () => {
     withCollections();
     const later = hubNode({ id: 'rec-later', name: 'Later.xlsx', origin: 'CONNECTOR', connector: 'GOOGLE_DRIVE' });
@@ -2153,6 +2164,18 @@ describe('Knowledge base page — All Records', () => {
     await waitFor(() => expect(api.hub.getAllRootItems).toHaveBeenCalledWith(expect.objectContaining({ cursor: 'ahead' }), expect.anything()));
     expect(useKnowledgeBaseStore.getState().allRecordsPagination.prevCursor).toBe('back1');
     release(hubResponse([CONNECTOR_FILE]));
+  });
+
+  it('an Author filter that finds nothing says nothing by those authors is in what you can access', async () => {
+    withCollections();
+    api.hub.getAllRootItems.mockResolvedValue(emptyPage(null));
+    openAt('/knowledge-base?view=all-records&authorIds=u-bo');
+    expect(await screen.findByText(
+      'Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.')).toBeTruthy();
+    cleanup();
+    openAt('/knowledge-base?view=all-records&recordTypes=FILE');
+    expect(await screen.findByText('Select a different source or adjust your filters')).toBeTruthy();
+    expect(screen.queryByText(/Nothing by the chosen authors/)).toBeNull();
   });
 
   it('offers Next on the empty state once it stops going on from empty pages, and Next goes on', async () => {

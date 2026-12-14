@@ -758,10 +758,11 @@ class PipesHubAgentFactory:
             _mark("f:pre_sandbox")
             try:
                 sandbox_manager = await build_coding_sandbox_manager(
-                    allow_network=network_enabled, ctx=context,
+                    allow_network=network_enabled, ctx=context, require_healthy=True,
                 )
             except SandboxUnavailableError as exc:
-                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo)
+                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo),
+                # or a backend that fails its health probe (Docker unreachable),
                 # means no code execution this turn, not an in-process
                 # fallback and not a 500.
                 code_exec_enabled = False

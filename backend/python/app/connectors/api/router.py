@@ -153,6 +153,10 @@ from app.connectors.core.registry.code_indexing_flags import (
     indexing_filters_changed,
     sync_filters_changed_beyond_branch,
 )
+from app.connectors.core.registry.code_repo_entries import (
+    entries_awaiting_lookup,
+    entry_problems,
+)
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.connectors.core.registry.connector_registry import (
     ConnectorInstanceNotDeletedError,
@@ -161,6 +165,7 @@ from app.connectors.core.registry.connector_registry import (
 from app.connectors.core.registry.filters import (
     FilterOptionsResponse,
     SyncFilterKey,
+    sync_filter_operator_problems,
     sync_filter_selection_problems,
 )
 from app.connectors.core.registry.folder_scope import (
@@ -219,6 +224,7 @@ from app.edition_config import (
     forbid_inherited_oauth_mutation,
     mask_oauth_config_for_response,
     oauth_create_extra_fields,
+    prepare_oauth_app_delete,
     resolve_config_service,
     resolve_oauth_config,
     resolve_oauth_configs,
@@ -321,6 +327,7 @@ from app.utils.oauth_config import (
     oauth_app_owner,
     oauth_app_usable_by,
     pin_oauth_urls,
+    validate_oauth_destinations,
 )
 from app.utils.oauth_errors import authorization_error_class, authorization_error_code
 from app.utils.oauth_redirect import resolve_oauth_base_url
@@ -1815,8 +1822,9 @@ async def _validate_sync_filter_selections(
 
     With ``new_folder_rules`` (the save routes) folder values that are not in
     ``stored_sync_values`` (the sync filter values read before the merge) are
-    also held to the newer folder rules. A saved value keeps working as before,
-    so it never blocks a save that keeps it, nor enabling the connector.
+    also held to the newer folder rules, and each filter's rule to the ones its
+    field offers. A saved value or rule keeps working as before, so it never
+    blocks a save that keeps it, nor enabling the connector.
 
     ``connector_type`` must be the instance's ``type`` verbatim: registry lookup is
     exact-match on the registered name ("GitHub Teams"), so an upper- or lower-cased
@@ -1825,8 +1833,28 @@ async def _validate_sync_filter_selections(
     sync_values = ((config.get("filters") or {}).get("sync") or {}).get("values") or {}
     # Exclude entries are checked whatever the metadata says: a connector the registry does not know cannot be the reason a
     # pattern git reads differently is stored (and stored values are never judged again).
-    path_problems = exclude_path_problems(sync_values, stored_sync_values) if new_folder_rules and isinstance(sync_values, dict) else []
+    path_problems = (
+        exclude_path_problems(sync_values, stored_sync_values) + entry_problems(sync_values, stored_sync_values)
+        if new_folder_rules and isinstance(sync_values, dict) else []
+    )
     metadata = await connector_registry.get_connector_metadata(connector_type)
+    if new_folder_rules and isinstance(sync_values, dict):
+        declared = {
+            f.get("name")
+            for f in (
+                (metadata.get("config", {}).get("filters", {}).get("sync", {}).get("schema", {}).get("fields", []))
+                if isinstance(metadata, dict) else []
+            )
+            if isinstance(f, dict)
+        }
+        # Pinned revisions and Include paths are repository filters: another connector type has no repository to look up, so the entries are refused
+        # here instead of failing later in the lookup.
+        added = set(entries_awaiting_lookup(sync_values)) - set(entries_awaiting_lookup(stored_sync_values))
+        if added and not {SyncFilterKey.PINNED_REVISIONS.value, SyncFilterKey.INCLUDE_PATHS.value} <= declared:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail="Pinned Revisions and Include Paths are not available for this connector.",
+            )
     if not isinstance(metadata, dict):
         if path_problems:
             raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=path_problems[0])
@@ -1852,11 +1880,58 @@ async def _validate_sync_filter_selections(
         new_rules=new_folder_rules and folder_field is not None,
     )
     problems += path_problems
+    if new_folder_rules:
+        problems += sync_filter_operator_problems(schema_fields, sync_values, stored_sync_values)
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is not None:
         problems += connector_cls.sync_filter_problems(sync_values)
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
+
+
+async def _canonicalise_code_entries(
+    *,
+    container: ConnectorAppContainer,
+    connector_id: str,
+    instance: dict[str, Any],
+    connector_registry: ConnectorRegistry,
+    graph_provider: IGraphDBProvider,
+    user_id: str,
+    org_id: str,
+    is_admin: bool,
+    new_config: dict[str, Any],
+    stored_sync_values: dict[str, Any],
+    logger: logging.Logger,
+) -> None:
+    """Write the pin and include entries of ``new_config`` in their stored form (repository id, qualified ref).
+
+    One function for every route that saves filters. It does nothing (no connector is built, no call is made) unless an
+    entry is new or changed in this save. A repository, branch or tag that does not exist is a 400 naming the entry.
+    """
+    from app.connectors.core.registry.code_repo_canonical import (
+        CanonicalisationError,
+        canonicalise_entries,
+        needs_canonicalisation,
+    )
+
+    sync = ((new_config.get("filters") or {}).get("sync") or {})
+    values = sync.get("values") if isinstance(sync, dict) else None
+    if not isinstance(values, dict) or not needs_canonicalisation(values, stored_sync_values):
+        return
+    connector = _get_connector_from_container(container, connector_id) or await _ensure_connector_initialized(
+        container=container, connector_id=connector_id, connector_type=instance.get("type", ""),
+        connector_registry=connector_registry, graph_provider=graph_provider, user_id=user_id, org_id=org_id,
+        is_admin=is_admin, logger=logger,
+    )
+    if connector is None or not getattr(connector, "data_source", None):
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail="Sign in to this connector before saving pinned revisions or include paths: the repositories are looked up on save.",
+        )
+    try:
+        await canonicalise_entries(values, connector, stored_sync_values)
+    except CanonicalisationError as why:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(why)) from why  # user-written message
 
 
 async def _validate_sync_custom_fields(
@@ -3530,7 +3605,7 @@ async def reindex_single_record(
                 "depth": depth
             }
         else:
-            logger.error("❌ Failed to reindex record %s: %s", record_id, result.get("reason"))
+            # Logged once, by the request line: INFO for a refusal (4xx), ERROR for a failure (5xx).
             await _refuse_reindex_of_chat_content(graph_provider, record_id, user_id, org_id, result)
             status_code, detail = provider_failure(result, "reindex this file")
             raise HTTPException(status_code=status_code, detail=detail)
@@ -3610,7 +3685,6 @@ async def reindex_record_group(
         )
 
         if not result["success"]:
-            logger.error("❌ Failed to reindex record group %s: %s", record_group_id, result.get("reason"))
             status_code, detail = provider_failure(result, "reindex these files")
             raise HTTPException(status_code=status_code, detail=detail)
 
@@ -5844,9 +5918,16 @@ async def create_connector_instance(
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
         if isinstance(config, dict):
-            create_problems = exclude_path_problems(_saved_sync_values(config), {})
+            create_problems = exclude_path_problems(_saved_sync_values(config), {}) + entry_problems(_saved_sync_values(config), {})
             if create_problems:
                 raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=create_problems[0])
+            if entries_awaiting_lookup(_saved_sync_values(config)):
+                # The repositories are looked up on save, which needs a signed-in connector; a new one has none, and an entry stored as typed
+                # (with an id the client wrote) would never be checked again.
+                raise HTTPException(
+                    status_code=HttpStatusCode.BAD_REQUEST.value,
+                    detail="Create the connector and sign in before adding pinned revisions or include paths: the repositories are looked up when they are saved.",
+                )
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -6828,6 +6909,10 @@ async def update_connector_instance_filters_sync_config(
                 connector_registry, instance.get("type", ""), new_config, "saving",
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
+        await _canonicalise_code_entries(
+            container=container, connector_id=connector_id, instance=instance, connector_registry=connector_registry,
+            graph_provider=graph_provider, user_id=user_id, org_id=org_id, is_admin=is_admin, new_config=new_config, stored_sync_values=stored_sync_values, logger=logger,
+        )
 
         # Sync points and edges are deleted only when the filters change what is indexed (one rule for every
         # route that saves filters).
@@ -6909,6 +6994,7 @@ async def update_connector_instance_filters_sync_config(
 async def update_connector_instance_config(
     connector_id: str,
     request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 ) -> dict[str, Any]:
     """
     Update configuration for a connector instance.
@@ -7052,6 +7138,10 @@ async def update_connector_instance_config(
                 connector_registry, instance.get("type", ""), new_config, "saving",
                 stored_sync_values=stored_sync_values, new_folder_rules=True,
             )
+        await _canonicalise_code_entries(
+            container=container, connector_id=connector_id, instance=instance, connector_registry=connector_registry,
+            graph_provider=graph_provider, user_id=user_id, org_id=org_id, is_admin=is_admin, new_config=new_config, stored_sync_values=stored_sync_values, logger=logger,
+        )
 
         if auth_updated and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
             _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH])
@@ -7654,6 +7744,20 @@ async def _find_oauth_config_in_list(
     return None, None
 
 
+def _own_oauth_app_index(
+    oauth_configs: list[dict[str, Any]],
+    config_id: str,
+    org_id: str,
+    user_id: str | None,
+) -> int | None:
+    """Where the caller's own personal app with this id is in the list; None when it is not theirs."""
+    for idx, config in enumerate(oauth_configs):
+        owner = oauth_app_owner(config)
+        if config.get("_id") == config_id and config.get("orgId") == org_id and owner is not None and owner == user_id:
+            return idx
+    return None
+
+
 def _check_oauth_name_conflict(
     oauth_configs: list[dict[str, Any]],
     name: str,
@@ -7702,18 +7806,41 @@ async def _update_oauth_infrastructure_fields(
 
     Updates the config dict in-place with missing infrastructure fields.
 
+    Every OAuth app is saved through here, after the fields sent are merged into the stored
+    ones: the destinations of the app as it is saved are checked first (400), so one an update
+    kept from the stored app (it did not send it) is refused, not kept.
+
     Args:
         oauth_config: OAuth config dictionary to update
         connector_type: Type of connector
         config_service: Configuration service for endpoints
         base_url: Base URL for OAuth redirects
     """
+    _check_oauth_app_urls(connector_type, oauth_config.get(OAuthConfigKeys.CONFIG) or {})
+
     from app.connectors.core.registry.oauth_config_registry import (
         get_oauth_config_registry,
     )
 
     oauth_registry = get_oauth_config_registry()
     oauth_registry_config = oauth_registry.get_config(connector_type)
+
+    # The sign-in flow reads the app's top-level authorize and token URLs. One kept from the stored app
+    # (an update that did not send it) is checked as the nested ones are, so an http one is refused, not
+    # kept; the registry's own default is code, not a stored value.
+    registry_defaults = {
+        AuthFieldKeys.AUTHORIZE_URL: getattr(oauth_registry_config, "authorize_url", None),
+        AuthFieldKeys.TOKEN_URL: getattr(oauth_registry_config, "token_url", None),
+    }
+    kept_destinations = {
+        key: oauth_config[key]
+        for key, default in registry_defaults.items()
+        if oauth_config.get(key) and oauth_config[key] != default
+    }
+    try:
+        validate_oauth_destinations(connector_type, kept_destinations)
+    except ValueError as e:
+        raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=str(e)) from e  # user-written message
 
     if not oauth_registry_config:
         return
@@ -10622,10 +10749,16 @@ async def get_all_oauth_configs(
                 logger.warning(f"Error fetching OAuth configs for {connector_type}: {e}")
                 return []
 
+        # Types whose names differ only in case or spaces (a connector's "Github", an action's "GitHub")
+        # share one stored list: read each list once, or its apps are listed once per type.
+        types_by_path: dict[str, str] = {}
+        for connector_type in oauth_connector_names:
+            types_by_path.setdefault(_get_oauth_config_path(connector_type), connector_type)
+
         # Execute all etcd fetches in parallel
         results = await asyncio.gather(*[
             fetch_configs_for_type(connector_type)
-            for connector_type in oauth_connector_names
+            for connector_type in types_by_path.values()
         ], return_exceptions=True)
 
         # Flatten results efficiently - filter out exceptions and extend in one pass
@@ -10893,8 +11026,12 @@ async def _create_or_update_oauth_config(
     # Get OAuth configs for this connector type
     oauth_config_path = _get_oauth_config_path(connector_type)
     # Uncached: the whole list is written back, and people now save their own apps into it. A failed
-    # read raises: read as empty, the write would drop every other app.
-    oauth_configs = await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    # read raises: read as empty, the write would drop every other app. A copy: the uncached read still
+    # leaves the list it returns in the store's cache, and an update refused below (a stored http
+    # destination) must not change what later cached reads return.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(oauth_config_path, default=[], use_cache=False, raise_on_error=True)
+    )
 
     if not isinstance(oauth_configs, list):
         oauth_configs = []
@@ -11019,7 +11156,11 @@ async def _get_oauth_configs_from_etcd(
         List of OAuth configs (empty list if none found)
     """
     config_path = _get_oauth_config_path(connector_type)
-    oauth_configs = await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    # A copy: the uncached read still leaves the list it returns in the store's cache, and a route that
+    # changes an app and is then refused (a stored http destination) must not change later cached reads.
+    oauth_configs = copy.deepcopy(
+        await config_service.get_config(config_path, default=[], use_cache=False, raise_on_error=True)
+    )
     return oauth_configs if isinstance(oauth_configs, list) else []
 
 
@@ -11567,6 +11708,11 @@ async def update_oauth_config(
             merged = {**existing_cfg, **cleaned}
             _check_oauth_app_urls(connector_type, merged)
             oauth_config[OAuthConfigKeys.CONFIG] = merged
+            # The app's top-level provider URLs, which the sign-in flow reads, follow a new value sent here,
+            # so an edit that corrects one is checked and saved as sent; one it does not send is kept and checked.
+            for key in (AuthFieldKeys.AUTHORIZE_URL, AuthFieldKeys.TOKEN_URL):
+                if cleaned.get(key):
+                    oauth_config[key] = cleaned[key]
 
         # Ensure OAuth infrastructure fields are present (if missing, add from registry)
         await _update_oauth_infrastructure_fields(oauth_config, connector_type, config_service, base_url)
@@ -11634,17 +11780,19 @@ async def delete_oauth_config(
     logger = container.logger()
 
     try:
-        # Get and validate user context (admin only)
+        # The org's apps are an admin's to delete; a person's own app (from a personal connector) is theirs.
         user_context = _get_user_context(request)
-        _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
 
         # Get OAuth configs for this connector type
         oauth_configs = await _get_oauth_configs_from_etcd(connector_type, config_service)
 
-        # Find and remove the config with matching ID (admin can delete any config in their org)
-        oauth_config, config_index = await _find_oauth_config_in_list(
-            oauth_configs, config_id, user_context["org_id"], logger
-        )
+        config_index = _own_oauth_app_index(oauth_configs, config_id, user_context["org_id"], user_context["user_id"])
+        oauth_config = oauth_configs[config_index] if config_index is not None else None
+        if oauth_config is None:
+            _validate_admin_only(is_admin=user_context["is_admin"], action="delete OAuth configurations")
+            oauth_config, config_index = await _find_oauth_config_in_list(
+                oauth_configs, config_id, user_context["org_id"], logger
+            )
 
         if not oauth_config or config_index is None:
             await forbid_inherited_oauth_mutation(
@@ -11659,6 +11807,9 @@ async def delete_oauth_config(
                 detail="OAuth config not found or access denied"
             )
 
+        # May refuse while connectors use the app; what it returns runs once the app is gone.
+        after_delete = await prepare_oauth_app_delete(container, request, user_context["org_id"], config_id)
+
         # Remove from array
         oauth_configs.pop(config_index)
 
@@ -11672,6 +11823,9 @@ async def delete_oauth_config(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to delete OAuth configuration"
             )
+
+        if after_delete is not None:
+            await after_delete()
 
         logger.info(f"Deleted OAuth config {config_id} for {connector_type}")
 

@@ -762,6 +762,63 @@ describe('Chat page — opening a conversation', () => {
     }
   });
 
+  it('a chat without an agent reopens unnarrowed when its latest question carried no scope, not on an older one', async () => {
+    fetchConversation.mockResolvedValue(
+      conversationDetail({
+        messages: [
+          apiMessage({ _id: 'u1', content: 'What changed?', appliedFilters: { apps: [{ id: 'drive-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], kb: [] } }),
+          apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One policy.' }),
+          apiMessage({ _id: 'u2', content: 'And since?' }),
+          apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two policies.' }),
+        ],
+      }),
+    );
+    renderPage('conversationId=conv-1');
+    await screen.findByText('Two policies.');
+    expect(useChatStore.getState().settings.filters).toEqual({ apps: [], kb: [] });
+  });
+
+  describe('an agent chat reopens with the scope of its latest question', () => {
+    const hosts = { apps: [], kb: [{ id: 'kb-1', name: 'Hosts', nodeType: 'app', connector: 'KB' }] };
+    const open = async (latest: Partial<ConversationMessage>) => {
+      getAgent.mockResolvedValue({ agent: AGENT_WITH_TOOLS, toolFullNames: [] });
+      fetchAgentConversation.mockResolvedValue(
+        conversationDetail({
+          messages: [
+            apiMessage({ _id: 'u1', content: 'Which hosts?', appliedFilters: hosts }),
+            apiMessage({ _id: 'b1', messageType: 'bot_response', content: 'One host.' }),
+            apiMessage({ _id: 'u2', content: 'And customers?', ...latest }),
+            apiMessage({ _id: 'b2', messageType: 'bot_response', content: 'Two customers.' }),
+          ],
+        }),
+      );
+      renderPage('agentId=agent-a&conversationId=conv-1');
+      await screen.findByText('Two customers.');
+      await waitFor(() => expect(getAgent).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+    };
+
+    it("the agent's own sources when it was sent with no scope, as an API caller sends it", async () => {
+      await open({});
+      expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    });
+
+    it("the agent's own sources when it was stored with every list empty, as older API questions were", async () => {
+      await open({ appliedFilters: { apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] } });
+      expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    });
+
+    it("a card's reply sent with no scope keeps the scope of the question it answers", async () => {
+      await open({ content: 'User selections: Hosts' });
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+    });
+
+    it('its own narrowing when it had one, ids only included', async () => {
+      await open({ appliedFilters: { apps: [], kb: [{ id: 'kb-2' } as never] } });
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-2'] });
+    });
+  });
+
   it("hides the composer on a conversation someone shared with the user", async () => {
     fetchConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
     renderPage('conversationId=conv-1');

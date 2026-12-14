@@ -41,6 +41,14 @@ import {
 import { hasAnyFilter } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
+  composerFiltersOffered,
+  composerKeyFor,
+  toApiFilters,
+  toAppliedFilters,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from './stores/composer-filters-store';
+import {
   buildCitationMapsFromApi,
 } from './components/message-area/response-tabs/citations';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
@@ -71,6 +79,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
+import { resendScope } from './utils/restore-applied-filters';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -340,6 +349,20 @@ export function buildStreamChatRequestForSlot(
       ? { apps: [], kb: [] }
       : buildAssistantApiFilters(assistantFilters);
 
+  // "Answer only from": this conversation's people go with every question until removed, and only
+  // where the composer shows them (not in web search, not for an agent with no knowledge to search).
+  const composerShown =
+    !isWebSearch &&
+    composerFiltersOffered({
+      isAgent,
+      agentKnowledgeDefaults: knowledgeDefaults,
+      queryMode: currentState.settings.queryMode,
+    });
+  const composer = composerShown ? useComposerFiltersStore.getState().get(composerKeyFor(slotId)) : null;
+  const composerApi = composer ? toApiFilters(composer) : null;
+  const composerApplied = composer ? toAppliedFilters(composer) : {};
+  const hasComposerFilters = Object.keys(composerApplied).length > 0;
+
   const metaCache = currentState.collectionMetaCache;
   // Which nodes the question names with @: they scope this question, and show as chips in it when it is read back.
   const rawMentionIds = options?.mentionIds ?? outgoingMessage?.metadata?.custom?.mentionIds;
@@ -353,18 +376,13 @@ export function buildStreamChatRequestForSlot(
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
   const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
-  const idsOf = (nodes: AppliedFilterNode[] | undefined) => (nodes ?? []).map((node) => node.id);
-  const resolvedFilters: ChatKnowledgeFilters = resent
-    ? {
-        apps: idsOf(resent.apps),
-        kb: idsOf(resent.kb),
-        ...(resent.recordGroups?.length ? { recordGroups: idsOf(resent.recordGroups) } : {}),
-        ...(resent.records?.length ? { records: idsOf(resent.records) } : {}),
-        ...(resent.recordsExact?.length ? { recordsExact: idsOf(resent.recordsExact) } : {}),
-      }
+  const placeFilters: ChatKnowledgeFilters = resent
+    ? resendScope(resent, isAgent)
     : mentionIds.size > 0
       ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;
+  const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
+  const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -382,7 +400,7 @@ export function buildStreamChatRequestForSlot(
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
-  const appliedFilters: AppliedFilters | undefined = resent ?? (hasFilters
+  const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
         apps: buildAppliedFilterNodes(resolvedFilters.apps),
         kb: buildAppliedFilterNodes(resolvedFilters.kb),
@@ -396,9 +414,12 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
           : {}),
       }
-    : isAgent
+    : isAgent || hasComposerFilters
       ? { apps: [], kb: [] }
-      : undefined);
+      : undefined;
+  // A resent question carries the people it was first sent with; otherwise the composer's go with it.
+  const appliedFilters: AppliedFilters | undefined =
+    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })

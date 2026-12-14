@@ -19,6 +19,7 @@ import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { isUserOrgAdmin } from '../services/user-admin.service';
 import { audit } from '../../../libs/services/audit';
 import { auditMemberships, foundGroupIds } from '../utils/user-audit';
+import { withoutHiddenEmail } from '../utils/hide-email';
 
 const RESERVED_GROUP_NAMES = ['admin', 'everyone', 'standard'];
 // Case-blind so 'Admin' cannot pass for the admin group. A standard group
@@ -447,12 +448,14 @@ export class UserGroupController {
       }
     }
 
-    const users = userDocs.map((u) => ({
-      _id: u._id,
-      fullName: u.fullName ?? null,
-      email: u.email ?? null,
-      profilePicture: dpMap.get(u._id) ?? null,
-    }));
+    const users = userDocs.map((u) =>
+      withoutHiddenEmail({
+        _id: u._id,
+        fullName: u.fullName ?? null,
+        email: u.email ?? null,
+        profilePicture: dpMap.get(u._id) ?? null,
+      }),
+    );
 
     res.status(200).json({
       users,

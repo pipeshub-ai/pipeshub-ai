@@ -10,7 +10,11 @@ import {
   mailJwtGenerator,
   passwordResetLinkLifetime,
 } from '../../../libs/utils/createJwt';
-import { asAccount, forOrg } from '../../../libs/context/orgContext';
+import {
+  asAccount,
+  forOrg,
+  inAccountOrg,
+} from '../../../libs/context/orgContext';
 import { generateOtp } from '../utils/generateOtp';
 
 import { passwordValidator } from '../utils/passwordValidator';
@@ -290,9 +294,16 @@ export class UserAccountController {
     }
     if (target._id) {
       try {
-        await getUserRepository().correctEmail(
+        // as the account's org: the sign-in that verified the token may have none bound yet
+        await inAccountOrg(
+          target.orgId ? String(target.orgId) : '',
           String(target._id),
-          tokenEmail.toLowerCase(),
+          'sign-in',
+          () =>
+            getUserRepository().correctEmail(
+              String(target._id),
+              tokenEmail.toLowerCase(),
+            ),
         );
         audit('auth.email.change', {
           actor: String(target._id),

@@ -44,6 +44,20 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { ANSWER_ROW_TYPES, isAnswerRow } from './answer-rows';
+import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
+import { pinsHistory } from '../../../../modules/agent-harness/domain/admission';
+
+/** `message` with the fields its run's host stores on it (`hostRowFields`); unchanged for any other run. */
+export const withHostFields = <M extends object>(
+  run: HarnessRun,
+  message: M,
+): M =>
+  run.turnRows === undefined && !pinsHistory(run)
+    ? message
+    : {
+        ...message,
+        ...hostRowFields(run, message as unknown as Record<string, unknown>),
+      };
 
 type FailureTranscript = Extract<RunTranscript, { kind: 'failure' }>;
 
@@ -71,6 +85,8 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
     const tx = asMongoSession(txHandle);
     const messageId = new Types.ObjectId();
     const message = {
+      // The host's first: a field the harness writes itself is never the host's to set.
+      ...(turn.hostFields ?? {}),
       ...buildUserQueryMessage(
         turn.query,
         turn.appliedFilters,
@@ -86,7 +102,7 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         : {}),
     };
     const appended = await appendAccounted(
-      { _id: ref.sessionId },
+      { _id: ref.sessionId, orgId: ref.orgId },
       tx,
       [message],
       {},
@@ -176,27 +192,29 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         run,
         tx,
         [
-          buildAIFailureResponseMessage(
-            transcript.message,
-            transcript.parts as IMessagePart[] | undefined,
-            runFailureFields(run.runId, transcript),
+          withHostFields(
+            run,
+            buildAIFailureResponseMessage(
+              transcript.message,
+              transcript.parts as IMessagePart[] | undefined,
+              runFailureFields(run.runId, transcript),
+            ),
           ),
         ],
         failed(run, transcript.message, transcript.code),
       );
     }
     // The legacy stream persisted each question card before the answer.
-    const questions = transcript.questions.map(
-      (question) =>
-        ({
-          messageType: 'tool_call',
-          content: '',
-          tools: [
-            { toolName: 'ask_user_question', toolResult: question.toolData },
-          ],
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        }) as unknown as IMessage,
+    const questions = transcript.questions.map((question) =>
+      withHostFields(run, {
+        messageType: 'tool_call',
+        content: '',
+        tools: [
+          { toolName: 'ask_user_question', toolResult: question.toolData },
+        ],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as unknown as IMessage),
     );
     return this.saveAnswer(
       run,
@@ -264,6 +282,11 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
       });
+      // A turn whose host pinned it: the host's fields, as its own routes store them.
+      Object.assign(
+        answer,
+        hostRowFields(run, answer as unknown as Record<string, unknown>, label),
+      );
     }
     const change = classifiedFailureChange(data);
     const failure =

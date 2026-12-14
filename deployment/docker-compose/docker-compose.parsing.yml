@@ -87,6 +87,8 @@ services:
       - REDIS_DB=${REDIS_DB:-0}
       # The same outbound-address policy as the app, for the model endpoints this service calls.
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
+      # This service fetches images and pages that documents link to, so it follows the same page-fetch proxy switch.
+      - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
       - REDIS_URL=redis://:${REDIS_PASSWORD:-}@${REDIS_HOST:-redis}:${REDIS_PORT:-6379}
       - REDIS_CACHE_URL=${REDIS_CACHE_URL:-}
       - ETCD_URL=http://etcd:2379

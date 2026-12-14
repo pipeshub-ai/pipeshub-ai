@@ -13,6 +13,11 @@ classifies it into a test level from its path and pytest markers, and counts tes
 TypeScript: it()/test() calls). A harness test file that no component claims is listed as unmapped, so a
 new suite cannot drop out of the trace unnoticed.
 
+A downstream build can claim files this repository does not have in docs/test-plan/data/extra-components.json,
+when it has one: ``{"components": [{"id": <an existing component id>, "source": [...], "tests": [...]}]}``. Each
+entry's globs are added to the component of that id (``load_components``); an unknown id stops the run, so a renamed
+component cannot drop the claims silently.
+
 Standard library only; it reads files and never imports or runs them.
 """
 
@@ -36,6 +41,7 @@ import gap_totals  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPONENTS = ROOT / "docs/test-plan/data/components.json"
+EXTRA_COMPONENTS = ROOT / "docs/test-plan/data/extra-components.json"
 OUT_DIR = ROOT / "docs/test-plan/generated"
 
 TEST_ROOTS = (
@@ -79,6 +85,26 @@ class TestFile:
     markers: list[str] = field(default_factory=list)
     tests: int | None = None
     names: list[str] = field(default_factory=list)
+
+
+def load_components(root: Path = ROOT) -> dict:
+    """The component map, with the source and test globs of the optional extra map added to their components."""
+    data = json.loads((root / COMPONENTS.relative_to(ROOT)).read_text())
+    extra = root / EXTRA_COMPONENTS.relative_to(ROOT)
+    if not extra.is_file():
+        return data
+    by_id = {c["id"]: c for c in data["components"]}
+    for entry in json.loads(extra.read_text())["components"]:
+        if entry.get("id") not in by_id:
+            raise SystemExit(f"{EXTRA_COMPONENTS.relative_to(ROOT)}: unknown component id {entry.get('id')!r}")
+        unknown = set(entry) - {"id", "source", "tests"}
+        if unknown:
+            raise SystemExit(f"{EXTRA_COMPONENTS.relative_to(ROOT)}: {entry['id']} has fields other than source and tests: "
+                             f"{sorted(unknown)}")
+        comp = by_id[entry["id"]]
+        for key in ("source", "tests"):
+            comp[key] = [*comp[key], *(g for g in entry.get(key, []) if g not in comp[key])]
+    return data
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -298,7 +324,7 @@ def inspect(rel: str) -> TestFile:
 
 
 def build() -> dict:
-    data = json.loads(COMPONENTS.read_text())
+    data = load_components()
     rels = walk()
     suite_modules = [p for p in (ROOT / "backend/python/harness_core/testing").rglob("*.py")]
     suite_modules += [ROOT / r for r in rels if r.endswith(".py")]

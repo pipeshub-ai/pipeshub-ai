@@ -195,10 +195,13 @@ def test_every_etcd_client_uses_https_and_its_own_certificate(service: str) -> N
 
 
 def test_the_app_refuses_an_open_store_by_default() -> None:
-    """No shipped service sets STORE_AUTH_CHECK, even to a default: only an operator relaxes it."""
+    """No shipped service sets STORE_AUTH_CHECK to a value: only an operator relaxes it. The app, Redis and MongoDB in
+    the main file read the operator's value through, blank by default, so one setting decides for all three."""
     for path in PRODUCT_FILES:
         for name, svc in _services(path).items():
-            assert "STORE_AUTH_CHECK" not in _env(svc), f"{path.name} {name}"
+            value = _env(svc).get("STORE_AUTH_CHECK")
+            passthrough = path == MAIN and name in {"pipeshub-ai", "redis", "mongodb"}
+            assert value is None or (passthrough and value == "${STORE_AUTH_CHECK:-}"), f"{path.name} {name}"
 
 
 def test_env_template_ships_every_store_credential_empty() -> None:
@@ -259,7 +262,7 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
         "set -euo pipefail",
         f'ENV_FILE="{env_file}"',
         "info() { printf 'INFO %s\\n' \"$*\"; }",
-        _install_function("gen_secret", "get_existing_val", "persist_env_var", "heal_regenerable_credentials"),
+        _install_function("gen_secret", "env_assignments", "get_existing_val", "persist_env_var", "heal_regenerable_credentials"),
         _regenerable(),
         "heal_regenerable_credentials",
         "echo \"SHELL_KAFKA=${KAFKA_PASSWORD}\"",

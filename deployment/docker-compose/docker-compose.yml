@@ -265,8 +265,12 @@ services:
       # The host port published below: the OAuth issuer and MCP resource a local install advertises use it, not the
       # container's own port, so a copy on another port still sends sign-ins to itself.
       - APP_PORT=${APP_PORT:-3000}
-      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
+      # Overrides the OAuth issuer that MCP clients sign in through; empty keeps the address worked out above.
+      - OAUTH_ISSUER=${OAUTH_ISSUER:-}
+      - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}
       - INTERNAL_ROUTES_TRUSTED_CIDRS=${INTERNAL_ROUTES_TRUSTED_CIDRS:-}
+      # Blank follows PIPESHUB_HARDENED; warn starts with an open bundled store, as Redis and MongoDB below do.
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
 
       # Internal service URLs (fixed; all services share the container network)
       - QUERY_BACKEND=http://localhost:8000
@@ -426,7 +430,8 @@ services:
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
 
       # Auth / tokens
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
       - REFRESH_TOKEN_EXPIRY=${REFRESH_TOKEN_EXPIRY:-720h}
       - PASSWORD_RESET_LINK_EXPIRY=${PASSWORD_RESET_LINK_EXPIRY:-20m}
@@ -591,6 +596,7 @@ services:
       - CODE_EDGE_BUILD_MAX_CONCURRENT=${CODE_EDGE_BUILD_MAX_CONCURRENT:-}
       - CODE_EDGE_BUILD_MAX_PER_ORG=${CODE_EDGE_BUILD_MAX_PER_ORG:-}
       - CODE_EDGE_BUILD_MAX_BLOCKS=${CODE_EDGE_BUILD_MAX_BLOCKS:-}
+      - CODE_EDGE_BUILD_CHUNK_FILES=${CODE_EDGE_BUILD_CHUNK_FILES:-}
       - CODE_EDGE_BUILD_MAX_FAILURES=${CODE_EDGE_BUILD_MAX_FAILURES:-}
       # Worker processes that parse large text, code and CSV files off the
       # indexing event loop. Empty derives it from the CPU limit (1 on a
@@ -912,7 +918,8 @@ services:
     # runs; mongod refuses a key readable by anyone but its owner.
     # The key turns authentication on, so it is passed only with a root password: an .env from a release whose
     # MONGO_PASSWORD was empty has no root user and runs without authentication as it did (compatibility,
-    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2).
+    # ADR-OPS-07); install.sh --upgrade creates the user and writes the password (R50OFF-FU-2). On the hardened
+    # profile an empty password stops the container instead, unless STORE_AUTH_CHECK=warn.
     entrypoint:
       - bash
       - -ec
@@ -930,6 +937,17 @@ services:
         chmod 400 "$$key"
         unset MONGO_REPLICA_SET_KEY
         if [ -z "$${MONGO_INITDB_ROOT_PASSWORD:-}" ]; then
+          t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+          h="$$(t "$${PIPESHUB_HARDENED:-}")"
+          s="$$(t "$${STORE_AUTH_CHECK:-}")"
+          case "$$h" in
+            1|true|yes|on)
+              if [ "$$s" != warn ]; then
+                echo "ERROR: MONGO_PASSWORD is empty and PIPESHUB_HARDENED is on: MongoDB will not start without authentication. Set MONGO_PASSWORD (./install.sh --upgrade creates it), or set STORE_AUTH_CHECK=warn to start anyway." >&2
+                exit 1
+              fi
+              ;;
+          esac
           echo "WARNING: MONGO_PASSWORD is empty: MongoDB runs without authentication, as before (compatibility). Run ./install.sh --upgrade to create its root user." >&2
           unset MONGO_INITDB_ROOT_USERNAME MONGO_INITDB_ROOT_PASSWORD
           args=()
@@ -960,6 +978,8 @@ services:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_USERNAME:-admin}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-}
       - MONGO_REPLICA_SET_KEY=${MONGO_REPLICA_SET_KEY:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
       # Keep the official image's rseq=0 default for TCMalloc performance; set
       # MONGO_GLIBC_TUNABLES=glibc.pthread.rseq=1 if MongoDB exits 139 on newer kernels.
       - GLIBC_TUNABLES=${MONGO_GLIBC_TUNABLES:-glibc.pthread.rseq=0}
@@ -1028,15 +1048,22 @@ services:
         hard: 65536
     restart: always
     # Redis requires its password (SEC-D-06), which install.sh generates. Without one (an .env from before it) it
-    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07); a hardened app refuses it.
+    # starts open, as it did, and says so in its log (compatibility, ADR-OPS-07). On the hardened profile it exits 1
+    # instead (and so does MongoDB without its password), unless STORE_AUTH_CHECK=warn.
     # REDISCLI_AUTH signs in the healthcheck and an operator's `compose exec redis redis-cli`. The sandbox plane's
     # own ACL users (ADR-KEY-02) are applied by Node over this default login.
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
       - REDISCLI_AUTH=${REDIS_PASSWORD:-}
+      - PIPESHUB_HARDENED=${PIPESHUB_HARDENED:-}
+      - STORE_AUTH_CHECK=${STORE_AUTH_CHECK:-}
     command: >
       sh -c 'if [ -n "$$REDIS_PASSWORD" ]; then set -- --requirepass "$$REDIS_PASSWORD";
-      else echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
+      else t() { v=$$1; v=$${v#"$${v%%[![:space:]]*}"}; printf %s "$${v%"$${v##*[![:space:]]}"}" | tr A-Z a-z; };
+      h=$$(t "$$PIPESHUB_HARDENED"); s=$$(t "$$STORE_AUTH_CHECK");
+      case "$$h" in 1|true|yes|on) if [ "$$s" != warn ]; then
+      echo "ERROR: REDIS_PASSWORD is empty and PIPESHUB_HARDENED is on: Redis will not start without a password. Set REDIS_PASSWORD (./install.sh --upgrade generates one), or set STORE_AUTH_CHECK=warn to start anyway." >&2; exit 1; fi;; esac;
+      echo "WARNING: REDIS_PASSWORD is empty: Redis accepts clients without a password, as before (compatibility). Run ./install.sh --upgrade to generate one." >&2; fi;
       exec docker-entrypoint.sh redis-server
       --appendonly yes
       --appendfsync everysec "$$@"'

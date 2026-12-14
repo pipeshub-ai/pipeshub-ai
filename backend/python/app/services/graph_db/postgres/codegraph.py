@@ -12,7 +12,7 @@ import re
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, ProgressStatus
 from app.core import org_context
 from app.core.org_context import current_or_system, current_org_id, org_optional
 from app.models.entities import repo_key
@@ -897,7 +897,9 @@ class CodeGraphMixin(PgBase):
         return pending
 
     # ---- records: revision-guarded write -------------------------------------------------------------------------
-    async def compare_and_set_record_fields(self, record_ids: list[str], content_rev: str, fields: dict[str, Any]) -> list[str]:
+    async def compare_and_set_record_fields(
+        self, record_ids: list[str], content_rev: str, fields: dict[str, Any], *, if_searchable: dict[str, Any] | None = None
+    ) -> list[str]:
         org = current_org_id()
         keys = sorted({r for r in record_ids if r})
         if not keys:
@@ -905,13 +907,18 @@ class CodeGraphMixin(PgBase):
         if "indexingStatus" in fields:
             fields = {**indexed_copy_fields(fields["indexingStatus"]), **fields}
         _VALIDATOR.validate_node_update("records", fields)
+        if_searchable = if_searchable or {}
+        if if_searchable:
+            _VALIDATOR.validate_node_update("records", if_searchable)
         # The run rule reads the stored document in this statement; with no status in the fields the status is null and the patch is empty.
         run = sql_patch("n.doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$5::text")
         # Locks are taken in id order, and the revision is read after the lock.
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.compare_and_set_record_fields */ WITH l AS (SELECT id FROM graph.nodes
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[]) AND doc->>'contentRev' = $3 ORDER BY id FOR UPDATE)
-            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
-                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms()), None, write=True)
+            UPDATE graph.nodes n SET doc = (SELECT coalesce(jsonb_object_agg(_nv.key, _nv.value), '{}'::jsonb) FROM jsonb_each(n.doc || {RUN_PATCH} || $4::jsonb
+                || CASE WHEN n.doc->>'indexingStatus' = $8 THEN $7::jsonb ELSE '{}'::jsonb END) AS _nv WHERE _nv.value <> 'null'::jsonb) FROM l WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = l.id RETURNING n.id""", run),
+                                                  org, keys, content_rev, _j(fields), fields.get("indexingStatus"), get_epoch_timestamp_in_ms(),
+                                                  _j(if_searchable), ProgressStatus.COMPLETED.value), None, write=True)
         return [r["id"] for r in rows]
 
     # ---- stage states --------------------------------------------------------------------------------------------

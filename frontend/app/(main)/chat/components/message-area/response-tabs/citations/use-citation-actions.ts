@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { useChatStore } from '@/chat/store';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import type { CitationData, CitationCallbacks, CitationOrigin, CitationMaps } from './types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import { loadRecordPreview } from '@/chat/record-preview';
@@ -34,8 +35,9 @@ export function useCitationActions(): CitationCallbacks {
 
       if (origin === 'CONNECTOR') {
         // External source — open in the original app (OneDrive, Slack, etc.)
-        if (citation.webUrl) {
-          window.open(citation.webUrl, '_blank', 'noopener,noreferrer');
+        const webUrl = safeRecordUrl(citation.webUrl);
+        if (webUrl) {
+          window.open(webUrl, '_blank', 'noopener,noreferrer');
         } else {
           console.warn('Citation has CONNECTOR origin but no webUrl:', citation.recordId);
         }
@@ -51,7 +53,7 @@ export function useCitationActions(): CitationCallbacks {
           origin = recordDetails.record.origin;
           // Re-check if it's actually a connector record
           if (origin === 'CONNECTOR') {
-            const webUrl = recordDetails.record.webUrl;
+            const webUrl = safeRecordUrl(recordDetails.record.webUrl);
             if (webUrl) {
               window.open(webUrl, '_blank', 'noopener,noreferrer');
             }

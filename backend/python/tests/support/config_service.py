@@ -18,6 +18,11 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.service import config_node_constants
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from tests.support.edition_defaults import (
+    rig_config_nodes_extra,
+    rig_unscoped_key,
+    rig_update_config,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -48,6 +53,7 @@ RIG_PLATFORM_FLAGS: dict[str, bool] = {
     CONFIG.ENABLE_KB_PUSH: False,
     # Off, as it ships: a rig's tool list has no schedule_create unless a case turns scheduled runs on.
     CONFIG.ENABLE_SCHEDULED_RUNS: False,
+    CONFIG.ENABLE_KNOWLEDGE_GRAPH_VIEW: False,
 }
 
 
@@ -79,6 +85,7 @@ class FakeConfigurationService:
             config_node_constants.ENDPOINTS.value: {},
             # No AI mode chosen: the AI-mode resolver reads the AI models document and finds none, a cloud install.
             config_node_constants.AI_MODELS.value: None,
+            **rig_config_nodes_extra(),
             **(nodes or {}),
         }
         self._prefixes = dict(prefixes or {})
@@ -122,6 +129,9 @@ class FakeConfigurationService:
         self.reads.append(key)
         if key in self._nodes:
             return copy.deepcopy(self._nodes[key])
+        unscoped = rig_unscoped_key(key)
+        if unscoped is not None and unscoped in self._nodes:
+            return copy.deepcopy(self._nodes[unscoped])
         for prefix, answer in self._prefixes.items():
             if key.startswith(prefix):
                 return answer(key)
@@ -134,8 +144,8 @@ class FakeConfigurationService:
         self._nodes[key] = copy.deepcopy(value)
         return True
 
-    async def update_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
-        return await self.set_config(key, value)
+    async def update_config(self, key: str, value: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        return await rig_update_config(self, key, value, **kwargs)
 
     async def create_config_if_absent(self, key: str, value: Any) -> bool:  # noqa: ANN401
         if key in self._nodes:

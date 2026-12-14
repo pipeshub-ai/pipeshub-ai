@@ -50,6 +50,16 @@ class _TaxonomyNode:
     extracted_names: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class _EdgePlan:
+    """What ``_apply_edges`` writes for one edge collection of a record."""
+
+    collection: str
+    label: str
+    creates: list[dict]
+    stale: list[dict]
+
+
 class GraphDBTransformer(Transformer):
     def __init__(self, graph_provider: IGraphDBProvider, logger) -> None:
         super().__init__()
@@ -481,8 +491,22 @@ class GraphDBTransformer(Transformer):
         label: str,
         extracted_names: dict[str, list[str]] | None = None,
     ) -> None:
+        """Create the record's new edges in ``edge_collection`` and delete its stale ones (``_plan_edges``, then ``_apply_edges``)."""
+        plan = await self._plan_edges(tx_store, record_id, record_from, edge_collection, new_tos, label, extracted_names)
+        await self._apply_edges(tx_store, record_id, [plan])
+
+    async def _plan_edges(
+        self,
+        tx_store: TransactionStore,
+        record_id: str,
+        record_from: str,
+        edge_collection: str,
+        new_tos: dict[str, str],
+        label: str,
+        extracted_names: dict[str, list[str]] | None = None,
+    ) -> _EdgePlan:
         """
-        Generic reconciliation: create new edges, delete stale ones.
+        Generic reconciliation, reads only: the new edges to create and the stale ones to delete.
 
         Args:
             tx_store: Transaction store (handles transaction passing automatically)
@@ -532,40 +556,41 @@ class GraphDBTransformer(Transformer):
                 )
                 if respelled is not None:
                     edges_to_create.append(respelled)
-        if edges_to_create:
-            await tx_store.batch_create_edges(
-                edges_to_create, edge_collection
-            )
-
         # 3. Delete edges that are stale (in existing but not in new)
         stale_tos = [
             to_full for to_full in existing_by_to
             if to_full not in new_tos
         ]
-        if stale_tos:
-            stale_tos = sorted(
-                stale_tos,
-                key=lambda to_full: existing_by_to[to_full]["name"],
+        stale_tos = sorted(
+            stale_tos,
+            key=lambda to_full: existing_by_to[to_full]["name"],
+        )
+        from_collection, from_id = record_from.split("/", 1)
+        stale_edges = []
+        for to_full in stale_tos:
+            to_collection, to_id = to_full.split("/", 1)
+            stale_edges.append(
+                {
+                    "from_id": from_id,
+                    "from_collection": from_collection,
+                    "to_id": to_id,
+                    "to_collection": to_collection,
+                }
             )
-            from_collection, from_id = record_from.split("/", 1)
-            stale_edges = []
-            for to_full in stale_tos:
-                to_collection, to_id = to_full.split("/", 1)
-                stale_edges.append(
-                    {
-                        "from_id": from_id,
-                        "from_collection": from_collection,
-                        "to_id": to_id,
-                        "to_collection": to_collection,
-                    }
-                )
+        return _EdgePlan(edge_collection, label, edges_to_create, stale_edges)
 
-            deleted_count = await tx_store.batch_delete_edges(stale_edges, edge_collection)
-            for to_full in stale_tos:
-                self.logger.info(f"🗑️ Deleted stale {label} edge: {record_id} -> {to_full}")
-            self.logger.info(
-                f"🧹 Deleted {deleted_count} stale {label} edges for record {record_id}"
-            )
+    async def _apply_edges(self, tx_store: TransactionStore, record_id: str, plans: list[_EdgePlan]) -> None:
+        """Write ``plans`` in order, each collection's creates before its deletes."""
+        for plan in plans:
+            if plan.creates:
+                await tx_store.batch_create_edges(plan.creates, plan.collection)
+            if plan.stale:
+                deleted_count = await tx_store.batch_delete_edges(plan.stale, plan.collection)
+                for edge in plan.stale:
+                    self.logger.info(f"🗑️ Deleted stale {plan.label} edge: {record_id} -> {edge['to_collection']}/{edge['to_id']}")
+                self.logger.info(
+                    f"🧹 Deleted {deleted_count} stale {plan.label} edges for record {record_id}"
+                )
 
     # ------------------------------------------------------------------
     # main persistence logic
@@ -692,20 +717,10 @@ class GraphDBTransformer(Transformer):
             )
 
             record_from = f"{CollectionNames.RECORDS.value}/{record_id}"
-
-            # The edges to the shared taxonomy nodes (a department, a category, a language, a topic is linked
-            # by every record that has it) are written last, in this order, just before the transaction
-            # commits. Creating an edge locks its target until the commit, so a hub edge written first made
-            # every concurrent classification queue on the hub for the rest of its transaction (1.6 s waits
-            # holding the record's own lock, which blocked the record's status writes). Written last, the
-            # hub is held for the commit only. The fixed order covers the edges it creates; the stale edges
-            # each kind then deletes are not ordered, so a re-classification that swaps two hubs in opposite
-            # orders can still deadlock on Neo4j (the retry recovers it).
-            hub_edges: list[Any] = []
-
-            async def write_hub_edges() -> None:
-                for write in hub_edges:
-                    await write()
+            # Every read first, the edge writes last: on Neo4j a new or deleted edge locks its shared taxonomy node until
+            # commit, so each graph call made after it is time other records linking that node wait.
+            dept_plan = cat_plan = lang_plan = topic_plan = None
+            inter_category_edges: list[dict] = []
 
             # --- Reconcile department edges ---
             new_dept_tos: Dict[str, str] = {}
@@ -733,10 +748,10 @@ class GraphDBTransformer(Transformer):
                     self.logger.warning(f"⚠️ No department found for: {department}")
 
             if metadata.departments is not None:
-                hub_edges.append(lambda: self._reconcile_edges(
+                dept_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
                     CollectionNames.BELONGS_TO_DEPARTMENT.value, new_dept_tos, "department",
-                ))
+                )
 
             # --- Reconcile category edges ---
             new_cat_tos: Dict[str, str] = {}
@@ -796,16 +811,13 @@ class GraphDBTransformer(Transformer):
                         CollectionNames.INTER_CATEGORY_RELATIONS.value,
                     )
                     if existing_edge is None:
-                        await tx_store.batch_create_edges(
-                            [{
-                                "from_id": key,
-                                "from_collection": collection_name,
-                                "to_id": parent_key,
-                                "to_collection": parent_collection,
-                                "createdAtTimestamp": get_epoch_timestamp_in_ms(),
-                            }],
-                            CollectionNames.INTER_CATEGORY_RELATIONS.value,
-                        )
+                        inter_category_edges.append({
+                            "from_id": key,
+                            "from_collection": collection_name,
+                            "to_id": parent_key,
+                            "to_collection": parent_collection,
+                            "createdAtTimestamp": get_epoch_timestamp_in_ms(),
+                        })
                 return key
 
             # Process subcategories
@@ -827,12 +839,11 @@ class GraphDBTransformer(Transformer):
                     sub2_key, CollectionNames.SUBCATEGORIES2.value,
                 )
 
-            # Reconcile category edges (convert set to dict for _reconcile_edges)
             if primary_category:
-                hub_edges.append(lambda: self._reconcile_edges(
+                cat_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
                     CollectionNames.BELONGS_TO_CATEGORY.value, new_cat_tos, "category", extracted_names=cat_extracted,
-                ))
+                )
 
             # --- Reconcile language edges ---
             new_lang_tos: Dict[str, str] = {}
@@ -855,10 +866,10 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.languages is not None:
-                hub_edges.append(lambda: self._reconcile_edges(
+                lang_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
                     CollectionNames.BELONGS_TO_LANGUAGE.value, new_lang_tos, "language", extracted_names=lang_extracted,
-                ))
+                )
 
             # --- Reconcile topic edges ---
             new_topic_tos: Dict[str, str] = {}
@@ -881,26 +892,36 @@ class GraphDBTransformer(Transformer):
                 ))
 
             if metadata.topics is not None:
-                hub_edges.append(lambda: self._reconcile_edges(
+                topic_plan = await self._plan_edges(
                     tx_store, record_id, record_from,
                     CollectionNames.BELONGS_TO_TOPIC.value, new_topic_tos, "topic", extracted_names=topic_extracted,
-                ))
+                )
 
-            # Before the hub edges (written last, after the status), so nothing is linked to a record that is gone. In a real
-            # transaction the lock lasts to the commit: a delete of the record waits for it (and then removes these edges too) or has
-            # already removed the record, and then nothing here commits. Where each statement commits alone
-            # (NEO4J_EXPLICIT_TRANSACTIONS false) the lock lasts only its own statement, so this check finds a record that is already gone
-            # but does not hold a later delete off. ArangoDB keeps an edge whose record is gone, PostgreSQL has no foreign key.
+            # Before any edge write, so nothing is linked to a record that is gone. In a real transaction the lock lasts to the
+            # commit: a delete of the record waits for it (and then removes these edges too) or has already removed the record, and
+            # then nothing here is written. Where each statement commits alone (NEO4J_EXPLICIT_TRANSACTIONS false) the lock lasts
+            # only its own statement, so this check finds a record that is already gone but does not hold a later delete off.
+            # ArangoDB keeps an edge whose record is gone, PostgreSQL has no foreign key.
             if not await tx_store.lock_record_if_present(record_id, record.get("orgId")):
                 raise Exception(f"Record {record_id} not found in database")
+
+            # One collection order for every record, the node most records share (a language, a department) last, so it
+            # is locked for the fewest calls. Within a collection creates still come before deletes, as on main, so two
+            # re-classified records can still lock in opposite orders; execute_idempotent_in_transaction retries
+            # that deadlock.
+            inter_plan = _EdgePlan(CollectionNames.INTER_CATEGORY_RELATIONS.value, "category hierarchy", inter_category_edges, [])
+            await self._apply_edges(
+                tx_store, record_id, [p for p in (topic_plan, inter_plan, cat_plan, dept_plan, lang_plan) if p is not None],
+            )
 
             self.logger.debug(
                 "🚀 Metadata saved successfully for document"
             )
             if not write_status:
-                await write_hub_edges()
                 return touched_entities
 
+            # After the edges: where each statement commits on its own (Neo4j without explicit transactions), a status of
+            # COMPLETED must not land before the edges it stands for.
             # Update only extractionStatus — indexingStatus is managed
             # independently by SinkOrchestrator.index().
             timestamp = get_epoch_timestamp_in_ms()
@@ -919,12 +940,6 @@ class GraphDBTransformer(Transformer):
             self.logger.debug(
                 "🎯 Upserting extraction status (COMPLETED) for document"
             )
-            # The block is all-or-nothing in a real transaction, and the status goes first so that the hub locks are held
-            # for the commit only. Where each statement commits on its own (``NEO4J_EXPLICIT_TRANSACTIONS`` false) the status
-            # must not commit before the edges it describes: a failed hub edge then leaves the record eligible for another run.
-            commits_alone = getattr(tx_store, "explicit", True) is False
-            if commits_alone:
-                await write_hub_edges()
             success = await tx_store.batch_update_nodes(
                 [status_doc], CollectionNames.RECORDS.value
             )
@@ -933,9 +948,7 @@ class GraphDBTransformer(Transformer):
                     "⚠️ Failed to update extraction status for record %s - record may not exist",
                     record_id,
                 )
-            if not commits_alone:
-                await write_hub_edges()
-            return touched_entities
+                return touched_entities
 
         except Exception as e:
             # execute_idempotent_in_transaction retries and logs write conflicts.

@@ -37,6 +37,12 @@ NO_BUMP_NEEDED = {
     "app/modules/transformers/entity_vectorstore.py": "entity points carry no record virtual record id (their payloads are entity facets)",
     "app/services/vector_db/interface/vector_db.py": "the interface's own default that forwards to a store; its callers are listed here",
 }
+#: Single payload writes (file, enclosing function, writer method, the payload as written) that need no bump, with why. Narrower than a file: any other write
+#: in the same file, or this one with another payload, fails the walk.
+NO_BUMP_WRITES = {
+    ("app/modules/indexing/symbol_unit_kind_backfill.py", "mark_page", "set_payload", "{UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}"):
+        "writes only the symbol points' metadata.unitKind marker: not a connector, record group or scope key, so no membership token depends on it",
+}
 ADAPTER_DIRS = ("app/services/vector_db/qdrant/", "app/services/vector_db/pgvector/", "app/services/vector_db/opensearch/", "app/services/vector_db/redis/")
 
 
@@ -47,6 +53,15 @@ def _is_bump_with(node: ast.AST) -> bool:
         isinstance(item.context_expr, ast.Call) and "bump_before_write" in ast.unparse(item.context_expr.func)
         for item in node.items
     )
+
+
+def _enclosing_function(tree: ast.AST, call: ast.Call) -> str:
+    """The name of the innermost function that holds ``call``."""
+    best = ""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(child is call for child in ast.walk(node)):
+            best = node.name
+    return best
 
 
 def _writer_calls(tree: ast.AST) -> list[tuple[ast.Call, bool]]:
@@ -86,13 +101,23 @@ def test_the_walk_sees_the_app_tree() -> None:
     assert (APP / "services" / "vector_db" / "membership.py").is_file() and len(_app_files()) > 500
 
 
+def test_the_list_of_unbumped_writes_names_writes_that_still_exist() -> None:
+    for rel, function, method, payload in NO_BUMP_WRITES:
+        tree = ast.parse((APP.parent / rel).read_text(encoding="utf-8"))
+        found = [
+            (_enclosing_function(tree, call), call.func.attr, ast.unparse(call.args[1]) if len(call.args) > 1 else "")  # type: ignore[attr-defined]
+            for call, _ in _writer_calls(tree)
+        ]
+        assert (function, method, payload) in found, f"{rel}::{function} no longer writes {payload}: drop it from the list"
+
+
 def test_every_payload_writer_is_bumped_or_listed() -> None:
     unbumped: list[str] = []
     for rel, tree in _parsed_files_naming(*WRITERS):
         if rel in NO_BUMP_NEEDED:
             continue
         for call, bumped in _writer_calls(tree):
-            if not bumped:
+            if not bumped and (rel, _enclosing_function(tree, call), call.func.attr, ast.unparse(call.args[1]) if len(call.args) > 1 else "") not in NO_BUMP_WRITES:
                 unbumped.append(f"{rel}:{call.lineno} {call.func.attr}")  # type: ignore[attr-defined]
     assert not unbumped, "payload writes outside a bump_before_write block:\n" + "\n".join(unbumped)
 

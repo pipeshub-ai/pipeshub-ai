@@ -216,6 +216,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         admin=None, why_no_admin="asks the billing service to check the emailed code"),
     AdminRoute("POST", "/api/v1/license/development",
         admin=None, why_no_admin="asks the billing service for a development key and installs it"),
+    AdminRoute("GET", "/api/v1/license/plans",
+        admin=None, why_no_admin="asks the billing service for its prices and launch offer"),
     AdminRoute("POST", "/api/v1/license/checkout",
         admin=None, why_no_admin="opens a checkout on the billing service and stores its poll token"),
     AdminRoute("POST", "/api/v1/license/checkout/poll",
@@ -510,6 +512,14 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/knowledge_publications.py::create_publication": "container owner or admin",
     "api/routes/knowledge_publications.py::list_publications": "container owner or admin",
     "api/routes/knowledge_publications.py::revoke_publication": "container owner or admin",
+    # The knowledge graph shows an org admin every team in the org, a member only their own.
+    "api/routes/graph_view.py::expand": "admin may open any team",
+    "api/routes/graph_view.py::revalidate": "admin may open any team",
+    "api/routes/graph_view.py::access_path": "admin may open any team",
+    "api/routes/graph_view.py::search": "admin finds any team",
+    # These share the service the four above build, and admin changes nothing in their answers.
+    "api/routes/graph_view.py::resolve": "same answer for every caller",
+    "api/routes/graph_view.py::path": "same answer for every caller",
 }
 
 # Routes with no admin check whose live cases sit in admin_route_conditional_table.py all the same: the

@@ -61,16 +61,26 @@ def expecting(*codes: str | int) -> Iterator[None]:
 # Between a caller and the client, walked through: `async with` around a unit of work, asyncio.wait_for / timeouts.
 _PLUMBING = ("contextlib", "asyncio.", "app.utils.graph_call_metrics", "app.utils.loop_bridge")  # wrappers around a client call, not its caller
 _LOOP = ("asyncio.events", "asyncio.base_events")  # the event loop running a task: nothing past it called this task
+_GRAPH_PROVIDERS = "app.services.graph_db."
+# Graph-provider methods that only pass a statement on (the app-lock head, retry loops, generic query entry points): a call is named
+# after whoever called them. Matched on module and name, so a same-named method elsewhere (a connector's execute_query) is a caller.
+FORWARDERS = frozenset({
+    "execute_query", "_execute_hinted", "execute_aql", "_kh_query", "_run_under_app_lock",
+    "_retry_write_conflicts", "_retry_clashes", "_run_idempotent_write", "_retry_idempotent_write",
+})
 
 
 def _first_outside(frame: FrameType | None, skip: tuple[str, ...]) -> FrameType | None:
-    """The first live frame outside ``skip`` and this module, or None when the walk reaches the task's root (the loop) first."""
+    """The first live frame outside ``skip``, this module and graph-provider :data:`FORWARDERS` (one with no caller of its own
+    still counts), or None when the walk reaches the task's root (the loop) first."""
     passed = skip + _PLUMBING  # built once per walk, not once per frame: this runs on every graph call
     while frame is not None:
         name = frame.f_globals.get("__name__", "")
         if name in _LOOP:
             return None
-        if name != __name__ and not name.startswith(passed):
+        if name != __name__ and not name.startswith(passed) and not (
+            frame.f_code.co_name in FORWARDERS and name.startswith(_GRAPH_PROVIDERS) and frame.f_back is not None
+        ):
             return frame
         frame = frame.f_back
     return None
@@ -96,7 +106,8 @@ def query_ended(
 ) -> None:
     """``db.query.failed`` when ``exc`` is set, ``db.query.slow`` when the call took at least :func:`slow_query_ms`.
 
-    ``[file:line]`` and ``caller`` are the first frame outside ``skip`` (the provider line that called the client), else
+    ``[file:line]`` and ``caller`` are the first frame outside ``skip`` past :data:`FORWARDERS` (the provider method that made the
+    call), else
     :data:`CALLER_FRAME`. A failure is stamped on ``exc`` (class, hidden text) for the handler's ``log_failure``; an exception an
     inner call already recorded writes nothing. Never raises.
     """

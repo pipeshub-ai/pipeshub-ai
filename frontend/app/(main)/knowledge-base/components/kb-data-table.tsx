@@ -62,6 +62,8 @@ interface KbDataTableProps {
   showSourceColumn?: boolean;
   showCheckbox?: boolean;
   hasActiveFilters?: boolean;
+  /** An Author filter is set: the empty state says nothing you can access is by them. */
+  hasAuthorFilter?: boolean;
   hasSearchQuery?: boolean;
   /** Clears the search; shown as a button on the no-results state. */
   onClearSearch?: () => void;
@@ -103,6 +105,7 @@ export function KbDataTable({
   showSourceColumn = false,
   showCheckbox = true,
   hasActiveFilters = false,
+  hasAuthorFilter = false,
   hasSearchQuery = false,
   onClearSearch,
   hasCollections = false,
@@ -372,6 +375,8 @@ export function KbDataTable({
               <Text size="2" style={{ color: 'var(--slate-11)', textAlign: 'center', maxWidth: 420, padding: `0 ${PAGE_PADDING_X}` }}>
                 {hasSearchQuery
                   ? t('kb.searchEmptyHint')
+                  : hasActiveFilters && hasAuthorFilter
+                    ? t('kb.authorFilterEmptyHint')
                   : hasActiveFilters
                     ? t('kb.adjustFiltersHint')
                     : pageViewMode === 'all-records'
@@ -553,6 +558,7 @@ function RecordsLoadingTable({
         <TableHeaderCell label={t('table.fileName')} flex={1} />
         <TableHeaderCell label={t('table.status')} width={kbCol('status')} minWidth={kbColMin('status')} align="center" />
         {showSourceColumn && <TableHeaderCell label={t('table.source')} width={kbCol('source')} minWidth={kbColMin('source')} align="center" />}
+        {!isMobile && <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} />}
         {!isMobile && <TableHeaderCell label={t('table.size')} width={kbCol('size')} minWidth={kbColMin('size')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.created')} width={kbCol('created')} minWidth={kbColMin('created')} align="center" />}
         {!isMobile && <TableHeaderCell label={t('table.updated')} width={kbCol('updated')} minWidth={kbColMin('updated')} align="center" />}
@@ -569,6 +575,7 @@ function RecordsLoadingTable({
             ...(showSourceColumn ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
             ...(!isMobile
               ? [
+                  { width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 },
                   { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const },
                   { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const },
                   { width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const },
