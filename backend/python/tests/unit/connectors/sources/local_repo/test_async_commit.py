@@ -369,8 +369,8 @@ def test_a_worker_runs_in_the_context_of_the_call_that_asked_for_the_commit(repo
 
 def test_the_epoch_a_call_asked_for_is_returned_even_when_another_commit_queued_a_later_one(repo, monkeypatch):
     put(repo, **{"a.py": "a = 1\n"})
-    real = store.Repo._attach
-    done = {"b": False}
+    real, real_build = store.Repo._attach, store.Repo._build_epoch
+    done, queued = {"b": False}, threading.Event()
 
     def attach(self, epoch, on_published):
         real(self, epoch, on_published)
@@ -378,8 +378,15 @@ def test_the_epoch_a_call_asked_for_is_returned_even_when_another_commit_queued_
             done["b"] = True
             put(repo, **{"b.py": "b = 1\n"})
             repo.request_commit()  # another commit queues the next epoch before this call reads its status
+            queued.set()
+
+    def build(self, db, epoch):
+        # The first build snapshots after the second commit is queued: a snapshot that already held b.py would rightly let that commit join it.
+        assert queued.wait(30)
+        return real_build(self, db, epoch)
 
     monkeypatch.setattr(store.Repo, "_attach", attach)
+    monkeypatch.setattr(store.Repo, "_build_epoch", build)
     status = repo.request_commit()
     assert status["requestedEpoch"] == 1 and status["epoch"] >= 2  # the status is the latest; the call waits for its own
     assert repo.wait_commit(status["requestedEpoch"], 60)
