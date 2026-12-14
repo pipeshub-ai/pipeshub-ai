@@ -134,7 +134,7 @@ async def run(host: str, port: int, scenario: Scenario) -> Result:
                 lengths[s].append(max(0, int(await client.xlen(s)) - unacked))
         stop.set()
         _raise_if_a_task_failed(tasks)
-        _raise_if_the_load_fell_short(streams, scenario, acked)
+        _raise_if_the_load_fell_short(streams, scenario, produced, acked)
         hold_ms = trim_hold_ms(await client.slowlog_get(2_000))
         used = int((await client.info("memory"))["used_memory"]) / 1e6
     finally:
@@ -175,11 +175,16 @@ def _raise_if_a_task_failed(tasks: list[asyncio.Task[None]]) -> None:
             raise RuntimeError(f"a load task stopped: {t.get_coro()}") from t.exception()
 
 
-def _raise_if_the_load_fell_short(streams: list[str], scenario: Scenario, acked: list[int]) -> None:
-    """Every stream got at least 80% of its rate acknowledged over the run, or the drain result says nothing about that rate."""
-    for s, rate, n in zip(streams, scenario.rates, acked, strict=True):
-        if n < 0.8 * rate * scenario.seconds:
-            raise RuntimeError(f"{s}: {n} entries acknowledged in {scenario.seconds}s, under 80% of {rate}/s")
+def _raise_if_the_load_fell_short(streams: list[str], scenario: Scenario, produced: list[int], acked: list[int]) -> None:
+    """At least 80% of each stream's rate reached Redis, and (with no busy loop) was acknowledged, or the drain result says
+    nothing about that rate. With ``busy_ms`` the consumer shares the blocked loop and lags by design: the length samples
+    subtract what is not acknowledged yet, so there only the production is checked."""
+    floor = 0.8 * scenario.seconds
+    for s, rate, made, done in zip(streams, scenario.rates, produced, acked, strict=True):
+        if made < floor * rate:
+            raise RuntimeError(f"{s}: {made} entries produced in {scenario.seconds}s, under 80% of {rate}/s")
+        if not scenario.busy_ms and done < floor * rate:
+            raise RuntimeError(f"{s}: {done} entries acknowledged in {scenario.seconds}s, under 80% of {rate}/s")
 
 
 def bound(rate: int, interval: float) -> float:
