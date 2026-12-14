@@ -396,9 +396,9 @@ async def test_the_advertised_free_count_is_the_fewer_of_free_permits_and_free_p
     assert free() == 6
     consumer.governor._registry.set(Pool.HEAVY_PARSE, 2)
     assert free() == 2                                          # parse slots are the bottleneck
-    monkeypatch.setattr(type(consumer.governor.gate(Pool.HEAVY_PARSE)), "in_use", property(lambda _self: 2))
-    assert free() == 0                                          # every parse slot taken
-    monkeypatch.undo()
+    with monkeypatch.context() as patcher:                      # undo only this patch, not the autouse fixtures'
+        patcher.setattr(type(consumer.governor.gate(Pool.HEAVY_PARSE)), "in_use", property(lambda _self: 2))
+        assert free() == 0                                      # every parse slot taken
     consumer.governor._registry.set(Pool.HEAVY_PARSE, 6)
     for _ in range(4):
         consumer.gate_waiters.add(ParseTier.HEAVY)

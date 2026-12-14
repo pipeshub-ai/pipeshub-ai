@@ -319,6 +319,7 @@ async def test_the_settle_after_a_committed_attach_is_not_cut_by_the_dedup_deadl
         settled.append(stage)
 
     ep.settle_owed_copy = settle_owed_copy
+    virtual_loop_time(monkeypatch)  # the 0.2 s commit stays inside the 0.3 s deadline however busy the host is
 
     async def attach_then_settle() -> str:
         await asyncio.sleep(0.2)  # committed at 0.2 of 0.3 s

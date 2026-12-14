@@ -137,6 +137,19 @@ async def _until(pred, timeout: float) -> bool:  # type: ignore[no-untyped-def]
     return pred()
 
 
+async def _until_published_free(redis_client: Redis, workers: tuple["Worker", ...], free: int, timeout: float) -> bool:
+    """Wait until every worker has published ``free`` free heavy permits (what its peers read)."""
+    async def published() -> list[str | None]:
+        return [await redis_client.get(w.consumer._heavy_free_key(w.consumer.consumer_name)) for w in workers]  # type: ignore[union-attr]
+
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if await published() == [str(free)] * len(workers):
+            return True
+        await asyncio.sleep(0.1)
+    return await published() == [str(free)] * len(workers)
+
+
 def _names(stream: str, group: str) -> tuple[str, str]:
     return stream, group
 
@@ -209,10 +222,11 @@ async def test_p2_two_saturated_pods_do_not_ping_pong(redis_client: Redis, ids, 
     handed_before, xlen_before, handed, xlen = (0, 0), 0, (0, 0), 0
     try:
         await a.start()
-        await asyncio.sleep(0.5)
+        assert await _until(lambda: len(a.started) >= 2, 30), a.started  # A is up and saturated before B joins
         await b.start()
         assert await _until(lambda: len(a.started) >= 2 and len(b.started) >= 2, 30), (a.started, b.started)
-        await asyncio.sleep(10)  # let the start-up hand-backs settle; from here both pods are saturated
+        # From here both pods are saturated: neither offers a free heavy permit, so no start-up hand-back can still follow.
+        assert await _until_published_free(redis_client, (a, b), 0, 30), "a saturated pod still publishes free heavy permits"
         handed_before = (probe.handed("handback-it.A"), probe.handed("handback-it.B"))
         xlen_before = await redis_client.xlen(stream)
         t0 = time.monotonic()
