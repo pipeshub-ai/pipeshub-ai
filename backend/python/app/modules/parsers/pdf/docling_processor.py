@@ -764,10 +764,20 @@ _worker_priced: contextvars.ContextVar[bool] = contextvars.ContextVar("docling_w
 @contextlib.contextmanager
 def worker_priced_by_caller() -> Iterator[None]:
     """The caller's ticket already includes the recycled worker (DOCX and PPTX rows): do not ask for it again."""
-    token = _worker_priced.set(True)
+    token = mark_worker_priced()
     try:
         yield
     finally:
+        unmark_worker_priced(token)
+
+
+def mark_worker_priced() -> contextvars.Token:
+    """The parse route marks a request whose ticket was priced with the recycled worker in it; only the route knows."""
+    return _worker_priced.set(True)
+
+
+def unmark_worker_priced(token: contextvars.Token) -> None:
+    with contextlib.suppress(ValueError):  # released from another context once a conversion still running ends
         _worker_priced.reset(token)
 
 

@@ -53,6 +53,12 @@ RECYCLED_OFFICE_MIN_BYTES: Final = 460 * MIB
 _ROWS: Final = frozenset({Route.DOCX.value, Route.PPTX.value, Route.XLSX.value})
 
 
+def prices_recycled_worker(reader: str | None) -> bool:
+    """Whether this reader's price includes the recycled conversion worker (``RECYCLED_OFFICE_MIN_BYTES``). Other kinds
+    the worker converts (DOC, ODT, RTF, PPT, the OOXML packages) hold no ticket, so the worker asks the guard as it starts."""
+    return shape_estimate.table_reader(reader) in (Route.DOCX.value, Route.PPTX.value)
+
+
 def docling_pdf_bytes(size_bytes: int) -> int:
     return int((DOCLING_PDF_BASE_MIB + DOCLING_PDF_SLOPE * max(0, size_bytes) / MIB) * MIB)
 

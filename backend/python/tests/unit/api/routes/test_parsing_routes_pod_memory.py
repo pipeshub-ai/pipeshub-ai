@@ -191,3 +191,32 @@ def test_the_request_key_reaches_the_guard_and_is_bounded() -> None:
             )
         _post(client)  # an old client sends none
     assert seen == ["rec-1", "x" * 128, None, None]
+
+
+@pytest.mark.parametrize(
+    ("name", "ext", "mime", "priced"),
+    [
+        ("a.docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", True),
+        ("a.doc", "doc", "application/msword", False),
+    ],
+)
+def test_only_a_ticket_that_includes_the_recycled_worker_marks_it_priced(name: str, ext: str, mime: str, priced: bool) -> None:
+    from app.modules.parsers.pdf import docling_processor as dp
+
+    seen: list[bool] = []
+    parser = MagicMock()
+
+    async def parse(*_a: object, **_k: object):  # noqa: ANN202
+        seen.append(dp._worker_priced.get())
+        return _ok_result()
+
+    app, guard, _, _ = _app(4096, int(SETTLED_WARM / MIB), parser=parser)
+    guard._footprint = FixedFootprint({"pdf": PDF_FOOTPRINT, "docx": 600 * MIB})
+    parser.parse = parse
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/v1/parse", files={"file": (name, b"PK\x03\x04", mime)},
+            data={"mime_type": mime, "extension": ext, "provider": "default"},
+        )
+    assert r.status_code == 200 and seen == [priced]
+    assert dp._worker_priced.get() is False

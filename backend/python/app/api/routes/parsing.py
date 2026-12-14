@@ -42,6 +42,10 @@ from app.exceptions.indexing_exceptions import (
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.encryption import raise_if_password_protected_office
 from app.modules.parsers.parse_pool import ParseAbandonedError
+from app.modules.parsers.pdf.docling_processor import (
+    mark_worker_priced,
+    unmark_worker_priced,
+)
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
 from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
@@ -105,6 +109,7 @@ from app.services.resource_governor.memory_domain import (
 )
 from app.services.resource_governor.models import ParseTier
 from app.services.resource_governor.org_share import OrgShare, max_org_share
+from app.services.resource_governor.pod_footprint import prices_recycled_worker
 from app.services.resource_governor.pod_memory import (
     Full,
     Mode,
@@ -601,6 +606,7 @@ async def _parse_file(
     memory_ticket: Ticket | None = None
     fallback_token = None
     unguarded_parse: UnguardedParse | None = None
+    worker_priced_token = None
     try:
         guard: PodMemoryGuard | None = getattr(request.app.state, "pod_memory", None)
         if guard is not None:
@@ -610,6 +616,8 @@ async def _parse_file(
             if isinstance(admission, Ticket):
                 memory_ticket = admission
                 fallback_token = bind_fallback_memory(lambda extra, held=admission: guard.extend(held, extra))
+                if prices_recycled_worker(fmt):
+                    worker_priced_token = mark_worker_priced()
             elif isinstance(admission, Full):
                 _count_pool_rejection(pool, "pod_memory")
                 return _pod_full_response(admission)
@@ -915,6 +923,8 @@ async def _parse_file(
         def release_admission() -> None:
             if fallback_token is not None:
                 unbind_fallback_memory(fallback_token)
+            if worker_priced_token is not None:
+                unmark_worker_priced(worker_priced_token)
             if memory_ticket is not None:
                 memory_ticket.release()
             if unguarded_parse is not None:

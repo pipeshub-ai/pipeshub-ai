@@ -63,7 +63,7 @@ BAKED_MODELS_ADDED = {
     # LOCAL_DOCLING_RECYCLED (the parsing role sets it): the setting, the on-demand reap and the conversion in an idle-exiting worker.
     "RECYCLED_ENV", "recycled_local_docling", "reap_recycled_docling_workers", "_convert_recycled",
     "_recycled_default", "enable_recycled_conversions", "recycled_conversions_enabled",
-    "_recycled_slot", "_recycled_lock", "_worker_priced", "worker_priced_by_caller", "RECYCLED_WORKER_BYTES", "_ask_for_recycled_worker",
+    "_recycled_slot", "_recycled_lock", "_worker_priced", "worker_priced_by_caller", "mark_worker_priced", "unmark_worker_priced", "RECYCLED_WORKER_BYTES", "_ask_for_recycled_worker",
 }
 # ``DoclingProcessor`` above admits only these new methods: another one needs its own look at the off path.
 PROCESSOR_CLASS_ADDED = {"DoclingProcessor.parse_spooled", "DoclingProcessor.warm_up"}

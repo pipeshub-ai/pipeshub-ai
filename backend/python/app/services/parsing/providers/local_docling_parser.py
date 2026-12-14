@@ -13,7 +13,6 @@ from app.modules.parsers.pdf.docling_processor import (
     DoclingProcessor,
     lease_scope,
     recycled_conversions_enabled,
-    worker_priced_by_caller,
 )
 from app.services.parsing.interface import (
     IParser,
@@ -66,8 +65,7 @@ class LocalDoclingParser:
 
         try:
             with lease_scope(LEASE_WAIT_SECONDS):
-                with worker_priced_by_caller():
-                    conv_res = await self._processor.parse_document(doc_name, content)
+                conv_res = await self._processor.parse_document(doc_name, content)
         except Exception as exc:
             if not _is_conversion_error(exc):
                 raise

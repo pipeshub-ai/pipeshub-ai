@@ -366,3 +366,22 @@ async def test_a_refused_worker_start_is_a_429_when_others_run_and_goes_on_when_
     finally:
         pm.unbind_fallback_memory(token)
     logger.logger.warning.assert_called()
+
+
+@pytest.mark.asyncio
+async def test_the_local_parser_does_not_claim_the_worker_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    # It also converts DOC, ODT, RTF, PPT and the OOXML package kinds, which hold no ticket: only the route knows whether
+    # the request's ticket includes the recycled worker.
+    monkeypatch.setattr(dp, "_recycled_default", [True])
+    seen: list[bool] = []
+    doc = MagicMock()
+    doc.model_dump_json = lambda: "{}"
+    processor = MagicMock()
+
+    async def parse_document(name, content, **kw) -> object:
+        seen.append(dp._worker_priced.get())
+        return doc
+
+    processor.parse_document = parse_document
+    await ldp.LocalDoclingParser(processor).parse(b"PK", "a.docx", {})
+    assert seen == [False]
