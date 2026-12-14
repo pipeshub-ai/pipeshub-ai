@@ -634,6 +634,11 @@ class TestHealthCheck:
 class TestRun:
     """Tests for the run function."""
 
+    @pytest.fixture(autouse=True)
+    def _no_bind_host_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # PIPESHUB_BIND_HOST, set for host-based development, would replace the loopback default these tests pin.
+        monkeypatch.delenv("PIPESHUB_BIND_HOST", raising=False)
+
     def test_run_calls_uvicorn(self):
         """run() delegates to uvicorn.run with correct arguments."""
         from app.docling_main import run
