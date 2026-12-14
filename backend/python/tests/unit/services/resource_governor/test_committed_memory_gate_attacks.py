@@ -120,14 +120,16 @@ async def test_a_foreign_permit_is_refused_and_ends_nothing() -> None:
 
 # 5. Released twice: the second release must not end someone else's reservation (ids are unique per gate).
 @pytest.mark.asyncio
-async def test_a_double_release_does_not_end_another_records_reservation() -> None:
+async def test_a_double_release_is_refused_and_does_not_return_another_holders_slot() -> None:
     ledger = _ledger()
     gate = _gate(ledger)
     a = await gate.acquire()
     await gate.acquire()
     gate.release(permit=a)
     after_one = ledger.outstanding_bytes()
-    gate.release(permit=a)
+    with pytest.raises(TypeError):
+        gate.release(permit=a)
+    assert gate.in_use == 1  # the second holder's slot is still its own
     assert ledger.outstanding_bytes() == after_one
 
 

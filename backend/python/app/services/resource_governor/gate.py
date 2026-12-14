@@ -184,6 +184,7 @@ class AdmissionGate:
         # The first ``warm_start`` permits ever granted are warm; ``_warm_out`` holds those not yet landed or released.
         self._warm_start = warm_start
         self._warm_out: set[int] = set()
+        self._reserved_out: set[int] = set()  # ids of the granted permits of a pool that reserves memory and not yet released: a second release of one is refused
         self._sample_holds: deque[float] = deque(maxlen=_MAX_HOLDS_PER_SAMPLE)
         self._holds_by_sample: deque[tuple[float, ...]] = deque(maxlen=_HOLD_SAMPLES_KEPT)
         self._last_change = clock()
@@ -273,6 +274,8 @@ class AdmissionGate:
         warm = self._admitted_total <= self._warm_start
         permit = Permit(self._admitted_total, now, warm, self)
         self._committed.reserve(self._pool, permit.id, now)
+        if self._committed.reserves(self._pool):
+            self._reserved_out.add(permit.id)
         if warm:
             self._warm_out.add(permit.id)
         self._max_in_use = max(self._max_in_use, self._in_use)
@@ -365,9 +368,9 @@ class AdmissionGate:
         is how long this permit was held; it feeds the pool's typical hold
         time (``PoolDemand.hold_seconds_by_sample``). ``permit`` is the one this acquire returned: releasing it ends its place among
         the warm-start permits whether or not its record landed."""
-        if self._committed.reserves(self._pool) and (permit is None or permit._gate is not self):
+        if self._committed.reserves(self._pool) and (permit is None or permit._gate is not self or permit.id not in self._reserved_out):
             # An index record's reservation is keyed by its permit: a release without it (or with another gate's) would return a slot another
-            # holder still uses and leave the reservation (and the memory the ledger counts for it) behind. Nothing changes: the caller's
+            # holder still uses (a permit already released too) and leave the reservation (and the memory the ledger counts for it) behind. Nothing changes: the caller's
             # retry with the right permit returns the slot once.
             msg = f"release of an index permit of pool {self._pool.value!r} without the permit it was granted"
             raise TypeError(msg)
@@ -379,6 +382,7 @@ class AdmissionGate:
         self._completed_total += 1
         if permit is not None and permit._gate is self:  # ids are per gate: another gate's permit ends nothing here
             self._warm_out.discard(permit.id)
+            self._reserved_out.discard(permit.id)
             self._committed.settle(self._pool, permit.id, now, released=True)
         if held_seconds is not None and held_seconds >= 0:
             self._sample_holds.append(held_seconds)
