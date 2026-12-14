@@ -63,7 +63,8 @@ describe('HarnessConversationWriter', () => {
     write.resetHistory();
     await new HarnessConversationWriter().setConversationStatus(run, 'Failed', 43, tx as never);
     expect(write.called).to.equal(false);
-    // A collaborator's run writes the session admission bound it to.
+    // A collaborator's run writes the session admission bound it to, which is the owner's.
+    read.resolves({ session: { userId: run.actorId }, sessionType: 'agent', nextSeq: 0 });
     await new HarnessConversationWriter().setConversationStatus(
       { ...run, actorId: COLLABORATOR, sessionRole: 'collaborator' },
       'Complete',

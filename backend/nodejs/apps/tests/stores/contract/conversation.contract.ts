@@ -2222,6 +2222,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
         expect((await repo.findHarnessSession(s._id, org))!.harnessLedger).to.deep.equal({ seq: 1, digest: 'd0+1:q' });
       });
 
+      it('refuses stale counters on an append of no rows too, and leaves the ledger as it was', async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org });
+        const stale = await uow
+          .run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [], { accounted: held, ledgerAfter: stepLedger, state: { status: 'Complete' } }, tx), { org })
+          .then(() => 'written', () => 'refused');
+        expect(stale).to.equal('refused');
+        expect((await repo.findHarnessSession(s._id, org))!.harnessLedger).to.deep.equal({ seq: 1, digest: 'd0+1:q' });
+      });
+
+      it("stamps rows from the session's current change counter when held counters predate a rename", async () => {
+        const org = fx.newId(), user = fx.newId();
+        const s = await durable(org, user);
+        const at = (await repo.findHarnessSession(s._id, org))!;
+        const held = { lastSeq: at.nextSeq, ledger: at.harnessLedger ?? null, rev: at.session.rev ?? 0 };
+        expect(await asOrg(org, user, () => repo.renameSession(CHAT, s._id, org, 'renamed'))).to.not.equal(null);
+        const renamed = (await repo.findHarnessSession(s._id, org))!.session.rev ?? 0;
+        expect(renamed, 'a rename moves the change counter').to.be.greaterThan(held.rev);
+        const [row] = (await uow.run((tx) => repo.appendDurableRows({ sessionId: s._id, orgId: org }, [userMsg('q')], { accounted: held, ledgerAfter: stepLedger }, tx), { org }))!;
+        expect(row!.changeRev).to.be.greaterThan(renamed);
+        expect((await repo.findHarnessSession(s._id, org))!.session.rev).to.equal(row!.changeRev);
+      });
+
       it('a ledger that cannot be computed leaves the session as it was', async () => {
         const org = fx.newId(), user = fx.newId();
         const s = await durable(org, user);

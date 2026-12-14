@@ -14,6 +14,7 @@ import type {
 } from '../../../../modules/enterprise_search/types/conversation.interfaces';
 import { storedForm } from '../../../../modules/enterprise_search/utils/utils';
 import { transactionWrites } from '../../agent-harness/transaction-writes/mongo';
+import { ConflictError } from '../../errors';
 import { sessionOf } from '../../mongo';
 import { messageOf } from '../row-writer/mongo';
 import type { Tx } from '../../uow';
@@ -143,34 +144,45 @@ export async function appendDurableRows(
 ): Promise<MessageDto[] | null> {
   const tx: ClientSession | null = sessionOf(unit) ?? null;
   const known = write.accounted;
-  // The messages go in before the session's update, whose match is not checked.
-  if (
-    known?.rev !== undefined &&
-    !transactionWrites.owns(tx, ownedSessionKey(ref)) &&
-    (await ChatSession.exists({ _id: ref.sessionId, orgId: ref.orgId }).session(
-      tx,
-    )) === null
-  ) {
-    return null;
-  }
   const filter: QueryFilter<IChatSessionDocument> =
     write.scope !== undefined
       ? durableSessionFilter(ref, write.scope)
       : { _id: ref.sessionId, orgId: ref.orgId };
-  const before =
-    known?.rev !== undefined
-      ? {
-          _id: new Types.ObjectId(ref.sessionId),
-          orgId: new Types.ObjectId(ref.orgId),
-          nextSeq: known.lastSeq,
-          harnessLedger: known.ledger,
-          rev: known.rev,
-        }
-      : ((await ChatSession.findOne(filter)
-          .select('+nextSeq +harnessLedger')
-          .session(tx)
-          .lean()) as
-          (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null);
+  // Counters this transaction attempt took when it created or bound the session are current by construction (a
+  // concurrent write of the session conflicts with it), so the session is not read again (PERF-E3). Any other held
+  // counters are checked against the session as it stands, and the change stamps follow its current `rev`; an empty
+  // append is checked too, since no insert would refuse it on the unique (session, seq) index.
+  const trusted =
+    known?.rev !== undefined &&
+    transactionWrites.owns(tx, ownedSessionKey(ref)) &&
+    !(Array.isArray(rows) && rows.length === 0);
+  let before:
+    (LedgerRow & { _id: Types.ObjectId; orgId: Types.ObjectId }) | null;
+  if (trusted) {
+    before = {
+      _id: new Types.ObjectId(ref.sessionId),
+      orgId: new Types.ObjectId(ref.orgId),
+      nextSeq: known.lastSeq,
+      harnessLedger: known.ledger,
+      rev: known.rev,
+    };
+  } else {
+    before = await ChatSession.findOne(
+      known !== undefined ? { _id: ref.sessionId, orgId: ref.orgId } : filter,
+    )
+      .select('+nextSeq +harnessLedger')
+      .session(tx)
+      .lean();
+    if (before !== null && known !== undefined) {
+      if ((before.nextSeq ?? 0) !== known.lastSeq) {
+        throw new ConflictError(
+          'The conversation changed while its run was being saved. Try again.',
+        );
+      }
+      // The ledger the unit holds (a bind may have planned it), at the session's current counters.
+      before = { ...before, harnessLedger: known.ledger };
+    }
+  }
   if (before === null) return null;
   const citations =
     'build' in rows
