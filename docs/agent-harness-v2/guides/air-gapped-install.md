@@ -15,7 +15,7 @@ supply each piece offline. The settings named here are checked against the shipp
 | Store images (MongoDB, Redis, Qdrant, Neo4j, …) | Docker Hub, Quay | Load them under the same names (Compose), or set each repository (Helm) |
 | Coding-engine images (`pxh-*-tools`) | Built on the deployment by `deployment/sandbox-images/engine-build.sh` | Build on a connected host, then `docker load` on the Docker host the sandbox broker uses |
 | Engine binaries | The engines' release downloads, at image build time only | Inside the images; nothing is downloaded at run time |
-| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; import a skill from an uploaded archive, not from npm or GitHub |
+| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; set `SKILL_IMPORT_FROM_INTERNET=false` (Helm: `config.skillImportFromInternet`) so imports from npm, GitHub, the skill catalog or a URL are refused before any request, and import a skill from an uploaded archive |
 | Embedding and layout models | Hugging Face, at image build time (the `latest` image) or at first use (`slim`) | Use the `latest` image, or carry a filled model cache; set `HF_HUB_OFFLINE=1` |
 | Chat and engine models | A hosted provider | An in-network endpoint: Ollama, LM Studio or any OpenAI-compatible server ([ai-models.md](../../ai-models.md)) |
 
@@ -129,11 +129,14 @@ global:
   imageRegistry: registry.internal:5000
   security:
     allowInsecureImages: true
+config:
+  skillImportFromInternet: "false"
 ```
 
 Add `imagePullSecrets` if the registry needs credentials. The chart's MongoDB and Redis charts are vendored, so
 `helm dependency build` needs no network. With this file every image the chart renders comes from the mirror
-(the test renders the chart with it and checks every `image:`).
+(the test renders the chart with it and checks every `image:`). Its `config` block turns off skill import from the
+internet.
 
 ### Coding-engine images
 
@@ -267,6 +270,8 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 
 - **Product telemetry** is on unless you set `TELEMETRY_COLLECTION_FLAG=false` (Helm: `telemetry.collection.enabled`).
   Turn it off on an air-gapped install.
+- **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
+  (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works.
 - **Engines** run with their telemetry, update checks and sharing off, fixed in their launch settings, and their
   sandboxes reach only PipesHub's gateways through the egress proxy.
 - **Connectors and web search** need the services they connect to; an air-gapped install indexes only sources

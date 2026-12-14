@@ -1843,6 +1843,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.blockPrivateAddresses | default "" | quote }}
             - name: PIPESHUB_WEB_FETCH_VIA_PROXY
               value: {{ .Values.config.webFetchViaProxy | default "" | quote }}
+            - name: SKILL_IMPORT_FROM_INTERNET
+              value: {{ .Values.config.skillImportFromInternet | default "" | quote }}
             - name: PIPESHUB_PRIVATE_AI_MODES
               value: {{ .Values.config.privateAiModes | default false | quote }}
             - name: PIPESHUB_NEXTCLOUD_ALLOW_INSECURE_HTTP

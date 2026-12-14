@@ -741,6 +741,10 @@ config:
   # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
   # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
   webFetchViaProxy: ""
+  # "false" refuses skill import from npm, GitHub, the skill catalog or a URL before any request is
+  # made; uploading a skill as a .zip or .tar.gz still works. Set "false" on a network with no route
+  # to the internet. "true" allows them; empty uses the default.
+  skillImportFromInternet: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode

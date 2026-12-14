@@ -12,9 +12,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app import edition_services
 from app.services.skills import package_importer
 from app.services.skills.npm_command_parser import PackageSpec
-from app.edition import SKILL_INTERNET_IMPORT_DEFAULT
 from app.services.skills.package_importer import (
     INTERNET_IMPORT_ENV,
     ImportPreview,
@@ -32,7 +32,6 @@ from app.utils.public_http import (
     TooManyRedirectsError,
     UnsafeUrlError,
 )
-
 
 
 @pytest.fixture(autouse=True)
@@ -395,7 +394,7 @@ class TestInternetImportSwitch:
     @pytest.mark.parametrize("value", ["", "maybe"])
     def test_unset_or_unreadable_takes_the_build_default(self, value: str) -> None:
         env = {INTERNET_IMPORT_ENV: value} if value else {}
-        assert internet_import_enabled(env) is SKILL_INTERNET_IMPORT_DEFAULT
+        assert internet_import_enabled(env) is edition_services.skill_internet_import_default()
 
     async def test_off_refuses_npm_url_and_catalog_before_any_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(INTERNET_IMPORT_ENV, "false")

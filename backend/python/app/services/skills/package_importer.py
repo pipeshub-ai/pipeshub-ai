@@ -28,15 +28,13 @@ import json
 import os
 import re
 import unicodedata
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
 from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
-from app.edition import SKILL_INTERNET_IMPORT_DEFAULT
 from app.agent_loop_lib.modules.providers.skills.validator import (
     MAX_RESOURCE_FILE_BYTES,
     SkillFormatError,
@@ -77,6 +75,9 @@ from harness_core.archive_reader import (
     iter_archive,
 )
 from harness_core.skills import skill_bundle_digest
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 __all__ = [
     "INTERNET_IMPORT_ENV",
@@ -448,7 +449,9 @@ def internet_import_enabled(env: Mapping[str, str] | None = None) -> bool:
         return False
     if raw:
         logger.warning("%s=%r is not true or false; using the default", INTERNET_IMPORT_ENV, raw)
-    return SKILL_INTERNET_IMPORT_DEFAULT
+    from app import edition_services
+
+    return edition_services.skill_internet_import_default()
 
 
 def _require_internet_import() -> None:

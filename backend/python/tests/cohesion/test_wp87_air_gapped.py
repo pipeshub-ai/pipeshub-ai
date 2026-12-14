@@ -9,6 +9,7 @@ Each claim is checked against what the deployment actually does with it:
 - AG-3: the guide's engine-image table is the release allowlist, and the broker runs an engine whose image was
   loaded under that name without asking any registry, while a copy under a mirror name leaves it unavailable.
 - AG-4: the offline-model and no-pull settings reach what reads them.
+- AG-5: the switch that turns off skill import from the internet reaches the app in Compose and Helm.
 """
 
 from __future__ import annotations
@@ -129,6 +130,8 @@ def test_ag2_the_chart_rendered_with_the_guides_values_names_only_mirror_images(
     assert images and sandbox
     foreign = sorted({i for i in images + sandbox if not i.startswith(f"{MIRROR}/")})
     assert not foreign, f"images not from the mirror: {foreign}"
+    # The guide's values block turns skill import from the internet off on the app pod.
+    assert re.search(r'name: SKILL_IMPORT_FROM_INTERNET\s+value:\s*"false"', rendered), "skill import switch not rendered"
 
 
 def _allowlist_images() -> dict[str, str]:
@@ -221,3 +224,20 @@ def test_ag4_the_offline_and_no_pull_settings_reach_what_reads_them() -> None:
     assert re.search(r'APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai\}"', installer)
     # The installer's own no-pull logic is exercised by deployment/docker-compose/tests/installer_test.sh.
     assert "should_pull_image" in (REPO_ROOT / "deployment/docker-compose/tests/installer_test.sh").read_text(encoding="utf-8")
+
+
+def test_ag5_the_skill_import_switch_reaches_the_app() -> None:
+    """An .env or values setting the container never receives leaves imports from npm, GitHub and URLs on."""
+    name = "SKILL_IMPORT_FROM_INTERNET"
+    app_env = [str(e) for e in yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["pipeshub-ai"]["environment"]]
+    assert f"{name}=${{{name}:-}}" in app_env
+    template = (REPO_ROOT / "deployment/docker-compose/env.template").read_text(encoding="utf-8")
+    assert re.search(rf"^{name}=$", template, re.M), "env.template does not name the switch"
+    helpers = (CHART / "pipeshub-ai/templates/_helpers.tpl").read_text(encoding="utf-8")
+    assert re.search(
+        rf"- name: {name}\n\s*value: \{{{{ \.Values\.config\.skillImportFromInternet \| default \"\" \| quote \}}}}", helpers
+    ), "the chart does not pass config.skillImportFromInternet"
+    values = yaml.safe_load((CHART / "pipeshub-ai/values.yaml").read_text(encoding="utf-8"))
+    assert values["config"]["skillImportFromInternet"] == ""
+    assert f"`{name}=false`" in _guide()
+    assert yaml.safe_load(_values_block())["config"]["skillImportFromInternet"] == "false"
