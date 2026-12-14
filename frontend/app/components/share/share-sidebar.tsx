@@ -135,8 +135,10 @@ export function ShareSidebar({
   const searchQueryInput = isPaginatedMode ? paginated.search : searchQuery;
   const updateSearchQuery = useCallback(
     (value: string) => {
-      if (isPaginatedMode) paginated.setSearch(value);
-      else setSearchQuery(value);
+      if (!isPaginatedMode) setSearchQuery(value);
+      // Picking someone clears the search. When it is already empty, searching again would replace the loaded
+      // pages with page 1, and the suggestions would go blank until the next pages loaded, after every pick.
+      else if (value !== paginated.search) paginated.setSearch(value);
     },
     [isPaginatedMode, paginated]
   );

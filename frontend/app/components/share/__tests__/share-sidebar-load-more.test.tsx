@@ -131,4 +131,32 @@ describe('share panel: loading more people', () => {
     await settle();
     expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the loaded people when a suggestion is picked with no search typed', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 25, haveAccess(1, 15));
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await screen.findByText('Person 16');
+
+    fireEvent.click(screen.getByText('Person 16'));
+    fireEvent.click(await screen.findByText('Person 17'));
+
+    expect(await screen.findByText('Person 22')).toBeTruthy();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(getSharingUsersPaginated).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Person 18')).toBeTruthy();
+  });
+
+  it('searches again from page 1 when a pick clears a typed search', async () => {
+    const { a, getSharingUsersPaginated } = adapter(people(1, 25), 200);
+    renderInTheme(<ShareSidebar open onOpenChange={() => undefined} adapter={a} />);
+    await screen.findByText('Person 1');
+
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Person' } });
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByText('Person 2'));
+
+    await waitFor(() => expect(getSharingUsersPaginated).toHaveBeenCalledTimes(3));
+    expect(getSharingUsersPaginated.mock.calls[2][0]).toMatchObject({ page: 1, search: undefined });
+  });
 });
